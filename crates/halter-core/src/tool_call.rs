@@ -1,0 +1,114 @@
+//! The tool calls in a reply, each checked against its tool before anything runs.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::model::Block;
+use crate::tool::edit::EditInput;
+
+/// A shell command's time limit when the call sets none.
+const SHELL_DEFAULT_SECONDS: u64 = 120;
+
+/// The longest time limit a call may set for a shell command.
+const SHELL_MOST_SECONDS: u64 = 3_600;
+
+/// One tool call from a reply, with what checking it found.
+#[derive(Debug)]
+pub(crate) struct Call {
+    /// The id the provider gave the call.
+    pub(crate) id: String,
+    /// The tool the model named.
+    pub(crate) name: String,
+    /// What to run, or why nothing runs.
+    pub(crate) checked: Checked,
+}
+
+/// A call that fits one of the tools, or the reason it does not.
+#[derive(Debug)]
+pub(crate) enum Checked {
+    /// A shell command and its own time limit.
+    Shell {
+        /// The input as the model wrote it, for the intent line.
+        input: serde_json::Value,
+        /// The command.
+        command: String,
+        /// The command's own time limit.
+        limit: Duration,
+    },
+    /// An edit.
+    Edit {
+        /// The input as the model wrote it, for the intent line.
+        input: serde_json::Value,
+        /// The edit asked for.
+        edit: EditInput,
+    },
+    /// Nothing runs, for the reason given, which the model is shown.
+    Rejected(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShellInput {
+    command: String,
+    timeout_seconds: Option<u64>,
+}
+
+/// The tool calls in a reply, in the order the model wrote them, each checked.
+pub(crate) fn calls(blocks: &[Block]) -> Vec<Call> {
+    let mut calls = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Text { .. } => {}
+            Block::ToolCall { id, name, input } => calls.push(Call {
+                id: id.clone(),
+                name: name.clone(),
+                checked: check(name, input),
+            }),
+            Block::MalformedToolCall {
+                id, name, error, ..
+            } => calls.push(Call {
+                id: id.clone(),
+                name: name.clone(),
+                checked: Checked::Rejected(format!(
+                    "the input for {name} is not valid JSON: {error}"
+                )),
+            }),
+        }
+    }
+    calls
+}
+
+fn check(name: &str, input: &serde_json::Value) -> Checked {
+    let unfit = |error: serde_json::Error| {
+        Checked::Rejected(format!("the input does not fit the {name} tool: {error}"))
+    };
+    match name {
+        "shell" => match ShellInput::deserialize(input) {
+            Err(error) => unfit(error),
+            Ok(shell) => {
+                let seconds = shell.timeout_seconds.unwrap_or(SHELL_DEFAULT_SECONDS);
+                if !(1..=SHELL_MOST_SECONDS).contains(&seconds) {
+                    return Checked::Rejected(format!(
+                        "timeout_seconds must be from 1 to {SHELL_MOST_SECONDS}"
+                    ));
+                }
+                Checked::Shell {
+                    input: input.clone(),
+                    command: shell.command,
+                    limit: Duration::from_secs(seconds),
+                }
+            }
+        },
+        "edit" => match EditInput::deserialize(input) {
+            Err(error) => unfit(error),
+            Ok(edit) => Checked::Edit {
+                input: input.clone(),
+                edit,
+            },
+        },
+        _ => Checked::Rejected(format!(
+            "there is no tool named {name:?}; the tools are shell and edit"
+        )),
+    }
+}

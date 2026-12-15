@@ -1,0 +1,1266 @@
+//! Runs whole sessions with a scripted model, a test clock and the real tools.
+
+use std::fs;
+use std::future::{Future, pending};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use halter_core::clock::ManualClock;
+use halter_core::context::{build_request, request_sha256};
+use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::limits::Limits;
+use halter_core::manifest::BuildInfo;
+use halter_core::model::{
+    Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
+    ProviderContent, StopReason, Usage,
+};
+use halter_core::profile::Profile;
+use halter_core::scripted_model::ScriptedModel;
+use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
+use serde_json::json;
+
+const SESSION: &str = "example-session";
+
+const PROFILE: &str = r#"
+schema_version = 1
+[model]
+provider = "openai-compatible"
+id = "example-model-1"
+base_url = "http://localhost:8080/v1"
+api_key_env = "CARGO_PKG_NAME"
+[price_usd_per_million_tokens]
+input = 0.5
+output = 2.0
+cache_read = 0.05
+cache_write = 0.6
+"#;
+
+const DATES: &str = "def days_between(start, end):\n    return end - start\n";
+
+/// The made-up dates session, as the loop writes it, with the workspace's path as `WORKSPACE`.
+const DATES_RECORD: &str = include_str!("fixtures/session_dates.jsonl");
+
+/// A folder under the system's temporary folder, removed when the test ends. It holds the
+/// workspace, with the made-up dates code in it, and the sessions folder.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-session-test-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(path.join("workspace/src")).expect("the temporary folder is writable");
+        fs::write(path.join("workspace/src/dates.py"), DATES).expect("the workspace is writable");
+        let path = path.canonicalize().expect("the folder was just made");
+        Scratch(path)
+    }
+
+    fn workspace(&self) -> PathBuf {
+        self.0.join("workspace")
+    }
+
+    fn sessions(&self) -> PathBuf {
+        self.0.join("sessions")
+    }
+
+    fn record(&self) -> String {
+        fs::read_to_string(self.sessions().join(SESSION).join("record.jsonl"))
+            .expect("the session has a record")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn limits() -> Limits {
+    Limits {
+        max_turns: 150,
+        max_seconds: 7200,
+        max_cost_usd: None,
+    }
+}
+
+fn clock() -> ManualClock {
+    ManualClock::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
+}
+
+fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup<ManualClock> {
+    SessionSetup {
+        profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
+        workspace: scratch.workspace(),
+        limits,
+        sessions_dir: scratch.sessions(),
+        halter: BuildInfo {
+            version: "0.0.1".to_owned(),
+            commit: "2222222222222222222222222222222222222222".to_owned(),
+            dirty: false,
+        },
+        session_id: SESSION.to_owned(),
+        clock: clock.clone(),
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a script holds replies and failures side by side, so a reply comes as a Result"
+)]
+fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailure> {
+    Ok(ModelReply {
+        provider_content: ProviderContent {
+            provider: Provider::OpenaiCompatible,
+            message: json!({"role": "assistant", "blocks": blocks.len()}),
+        },
+        blocks,
+        stop,
+        usage: Usage {
+            input_tokens: 1000,
+            cache_read_tokens: 2000,
+            cache_write_tokens: 300,
+            output_tokens: 100,
+        },
+        model: "example-model-1".to_owned(),
+    })
+}
+
+fn done(text: &str) -> Result<ModelReply, ModelFailure> {
+    reply(StopReason::EndTurn, vec![say(text)])
+}
+
+fn say(text: &str) -> Block {
+    Block::Text {
+        text: text.to_owned(),
+    }
+}
+
+fn call(id: &str, name: &str, input: serde_json::Value) -> Block {
+    Block::ToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        input,
+    }
+}
+
+fn shell(id: &str, command: &str) -> Block {
+    call(id, "shell", json!({"command": command}))
+}
+
+/// A session under test, with what it has sent so far.
+struct Running {
+    handle: SessionHandle,
+    events: Vec<Event>,
+}
+
+impl Running {
+    fn start<M>(scratch: &Scratch, limits: Limits, clock: &ManualClock, model: M) -> Self
+    where
+        M: ModelClient + Send + Sync + 'static,
+    {
+        let handle = start(
+            setup(scratch, limits, clock),
+            "make the failing test in tests/test_dates.py pass".to_owned(),
+            model,
+        )
+        .expect("the session starts");
+        Running {
+            handle,
+            events: Vec::new(),
+        }
+    }
+
+    /// Reads events until a recorded line matches, and returns it.
+    async fn line_where(&mut self, wanted: impl Fn(&Entry) -> bool) -> Line {
+        within_3_seconds(async {
+            loop {
+                let event = self.handle.events.recv().await.expect("the line comes");
+                self.events.push(event.clone());
+                if let Event::Recorded(line) = event
+                    && wanted(&line.entry)
+                {
+                    return line;
+                }
+            }
+        })
+        .await
+    }
+
+    /// Reads every event until the stream closes, and returns why the prompt ended.
+    async fn end(mut self) -> Ended {
+        let end = within_3_seconds(async {
+            while let Some(event) = self.handle.events.recv().await {
+                self.events.push(event);
+            }
+            self.handle.finish().await
+        })
+        .await
+        .expect("the session ends without an error");
+        let lines = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Recorded(line) => Some(line.clone()),
+                Event::MessageDelta { .. } => None,
+            })
+            .collect();
+        Ended {
+            end,
+            events: self.events,
+            lines,
+        }
+    }
+}
+
+struct Ended {
+    end: EndReason,
+    events: Vec<Event>,
+    lines: Vec<Line>,
+}
+
+impl Ended {
+    fn entries(&self) -> Vec<&Entry> {
+        self.lines.iter().map(|line| &line.entry).collect()
+    }
+
+    /// Each tool call's status and output, in the order they were written.
+    fn results(&self) -> Vec<(String, ToolStatus, String)> {
+        self.lines
+            .iter()
+            .filter_map(|line| match &line.entry {
+                Entry::ToolCallFinished {
+                    call_id,
+                    status,
+                    output,
+                    ..
+                } => Some((call_id.clone(), *status, output.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn intents(&self) -> Vec<String> {
+        self.lines
+            .iter()
+            .filter_map(|line| match &line.entry {
+                Entry::ToolCallStarted { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn failures(&self) -> Vec<(u32, ModelFailure, Option<u64>)> {
+        self.lines
+            .iter()
+            .filter_map(|line| match &line.entry {
+                Entry::ModelCallFailed {
+                    attempt,
+                    failure,
+                    retry_in_ms,
+                    ..
+                } => Some((*attempt, failure.clone(), *retry_in_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn last_entry(&self) -> &Entry {
+        &self.lines.last().expect("the session wrote lines").entry
+    }
+}
+
+/// Fails the test instead of hanging it. Real time is only the bound here; no result depends
+/// on it.
+async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), work)
+        .await
+        .expect("the session should get there within 3 seconds")
+}
+
+async fn run(script: Vec<Result<ModelReply, ModelFailure>>, limits: Limits) -> (Ended, Scratch) {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(script);
+    let ended = Running::start(&scratch, limits, &clock(), model)
+        .end()
+        .await;
+    (ended, scratch)
+}
+
+fn dates_script() -> Vec<Result<ModelReply, ModelFailure>> {
+    vec![
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", "cat src/dates.py")],
+        ),
+        reply(
+            StopReason::ToolUse,
+            vec![
+                say("days_between returns a timedelta, and the test wants whole days."),
+                call(
+                    "call_2",
+                    "edit",
+                    json!({
+                        "path": "src/dates.py",
+                        "old_text": "return end - start",
+                        "new_text": "return (end - start).days"
+                    }),
+                ),
+            ],
+        ),
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_3", "grep -c days src/dates.py; exit 3")],
+        ),
+        done("days_between now returns whole days."),
+    ]
+}
+
+#[tokio::test]
+async fn the_dates_session_writes_its_checked_in_record() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(dates_script());
+    let ended = Running::start(&scratch, limits(), &clock(), model.clone())
+        .end()
+        .await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    let written = fs::read_to_string(scratch.workspace().join("src/dates.py")).unwrap();
+    assert_eq!(
+        written,
+        "def days_between(start, end):\n    return (end - start).days\n"
+    );
+    let workspace = scratch.workspace().display().to_string();
+    let record = scratch.record().replace(&workspace, "WORKSPACE");
+    // A change to what the loop writes is meant to show up as a change to this file in review.
+    if std::env::var_os("HALTER_BLESS").is_some() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/session_dates.jsonl");
+        fs::write(path, &record).unwrap();
+        return;
+    }
+    assert!(
+        record == DATES_RECORD,
+        "the record differs from tests/fixtures/session_dates.jsonl. If the change is meant, run \
+         HALTER_BLESS=1 cargo test -p halter-core --test session and commit the new file.\n{record}"
+    );
+}
+
+#[tokio::test]
+async fn every_recorded_event_is_the_line_on_disk() {
+    let scratch = Scratch::new();
+    let ended = Running::start(
+        &scratch,
+        limits(),
+        &clock(),
+        ScriptedModel::new(dates_script()),
+    )
+    .end()
+    .await;
+
+    let from_events: Vec<String> = ended
+        .lines
+        .iter()
+        .map(|line| serde_json::to_string(line).unwrap())
+        .collect();
+    let on_disk: Vec<String> = scratch.record().lines().map(str::to_owned).collect();
+    assert_eq!(from_events, on_disk);
+}
+
+#[tokio::test]
+async fn each_turn_records_the_hash_of_the_request_the_model_got() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(dates_script());
+    let ended = Running::start(&scratch, limits(), &clock(), model.clone())
+        .end()
+        .await;
+
+    let recorded: Vec<String> = ended
+        .lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::TurnStarted { request_sha256, .. } => Some(request_sha256.clone()),
+            _ => None,
+        })
+        .collect();
+    let sent: Vec<String> = model.requests().iter().map(request_sha256).collect();
+    assert_eq!(recorded, sent);
+    assert_eq!(sent.len(), 4);
+    // The request is rebuilt from the record alone, so a resume sends the same bytes.
+    for (index, line) in ended.lines.iter().enumerate() {
+        if let Entry::TurnStarted {
+            request_sha256: recorded,
+            ..
+        } = &line.entry
+        {
+            let rebuilt = build_request(&ended.lines[..index]).unwrap();
+            assert_eq!(&request_sha256(&rebuilt), recorded);
+        }
+    }
+}
+
+#[tokio::test]
+async fn text_arrives_before_the_reply_it_belongs_to() {
+    let (ended, _scratch) = run(vec![done("all done")], limits()).await;
+
+    let delta = ended
+        .events
+        .iter()
+        .position(|event| {
+            *event
+                == Event::MessageDelta {
+                    turn: 1,
+                    attempt: 1,
+                    text: "all done".to_owned(),
+                }
+        })
+        .expect("the text was passed on");
+    let reply = ended
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event, Event::Recorded(line)
+                if matches!(line.entry, Entry::AssistantMessage { .. }))
+        })
+        .expect("the reply was recorded");
+    assert!(delta < reply);
+}
+
+#[tokio::test]
+async fn the_api_key_variable_is_hidden_from_commands() {
+    let (ended, _scratch) = run(
+        vec![
+            reply(
+                StopReason::ToolUse,
+                vec![shell("call_1", "echo \"key=${CARGO_PKG_NAME-hidden}\"")],
+            ),
+            done("checked"),
+        ],
+        limits(),
+    )
+    .await;
+
+    // Cargo sets CARGO_PKG_NAME for every test, so the variable is there to hide.
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    assert!(ended.results()[0].2.contains("key=hidden"));
+}
+
+#[tokio::test]
+async fn the_turn_cap_ends_the_prompt_after_its_last_turn() {
+    let capped = Limits {
+        max_turns: 2,
+        ..limits()
+    };
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        reply(StopReason::ToolUse, vec![shell("call_2", "true")]),
+        done("never sent"),
+    ];
+    let (ended, _scratch) = run(script, capped).await;
+
+    assert_eq!(ended.end, EndReason::TurnCap);
+    assert_eq!(ended.intents(), ["call_1", "call_2"]);
+}
+
+#[tokio::test]
+async fn the_cost_cap_ends_the_prompt_once_the_session_has_spent_it() {
+    // Each reply costs 1,000 input tokens at $0.50, 100 output tokens at $2, 2,000 cached
+    // tokens read at $0.05 and 300 written at $0.60 per million, which is $0.00098.
+    let capped = Limits {
+        max_cost_usd: Some(0.0019),
+        ..limits()
+    };
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        reply(StopReason::ToolUse, vec![shell("call_2", "true")]),
+        done("never sent"),
+    ];
+    let (ended, _scratch) = run(script, capped).await;
+
+    assert_eq!(ended.end, EndReason::CostCap);
+    let Entry::PromptEnded {
+        prompt_totals,
+        session_totals,
+        ..
+    } = ended.last_entry()
+    else {
+        panic!("the last line is prompt_ended");
+    };
+    assert_eq!(prompt_totals.turns, 2);
+    assert_eq!(
+        prompt_totals.usage,
+        Usage {
+            input_tokens: 2000,
+            cache_read_tokens: 4000,
+            cache_write_tokens: 600,
+            output_tokens: 200,
+        }
+    );
+    let cost = prompt_totals.cost_usd.expect("the profile has prices");
+    assert!((cost - 0.001_96).abs() < 1e-12, "cost {cost}");
+    assert_eq!(session_totals, prompt_totals);
+}
+
+#[tokio::test]
+async fn a_reply_cut_short_ends_the_prompt_and_runs_none_of_its_calls() {
+    for (stop, end) in [
+        (StopReason::Refused, EndReason::Refused),
+        (StopReason::OutputLimit, EndReason::OutputLimit),
+        (StopReason::ContextFull, EndReason::ContextFull),
+    ] {
+        let script = vec![reply(stop, vec![shell("call_1", "touch ran")])];
+        let (ended, scratch) = run(script, limits()).await;
+
+        assert_eq!(ended.end, end);
+        assert_eq!(ended.results().len(), 0);
+        assert!(!scratch.workspace().join("ran").exists());
+    }
+}
+
+#[tokio::test]
+async fn calls_that_fit_no_tool_are_rejected_and_the_prompt_goes_on() {
+    let script = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![
+                call("call_1", "browse", json!({"url": "http://example.com"})),
+                call(
+                    "call_2",
+                    "shell",
+                    json!({"command": "touch ran", "cwd": "/"}),
+                ),
+                call(
+                    "call_3",
+                    "shell",
+                    json!({"command": "touch ran", "timeout_seconds": 0}),
+                ),
+                call(
+                    "call_4",
+                    "shell",
+                    json!({"command": "touch ran", "timeout_seconds": 3601}),
+                ),
+                Block::MalformedToolCall {
+                    id: "call_5".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: "{\"command\": \"touch ran\"".to_owned(),
+                    error: "EOF while parsing an object".to_owned(),
+                },
+                call("call_6", "edit", json!({"path": "src/dates.py"})),
+            ],
+        ),
+        done("understood"),
+    ];
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(script);
+    let ended = Running::start(&scratch, limits(), &clock(), model.clone())
+        .end()
+        .await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(ended.intents().len(), 0);
+    assert!(!scratch.workspace().join("ran").exists());
+    let results = ended.results();
+    assert!(
+        results
+            .iter()
+            .all(|(_, status, _)| *status == ToolStatus::Rejected)
+    );
+    let outputs: Vec<&str> = results
+        .iter()
+        .map(|(_, _, output)| output.as_str())
+        .collect();
+    assert_eq!(
+        outputs[0],
+        "there is no tool named \"browse\"; the tools are shell and edit"
+    );
+    assert!(outputs[1].starts_with("the input does not fit the shell tool: unknown field `cwd`"));
+    assert_eq!(outputs[2], "timeout_seconds must be from 1 to 3600");
+    assert_eq!(outputs[3], "timeout_seconds must be from 1 to 3600");
+    assert_eq!(
+        outputs[4],
+        "the input for shell is not valid JSON: EOF while parsing an object"
+    );
+    assert!(outputs[5].starts_with("the input does not fit the edit tool: missing field"));
+    // The model hears about every one of them, as errors.
+    let Some(Message::ToolResults { results }) = model.requests()[1].messages.last().cloned()
+    else {
+        panic!("the second request ends with the results");
+    };
+    assert_eq!(results.len(), 6);
+    assert!(results.iter().all(|result| result.is_error));
+}
+
+#[tokio::test]
+async fn a_shell_call_may_set_its_own_time_limit() {
+    let script = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![call(
+                "call_1",
+                "shell",
+                json!({"command": "echo fits", "timeout_seconds": 3600}),
+            )],
+        ),
+        done("ok"),
+    ];
+    let (ended, _scratch) = run(script, limits()).await;
+
+    assert_eq!(ended.results()[0].1, ToolStatus::Completed);
+}
+
+#[tokio::test]
+async fn an_edit_that_cannot_be_made_fails_without_an_intent_line() {
+    let script = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![call(
+                "call_1",
+                "edit",
+                json!({"path": "src/dates.py", "old_text": "return start", "new_text": "x"}),
+            )],
+        ),
+        done("I see"),
+    ];
+    let (ended, scratch) = run(script, limits()).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(ended.intents().len(), 0);
+    assert_eq!(
+        ended.results(),
+        [(
+            "call_1".to_owned(),
+            ToolStatus::Failed,
+            "old_text was not found in src/dates.py".to_owned()
+        )]
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.workspace().join("src/dates.py")).unwrap(),
+        DATES
+    );
+}
+
+#[tokio::test]
+async fn a_failed_call_is_tried_again_after_its_wait() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let model = ScriptedModel::new(vec![Err(ModelFailure::Overloaded), done("done")]);
+    let mut running = Running::start(&scratch, limits(), &clock, model.clone());
+
+    let failed = running
+        .line_where(|entry| matches!(entry, Entry::ModelCallFailed { .. }))
+        .await;
+    let Entry::ModelCallFailed {
+        retry_in_ms: Some(wait),
+        attempt: 1,
+        ..
+    } = failed.entry
+    else {
+        panic!("the first attempt failed and waits");
+    };
+    assert!((800..=1200).contains(&wait), "waited {wait} ms");
+    within_3_seconds(clock.advance_through_sleep(Duration::from_millis(wait))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    assert!(ended.events.contains(&Event::MessageDelta {
+        turn: 1,
+        attempt: 2,
+        text: "done".to_owned()
+    }));
+}
+
+/// Runs a session whose model fails with these, and lets each wait it asks for pass.
+async fn run_failing(failures: Vec<ModelFailure>, limits: Limits) -> (Ended, ScriptedModel) {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let model = ScriptedModel::new(failures.into_iter().map(Err).collect());
+    let mut running = Running::start(&scratch, limits, &clock, model.clone());
+    loop {
+        let line = running
+            .line_where(|entry| {
+                matches!(
+                    entry,
+                    Entry::ModelCallFailed { .. } | Entry::PromptEnded { .. }
+                )
+            })
+            .await;
+        match line.entry {
+            Entry::ModelCallFailed {
+                retry_in_ms: Some(wait),
+                ..
+            } => within_3_seconds(clock.advance_through_sleep(Duration::from_millis(wait))).await,
+            _ => break,
+        }
+    }
+    (running.end().await, model)
+}
+
+#[tokio::test]
+async fn the_attempts_run_out_after_five_with_doubling_waits() {
+    let (ended, model) = run_failing(vec![ModelFailure::ServerError; 5], limits()).await;
+
+    assert_eq!(
+        ended.end,
+        EndReason::ModelError {
+            failure: ModelFailure::ServerError
+        }
+    );
+    assert_eq!(model.requests().len(), 5);
+    let waits: Vec<Option<u64>> = ended.failures().iter().map(|failure| failure.2).collect();
+    assert_eq!(waits.len(), 5);
+    for (wait, base) in waits.iter().zip([1000, 2000, 4000, 8000]) {
+        let wait = wait.expect("attempts 1 to 4 wait");
+        assert!(
+            (base * 8 / 10..=base * 12 / 10).contains(&wait),
+            "waited {wait} ms after a {base} ms base"
+        );
+    }
+    assert_eq!(waits[4], None);
+}
+
+#[tokio::test]
+async fn a_failure_no_retry_can_fix_ends_the_prompt_at_once() {
+    for failure in [
+        ModelFailure::QuotaExhausted,
+        ModelFailure::AuthFailed,
+        ModelFailure::ModelNotFound,
+        ModelFailure::BadRequest {
+            message: "unknown field".to_owned(),
+        },
+        ModelFailure::CertificateRejected {
+            message: "unknown issuer".to_owned(),
+        },
+    ] {
+        let (ended, model) = run_failing(vec![failure.clone()], limits()).await;
+
+        assert_eq!(ended.end, EndReason::ModelError { failure });
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(ended.failures()[0].2, None);
+    }
+}
+
+#[tokio::test]
+async fn a_garbled_reply_is_tried_once_more() {
+    let garbled = ModelFailure::BadReply {
+        message: "no finish_reason".to_owned(),
+    };
+    let (ended, model) = run_failing(vec![garbled.clone(), garbled.clone()], limits()).await;
+
+    assert_eq!(ended.end, EndReason::ModelError { failure: garbled });
+    assert_eq!(model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_request_too_long_for_the_model_ends_the_prompt_as_context_full() {
+    let (ended, model) = run_failing(vec![ModelFailure::ContextTooLong], limits()).await;
+
+    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_rate_limit_waits_as_long_as_the_provider_asked() {
+    let limited = ModelFailure::RateLimited {
+        retry_after_ms: Some(30_000),
+    };
+    let (ended, _model) = run_failing(vec![limited, ModelFailure::QuotaExhausted], limits()).await;
+
+    assert_eq!(ended.failures()[0].2, Some(30_000));
+}
+
+#[tokio::test]
+async fn a_wait_that_would_outlast_the_prompts_time_is_not_started() {
+    let short = Limits {
+        max_seconds: 10,
+        ..limits()
+    };
+    let limited = ModelFailure::RateLimited {
+        retry_after_ms: Some(10_000),
+    };
+    let (ended, model) = run_failing(vec![limited], short).await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert_eq!(ended.failures()[0].2, None);
+    assert_eq!(model.requests().len(), 1);
+}
+
+/// A named pipe a command writes to, so a test can tell when the command got somewhere.
+struct NamedPipe(PathBuf);
+
+impl NamedPipe {
+    fn new(scratch: &Scratch, name: &str) -> NamedPipe {
+        let path = scratch.0.join(name);
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo is installed");
+        assert!(made.success());
+        NamedPipe(path)
+    }
+
+    /// A command that writes to the pipe, then sleeps far longer than any test runs.
+    fn then_sleep(&self) -> String {
+        format!("echo > '{}'; sleep 30", self.0.display())
+    }
+
+    /// Resolves once something has written to the pipe and closed it.
+    ///
+    /// Opening a named pipe blocks until a writer comes, so a plain thread waits for it. If no
+    /// writer ever comes, the thread is left waiting and the test fails on its time bound.
+    /// The thread starts at once, so the pipe has its reader before the future is awaited.
+    fn closed(&self) -> impl Future<Output = ()> + use<> {
+        let (closed, wait) = tokio::sync::oneshot::channel();
+        let path = self.0.clone();
+        std::thread::spawn(move || {
+            fs::read(path).expect("the named pipe can be read");
+            // The test may have ended already, and then nobody is waiting.
+            let _ = closed.send(());
+        });
+        async {
+            within_3_seconds(wait)
+                .await
+                .expect("the thread reading the pipe sends once it is closed");
+        }
+    }
+}
+
+/// A reply whose first call sleeps once it has written to `ready`, followed by two more calls.
+fn sleeper_and_two_more(ready: &NamedPipe) -> Result<ModelReply, ModelFailure> {
+    reply(
+        StopReason::ToolUse,
+        vec![
+            shell("call_1", &ready.then_sleep()),
+            shell("call_2", "touch ran"),
+            call(
+                "call_3",
+                "edit",
+                json!({"path": "new.txt", "old_text": "", "new_text": "x"}),
+            ),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn a_cancel_stops_the_command_and_closes_the_calls_after_it() {
+    let scratch = Scratch::new();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let model = ScriptedModel::new(vec![sleeper_and_two_more(&ready), done("never sent")]);
+    let running = Running::start(&scratch, limits(), &clock(), model.clone());
+
+    ready.closed().await;
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Cancelled);
+    assert_eq!(ended.intents(), ["call_1"]);
+    let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
+    assert_eq!(
+        statuses,
+        [
+            ToolStatus::Cancelled,
+            ToolStatus::NotRun,
+            ToolStatus::NotRun
+        ]
+    );
+    assert!(!scratch.workspace().join("ran").exists());
+    assert!(!scratch.workspace().join("new.txt").exists());
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn the_prompts_time_running_out_stops_the_command_and_closes_the_calls_after_it() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let model = ScriptedModel::new(vec![sleeper_and_two_more(&ready), done("never sent")]);
+    let short = Limits {
+        max_seconds: 5,
+        ..limits()
+    };
+    let running = Running::start(&scratch, short, &clock, model);
+
+    ready.closed().await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(5))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
+    assert_eq!(
+        statuses,
+        [ToolStatus::TimedOut, ToolStatus::NotRun, ToolStatus::NotRun]
+    );
+    assert!(!scratch.workspace().join("ran").exists());
+}
+
+#[tokio::test]
+async fn a_commands_own_time_limit_does_not_end_the_prompt() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let model = ScriptedModel::new(vec![
+        reply(
+            StopReason::ToolUse,
+            vec![
+                call(
+                    "call_1",
+                    "shell",
+                    json!({"command": ready.then_sleep(), "timeout_seconds": 1}),
+                ),
+                shell("call_2", "touch ran"),
+            ],
+        ),
+        done("the command was too slow"),
+    ]);
+    let running = Running::start(&scratch, limits(), &clock, model);
+
+    ready.closed().await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(1))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
+    assert_eq!(statuses, [ToolStatus::TimedOut, ToolStatus::Completed]);
+    assert!(scratch.workspace().join("ran").exists());
+}
+
+/// A model that never answers.
+struct SilentModel;
+
+impl ModelClient for SilentModel {
+    fn call(
+        &self,
+        _request: &ModelRequest,
+        _deltas: &DeltaSink,
+    ) -> impl Future<Output = Result<ModelReply, ModelFailure>> + Send {
+        pending()
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_drops_the_model_call() {
+    let scratch = Scratch::new();
+    let mut running = Running::start(&scratch, limits(), &clock(), SilentModel);
+
+    running
+        .line_where(|entry| matches!(entry, Entry::TurnStarted { .. }))
+        .await;
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Cancelled);
+    assert!(
+        !ended
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::AssistantMessage { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_during_a_wait_ends_the_prompt() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![Err(ModelFailure::Overloaded), done("never sent")]);
+    let mut running = Running::start(&scratch, limits(), &clock(), model.clone());
+
+    running
+        .line_where(|entry| matches!(entry, Entry::ModelCallFailed { .. }))
+        .await;
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Cancelled);
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn the_prompt_goes_on_when_nobody_can_cancel_it() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        done("done"),
+    ]);
+    let mut running = Running::start(&scratch, limits(), &clock(), model);
+    let (closed, _) = tokio::sync::mpsc::channel(1);
+    // Every sender of commands is gone once the handle's own is replaced and dropped.
+    running.handle.commands = closed;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+}
+
+#[tokio::test]
+async fn a_workspace_that_is_not_a_folder_is_refused_before_anything_is_made() {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch, limits(), &clock());
+    setup.workspace = scratch.workspace().join("src/dates.py");
+
+    let refused = start(setup, "hello".to_owned(), ScriptedModel::new(vec![]));
+
+    assert!(matches!(refused, Err(SessionError::Workspace { .. })));
+    assert!(!scratch.sessions().exists());
+}
+
+#[tokio::test]
+async fn a_command_whose_limit_ends_with_the_prompts_time_ends_the_prompt() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let model = ScriptedModel::new(vec![
+        reply(
+            StopReason::ToolUse,
+            vec![
+                call(
+                    "call_1",
+                    "shell",
+                    json!({"command": ready.then_sleep(), "timeout_seconds": 5}),
+                ),
+                shell("call_2", "touch ran"),
+            ],
+        ),
+        done("never sent"),
+    ]);
+    let short = Limits {
+        max_seconds: 5,
+        ..limits()
+    };
+    let running = Running::start(&scratch, short, &clock, model);
+
+    ready.closed().await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(5))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert_eq!(ended.results()[1].1, ToolStatus::NotRun);
+    assert!(!scratch.workspace().join("ran").exists());
+}
+
+#[tokio::test]
+async fn time_spent_waiting_to_retry_counts_against_the_prompts_time() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let model = ScriptedModel::new(vec![
+        Err(ModelFailure::RateLimited {
+            retry_after_ms: Some(4_000),
+        }),
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", &ready.then_sleep())],
+        ),
+        done("never sent"),
+    ]);
+    let short = Limits {
+        max_seconds: 10,
+        ..limits()
+    };
+    let mut running = Running::start(&scratch, short, &clock, model);
+
+    running
+        .line_where(|entry| matches!(entry, Entry::ModelCallFailed { .. }))
+        .await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(4))).await;
+    ready.closed().await;
+    // The command may run only for the 6 seconds the prompt has left.
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(6))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert_eq!(ended.results()[0].1, ToolStatus::TimedOut);
+}
+
+#[tokio::test]
+async fn a_cancel_sent_while_the_client_lags_closes_the_calls_not_yet_run() {
+    // Enough rejected calls to fill the event buffer, so the loop waits on the client part way
+    // through the reply.
+    let mut blocks: Vec<Block> = (0..80)
+        .map(|index| call(&format!("call_{index}"), "browse", json!({})))
+        .collect();
+    blocks.push(shell("call_last", "touch ran"));
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![reply(StopReason::ToolUse, blocks), done("never")]);
+    let running = Running::start(&scratch, limits(), &clock(), model);
+
+    within_3_seconds(async {
+        while running.handle.events.len() < running.handle.events.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Cancelled);
+    let results = ended.results();
+    assert_eq!(results.len(), 81);
+    assert_eq!(results[80].1, ToolStatus::NotRun);
+    assert!(!scratch.workspace().join("ran").exists());
+}
+
+#[tokio::test]
+async fn dropping_the_session_stops_its_command() {
+    let scratch = Scratch::new();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let held = NamedPipe::new(&scratch, "held");
+    // The command holds `held` open from before it writes to `ready` until it dies.
+    let command = format!(
+        "{{ echo > '{}'; sleep 30; }} > '{}'",
+        ready.0.display(),
+        held.0.display()
+    );
+    let model = ScriptedModel::new(vec![reply(
+        StopReason::ToolUse,
+        vec![shell("call_1", &command)],
+    )]);
+    let running = Running::start(&scratch, limits(), &clock(), model);
+    let sleep_ends = held.closed();
+
+    ready.closed().await;
+    drop(running);
+    // The pipe closes only once the sleep that holds it is gone.
+    sleep_ends.await;
+}
+
+/// A model whose call is a bug that panics.
+struct PanickingModel;
+
+impl ModelClient for PanickingModel {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the panic has to happen inside the session's task, when the call is polled"
+    )]
+    async fn call(
+        &self,
+        _request: &ModelRequest,
+        _deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        panic!("a bug in the model adapter")
+    }
+}
+
+#[tokio::test]
+#[should_panic(expected = "a bug in the model adapter")]
+async fn a_panic_in_the_session_reaches_the_caller_of_finish() {
+    let scratch = Scratch::new();
+    let running = Running::start(&scratch, limits(), &clock(), PanickingModel);
+    // The result does not matter: the panic comes back out of finish.
+    let _ = running.handle.finish().await;
+}
+
+#[tokio::test]
+async fn a_model_call_that_outlasts_the_prompts_time_ends_the_prompt() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let short = Limits {
+        max_seconds: 10,
+        ..limits()
+    };
+    let mut running = Running::start(&scratch, short, &clock, SilentModel);
+
+    running
+        .line_where(|entry| matches!(entry, Entry::TurnStarted { .. }))
+        .await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(10))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert!(
+        !ended
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::AssistantMessage { .. }))
+    );
+}
+
+/// A scripted model whose every call takes this long on the test clock.
+struct SlowModel {
+    clock: ManualClock,
+    takes: Duration,
+    script: ScriptedModel,
+}
+
+impl ModelClient for SlowModel {
+    async fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        self.clock.advance(self.takes);
+        self.script.call(request, deltas).await
+    }
+}
+
+#[tokio::test]
+async fn calls_that_come_after_the_prompts_time_is_gone_do_not_run() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let model = SlowModel {
+        clock: clock.clone(),
+        takes: Duration::from_secs(10),
+        script: ScriptedModel::new(vec![reply(
+            StopReason::ToolUse,
+            vec![
+                call(
+                    "call_1",
+                    "edit",
+                    json!({"path": "new.txt", "old_text": "", "new_text": "x"}),
+                ),
+                shell("call_2", "touch ran"),
+            ],
+        )]),
+    };
+    let short = Limits {
+        max_seconds: 10,
+        ..limits()
+    };
+    let ended = Running::start(&scratch, short, &clock, model).end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert_eq!(ended.intents().len(), 0);
+    let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
+    assert_eq!(statuses, [ToolStatus::NotRun, ToolStatus::NotRun]);
+    assert!(!scratch.workspace().join("new.txt").exists());
+    assert!(!scratch.workspace().join("ran").exists());
+}
+
+#[tokio::test]
+async fn a_cap_of_zero_allows_no_turn() {
+    for (limits, end) in [
+        (
+            Limits {
+                max_turns: 0,
+                ..limits()
+            },
+            EndReason::TurnCap,
+        ),
+        (
+            Limits {
+                max_cost_usd: Some(0.0),
+                ..limits()
+            },
+            EndReason::CostCap,
+        ),
+        (
+            Limits {
+                max_seconds: 0,
+                ..limits()
+            },
+            EndReason::TimeCap,
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let model = ScriptedModel::new(vec![done("never sent")]);
+        let ended = Running::start(&scratch, limits, &clock(), model.clone())
+            .end()
+            .await;
+
+        assert_eq!(ended.end, end);
+        assert_eq!(model.requests().len(), 0);
+    }
+}
