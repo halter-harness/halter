@@ -3,9 +3,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::event::SCHEMA_VERSION;
 use crate::limits::Limits;
-use crate::profile::Profile;
-use crate::tool::ToolSpec;
+use crate::profile::{Profile, ProfileError, is_amount};
+use crate::prompt::system_prompt;
+use crate::tool::{ToolSpec, tool_specs};
 
 /// Line 0 of every session record.
 ///
@@ -35,6 +37,56 @@ pub struct Manifest {
     pub limits: Limits,
     /// The folder the tools work in.
     pub workspace: String,
+}
+
+/// Why a session's manifest could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    /// The profile was refused.
+    #[error(transparent)]
+    Profile(#[from] ProfileError),
+    /// The cost cap is negative or not a number.
+    #[error("the cost cap must be a number, 0 or more")]
+    BadCostCap,
+    /// A cost cap was asked for, but the profile has no prices to count cost with.
+    #[error("a cost cap needs prices in the profile, or the cost cannot be counted")]
+    CostCapWithoutPrices,
+}
+
+impl Manifest {
+    /// Builds a new headless session's manifest, with this build's prompt and tools.
+    ///
+    /// The profile is checked again, since a flag may have replaced one of its values, and its
+    /// hash is taken as it is now.
+    pub fn new(
+        session_id: String,
+        halter: BuildInfo,
+        profile: Profile,
+        limits: Limits,
+        workspace: String,
+    ) -> Result<Manifest, ManifestError> {
+        profile.check()?;
+        if let Some(cap) = limits.max_cost_usd {
+            if !is_amount(cap) {
+                return Err(ManifestError::BadCostCap);
+            }
+            if profile.price_usd_per_million_tokens.is_none() {
+                return Err(ManifestError::CostCapWithoutPrices);
+            }
+        }
+        Ok(Manifest {
+            schema_version: SCHEMA_VERSION,
+            session_id,
+            mode: Mode::Headless,
+            halter,
+            profile_sha256: profile.sha256(),
+            profile,
+            prompt: system_prompt(),
+            tools: tool_specs(),
+            limits,
+            workspace,
+        })
+    }
 }
 
 /// How a session is run.
