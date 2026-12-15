@@ -615,7 +615,7 @@
       ]
     },
     "Limits": {
-      "description": "The caps on one run. Turns and time count per prompt, and cost counts the whole session.",
+      "description": "The caps on one run. Turns count per prompt. Time counts per prompt in this process, so a\nresume that carries a prompt on starts its time again. Cost counts the whole session.",
       "type": "object",
       "properties": {
         "max_cost_usd": {

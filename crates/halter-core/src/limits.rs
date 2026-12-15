@@ -1,9 +1,14 @@
 //! The caps that end a prompt early.
 
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The caps on one run. Turns and time count per prompt, and cost counts the whole session.
+use crate::event::EndReason;
+
+/// The caps on one run. Turns count per prompt. Time counts per prompt in this process, so a
+/// resume that carries a prompt on starts its time again. Cost counts the whole session.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Limits {
     /// The most model calls one prompt may make.
@@ -12,4 +17,44 @@ pub struct Limits {
     pub max_seconds: u64,
     /// The most the session may spend, in US dollars, or no cap.
     pub max_cost_usd: Option<f64>,
+}
+
+impl Limits {
+    /// The cap that ends the prompt, if one has been reached, checked in the order turns, time,
+    /// cost.
+    ///
+    /// A cap is reached when what was used is at or past it. A cost cap with no cost to compare
+    /// is never reached; a session with a cost cap and no prices is refused before it starts.
+    pub fn reached(&self, used: &Used) -> Option<EndReason> {
+        if used.prompt_turns >= self.max_turns {
+            return Some(EndReason::TurnCap);
+        }
+        if used.prompt_time >= self.prompt_time() {
+            return Some(EndReason::TimeCap);
+        }
+        match (self.max_cost_usd, used.session_cost_usd) {
+            (Some(cap), Some(cost)) if cost >= cap => Some(EndReason::CostCap),
+            _ => None,
+        }
+    }
+
+    /// How long the prompt may still run, which bounds each command and each wait.
+    pub fn time_left(&self, prompt_time: Duration) -> Duration {
+        self.prompt_time().saturating_sub(prompt_time)
+    }
+
+    fn prompt_time(&self) -> Duration {
+        Duration::from_secs(self.max_seconds)
+    }
+}
+
+/// What a prompt and its session have used so far, to check against the caps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Used {
+    /// Model calls in this prompt that got a reply.
+    pub prompt_turns: u32,
+    /// Time this prompt has run in this process.
+    pub prompt_time: Duration,
+    /// What the whole session has cost, or none when the profile has no prices.
+    pub session_cost_usd: Option<f64>,
 }
