@@ -17,16 +17,19 @@ These are aims, not claims. The experiment log will show how close it gets.
 
 | Path | What it is |
 |---|---|
-| `crates/halter/` | The Rust binary, `halter` |
+| `crates/halter-core/` | The loop, its events, the session record and the model interface. It names no provider and has no HTTP client |
+| `crates/halter-models/` | The model adapters, one per provider API |
+| `crates/halter/` | The `halter` binary, published as `halter-harness`: the command line and the one place that builds an adapter |
 | `python/` | A small Python package, `halter-harness`, for the Harbor adapter and the eval tools. It talks to the binary across a process boundary, never in-process |
 | `experiments/` | One folder per experiment, with the schemas CI checks them against |
 | `scripts/` | Small scripts CI runs |
+| `deny.toml` | The rules the weekly dependency check applies |
 
 ## Build and check
 
 ```sh
 scripts/check.sh                # every check CI runs
-cargo run -- --version          # prints: halter 0.0.1
+cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it was built from>)
 ```
 
 ## Contributing

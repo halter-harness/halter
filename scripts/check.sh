@@ -18,6 +18,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 step "Rust: tests"
 cargo test --workspace --locked
 
+step "Rust: commit and dirty flag in the build"
+scripts/check-build-info.sh
+
 step "Python: format, lint, tests"
 (
   cd python

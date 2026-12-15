@@ -1,0 +1,10 @@
+[package]
+name = "halter-models"
+description = "Model adapters for Halter, an open-source agent harness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
