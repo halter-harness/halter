@@ -8,7 +8,7 @@
 - No boolean parameter that switches between two behaviours. Write two functions.
 - Items are private by default. Use `pub(crate)` inside a crate, and `pub` only for what another crate uses.
 - A new trait, generic parameter or wrapper type arrives with its second real use, not its first.
-- A new dependency goes in the workspace `Cargo.toml`, only when the task needs it, and the pull request names it.
+- A new dependency goes in the workspace `Cargo.toml`, only when the task needs it, and the report to the owner names it.
 
 ## Failures
 

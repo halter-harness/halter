@@ -4,7 +4,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 
 ## How work is done here
 
-- Claude writes the code, tests, config and docs. The owner reads the pull request's summary and evidence, and very little of the code.
+- Claude writes the code, tests, config and docs. The owner reads a short report with the evidence, and very little of the code.
 - So a change has to prove itself. It is done when `scripts/check.sh` passes, its tests fail when the code is broken, and a fresh review has run with each finding fixed or answered.
 - Build what the task asks for and nothing for a future need.
 
@@ -29,18 +29,24 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 
 1. Run `scripts/check.sh`. Keep the last lines of its output.
 2. Run `scripts/mutants.sh`. For each missed break, add or sharpen a test, or write down why it cannot matter.
-3. If the task came with a design, go through it line by line. Each requirement has code and a test, or the pull request says what was left out and why.
+3. If the task came with a design, go through it line by line. Each requirement has code and a test, or the report says what was left out and why.
 4. Run `/code-review high`, which reviews the change with fresh eyes. The review follows `REVIEW.md`. Fix each Important finding. Fix or answer the rest.
 5. Run `/security-review` too when the change runs commands, writes files, talks to the network or handles keys.
-6. Fill in every section of the pull request template. Paste evidence; do not describe it.
+6. Open the pull request with a one-line title and a description of one line at most.
+7. Report to the owner where the task came from, never in the pull request. The report has:
+   - what the change does, in two or three sentences
+   - the pasted last lines of `scripts/check.sh` and the result line of `scripts/mutants.sh`, with what was done about each missed break
+   - each new test with one line on what it proves
+   - each review finding with what was done about it
+   - anything he has to decide or should know: a choice the task did not settle, a difference from the design, a new dependency, a risk
 
 ## Easy to get wrong
 
 - Tests never wait on real time and never reach the network or a real model.
 - No secret, real personal data or real trace goes into code, a test, a fixture or a pull request. Use made-up data.
-- Claude never adds a `Signed-off-by` line. The owner's merge on GitHub adds his.
+- A commit message is one line with no body and no trailers. A pull request description is one line at most. `.claude/rules/writing.md` has the form.
 - A change that claims to make Halter score higher, cost less or behave better needs an experiment whose plan merged first.
-- Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the pull request.
+- Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the report.
 - Nothing new goes into the pull request checks in `.github/workflows/` without the owner's go-ahead. They are meant to finish in under three minutes, and the job stops itself at ten.
 
 ## Review rules

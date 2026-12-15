@@ -16,7 +16,7 @@ Slow tests are what make merging slow, so these are firm.
 - No test waits on real time. Use the clock that is passed in. No `sleep`.
 - No test reaches the network or a real model. Use a scripted stand-in or a server on the local machine.
 - A test that starts a real process finishes within 3 seconds and stops everything it started.
-- The whole suite stays under one minute on CI. If a change would push it past that, say so in the pull request and do not add the time.
+- The whole suite stays under one minute on CI. If a change would push it past that, say so in the report to the owner and do not add the time.
 
 ## Flaky tests
 

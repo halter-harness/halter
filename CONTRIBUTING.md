@@ -2,30 +2,9 @@
 
 Thank you for helping. Halter is at an early stage, so open an issue first for anything larger than a small fix. That way nobody spends a weekend on something that cannot land.
 
-## Sign off every commit (DCO)
+## Licence of contributions
 
-Halter uses the [Developer Certificate of Origin](https://developercertificate.org/) (DCO) instead of a contributor licence agreement. By signing off a commit you state that you wrote it, or otherwise have the right to submit it under the project's licence.
-
-Sign off by adding `-s` when you commit:
-
-```sh
-git commit -s -m "Explain what changed and why"
-```
-
-Git adds a line like this to the message, using your `user.name` and `user.email`:
-
-```
-Signed-off-by: Your Name <you@example.com>
-```
-
-The sign-off must match the commit's author. CI checks every commit in a pull request and fails if one is missing. The one exception is a commit written by Claude: the maintainer who merges it signs off the squashed commit, and CI checks that on `main`. To fix commits you have already made:
-
-```sh
-git rebase --signoff main
-git push --force-with-lease
-```
-
-There is no CLA. Contributions are accepted under the Apache License 2.0, as section 5 of that licence says.
+There is no CLA and no sign-off. A contribution is accepted under the Apache License 2.0, as section 5 of that licence says.
 
 ## Before you open a pull request
 
@@ -42,5 +21,6 @@ A change that says it makes Halter score higher, cost less or behave better need
 ## Pull requests
 
 - One self-contained change per pull request.
-- A commit message says what changed and why, in plain words.
+- A commit message is one line that says what changed: imperative, capital first letter, no full stop, about 50 characters and never more than 72. No body, no trailers and no `Signed-off-by` line.
+- A pull request has the same kind of title. Its description is one line at most. Anything longer, such as how to reproduce a bug, goes in the issue.
 - No secrets, real personal data or private traces in code, tests or fixtures. Use made-up data.

@@ -31,7 +31,7 @@ cargo run -- --version          # prints: halter 0.0.1
 
 ## Contributing
 
-Every commit needs a DCO sign-off (`git commit -s`). There is no CLA. See [CONTRIBUTING.md](CONTRIBUTING.md).
+There is no CLA and no sign-off. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
