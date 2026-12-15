@@ -21,8 +21,8 @@ These cover code comments, doc comments, commit messages, pull requests and file
 
 - A commit message is one line and nothing else: no body, no trailers, no sign-off.
 - The line says what changed, in the imperative, as in "Add the torn-line check to the record reader". It starts with a capital, has no full stop, aims for 50 characters and never passes 72.
-- A pull request title follows the same form in at most 65 characters, since the merge adds the pull request's number to it.
-- A pull request description is one line at most. The reasons for a change go in code comments, and the evidence goes to the owner where the task came from.
+- A pull request title follows the same form in at most 64 characters, since the merge adds the pull request's number to it.
+- A pull request description is one line at most. Use it to say why the change was made, when the title does not already. Evidence goes to the owner where the task came from.
 
 ## Style
 

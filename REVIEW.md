@@ -25,7 +25,7 @@ Style, naming and tidiness are a Nit at most.
 
 ## Check in this order
 
-1. Does the code do what its doc comments and the task say? Walk the failure paths: a kill part way, a timeout, a cancel, a full disk, a torn last line.
+1. Does the code do what its doc comments and the pull request's title say, and what its design says where it has one? Walk the failure paths: a kill part way, a timeout, a cancel, a full disk, a torn last line.
 2. Would each new test fail if the code were wrong? Is every new behaviour tested? Does any test wait on real time, reach the network or depend on the machine it runs on?
 3. Is the code more than the task needs? Look for code built for a future need, a flag that switches behaviour, a trait with one implementation and a wrapper with one caller.
 4. Do names, comments and messages follow `.claude/rules/`?
@@ -38,7 +38,7 @@ Style, naming and tidiness are a Nit at most.
 - No type, error or field name from a provider's API outside that provider's adapter.
 - Every `expect` outside a test states something that is really always true.
 - No lint switched off, test skipped or check loosened to get a pass.
-- A new dependency is needed, maintained and named in the pull request.
+- A new dependency is needed and maintained.
 
 ## Do not report
 
