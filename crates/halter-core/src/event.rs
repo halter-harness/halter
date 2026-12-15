@@ -1,0 +1,225 @@
+//! The lines of the session record: every step a session takes, as Rust types.
+//!
+//! Each line is one JSON object. A client sees the same bytes the record holds, and the record's
+//! JSON Schema, `schemas/record.schema.json`, is generated from these types.
+
+use jiff::Timestamp;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::limits::Limits;
+use crate::manifest::{BuildInfo, Manifest};
+use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
+
+/// The version of the record format this build writes.
+///
+/// Adding an optional field or a new kind of line keeps the version. Removing a field, renaming
+/// one or changing what one means raises it. A tool that only reads a record skips what it does
+/// not know. This crate's reader is stricter: it stops at a line it cannot parse, because a
+/// resume that skipped a line could repeat an action.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// One line of the session record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Line {
+    /// The line's position in the record, counted from 0.
+    pub seq: u64,
+    /// The `seq` of the line this one follows, or none for line 0.
+    pub parent: Option<u64>,
+    /// When the line was written, in UTC to the millisecond.
+    #[serde(with = "millisecond_time")]
+    #[schemars(with = "String", extend("format" = "date-time"))]
+    pub ts: Timestamp,
+    /// What happened.
+    #[serde(flatten)]
+    pub entry: Entry,
+}
+
+/// What a line of the record says happened.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Entry {
+    /// The session began. Always line 0, and written only there.
+    // Boxed because it is many times larger than any other line, and there is only one of it.
+    SessionStarted(Box<Manifest>),
+    /// A prompt arrived: the task, or a later message from the user.
+    PromptStarted {
+        /// The prompt's number in the session, counted from 1.
+        prompt: u32,
+        /// What the user asked.
+        text: String,
+    },
+    /// A model call is about to be made.
+    TurnStarted {
+        /// The turn's number in its prompt, counted from 1.
+        turn: u32,
+        /// The SHA-256 of the request, in lowercase hex. The request itself is rebuilt from the
+        /// record, so this is enough to check that a rebuild matches.
+        request_sha256: String,
+    },
+    /// A model call failed. The text streamed during this attempt is void.
+    ModelCallFailed {
+        /// The turn the call belongs to.
+        turn: u32,
+        /// Which attempt failed, counted from 1.
+        attempt: u32,
+        /// Why it failed.
+        failure: ModelFailure,
+        /// How long the loop waits before the next attempt, or none if it gives up.
+        retry_in_ms: Option<u64>,
+    },
+    /// A model's reply arrived in full.
+    AssistantMessage {
+        /// The turn the reply belongs to.
+        turn: u32,
+        /// Why the model stopped.
+        stop: StopReason,
+        /// The text and tool calls in the reply.
+        blocks: Vec<Block>,
+        /// The tokens the call used.
+        usage: Usage,
+        /// What the call cost in US dollars, or none when the profile has no prices.
+        cost_usd: Option<f64>,
+        /// The model that answered, as the provider named it.
+        model: String,
+        /// The reply as the provider sent it, to be sent back on later turns.
+        provider_content: ProviderContent,
+    },
+    /// A tool is about to run. Written before the tool starts, so a resume knows it may have run.
+    ToolCallStarted {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// The tool.
+        name: String,
+        /// The tool's input.
+        input: serde_json::Value,
+        /// For an edit, the file's SHA-256 before it.
+        ///
+        /// None when the file does not exist yet, or when the tool is not an edit.
+        before_sha256: Option<String>,
+        /// For an edit, the SHA-256 the file will have after it.
+        ///
+        /// None when the tool is not an edit. With `before_sha256` it tells a resume whether an
+        /// interrupted edit landed.
+        after_sha256: Option<String>,
+    },
+    /// A tool call ended. Every tool call in a complete reply gets exactly one of these.
+    ToolCallFinished {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// How the call ended.
+        status: ToolStatus,
+        /// What the model will be shown.
+        output: String,
+        /// The command's exit code, or none when no command ran to its end.
+        exit_code: Option<i32>,
+        /// How long the tool ran.
+        ///
+        /// None when it never started, or when a resume closed the call and could not time it.
+        duration_ms: Option<u64>,
+        /// How many bytes of output were cut from the middle to keep it short.
+        bytes_left_out: u64,
+    },
+    /// A new process took over the record.
+    SessionResumed {
+        /// The build that took over.
+        halter: BuildInfo,
+        /// How many bytes of a half-written last line were cut off.
+        bytes_cut: u64,
+        /// The tool calls that may have been interrupted part way, by call id.
+        calls_in_doubt: Vec<String>,
+        /// The caps for this process.
+        limits: Limits,
+    },
+    /// A prompt ended. The session can take another prompt after this.
+    PromptEnded {
+        /// The prompt that ended.
+        prompt: u32,
+        /// Why it ended.
+        #[serde(flatten)]
+        end: EndReason,
+        /// What this prompt used.
+        prompt_totals: Totals,
+        /// What the whole session has used so far.
+        session_totals: Totals,
+    },
+}
+
+/// How a tool call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    /// The tool ran. For the shell this includes a command that exited with an error code.
+    Completed,
+    /// The tool could not do its job, such as an edit whose text was not found.
+    Failed,
+    /// The command passed its time limit and was stopped.
+    TimedOut,
+    /// The prompt was cancelled while the tool ran.
+    Cancelled,
+    /// The prompt ended before this call's turn came.
+    NotRun,
+    /// The call named no known tool, or its input did not fit the tool's schema. Nothing ran.
+    Rejected,
+    /// The harness stopped while the tool ran, and nobody can tell how far it got.
+    Unknown,
+}
+
+/// Why a prompt ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum EndReason {
+    /// The model finished and asked for no more tools.
+    Completed,
+    /// The prompt used all its turns.
+    TurnCap,
+    /// The prompt used all its time.
+    TimeCap,
+    /// The session spent all it may spend.
+    CostCap,
+    /// Someone cancelled the prompt.
+    Cancelled,
+    /// The model declined to answer.
+    Refused,
+    /// The model's reply was cut off at its output limit.
+    OutputLimit,
+    /// The conversation outgrew the model's context window.
+    ContextFull,
+    /// The model call still failed after its retries.
+    ModelError {
+        /// The last failure.
+        failure: ModelFailure,
+    },
+}
+
+/// What a prompt or a session has used.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Totals {
+    /// Model calls that got a reply.
+    pub turns: u32,
+    /// Tokens, added up over those calls.
+    pub usage: Usage,
+    /// Cost in US dollars, or none when the profile has no prices.
+    pub cost_usd: Option<f64>,
+}
+
+/// Writes a timestamp in UTC with exactly three digits of fraction, so every line has the same
+/// shape and the record sorts as text.
+mod millisecond_time {
+    use jiff::Timestamp;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        time: &Timestamp,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{time:.3}"))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Timestamp, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}

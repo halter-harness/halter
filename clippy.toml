@@ -2,3 +2,6 @@
 allow-unwrap-in-tests = true
 # A test may print what it saw, to explain a failure.
 allow-print-in-tests = true
+# Names that are words in prose, not code, so a doc comment needs no backticks around them.
+# ".." keeps Clippy's own list.
+doc-valid-idents = ["OpenAI", ".."]
