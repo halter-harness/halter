@@ -752,7 +752,8 @@ mod tests {
     #[test]
     fn a_command_that_starts_with_a_dash_or_a_plus_is_a_command_not_an_option() {
         for command in ["-x", "+x"] {
-            let (code, output) = behind_the_gate(command, b"\n");
+            // The line after the release would reach the command if its input were not reset.
+            let (code, output) = behind_the_gate(command, b"\nleft-over\n");
             // bash 3.2, the one macOS ships, leaves out the "line 1: " that later ones print.
             assert_eq!(code, Some(127), "{output}");
             assert!(output.ends_with(&format!("{command}: command not found\n")));
@@ -764,15 +765,41 @@ mod tests {
         assert_eq!(behind_the_gate("echo ran", b""), (Some(1), String::new()));
     }
 
+    fn plain_bash(command: &str) -> (Option<i32>, String) {
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let bash = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(command)
+            .arg("bash")
+            .env_remove("BASH_ENV")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(starting);
+        let ran = bash.wait_with_output().unwrap();
+        let mut output = String::from_utf8(ran.stdout).unwrap();
+        output.push_str(&String::from_utf8(ran.stderr).unwrap());
+        (ran.status.code(), output)
+    }
+
     #[test]
     fn a_command_let_through_the_gate_runs_as_plain_bash_would_run_it() {
-        let (code, output) = behind_the_gate(
-            "echo \"args=$# zero=$0 line=$LINENO\"; read -r x || echo no-input; missing_x; exit 7",
-            b"\n",
-        );
+        let command =
+            "echo \"args=$# zero=$0 line=$LINENO\"; read -r x || echo no-input; missing_x; exit 7";
+        // The line after the release would reach the command if its input were not reset.
+        let (code, output) = behind_the_gate(command, b"\nleft-over\n");
         assert_eq!(code, Some(7));
-        assert!(output.starts_with("args=0 zero=bash line=1\nno-input\nbash: "));
-        assert!(output.ends_with("missing_x: command not found\n"));
+        assert!(output.starts_with("args=0 zero=bash line="), "{output}");
+        assert!(output.contains("\nno-input\nbash: "), "{output}");
+        assert!(
+            output.ends_with("missing_x: command not found\n"),
+            "{output}"
+        );
+        // The line number and the error's form differ between bash versions, so the same
+        // machine's bash, run directly, is the reference.
+        assert_eq!((code, output), plain_bash(command));
     }
 
     fn capped(chunks: &[&[u8]]) -> Capped {
@@ -882,6 +909,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_watchdog_stops_the_group_once_its_pipe_closes() {
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let (output, writer) = io::pipe().unwrap();
         let mut command = Command::new("bash");
         command
@@ -897,6 +925,7 @@ mod tests {
             group: watchdog_group,
             _alive: alive,
         } = Watchdog::start(group).unwrap();
+        drop(starting);
 
         // The end of the pipe closes as it would if Halter died.
         drop(alive);
