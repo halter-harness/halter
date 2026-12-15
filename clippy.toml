@@ -1,0 +1,4 @@
+# A test function may unwrap: a panic there is a failed test, which is the point.
+allow-unwrap-in-tests = true
+# A test may print what it saw, to explain a failure.
+allow-print-in-tests = true

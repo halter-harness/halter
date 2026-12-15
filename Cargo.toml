@@ -11,6 +11,30 @@ repository = "https://github.com/halter-harness/halter"
 [workspace.lints.rust]
 # The core runs model-written commands, so it never opts out of Rust's memory checks.
 unsafe_code = "forbid"
+# Every public item says what it is for.
+missing_docs = "warn"
+# An item that is public only inside its crate says so with `pub(crate)`.
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints that cost more than they give here.
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+# A failure is handled or passed up with `?`. Where a value cannot be missing, `expect` says why.
+# Test functions may unwrap: see clippy.toml.
+unwrap_used = "warn"
+# Nothing half-finished or left over from debugging reaches main.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+# Output goes through the one place that owns the terminal.
+print_stdout = "warn"
+print_stderr = "warn"
+# A lint is switched off with `#[expect(..., reason = "...")]`, which also fails once it is no longer needed.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# A lock held across an await can deadlock the runtime.
+await_holding_lock = "deny"
