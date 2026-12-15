@@ -1,0 +1,874 @@
+//! Resuming a session: reading its record to find where it stopped, and carrying it on.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::clock::Clock;
+use crate::event::{EndReason, Entry, Line};
+use crate::limits::Limits;
+use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
+use crate::model::ModelClient;
+use crate::model::StopReason;
+use crate::record::{Record, Reopened};
+use crate::retry::retry_wait;
+use crate::session::{Parts, SessionError, SessionHandle, end_after, spawn, workspace_folder};
+use crate::sha256::sha256_hex;
+use crate::tool::edit::{EditInput, EditPlan, plan_edit, temporary_path};
+use crate::tool_call::{Call, calls};
+
+/// A stopped session, its record open and locked, ready to resume.
+#[derive(Debug)]
+pub struct StoppedSession {
+    reopened: Reopened,
+    manifest: Manifest,
+}
+
+/// What a resume needs besides the stopped session, its prompt and its model.
+#[derive(Debug, Clone)]
+pub struct ResumeSetup<C> {
+    /// The caps for this process. They replace the ones the session ran under before.
+    pub limits: Limits,
+    /// The build that takes the session over.
+    pub halter: BuildInfo,
+    /// The clock every line is stamped with and every wait is measured by.
+    pub clock: C,
+}
+
+impl StoppedSession {
+    /// Opens a session's record and takes its lock, cutting off a torn last line.
+    ///
+    /// Fails when the session does not exist, another process holds it, or its record is
+    /// damaged or in another format.
+    pub fn open(sessions_dir: &Path, session_id: &str) -> Result<StoppedSession, SessionError> {
+        let reopened = Record::open(sessions_dir, session_id)?;
+        let Some(Entry::SessionStarted(manifest)) = reopened.lines.first().map(|line| &line.entry)
+        else {
+            return Err(SessionError::RecordDoesNotFit {
+                problem: "line 0 is not the run manifest".to_owned(),
+            });
+        };
+        let manifest = (**manifest).clone();
+        Ok(StoppedSession { reopened, manifest })
+    }
+
+    /// The session's run manifest, whose profile names the model to resume with.
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+}
+
+/// Resumes a stopped session in a task of its own, with the model its manifest names.
+///
+/// A caller can rely on this:
+/// - With a prompt, the last prompt must have ended, and the prompt starts as the next one.
+///   Without one, the last prompt must be unfinished, and it is carried on. Anything else is
+///   an `Err`, and the only line written then is a `session_resumed` that keeps the count of
+///   torn bytes `StoppedSession::open` cut, when it cut any.
+/// - The first line written is `session_resumed`. Then a call that was running when the
+///   harness stopped gets its result line before anything else happens: a shell command gets
+///   `unknown`, and an edit is made, reported as made, or reported `unknown`, by the file's
+///   hash. Calls of the same reply that never started then run.
+/// - The prompt keeps the turns it used, its turn numbers carry on, and its time starts again.
+/// - Everything `session::start` promises about events and tool calls holds here too.
+///
+/// # Panics
+///
+/// When called outside a Tokio runtime, as `tokio::spawn` does.
+pub fn resume<C, M>(
+    stopped: StoppedSession,
+    setup: ResumeSetup<C>,
+    prompt: Option<String>,
+    model: M,
+) -> Result<SessionHandle, SessionError>
+where
+    C: Clock + 'static,
+    M: ModelClient + Send + Sync + 'static,
+{
+    let StoppedSession {
+        mut reopened,
+        manifest,
+    } = stopped;
+    let checked = next_step(&reopened.lines, prompt).and_then(|step| {
+        check_cost_cap(&manifest.profile, &setup.limits)?;
+        let workspace = workspace_folder(Path::new(&manifest.workspace))?;
+        Ok((step, workspace))
+    });
+    let (step, workspace) = match checked {
+        Ok(checked) => checked,
+        Err(refused) => {
+            keep_cut_count(&mut reopened, &setup)?;
+            return Err(refused);
+        }
+    };
+    let calls_in_doubt = match &step {
+        Step::CloseCalls {
+            in_doubt: Some(in_doubt),
+            ..
+        } => vec![in_doubt.call.id.clone()],
+        Step::NewPrompt { .. }
+        | Step::EndPrompt { .. }
+        | Step::CallModel { .. }
+        | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
+    };
+    let resumed = Entry::SessionResumed {
+        halter: setup.halter,
+        bytes_cut: reopened.bytes_cut,
+        calls_in_doubt,
+        limits: setup.limits,
+    };
+    let parts = Parts {
+        record: reopened.record,
+        lines: reopened.lines,
+        id: manifest.session_id,
+        workspace,
+        hidden_env: manifest.profile.model.api_key_env.iter().cloned().collect(),
+        limits: setup.limits,
+        prices: manifest.profile.price_usd_per_million_tokens,
+        clock: setup.clock,
+        model,
+    };
+    Ok(spawn(parts, move |mut session| async move {
+        session.resume(resumed, step).await
+    }))
+}
+
+/// Writes a `session_resumed` line for a refused resume that cut a torn last line off the
+/// record, so the record still says how many bytes were cut.
+fn keep_cut_count<C: Clock>(
+    reopened: &mut Reopened,
+    setup: &ResumeSetup<C>,
+) -> Result<(), SessionError> {
+    if reopened.bytes_cut > 0 {
+        let entry = Entry::SessionResumed {
+            halter: setup.halter.clone(),
+            bytes_cut: reopened.bytes_cut,
+            calls_in_doubt: Vec::new(),
+            limits: setup.limits,
+        };
+        reopened.record.append(setup.clock.now(), entry)?;
+    }
+    Ok(())
+}
+
+/// What a resume does next, worked out from the record's last lines.
+#[derive(Debug)]
+pub(crate) enum Step {
+    /// The last prompt ended, so the new one starts with this number.
+    NewPrompt { number: u32, text: String },
+    /// The prompt's last step was written, but not its `prompt_ended` line.
+    EndPrompt { prompt: u32, end: EndReason },
+    /// A turn's model call has no reply, so it is made again.
+    CallModel { prompt: u32, turn: u32 },
+    /// A complete reply's calls are not all closed. The one in doubt, if any, is closed first,
+    /// then the ones that never started run, then the next turn starts.
+    CloseCalls {
+        prompt: u32,
+        turn: u32,
+        in_doubt: Option<InDoubt>,
+        not_started: Vec<Call>,
+    },
+}
+
+/// A call whose intent line was written and whose result line was not.
+#[derive(Debug)]
+pub(crate) struct InDoubt {
+    pub(crate) call: Call,
+    /// The file's hash before the edit, from the intent line.
+    pub(crate) before_sha256: Option<String>,
+    /// The file's hash after the edit, from the intent line. None for a shell command.
+    pub(crate) after_sha256: Option<String>,
+}
+
+/// Works out the next step from a record's lines and the prompt given, if any.
+///
+/// The record must hold line 0. A prompt is taken only once the last prompt has ended, and a
+/// resume with no prompt needs an unfinished prompt to carry on.
+pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
+    // A process that took over and stopped again leaves only its `session_resumed` line, which
+    // changes nothing about where the session is.
+    let lines: Vec<Line> = lines
+        .iter()
+        .filter(|line| !matches!(line.entry, Entry::SessionResumed { .. }))
+        .cloned()
+        .collect();
+    let lines = lines.as_slice();
+    let last_prompt = lines.iter().enumerate().rev().find_map(|(at, line)| {
+        let Entry::PromptStarted { prompt, .. } = line.entry else {
+            return None;
+        };
+        Some((at, prompt))
+    });
+    let Some((start, number)) = last_prompt else {
+        return match prompt {
+            Some(text) => Ok(Step::NewPrompt { number: 1, text }),
+            None => Err(SessionError::NoPrompt),
+        };
+    };
+    if let Some(Entry::PromptEnded { end, .. }) = lines.last().map(|line| &line.entry) {
+        return match prompt {
+            Some(text) => Ok(Step::NewPrompt {
+                number: number + 1,
+                text,
+            }),
+            None => Err(SessionError::NothingToResume { end: end.clone() }),
+        };
+    }
+    if prompt.is_some() {
+        return Err(SessionError::PromptUnfinished { prompt: number });
+    }
+    step_in_prompt(number, &lines[start..])
+}
+
+/// The next step inside an unfinished prompt, from its lines, `prompt_started` first.
+fn step_in_prompt(prompt: u32, lines: &[Line]) -> Result<Step, SessionError> {
+    let last_turn = lines.iter().enumerate().rev().find_map(|(at, line)| {
+        let Entry::TurnStarted { turn, .. } = line.entry else {
+            return None;
+        };
+        Some((at, turn))
+    });
+    let Some((turn_at, turn)) = last_turn else {
+        return Ok(Step::CallModel { prompt, turn: 1 });
+    };
+    let turn_lines = &lines[turn_at + 1..];
+    let reply = turn_lines.iter().enumerate().find_map(|(at, line)| {
+        let Entry::AssistantMessage { stop, blocks, .. } = &line.entry else {
+            return None;
+        };
+        Some((at, *stop, blocks))
+    });
+    let Some((reply_at, stop, blocks)) = reply else {
+        return Ok(after_failures(prompt, turn, turn_lines));
+    };
+    let cut_short = match stop {
+        StopReason::EndTurn | StopReason::ToolUse => None,
+        StopReason::OutputLimit => Some(EndReason::OutputLimit),
+        StopReason::ContextFull => Some(EndReason::ContextFull),
+        StopReason::Refused => Some(EndReason::Refused),
+    };
+    if let Some(end) = cut_short {
+        return Ok(Step::EndPrompt { prompt, end });
+    }
+    let reply_calls = calls(blocks);
+    if reply_calls.is_empty() {
+        return Ok(Step::EndPrompt {
+            prompt,
+            end: EndReason::Completed,
+        });
+    }
+    pair_calls(prompt, turn, reply_calls, &turn_lines[reply_at + 1..])
+}
+
+/// The step after a turn whose model call has no reply: call again, unless the last attempt
+/// failed in a way no new try can fix.
+///
+/// An attempt stopped by a cancel or the prompt's time, or a failure that ran into a cap, is
+/// carried on: a resume is the request to carry on, the prompt's time starts again in each
+/// process, and the caps are checked again before the call.
+fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line]) -> Step {
+    let last_attempt = turn_lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::ModelCallFailed {
+            failure, attempt, ..
+        } => Some(Some((failure, *attempt))),
+        Entry::ModelCallStopped { .. } => Some(None),
+        Entry::SessionStarted(_)
+        | Entry::PromptStarted { .. }
+        | Entry::TurnStarted { .. }
+        | Entry::AssistantMessage { .. }
+        | Entry::ToolCallStarted { .. }
+        | Entry::ToolCallFinished { .. }
+        | Entry::SessionResumed { .. }
+        | Entry::PromptEnded { .. } => None,
+    });
+    match last_attempt {
+        // Whether a wait is due at all does not depend on the spread.
+        Some(Some((failure, attempt))) if retry_wait(failure, attempt, 0).is_none() => {
+            Step::EndPrompt {
+                prompt,
+                end: end_after(failure),
+            }
+        }
+        Some(_) | None => Step::CallModel { prompt, turn },
+    }
+}
+
+/// Pairs the lines after a reply with its calls, in the reply's order, and finds the calls
+/// still open.
+///
+/// The loop writes each call's lines before the next call's, so the lines are matched by their
+/// position as well as their call id: a reply that used one id twice still pairs correctly.
+fn pair_calls(
+    prompt: u32,
+    turn: u32,
+    reply_calls: Vec<Call>,
+    after: &[Line],
+) -> Result<Step, SessionError> {
+    let does_not_fit = |problem: &str| SessionError::RecordDoesNotFit {
+        problem: format!("turn {turn} of prompt {prompt}: {problem}"),
+    };
+    let mut rest = after.iter().map(|line| &line.entry);
+    let mut in_doubt = None;
+    let mut not_started = Vec::new();
+    for call in reply_calls {
+        match rest.next() {
+            None => not_started.push(call),
+            Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
+            Some(Entry::ToolCallStarted {
+                call_id,
+                before_sha256,
+                after_sha256,
+                ..
+            }) if *call_id == call.id => match rest.next() {
+                Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
+                None => {
+                    in_doubt = Some(InDoubt {
+                        call,
+                        before_sha256: before_sha256.clone(),
+                        after_sha256: after_sha256.clone(),
+                    });
+                }
+                Some(_) => return Err(does_not_fit("an intent line is followed by another line")),
+            },
+            Some(_) => return Err(does_not_fit("a line does not belong to the next call")),
+        }
+    }
+    if rest.next().is_some() {
+        return Err(does_not_fit("lines follow the reply's last call"));
+    }
+    Ok(Step::CloseCalls {
+        prompt,
+        turn,
+        in_doubt,
+        not_started,
+    })
+}
+
+/// Where an interrupted edit got to.
+#[derive(Debug)]
+pub(crate) enum EditLanding {
+    /// The file is as it was before the edit, so the edit can be made now.
+    NotLanded(EditPlan),
+    /// The file holds what the edit wrote.
+    Landed,
+    /// The file is neither, so nobody can tell what happened.
+    Unknown(String),
+}
+
+/// Finds out whether an interrupted edit reached the file, from the hashes on its intent line.
+///
+/// A temporary file the interrupted call left behind is removed unless the edit is to be made
+/// again, which replaces it.
+pub(crate) fn edit_landing(
+    edit: &EditInput,
+    workspace: &Path,
+    session_id: &str,
+    call_id: &str,
+    before_sha256: Option<&str>,
+    after_sha256: Option<&str>,
+) -> EditLanding {
+    if let Ok(plan) = plan_edit(edit, workspace, session_id, call_id)
+        && plan.before_sha256.as_deref() == before_sha256
+        && Some(plan.after_sha256.as_str()) == after_sha256
+    {
+        return EditLanding::NotLanded(plan);
+    }
+    let given = workspace.join(&edit.path);
+    if let Some(target) = real_target(&given) {
+        // The edit is not made again, so a temporary file it left is of no use.
+        match fs::remove_file(temporary_path(&target, session_id, call_id)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return EditLanding::Unknown(format!(
+                    "its temporary file could not be removed: {error}"
+                ));
+            }
+            Ok(()) | Err(_) => {}
+        }
+    }
+    match fs::read(&given) {
+        Ok(bytes) if Some(sha256_hex(&bytes).as_str()) == after_sha256 => EditLanding::Landed,
+        Ok(_) => EditLanding::Unknown("the file has changed since the edit was planned".to_owned()),
+        Err(error) => EditLanding::Unknown(format!("the file cannot be read: {error}")),
+    }
+}
+
+/// The file a path names, with links followed, or for a file that does not exist, its name in
+/// its folder with links followed. None when its folder does not exist either.
+fn real_target(given: &Path) -> Option<PathBuf> {
+    if let Ok(target) = fs::canonicalize(given) {
+        return Some(target);
+    }
+    let folder = fs::canonicalize(given.parent()?).ok()?;
+    Some(folder.join(given.file_name()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use serde_json::json;
+
+    use super::*;
+    use crate::event::{ToolStatus, Totals};
+    use crate::model::{Block, ModelFailure, Provider, ProviderContent, Usage};
+
+    /// A record's lines after line 0, numbered from 1. `next_step` never reads line 0.
+    fn lines(entries: Vec<Entry>) -> Vec<Line> {
+        entries
+            .into_iter()
+            .zip(1..)
+            .map(|(entry, seq)| Line {
+                seq,
+                parent: Some(seq - 1),
+                ts: Timestamp::UNIX_EPOCH,
+                entry,
+            })
+            .collect()
+    }
+
+    fn prompt(number: u32) -> Entry {
+        Entry::PromptStarted {
+            prompt: number,
+            text: "make the made-up test pass".to_owned(),
+        }
+    }
+
+    fn ended(number: u32, end: EndReason) -> Entry {
+        let totals = Totals {
+            turns: 1,
+            usage: Usage::default(),
+            cost_usd: None,
+        };
+        Entry::PromptEnded {
+            prompt: number,
+            end,
+            prompt_totals: totals,
+            session_totals: totals,
+        }
+    }
+
+    fn turn(turn: u32) -> Entry {
+        Entry::TurnStarted {
+            turn,
+            request_sha256: "0".repeat(64),
+        }
+    }
+
+    fn reply(stop: StopReason, call_ids: &[&str]) -> Entry {
+        let blocks = call_ids
+            .iter()
+            .map(|id| Block::ToolCall {
+                id: (*id).to_owned(),
+                name: "shell".to_owned(),
+                input: json!({"command": "ls"}),
+            })
+            .collect();
+        Entry::AssistantMessage {
+            turn: 1,
+            stop,
+            blocks,
+            usage: Some(Usage::default()),
+            cost_usd: None,
+            model: "example-model-1".to_owned(),
+            provider_content: ProviderContent {
+                provider: Provider::OpenaiCompatible,
+                message: json!({}),
+            },
+        }
+    }
+
+    fn intent(call_id: &str) -> Entry {
+        Entry::ToolCallStarted {
+            call_id: call_id.to_owned(),
+            name: "shell".to_owned(),
+            input: json!({"command": "ls"}),
+            before_sha256: None,
+            after_sha256: None,
+        }
+    }
+
+    fn result(call_id: &str) -> Entry {
+        Entry::ToolCallFinished {
+            call_id: call_id.to_owned(),
+            status: ToolStatus::Completed,
+            output: "src".to_owned(),
+            exit_code: Some(0),
+            duration_ms: Some(5),
+            bytes_left_out: 0,
+        }
+    }
+
+    fn failed(failure: ModelFailure, retry_in_ms: Option<u64>) -> Entry {
+        Entry::ModelCallFailed {
+            turn: 1,
+            attempt: 1,
+            failure,
+            retry_in_ms,
+            usage: None,
+            cost_usd: None,
+        }
+    }
+
+    fn resumed() -> Entry {
+        Entry::SessionResumed {
+            halter: BuildInfo {
+                version: "0.0.1".to_owned(),
+                commit: "unknown".to_owned(),
+                dirty: false,
+            },
+            bytes_cut: 0,
+            calls_in_doubt: Vec::new(),
+            limits: Limits {
+                max_turns: 10,
+                max_seconds: 60,
+                max_cost_usd: None,
+            },
+        }
+    }
+
+    fn step(entries: Vec<Entry>) -> Step {
+        next_step(&lines(entries), None).unwrap()
+    }
+
+    /// The ids of the call in doubt and of the calls not started.
+    fn open_calls(step: Step) -> (Option<String>, Vec<String>) {
+        let Step::CloseCalls {
+            in_doubt,
+            not_started,
+            ..
+        } = step
+        else {
+            panic!("expected calls to close, got {step:?}");
+        };
+        (
+            in_doubt.map(|in_doubt| in_doubt.call.id),
+            not_started.into_iter().map(|call| call.id).collect(),
+        )
+    }
+
+    #[test]
+    fn a_record_with_no_prompt_takes_a_prompt_as_the_first() {
+        assert!(matches!(
+            next_step(&[], Some("go".to_owned())),
+            Ok(Step::NewPrompt { number: 1, .. })
+        ));
+        assert!(matches!(next_step(&[], None), Err(SessionError::NoPrompt)));
+    }
+
+    #[test]
+    fn an_ended_prompt_takes_the_next_prompt_or_says_how_it_ended() {
+        let record = lines(vec![prompt(1), ended(1, EndReason::TurnCap)]);
+        assert!(matches!(
+            next_step(&record, Some("go on".to_owned())),
+            Ok(Step::NewPrompt { number: 2, .. })
+        ));
+        assert!(matches!(
+            next_step(&record, None),
+            Err(SessionError::NothingToResume {
+                end: EndReason::TurnCap
+            })
+        ));
+    }
+
+    #[test]
+    fn an_unfinished_prompt_refuses_a_new_one() {
+        let record = lines(vec![prompt(1), turn(1)]);
+        assert!(matches!(
+            next_step(&record, Some("go on".to_owned())),
+            Err(SessionError::PromptUnfinished { prompt: 1 })
+        ));
+    }
+
+    #[test]
+    fn a_turn_with_no_reply_calls_the_model_again_in_the_same_turn() {
+        assert!(matches!(
+            step(vec![prompt(1)]),
+            Step::CallModel { prompt: 1, turn: 1 }
+        ));
+        let retrying = failed(ModelFailure::Overloaded, Some(1000));
+        assert!(matches!(
+            step(vec![prompt(2), turn(1), result("x"), turn(2), retrying]),
+            Step::CallModel { prompt: 2, turn: 2 }
+        ));
+    }
+
+    #[test]
+    fn a_last_failure_with_no_retry_ends_the_prompt() {
+        let refused = step(vec![
+            prompt(1),
+            turn(1),
+            failed(ModelFailure::AuthFailed, None),
+        ]);
+        assert!(matches!(
+            refused,
+            Step::EndPrompt {
+                end: EndReason::ModelError {
+                    failure: ModelFailure::AuthFailed
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_attempt_cut_off_by_time_a_cap_or_a_cancel_is_made_again() {
+        // A failure worth another try that got no wait ran into the prompt's time or a cap.
+        let out_of_time = failed(ModelFailure::Overloaded, None);
+        let stopped = Entry::ModelCallStopped {
+            turn: 1,
+            attempt: 2,
+            usage: None,
+            cost_usd: None,
+        };
+        let last_try = Entry::ModelCallFailed {
+            turn: 1,
+            attempt: 5,
+            failure: ModelFailure::Overloaded,
+            retry_in_ms: None,
+            usage: None,
+            cost_usd: None,
+        };
+        for last in [out_of_time, stopped] {
+            assert!(matches!(
+                step(vec![prompt(1), turn(1), last]),
+                Step::CallModel { prompt: 1, turn: 1 }
+            ));
+        }
+        // Out of tries is a failure no new try fixes.
+        assert!(matches!(
+            step(vec![prompt(1), turn(1), last_try]),
+            Step::EndPrompt {
+                end: EndReason::ModelError {
+                    failure: ModelFailure::Overloaded
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_resume_that_stopped_again_leaves_the_step_unchanged() {
+        let ended_then_resumed = lines(vec![prompt(1), ended(1, EndReason::TurnCap), resumed()]);
+        assert!(matches!(
+            next_step(&ended_then_resumed, Some("go on".to_owned())),
+            Ok(Step::NewPrompt { number: 2, .. })
+        ));
+        assert!(matches!(
+            next_step(&ended_then_resumed, None),
+            Err(SessionError::NothingToResume { .. })
+        ));
+        let calls_then_resumed = vec![
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["a", "b"]),
+            intent("a"),
+            resumed(),
+            result("a"),
+            resumed(),
+            intent("b"),
+        ];
+        assert_eq!(
+            open_calls(step(calls_then_resumed)),
+            (Some("b".to_owned()), vec![])
+        );
+    }
+
+    #[test]
+    fn a_reply_cut_short_or_with_no_calls_ends_the_prompt_for_its_reason() {
+        for (stop, end) in [
+            (StopReason::OutputLimit, EndReason::OutputLimit),
+            (StopReason::ContextFull, EndReason::ContextFull),
+            (StopReason::Refused, EndReason::Refused),
+            (StopReason::EndTurn, EndReason::Completed),
+        ] {
+            let ids: &[&str] = if stop == StopReason::EndTurn {
+                &[]
+            } else {
+                &["a"]
+            };
+            let got = step(vec![prompt(1), turn(1), reply(stop, ids)]);
+            assert!(
+                matches!(&got, Step::EndPrompt { end: got_end, .. } if *got_end == end),
+                "{stop:?} gave {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn calls_are_paired_with_their_lines_by_position() {
+        let calls = |after: Vec<Entry>| {
+            let mut entries = vec![prompt(1), turn(1), reply(StopReason::ToolUse, &["a", "b"])];
+            entries.extend(after);
+            open_calls(step(entries))
+        };
+        assert_eq!(calls(vec![]), (None, vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(
+            calls(vec![intent("a")]),
+            (Some("a".to_owned()), vec!["b".to_owned()])
+        );
+        assert_eq!(calls(vec![result("a")]), (None, vec!["b".to_owned()]));
+        for out_of_order in [result("b"), intent("b")] {
+            let mut entries = vec![prompt(1), turn(1), reply(StopReason::ToolUse, &["a", "b"])];
+            entries.push(out_of_order);
+            assert!(matches!(
+                next_step(&lines(entries), None),
+                Err(SessionError::RecordDoesNotFit { .. })
+            ));
+        }
+        assert_eq!(
+            calls(vec![intent("a"), result("a"), intent("b")]),
+            (Some("b".to_owned()), vec![])
+        );
+        assert_eq!(calls(vec![result("a"), result("b")]), (None, vec![]));
+    }
+
+    #[test]
+    fn a_reply_that_used_one_id_twice_still_pairs_its_second_call() {
+        let entries = vec![
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["same", "same"]),
+            intent("same"),
+            result("same"),
+            intent("same"),
+        ];
+        let Step::CloseCalls {
+            in_doubt,
+            not_started,
+            ..
+        } = step(entries)
+        else {
+            panic!("expected calls to close");
+        };
+        assert!(in_doubt.is_some());
+        assert!(not_started.is_empty());
+    }
+
+    #[test]
+    fn lines_that_do_not_fit_the_reply_are_refused() {
+        for after in [
+            vec![result("b")],
+            vec![intent("a"), result("b")],
+            vec![result("a"), result("b"), result("c")],
+        ] {
+            let mut entries = vec![prompt(1), turn(1), reply(StopReason::ToolUse, &["a", "b"])];
+            entries.extend(after);
+            assert!(matches!(
+                next_step(&lines(entries), None),
+                Err(SessionError::RecordDoesNotFit { .. })
+            ));
+        }
+    }
+
+    /// A folder for one edit test, removed when the test ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let path =
+                std::env::temp_dir().join(format!("halter-resume-{name}-{}", std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+            Folder(path.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fix() -> EditInput {
+        EditInput {
+            path: "dates.py".to_owned(),
+            old_text: "end - start".to_owned(),
+            new_text: "(end - start).days".to_owned(),
+        }
+    }
+
+    const BEFORE: &str = "return end - start\n";
+    const AFTER: &str = "return (end - start).days\n";
+
+    fn landing(folder: &Folder, edit: &EditInput, before: Option<&str>) -> EditLanding {
+        let before = before.map(|text| sha256_hex(text.as_bytes()));
+        let after = sha256_hex(edit.new_text.as_bytes());
+        let after = if edit.old_text.is_empty() {
+            after
+        } else {
+            sha256_hex(AFTER.as_bytes())
+        };
+        edit_landing(
+            edit,
+            &folder.0,
+            "example-session",
+            "call_2",
+            before.as_deref(),
+            Some(&after),
+        )
+    }
+
+    #[test]
+    fn an_edit_whose_file_is_as_before_is_made_again() {
+        let folder = Folder::new("not-landed");
+        fs::write(folder.0.join("dates.py"), BEFORE).unwrap();
+        assert!(matches!(
+            landing(&folder, &fix(), Some(BEFORE)),
+            EditLanding::NotLanded(_)
+        ));
+    }
+
+    #[test]
+    fn a_create_whose_file_is_missing_is_made_again() {
+        let folder = Folder::new("create");
+        let create = EditInput {
+            path: "new.py".to_owned(),
+            old_text: String::new(),
+            new_text: "x = 1\n".to_owned(),
+        };
+        assert!(matches!(
+            landing(&folder, &create, None),
+            EditLanding::NotLanded(_)
+        ));
+    }
+
+    #[test]
+    fn an_edit_whose_file_holds_the_new_content_landed() {
+        let folder = Folder::new("landed");
+        fs::write(folder.0.join("dates.py"), AFTER).unwrap();
+        assert!(matches!(
+            landing(&folder, &fix(), Some(BEFORE)),
+            EditLanding::Landed
+        ));
+    }
+
+    #[test]
+    fn an_edit_whose_file_changed_otherwise_is_unknown_and_its_temporary_file_goes() {
+        let folder = Folder::new("unknown");
+        let target = folder.0.join("dates.py");
+        fs::write(&target, "return 0\n").unwrap();
+        let temporary = temporary_path(&target, "example-session", "call_2");
+        fs::write(&temporary, AFTER).unwrap();
+        assert!(matches!(
+            landing(&folder, &fix(), Some(BEFORE)),
+            EditLanding::Unknown(_)
+        ));
+        assert!(!temporary.exists());
+    }
+
+    #[test]
+    fn a_landed_edit_whose_temporary_file_cannot_be_removed_is_unknown() {
+        let folder = Folder::new("stuck-temporary");
+        let target = folder.0.join("dates.py");
+        fs::write(&target, AFTER).unwrap();
+        // A folder in the temporary file's place cannot be removed as a file.
+        let temporary = temporary_path(&target, "example-session", "call_2");
+        fs::create_dir(&temporary).unwrap();
+        let EditLanding::Unknown(why) = landing(&folder, &fix(), Some(BEFORE)) else {
+            panic!("expected unknown");
+        };
+        assert!(
+            why.starts_with("its temporary file could not be removed"),
+            "{why}"
+        );
+    }
+}

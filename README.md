@@ -2,7 +2,7 @@
 
 Halter is an open-source agent harness: the program that sits between a language model and your terminal, and turns the model's replies into commands, file edits and answers.
 
-**It is being built.** `halter run` works from a terminal with nobody attending. The terminal UI, the sandbox and the rest come in later stages.
+**It is being built.** `halter run` and `halter resume` work from a terminal with nobody attending. The terminal UI, the sandbox and the rest come in later stages.
 
 ## What it aims to be
 
@@ -52,7 +52,9 @@ halter run "make the failing test pass" --profile profile.toml
 halter run - --profile profile.toml --output json < task.txt   # JSON lines, one per event
 ```
 
-Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sessions` when that is set. Its `record.jsonl` holds every step, and with `--output json` standard output carries the same lines. Ctrl-C or SIGTERM cancels the prompt, and a second one exits at once. The exit status is 0 when the prompt completed, 1 when it stopped at a cap or the model stopped short, 2 when the command could not run, 3 when the model provider kept failing, 4 when the record could not be written and 130 when it was cancelled.
+Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sessions` when that is set. Its `record.jsonl` holds every step, and with `--output json` standard output carries the same lines. Ctrl-C or SIGTERM cancels the prompt, and a second one exits at once. The exit status is 0 when the prompt completed, 1 when it stopped at a cap or the model stopped short, 2 when the command could not run, 3 when the model provider kept failing, 4 when the record could not be read or written and 130 when it was cancelled.
+
+`halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
 
 Commands run in the workspace with your own permissions. Nothing is sandboxed yet.
 

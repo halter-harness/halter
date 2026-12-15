@@ -5,6 +5,8 @@
 
 pub mod clock;
 pub mod context;
+#[cfg(feature = "crash-points")]
+mod crash_point;
 pub mod event;
 pub mod limits;
 pub mod manifest;
@@ -12,6 +14,7 @@ pub mod model;
 pub mod profile;
 mod prompt;
 pub mod record;
+pub mod resume;
 mod retry;
 pub mod scripted_model;
 pub mod session;

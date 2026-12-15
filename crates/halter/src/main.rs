@@ -6,6 +6,8 @@ mod drive;
 mod exit;
 mod output;
 mod private_process;
+mod prompt_text;
+mod resume;
 mod run;
 mod sessions_dir;
 mod signals;
@@ -15,6 +17,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use halter_core::limits::Limits;
+use halter_core::manifest::BuildInfo;
 
 use crate::exit::Outcome;
 use crate::output::OutputForm;
@@ -38,12 +42,19 @@ enum Command {
     /// Start a session on a prompt.
     Run(RunArgs),
     /// Carry on a session, or give it its next prompt.
-    Resume {
-        /// The session to carry on.
-        session_id: String,
-        /// The session's next prompt, once its last one has ended.
-        prompt: Option<String>,
-    },
+    Resume(ResumeArgs),
+}
+
+/// What `halter resume` takes.
+#[derive(Args)]
+struct ResumeArgs {
+    /// The session to carry on.
+    session_id: String,
+    /// The session's next prompt, once its last one has ended, or "-" to read it from standard
+    /// input. Leave it out to finish a prompt that was cut off.
+    prompt: Option<String>,
+    #[command(flatten)]
+    common: CommonArgs,
 }
 
 /// What `halter run` takes.
@@ -103,18 +114,7 @@ fn main() -> ExitCode {
         Err(problem) => Outcome::CannotRun(problem),
         Ok(()) => match command {
             Command::Run(args) => run::run(args),
-            Command::Resume {
-                session_id,
-                prompt: None,
-            } => Outcome::CannotRun(format!(
-                "resume is not built yet, so session {session_id:?} was not resumed"
-            )),
-            Command::Resume {
-                session_id,
-                prompt: Some(prompt),
-            } => Outcome::CannotRun(format!(
-                "resume is not built yet, so session {session_id:?} was not sent {prompt:?}"
-            )),
+            Command::Resume(args) => resume::resume(args),
         },
     };
     let (status, last_line) = outcome.status_and_last_line();
@@ -122,10 +122,22 @@ fn main() -> ExitCode {
     ExitCode::from(status)
 }
 
-/// Starts the async runtime the session runs on.
-fn runtime() -> Result<tokio::runtime::Runtime, Outcome> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))
+impl CommonArgs {
+    /// The caps the flags give.
+    fn limits(&self) -> Limits {
+        Limits {
+            max_turns: self.max_turns,
+            max_seconds: self.max_seconds,
+            max_cost_usd: self.max_cost_usd,
+        }
+    }
+}
+
+/// This build, as the record names it.
+fn build_info() -> BuildInfo {
+    BuildInfo {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        commit: COMMIT.to_owned(),
+        dirty: DIRTY,
+    }
 }

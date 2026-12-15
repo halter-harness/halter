@@ -57,7 +57,12 @@ impl From<SessionError> for Outcome {
     fn from(error: SessionError) -> Outcome {
         let text = error.to_string();
         match error {
-            SessionError::Workspace { .. } | SessionError::Manifest(_) => Outcome::CannotRun(text),
+            SessionError::Workspace { .. }
+            | SessionError::Manifest(_)
+            | SessionError::NothingToResume { .. }
+            | SessionError::PromptUnfinished { .. }
+            | SessionError::NoPrompt => Outcome::CannotRun(text),
+            SessionError::RecordDoesNotFit { .. } => Outcome::RecordFailed(text),
             SessionError::Record(record) => match record {
                 RecordError::BadSessionId(_)
                 | RecordError::AlreadyExists { .. }

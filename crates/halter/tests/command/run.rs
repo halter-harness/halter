@@ -1,15 +1,4 @@
-//! Runs `halter run` the way a user would, against a stand-in model server on the local machine
-//! and a copy of the made-up dates repository.
-
-#![expect(
-    clippy::unwrap_used,
-    reason = "the helpers here belong to the tests, where a panic is a failed test"
-)]
-
-#[path = "support/model_server.rs"]
-mod model_server;
-#[path = "support/scratch.rs"]
-mod scratch;
+//! `halter run`, against a stand-in model server and a copy of the made-up dates repository.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -18,12 +7,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use halter_core::event::{EndReason, Entry, Line, ToolStatus};
-use halter_core::record::Record;
-use model_server::{ModelServer, Reply, said_then_tool_call, text, tool_call};
+use crate::model_server::{ModelServer, Reply, said_then_tool_call, text, tool_call};
+use crate::scratch::{KEY, RUN_TEST, Scratch, end_of, finish, last_error_line, output, statuses};
+use halter_core::event::{EndReason, Entry, ToolStatus};
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
-use scratch::{KEY, RUN_TEST, Scratch, finish, last_error_line, output};
 use serde_json::json;
 
 const TASK: &str = "make the failing test in tests/test_dates.py pass";
@@ -44,31 +32,6 @@ fn dates_script() -> Vec<Reply> {
         tool_call("call_3", "shell", &json!({"command": RUN_TEST})),
         text("days_between now returns a count of days, and the test passes."),
     ]
-}
-
-/// The lines of the record, read back the way a resume reads them, which refuses any line that
-/// does not fit the record's format.
-fn record_lines(scratch: &Scratch) -> Vec<Line> {
-    Record::open(&scratch.sessions(), &scratch.session_id())
-        .unwrap()
-        .lines
-}
-
-fn end_of(lines: &[Line]) -> EndReason {
-    match &lines.last().unwrap().entry {
-        Entry::PromptEnded { end, .. } => end.clone(),
-        other => panic!("the record ends with {other:?}"),
-    }
-}
-
-fn statuses(lines: &[Line]) -> Vec<ToolStatus> {
-    lines
-        .iter()
-        .filter_map(|line| match &line.entry {
-            Entry::ToolCallFinished { status, .. } => Some(*status),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]
@@ -96,7 +59,7 @@ fn run_solves_the_dates_task_and_prints_each_recorded_line_as_the_record_holds_i
     assert!(stdout.lines().all(
         |line| line.starts_with("{\"seq\":") || line.starts_with("{\"type\":\"message_delta\"")
     ));
-    let lines = record_lines(&scratch);
+    let lines = scratch.lines();
     assert_eq!(end_of(&lines), EndReason::Completed);
     assert_eq!(statuses(&lines), vec![ToolStatus::Completed; 3]);
     assert!(scratch.repository_test().status.success());
@@ -166,7 +129,7 @@ fn the_prompt_can_come_from_standard_input() {
         "{}",
         last_error_line(&output)
     );
-    let lines = record_lines(&scratch);
+    let lines = scratch.lines();
     assert!(matches!(&lines[1].entry, Entry::PromptStarted { text, .. } if text == TASK));
 }
 
@@ -199,7 +162,7 @@ fn a_flag_replaces_the_profiles_model_and_the_manifest_hashes_the_result() {
         "{}",
         last_error_line(&output)
     );
-    let lines = record_lines(&scratch);
+    let lines = scratch.lines();
     let Entry::SessionStarted(manifest) = &lines[0].entry else {
         panic!("line 0 is the manifest");
     };
@@ -243,7 +206,7 @@ fn a_closed_standard_output_cancels_the_prompt() {
         String::from_utf8_lossy(&output.stderr),
         "halter: prompt ended: cancelled\n"
     );
-    assert_eq!(end_of(&record_lines(&scratch)), EndReason::Cancelled);
+    assert_eq!(end_of(&scratch.lines()), EndReason::Cancelled);
 }
 
 /// Starts a run whose one command reports its process group through a named pipe in the
@@ -293,7 +256,7 @@ fn ctrl_c_cancels_the_running_command_and_the_prompt() {
 
     assert_eq!(output.status.code(), Some(130));
     assert_eq!(last_error_line(&output), "halter: prompt ended: cancelled");
-    let lines = record_lines(&scratch);
+    let lines = scratch.lines();
     assert_eq!(statuses(&lines), vec![ToolStatus::Cancelled]);
     assert_eq!(end_of(&lines), EndReason::Cancelled);
 }
@@ -319,7 +282,7 @@ fn a_second_ctrl_c_exits_at_once() {
         last_error_line(&output),
         "halter: stopped at once; the record ends where the session was"
     );
-    assert_eq!(statuses(&record_lines(&scratch)), vec![]);
+    assert_eq!(statuses(&scratch.lines()), vec![]);
 }
 
 #[cfg(target_os = "linux")]
@@ -384,5 +347,5 @@ fn ctrl_c_cancels_even_while_nobody_reads_standard_output() {
     let output = finish(child);
 
     assert_eq!(output.status.code(), Some(130));
-    assert_eq!(end_of(&record_lines(&scratch)), EndReason::Cancelled);
+    assert_eq!(end_of(&scratch.lines()), EndReason::Cancelled);
 }

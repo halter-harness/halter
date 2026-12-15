@@ -1,0 +1,14 @@
+//! Runs the built `halter` binary the way a user would, against a stand-in model server on the
+//! local machine and a copy of the made-up dates repository.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the helpers here belong to the tests, where a panic is a failed test"
+)]
+
+#[cfg(feature = "crash-points")]
+mod crash;
+mod model_server;
+mod resume;
+mod run;
+mod scratch;

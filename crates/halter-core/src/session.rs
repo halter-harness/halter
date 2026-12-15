@@ -1,7 +1,7 @@
 //! A session: the loop that sends the conversation to the model, runs the tools it asks for and
 //! writes every step to the record, until something ends the prompt.
 
-use std::future::pending;
+use std::future::{Future, pending};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,8 +20,9 @@ use crate::model::{
 };
 use crate::profile::{Prices, Profile};
 use crate::record::{Record, RecordError};
+use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
-use crate::tool::edit::{EditError, EditInput, apply_edit, plan_edit};
+use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
 use crate::tool::shell::{Ending, Shell, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
@@ -101,6 +102,30 @@ pub enum SessionError {
     /// The record could not be turned into a request, which means a bug in Halter.
     #[error(transparent)]
     Context(#[from] ContextError),
+    /// A resume found the last prompt ended and was given no new one.
+    #[error("the session's last prompt ended as {}, so there is nothing to carry on; give a prompt to start the next one", end_name(.end))]
+    NothingToResume {
+        /// How the last prompt ended.
+        end: EndReason,
+    },
+    /// A resume was given a new prompt while the last one has not ended.
+    #[error(
+        "prompt {prompt} has not ended, so a new prompt cannot start; resume with no prompt to finish it"
+    )]
+    PromptUnfinished {
+        /// The unfinished prompt.
+        prompt: u32,
+    },
+    /// A resume found no prompt in the record and was given none.
+    #[error("the session has no prompt yet; give one to start it")]
+    NoPrompt,
+    /// The record's lines do not fit together the way the loop writes them, so a resume could
+    /// repeat or skip an action.
+    #[error("the record cannot be carried on: {problem}")]
+    RecordDoesNotFit {
+        /// What does not fit.
+        problem: String,
+    },
     /// The session's task was stopped from outside before its prompt ended, as when the async
     /// runtime shuts down.
     #[error("the session stopped before its prompt ended")]
@@ -185,7 +210,7 @@ where
     };
     let workspace_text = workspace_text.to_owned();
     let prices = setup.profile.price_usd_per_million_tokens;
-    let hidden_env = setup.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env: Vec<String> = setup.profile.model.api_key_env.iter().cloned().collect();
     let manifest = Manifest::new(
         setup.session_id.clone(),
         setup.halter,
@@ -194,18 +219,58 @@ where
         workspace_text,
     )?;
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
-    let (events, events_receiver) = mpsc::channel(EVENT_BUFFER);
-    let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
-    let mut session = Session {
+    let parts = Parts {
         record,
         lines: Vec::new(),
         id: setup.session_id,
-        shell: Shell::new(workspace.clone(), hidden_env),
         workspace,
+        hidden_env,
         limits: setup.limits,
         prices,
         clock: setup.clock,
         model,
+    };
+    Ok(spawn(parts, move |mut session| async move {
+        session.announce(first_line).await;
+        session.run_prompt(1, prompt).await
+    }))
+}
+
+/// What a session's task is made from, for a new session or a resumed one.
+pub(crate) struct Parts<C, M> {
+    pub(crate) record: Record,
+    /// The lines already in the record, every request is built from them.
+    pub(crate) lines: Vec<Line>,
+    pub(crate) id: String,
+    pub(crate) workspace: PathBuf,
+    /// Variables taken out of every command's environment.
+    pub(crate) hidden_env: Vec<String>,
+    pub(crate) limits: Limits,
+    pub(crate) prices: Option<Prices>,
+    pub(crate) clock: C,
+    pub(crate) model: M,
+}
+
+/// Starts a session's task, which runs `body` on the session, and returns its handle.
+pub(crate) fn spawn<C, M, F, Fut>(parts: Parts<C, M>, body: F) -> SessionHandle
+where
+    C: Clock + 'static,
+    M: ModelClient + Send + Sync + 'static,
+    F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<EndReason, SessionError>> + Send + 'static,
+{
+    let (events, events_receiver) = mpsc::channel(EVENT_BUFFER);
+    let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
+    let session = Session {
+        record: parts.record,
+        lines: parts.lines,
+        id: parts.id,
+        shell: Shell::new(parts.workspace.clone(), parts.hidden_env),
+        workspace: parts.workspace,
+        limits: parts.limits,
+        prices: parts.prices,
+        clock: parts.clock,
+        model: parts.model,
         events,
         cancel: CancelSignal {
             commands,
@@ -214,19 +279,16 @@ where
         prompt: 0,
         prompt_started: Timestamp::UNIX_EPOCH,
     };
-    let task = tokio::spawn(async move {
-        session.announce(first_line).await;
-        session.run_prompt(1, prompt).await
-    });
-    Ok(SessionHandle {
+    let task = tokio::spawn(body(session));
+    SessionHandle {
         events: events_receiver,
         commands: commands_sender,
         task: Some(task),
-    })
+    }
 }
 
 /// The workspace as an absolute path with no links in it, once it is known to be a folder.
-fn workspace_folder(given: &Path) -> Result<PathBuf, SessionError> {
+pub(crate) fn workspace_folder(given: &Path) -> Result<PathBuf, SessionError> {
     let problem = |problem: String| SessionError::Workspace {
         path: given.to_owned(),
         problem,
@@ -241,7 +303,7 @@ fn workspace_folder(given: &Path) -> Result<PathBuf, SessionError> {
 }
 
 /// One session's state while its task runs.
-struct Session<C, M> {
+pub(crate) struct Session<C, M> {
     record: Record,
     // Every line written so far, so each request is built from the record alone.
     lines: Vec<Line>,
@@ -287,10 +349,100 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             text,
         })
         .await?;
-        let mut turn = 1;
+        self.run_turns(1).await
+    }
+
+    /// Writes the `session_resumed` line, then takes the step a resume worked out and carries
+    /// the prompt on from there.
+    pub(crate) async fn resume(
+        &mut self,
+        resumed: Entry,
+        step: Step,
+    ) -> Result<EndReason, SessionError> {
+        self.write(resumed).await?;
+        // The prompt's time starts again in each process.
+        self.prompt_started = self.clock.now();
+        match step {
+            Step::NewPrompt { number, text } => self.run_prompt(number, text).await,
+            Step::EndPrompt { prompt, end } => {
+                self.prompt = prompt;
+                self.end_prompt(end).await
+            }
+            Step::CallModel { prompt, turn } => {
+                self.prompt = prompt;
+                self.run_turns(turn).await
+            }
+            Step::CloseCalls {
+                prompt,
+                turn,
+                in_doubt,
+                not_started,
+            } => {
+                self.prompt = prompt;
+                if let Some(in_doubt) = in_doubt {
+                    self.close_in_doubt(in_doubt).await?;
+                }
+                match self.run_calls(not_started).await? {
+                    Some(end) => self.end_prompt(end).await,
+                    None => self.run_turns(turn + 1).await,
+                }
+            }
+        }
+    }
+
+    /// Writes the result line of a call that was running when the harness stopped.
+    async fn close_in_doubt(&mut self, in_doubt: InDoubt) -> Result<(), SessionError> {
+        let call_id = in_doubt.call.id;
+        let line = match in_doubt.call.checked {
+            Checked::Shell { .. } => finished(
+                call_id,
+                ToolStatus::Unknown,
+                "the harness stopped while this command was running, so it may have run in part \
+                 or in full"
+                    .to_owned(),
+            ),
+            Checked::Edit { edit, .. } => {
+                let landing = edit_landing(
+                    &edit,
+                    &self.workspace,
+                    &self.id,
+                    &call_id,
+                    in_doubt.before_sha256.as_deref(),
+                    in_doubt.after_sha256.as_deref(),
+                );
+                match landing {
+                    EditLanding::NotLanded(plan) => {
+                        return self.apply_planned(call_id, &plan).await;
+                    }
+                    EditLanding::Landed => finished(
+                        call_id,
+                        ToolStatus::Completed,
+                        format!(
+                            "edited {}; the harness stopped before it could say so",
+                            edit.path
+                        ),
+                    ),
+                    EditLanding::Unknown(why) => finished(
+                        call_id,
+                        ToolStatus::Unknown,
+                        format!(
+                            "the harness stopped during this edit, and {why}, so it may or may not \
+                             have been made"
+                        ),
+                    ),
+                }
+            }
+            // A rejected call writes no intent line, so it is never in doubt.
+            Checked::Rejected(reason) => finished(call_id, ToolStatus::Rejected, reason),
+        };
+        self.write(line).await
+    }
+
+    /// Runs turns from `turn` on until something ends the prompt.
+    async fn run_turns(&mut self, mut turn: u32) -> Result<EndReason, SessionError> {
         loop {
             // Checked before each turn rather than after, so a cap of 0 allows no turn at all.
-            if let Some(cap) = self.limits.reached(&self.used(turn - 1)) {
+            if let Some(cap) = self.limits.reached(&self.used()) {
                 return self.end_prompt(cap).await;
             }
             if let Some(reason) = self.run_turn(turn).await? {
@@ -449,8 +601,17 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Some(plan.after_sha256.clone()),
         );
         self.write(intent).await?;
+        self.apply_planned(call_id, &plan).await
+    }
+
+    /// Makes a planned edit whose intent line is on disk, and writes its result line.
+    async fn apply_planned(
+        &mut self,
+        call_id: String,
+        plan: &EditPlan,
+    ) -> Result<(), SessionError> {
         let began = self.clock.now();
-        let (status, output) = match apply_edit(&plan) {
+        let (status, output) = match apply_edit(plan) {
             Ok(summary) => (ToolStatus::Completed, summary),
             // The file was changed, so the edit did its job; the text says it may not last.
             Err(error @ EditError::NotFlushed { .. }) => (ToolStatus::Completed, error.to_string()),
@@ -493,7 +654,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             let time_left = self.limits.time_left(self.prompt_time());
             let (wait, ends) = match retry_wait(&failure, attempt, spread) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
-                Some(wait) if wait < time_left => match self.cap_after(turn, usage.as_ref()) {
+                Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
                     Some(cap) => (None, Some(cap)),
                     None => (Some(wait), None),
                 },
@@ -544,8 +705,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// The cap that would end the prompt once an attempt that used `usage` is counted, before
     /// its line is written.
-    fn cap_after(&self, turn: u32, usage: Option<&Usage>) -> Option<EndReason> {
-        let mut used = self.used(turn - 1);
+    fn cap_after(&self, usage: Option<&Usage>) -> Option<EndReason> {
+        let mut used = self.used();
         used.session_cost_usd = used
             .session_cost_usd
             .map(|cost| cost + self.cost_of(usage).unwrap_or_default());
@@ -608,11 +769,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(end)
     }
 
-    /// What has been used after `turns` replies in this prompt.
-    fn used(&self, turns: u32) -> Used {
-        let (_, session) = prompt_and_session_totals(&self.lines, self.prices.as_ref());
+    /// What the prompt and the session have used, counted from the record, so a resumed prompt
+    /// keeps the turns it used before.
+    fn used(&self) -> Used {
+        let (prompt, session) = prompt_and_session_totals(&self.lines, self.prices.as_ref());
         Used {
-            prompt_turns: turns,
+            prompt_turns: prompt.turns,
             prompt_time: self.prompt_time(),
             session_cost_usd: session.cost_usd,
         }
@@ -677,7 +839,7 @@ impl CancelSignal {
 }
 
 /// How a prompt ends when a model call fails and is not tried again.
-fn end_after(failure: &ModelFailure) -> EndReason {
+pub(crate) fn end_after(failure: &ModelFailure) -> EndReason {
     match failure {
         ModelFailure::ContextTooLong => EndReason::ContextFull,
         ModelFailure::RateLimited { .. }
@@ -734,4 +896,11 @@ fn not_run(call_id: String) -> Entry {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// An end reason by its name in the record, such as `turn_cap`.
+fn end_name(end: &EndReason) -> String {
+    let value = serde_json::to_value(end)
+        .expect("an end reason holds no map, so it always converts to JSON");
+    value["reason"].as_str().unwrap_or("unknown").to_owned()
 }

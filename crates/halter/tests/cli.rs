@@ -53,22 +53,17 @@ fn run_without_a_profile_fails_with_usage_error() {
 }
 
 #[test]
-fn resume_without_a_prompt_says_it_is_not_built() {
-    let output = halter(&["resume", "example-session"]);
+fn resuming_a_session_that_does_not_exist_exits_with_status_2() {
+    let output = halter(&[
+        "resume",
+        "example-session",
+        "--session-dir",
+        "/nonexistent-halter-sessions",
+    ]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         stderr(&output),
-        "halter: resume is not built yet, so session \"example-session\" was not resumed\n"
-    );
-}
-
-#[test]
-fn resume_with_a_prompt_says_the_prompt_was_not_sent() {
-    let output = halter(&["resume", "example-session", "now add a test"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "halter: resume is not built yet, so session \"example-session\" was not sent \"now add a test\"\n"
+        "halter: no session at /nonexistent-halter-sessions/example-session\n"
     );
 }
 

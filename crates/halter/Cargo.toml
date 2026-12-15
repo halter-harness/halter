@@ -10,6 +10,10 @@ repository.workspace = true
 name = "halter"
 path = "src/main.rs"
 
+[features]
+# Lets the crash test abort the binary at a chosen record line. Never on in a release build.
+crash-points = ["halter-core/crash-points"]
+
 [dependencies]
 clap.workspace = true
 halter-core = { path = "../halter-core" }
