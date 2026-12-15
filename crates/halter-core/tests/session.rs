@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::future::{Future, pending};
+use std::os::unix::process::CommandExt;
 use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,6 +21,8 @@ use halter_core::model::{
 use halter_core::profile::Profile;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use serde_json::json;
 
 const SESSION: &str = "example-session";
@@ -313,11 +316,18 @@ async fn within<T>(
         })
 }
 
-/// The processes this test binary started, their children, and any other process left in
-/// their groups, each with its parent, group and state, as `ps` shows them.
+/// This test binary, then the processes it started, their children, and any other process left
+/// in their groups or in a group a watchdog guards. Each row is as `ps` shows it: process id,
+/// parent, group, state, the signals ignored and the signals blocked, then the command.
 fn processes_left() -> String {
     let ps = std::process::Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,pgid=,stat=,command="])
+        .args([
+            "-A",
+            // Never cut a line to the width of a terminal, which hides a watchdog's group.
+            "-ww",
+            "-o",
+            "pid=,ppid=,pgid=,stat=,sigignore=,sigmask=,command=",
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn();
@@ -357,19 +367,36 @@ fn processes_left() -> String {
             break;
         }
     }
-    // A process whose parent has died keeps its group, so the groups find it.
+    // A process whose parent has died keeps its group, so the groups find it, and a watchdog
+    // names the group of a command that may already be gone.
     let my_group = rows.iter().find(|row| row.0 == me).map(|row| row.2);
-    let groups: HashSet<u32> = rows
+    let mut groups: HashSet<u32> = rows
         .iter()
         .filter(|row| ours.contains(&row.0) && Some(row.2) != my_group)
         .map(|row| row.2)
         .collect();
-    rows.iter()
+    for row in rows.iter().filter(|row| ours.contains(&row.0)) {
+        if let Some(guarded) = row.3.split(" halter-watchdog ").nth(1)
+            && let Some(Ok(group)) = guarded.split_whitespace().next().map(str::parse)
+            && group != 0
+            && Some(group) != my_group
+        {
+            groups.insert(group);
+        }
+    }
+    let shown = |row: &(u32, u32, u32, &str)| row.3.chars().take(300).collect::<String>();
+    let this_binary = rows.iter().find(|row| row.0 == me).map(shown);
+    let left: Vec<String> = rows
+        .iter()
         .filter(|row| row.0 != me && Some(row.0) != ps_id)
         .filter(|row| ours.contains(&row.0) || groups.contains(&row.2))
-        .map(|row| row.3.chars().take(300).collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(shown)
+        .collect();
+    format!(
+        "this test binary: {}\n{}",
+        this_binary.unwrap_or_else(|| "not listed by ps".to_owned()),
+        left.join("\n")
+    )
 }
 
 async fn run(script: Vec<Result<ModelReply, ModelFailure>>, limits: Limits) -> (Ended, Scratch) {
@@ -1602,25 +1629,63 @@ async fn a_cap_of_zero_allows_no_turn() {
 
 #[tokio::test]
 async fn a_wait_that_runs_out_names_its_line_and_the_processes_left() {
-    let mut sleeper = std::process::Command::new("sleep")
-        .arg("30")
+    // A group whose first process has exited, leaving a sleep behind with no parent of ours.
+    let leaver = std::process::Command::new("bash")
+        .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let left_group = leaver.id();
+    let left_sleep = String::from_utf8(leaver.wait_with_output().unwrap().stdout).unwrap();
+    // A stand-in for the watchdog that guards that group.
+    let mut guard = std::process::Command::new("bash")
+        .args(["-c", "sleep 30; true", "halter-watchdog"])
+        .arg(left_group.to_string())
+        .process_group(0)
         .spawn()
         .unwrap();
     let waited_at = Location::caller();
     let hang = tokio::spawn(within(Duration::ZERO, waited_at, pending::<()>()));
     let message = hang.await.unwrap_err().into_panic();
-    sleeper.kill().unwrap();
-    sleeper.wait().unwrap();
+    for group in [left_group, guard.id()] {
+        let group = Pid::from_raw(i32::try_from(group).unwrap());
+        killpg(group, Signal::SIGKILL).unwrap();
+    }
+    guard.wait().unwrap();
 
     let message = message.downcast::<String>().unwrap();
     assert!(message.contains(&format!("past {waited_at} ")), "{message}");
-    let listed: Vec<&str> = message.lines().skip(1).collect();
+    let me = format!("{} ", std::process::id());
     assert!(
-        listed
-            .iter()
-            .any(|row| row.starts_with(&format!("{} ", sleeper.id())) && row.ends_with("sleep 30")),
+        message
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.starts_with(&format!("this test binary: {me}"))),
         "{message}"
     );
-    let me = format!("{} ", std::process::id());
+    let listed: Vec<&str> = message.lines().skip(2).collect();
+    let row_of = |pid: &str| {
+        listed
+            .iter()
+            .find(|row| row.split_whitespace().next() == Some(pid))
+            .unwrap_or_else(|| panic!("process {pid} is listed:\n{message}"))
+    };
+    let guard_row = row_of(&guard.id().to_string());
+    assert!(
+        guard_row.ends_with(&format!("halter-watchdog {left_group}")),
+        "{guard_row}"
+    );
+    assert!(row_of(left_sleep.trim()).ends_with("sleep 30"));
+    for row in &listed {
+        let fields: Vec<&str> = row.split_whitespace().collect();
+        let signals = &fields[4..6];
+        assert!(
+            signals
+                .iter()
+                .all(|set| set.chars().all(|c| c.is_ascii_hexdigit())),
+            "{row}"
+        );
+    }
     assert!(!listed.iter().any(|row| row.starts_with(&me)), "{message}");
 }
