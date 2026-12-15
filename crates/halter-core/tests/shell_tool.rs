@@ -77,6 +77,11 @@ impl NamedPipe {
     }
 
     /// The command with each `READY` in it turned into a write to this pipe.
+    ///
+    /// A template that waits after `READY` to be stopped must do so with `exec sleep`, so
+    /// nothing forks while the stop comes. On macOS a signal sent to a group can miss a child
+    /// forked at that moment, and the child then holds the output open until the forced stop,
+    /// which a test's clock may never reach.
     fn ready_at(&self, template: &str) -> String {
         template.replace("READY", &format!("echo > '{}'", self.path.display()))
     }
@@ -250,7 +255,7 @@ async fn a_command_that_cannot_start_fails_and_says_why() {
 #[tokio::test]
 async fn the_time_limit_stops_the_command() {
     let run = run_letting_time_pass(
-        "echo begun; READY; sleep 30",
+        "echo begun; READY; exec sleep 30",
         LIMIT,
         &[Duration::from_secs(120)],
     )
@@ -267,7 +272,12 @@ async fn the_time_limit_stops_the_command() {
 async fn the_prompts_time_running_out_is_told_apart() {
     let limit = TimeLimit::PromptTime(Duration::from_millis(2500));
 
-    let run = run_letting_time_pass("READY; sleep 30", limit, &[Duration::from_millis(2500)]).await;
+    let run = run_letting_time_pass(
+        "READY; exec sleep 30",
+        limit,
+        &[Duration::from_millis(2500)],
+    )
+    .await;
 
     assert_eq!(run.ending, Ending::TimedOut(limit));
     assert_eq!(run.status(), ToolStatus::TimedOut);
@@ -282,7 +292,7 @@ async fn a_stop_reaches_every_process_in_the_group() {
     // The job in the background holds the output open, so the call can only end without the
     // forced stop once the polite stop has reached the job too.
     let run = run_letting_time_pass(
-        "sleep 30 & READY; sleep 30",
+        "sleep 30 & READY; exec sleep 30",
         LIMIT,
         &[Duration::from_secs(120)],
     )
@@ -296,7 +306,7 @@ async fn a_paused_command_still_gets_the_polite_stop() {
     // A paused process holds SIGTERM until it is woken, so without the wake-up it would wait
     // for the forced stop.
     let run = run_letting_time_pass(
-        "READY; kill -STOP $$; sleep 30",
+        "READY; kill -STOP $$; exec sleep 30",
         LIMIT,
         &[Duration::from_secs(120)],
     )
@@ -308,7 +318,7 @@ async fn a_paused_command_still_gets_the_polite_stop() {
 #[tokio::test]
 async fn a_command_that_ignores_the_polite_stop_is_killed_2_seconds_later() {
     let run = run_letting_time_pass(
-        "trap '' TERM; READY; sleep 30",
+        "trap '' TERM; READY; exec sleep 30",
         LIMIT,
         &[Duration::from_secs(120), Duration::from_secs(2)],
     )
@@ -324,7 +334,7 @@ async fn a_cancel_stops_the_command() {
     let ready = NamedPipe::new(&scratch, "ready");
 
     let run = within_3_seconds(shell(scratch.path()).run(
-        &ready.ready_at("sleep 30 & READY; sleep 30"),
+        &ready.ready_at("sleep 30 & READY; exec sleep 30"),
         LIMIT,
         &clock(),
         ready.closed(),
@@ -380,7 +390,7 @@ async fn dropping_the_call_stops_the_command() {
     // Every process of the command holds `held` open until it ends. They ignore the polite
     // stop, so only a kill ends them within the bound.
     let command = ready.ready_at(&format!(
-        "trap '' TERM; exec 3>'{}'; sleep 30 & READY; sleep 30",
+        "trap '' TERM; exec 3>'{}'; sleep 30 & READY; exec sleep 30",
         held.path.display()
     ));
     let all_ended = held.closed();

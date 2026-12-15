@@ -20,12 +20,14 @@ const TASK: &str = "make the failing test in tests/test_dates.py pass";
 
 const SECOND: &str = "now say what the bug was";
 
-/// A command that holds the scratch folder's `held` pipe open, as does the sleep it starts, and
-/// reports through its `ready` pipe. It reports only once its watchdog is running, since a kill
-/// in the moment before the watchdog starts would leave the command with nobody to stop it.
+/// A command that holds the scratch folder's `held` pipe open until it dies and reports through
+/// its `ready` pipe. It reports only once its watchdog is running, since a kill in the moment
+/// before the watchdog starts would leave the command with nobody to stop it. Then bash turns
+/// into `sleep`, so nothing forks while a stop comes: on macOS a signal sent to a group can miss
+/// a child forked at that moment.
 const WAITING_COMMAND: &str = "exec 3> ../held; \
     until pgrep -f \"halter-watchdog $$ \" > /dev/null; do :; done; \
-    echo $$ > ../ready; sleep 30";
+    echo $$ > ../ready; exec sleep 30";
 
 fn dates_script() -> Vec<Reply> {
     vec![

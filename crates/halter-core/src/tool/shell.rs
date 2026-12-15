@@ -31,8 +31,11 @@ const DRAIN: Duration = Duration::from_millis(250);
 
 /// Waits for Halter to die, which closes this script's input, then stops the command's group the
 /// way a timeout does. The group's id is the first argument and the grace in seconds the second.
-const WATCHDOG_SCRIPT: &str =
-    r#"read -r _; kill -TERM -- "-$1"; kill -CONT -- "-$1"; sleep "$2"; kill -KILL -- "-$1""#;
+///
+/// A line on its input instead means the run was dropped and Halter has just killed the group.
+/// The script then kills the group once more and exits: on macOS a signal sent to a group can
+/// miss a child that one of its processes is forking at that moment.
+const WATCHDOG_SCRIPT: &str = r#"if read -r _; then kill -KILL -- "-$1"; else kill -TERM -- "-$1"; kill -CONT -- "-$1"; sleep "$2"; kill -KILL -- "-$1"; fi"#;
 
 /// Holds the command back until Halter lets it go, so none of it runs before its watchdog
 /// exists. bash first reads one line from its input, which Halter writes once the watchdog is
@@ -159,12 +162,16 @@ impl Shell {
     ///   none of the hidden variables.
     /// - When `limit` runs out or `cancel` resolves, the whole group gets SIGTERM and SIGCONT.
     ///   It gets SIGKILL `GRACE` later, or as soon as bash has exited and nothing holds the
-    ///   output open any more. The call returns once bash has exited.
+    ///   output open any more, and again once bash has been reaped. The call returns once bash
+    ///   has exited. On macOS a signal sent to a group can miss a child forked at that moment:
+    ///   one that misses the SIGTERM still gets the SIGKILL, and one that bash was forking as
+    ///   the first SIGKILL came gets the second.
     /// - A watchdog process stops the group in the same way if Halter dies while the command
     ///   runs.
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
-    /// - Dropping the future kills the command's group and the watchdog at once.
+    /// - Dropping the future kills the command's group at once. The watchdog then kills the
+    ///   group again, which reaches a process forked as the first kill came, and exits.
     /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
     ///   bytes that are not UTF-8 as U+FFFD.
     pub async fn run(
@@ -348,6 +355,8 @@ async fn stop_group<F>(
     // SIGKILL cannot be caught, so this returns at once, and it reaps bash. A failure here
     // leaves nothing to do: the group has already been killed.
     let _ = bash.wait().await;
+    // A child that bash was forking as the kill came is in the group now that bash is gone.
+    group.kill();
     group.stop_watchdog().await;
 }
 
@@ -428,7 +437,8 @@ fn group_of(child: &Child) -> Pid {
     Pid::from_raw(id)
 }
 
-/// The command's process group and its watchdog. Dropping it kills both at once.
+/// The command's process group and its watchdog. Dropping it kills the group, and has the
+/// watchdog kill it again and exit.
 struct Group {
     command: Pid,
     watchdog: Option<Watchdog>,
@@ -454,10 +464,10 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if let Some(watchdog) = self.watchdog.take() {
+        if let Some(mut watchdog) = self.watchdog.take() {
             // Still set only when the run was dropped part way, so the command may be running.
             self.kill();
-            send(watchdog.group, Signal::SIGKILL);
+            watchdog.kill_again();
         }
     }
 }
@@ -466,14 +476,15 @@ impl Drop for Group {
 ///
 /// Its standard input is a pipe whose other end only Halter holds. When Halter dies for any
 /// reason, the kernel closes that end, the script's `read` returns, and the script stops the
-/// group. It runs in a group of its own, so stopping the command's group leaves it alone.
+/// group. When the run is dropped, Halter writes a line to it instead, and the script kills the
+/// group at once. It runs in a group of its own, so stopping the command's group leaves it alone.
 struct Watchdog {
     process: Child,
     group: Pid,
-    // Held, never written: closing it is the signal. Rust opens pipes close-on-exec, and on
+    // Closing it is the signal that Halter has gone. Rust opens pipes close-on-exec, and on
     // macOS before any other shell can start a process, so no command a shell starts inherits
     // this end and keeps the watchdog waiting after Halter has gone.
-    _alive: PipeWriter,
+    alive: PipeWriter,
 }
 
 impl Watchdog {
@@ -500,8 +511,19 @@ impl Watchdog {
         Ok(Watchdog {
             process,
             group,
-            _alive: alive,
+            alive,
         })
+    }
+
+    /// Tells the watchdog, after Halter has killed the group, to kill the group once more and
+    /// exit.
+    ///
+    /// Nothing waits for it once it is dropped: it exits as soon as its kill is sent, and the
+    /// runtime reaps a child whose handle was dropped.
+    fn kill_again(&mut self) {
+        // A failed write means the watchdog has already gone, and with it any way to kill the
+        // group again.
+        let _ = self.alive.write_all(b"\n");
     }
 
     async fn stop(mut self) {
@@ -908,6 +930,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_watchdog_told_to_kill_again_kills_the_whole_group_at_once_and_exits() {
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let (output, writer) = io::pipe().unwrap();
+        let mut command = Command::new("bash");
+        command
+            .args(["-c", "trap '' TERM; sleep 30 & echo; sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .process_group(0);
+        let mut bash = command.spawn().unwrap();
+        drop(command);
+        let group = group_of(&bash);
+        let mut watchdog = Watchdog::start(group).unwrap();
+        drop(starting);
+        let mut output = Receiver::from_owned_fd(output.into()).unwrap();
+        output.read_exact(&mut [0]).await.unwrap();
+
+        // Every process of the group ignores SIGTERM and holds the output open, so only a kill
+        // of the whole group sent at once, not the forced stop 2 seconds after a polite one,
+        // closes the output within the bound.
+        watchdog.kill_again();
+        let stopped = tokio::time::timeout(Duration::from_secs(1), async {
+            read_into(&mut output, &mut OutputCap::default())
+                .await
+                .unwrap();
+            (
+                bash.wait().await.unwrap(),
+                watchdog.process.wait().await.unwrap(),
+            )
+        })
+        .await;
+
+        send(watchdog.group, Signal::SIGKILL);
+        send(group, Signal::SIGKILL);
+        let (bash, watchdog) = stopped.expect("the group should be killed and the watchdog gone");
+        assert_eq!(bash.signal(), Some(Signal::SIGKILL as i32));
+        assert!(watchdog.success());
+    }
+
+    #[tokio::test]
     async fn the_watchdog_stops_the_group_once_its_pipe_closes() {
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let (output, writer) = io::pipe().unwrap();
@@ -923,7 +985,7 @@ mod tests {
         let Watchdog {
             process,
             group: watchdog_group,
-            _alive: alive,
+            alive,
         } = Watchdog::start(group).unwrap();
         drop(starting);
 

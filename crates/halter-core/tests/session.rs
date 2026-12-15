@@ -1029,8 +1029,12 @@ impl NamedPipe {
     }
 
     /// A command that writes to the pipe, then sleeps far longer than any test runs.
+    ///
+    /// The sleep takes over bash's own process, so nothing forks while a stop comes. On macOS a
+    /// signal sent to a group can miss a child forked at that moment, and the child then holds
+    /// the output open until the forced stop, which these tests' clock never reaches.
     fn then_sleep(&self) -> String {
-        format!("echo > '{}'; sleep 30", self.0.display())
+        format!("echo > '{}'; exec sleep 30", self.0.display())
     }
 
     /// Resolves once something has written to the pipe and closed it.
@@ -1546,9 +1550,10 @@ async fn dropping_the_session_stops_its_command() {
     let scratch = Scratch::new();
     let ready = NamedPipe::new(&scratch, "ready");
     let held = NamedPipe::new(&scratch, "held");
-    // The command holds `held` open from before it writes to `ready` until it dies.
+    // The command holds `held` open from before it writes to `ready` until it dies. Its sleep
+    // takes over bash's process, as in `NamedPipe::then_sleep`.
     let command = format!(
-        "{{ echo > '{}'; sleep 30; }} > '{}'",
+        "{{ echo > '{}'; exec sleep 30; }} > '{}'",
         ready.0.display(),
         held.0.display()
     );
