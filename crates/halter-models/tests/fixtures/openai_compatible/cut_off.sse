@@ -1,0 +1,4 @@
+data: {"id":"example-5","object":"chat.completion.chunk","created":1765000004,"model":"example-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"The tests "},"finish_reason":null}]}
+
+data: {"id":"example-5","object":"chat.completion.chunk","created":1765000004,"model":"example-flash","choices":[{"index":0,"delta":{"content":"pass."},"finish_reason":"stop"}]}
+

@@ -4,4 +4,4 @@ allow-unwrap-in-tests = true
 allow-print-in-tests = true
 # Names that are words in prose, not code, so a doc comment needs no backticks around them.
 # ".." keeps Clippy's own list.
-doc-valid-idents = ["OpenAI", ".."]
+doc-valid-idents = ["OpenAI", "OpenRouter", "DeepSeek", ".."]

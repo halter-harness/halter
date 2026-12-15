@@ -1,10 +1,13 @@
 //! Asks a real model a question that needs a tool, answers its tool call with a made-up result,
 //! and prints both replies. It is a check by hand that an adapter works against a provider.
 //!
-//! Usage: `cargo run -p halter-models --example ask -- anthropic MODEL KEY_VARIABLE [BASE_URL]`
+//! Usage:
 //!
-//! `KEY_VARIABLE` names the environment variable that holds the API key. The key itself is never
-//! printed. Each run costs a few cents.
+//! - `cargo run -p halter-models --example ask -- anthropic MODEL KEY_VARIABLE [BASE_URL]`
+//! - `cargo run -p halter-models --example ask -- openai-compatible MODEL KEY_VARIABLE BASE_URL`
+//!
+//! `KEY_VARIABLE` names the environment variable that holds the API key, or is `-` for a local
+//! server that takes none. The key itself is never printed. Each run costs a few cents.
 
 #![expect(
     clippy::print_stdout,
@@ -19,7 +22,7 @@ use halter_core::model::{
     ToolResult,
 };
 use halter_core::tool::ToolSpec;
-use halter_models::AnthropicModel;
+use halter_models::{AnthropicModel, OpenaiCompatibleModel, SetupError};
 use serde_json::json;
 
 const QUESTION: &str = "Use the list_files tool to see what is in the folder src, then say in one \
@@ -28,28 +31,40 @@ const QUESTION: &str = "Use the list_files tool to see what is in the folder src
 /// The made-up folder listing every tool call gets back.
 const LISTING: &str = "main.py\ndates.py\ntest_dates.py\nREADME.md";
 
+const USAGE: &str = "usage: ask anthropic MODEL KEY_VARIABLE [BASE_URL]\n       \
+                     ask openai-compatible MODEL KEY_VARIABLE BASE_URL";
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [provider, model, key_variable, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: ask anthropic MODEL KEY_VARIABLE [BASE_URL]");
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
     let base_url = rest.first().map(String::as_str);
-    let Ok(key) = std::env::var(key_variable) else {
+    let key = if key_variable == "-" {
+        None
+    } else if let Ok(key) = std::env::var(key_variable) {
+        Some(key)
+    } else {
         eprintln!("the environment variable {key_variable} is not set");
         return ExitCode::from(2);
     };
-    let outcome = match provider.as_str() {
-        "anthropic" => match AnthropicModel::new(model, base_url, &key) {
-            Ok(adapter) => converse(&adapter).await,
-            Err(error) => {
-                eprintln!("setup failed: {error}");
-                return ExitCode::from(2);
+    let outcome = match (provider.as_str(), base_url) {
+        ("anthropic", _) => {
+            match AnthropicModel::new(model, base_url, key.as_deref().unwrap_or_default()) {
+                Ok(adapter) => converse(&adapter).await,
+                Err(error) => return setup_failed(&error),
             }
-        },
-        other => {
-            eprintln!("unknown provider {other:?}; this check knows only \"anthropic\"");
+        }
+        ("openai-compatible", Some(base_url)) => {
+            match OpenaiCompatibleModel::new(model, base_url, key.as_deref()) {
+                Ok(adapter) => converse(&adapter).await,
+                Err(error) => return setup_failed(&error),
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -60,6 +75,11 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn setup_failed(error: &SetupError) -> ExitCode {
+    eprintln!("setup failed: {error}");
+    ExitCode::from(2)
 }
 
 /// Two turns: the question, then the tool results with the first reply sent back as it came.

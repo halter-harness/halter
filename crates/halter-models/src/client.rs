@@ -46,6 +46,16 @@ pub(crate) fn endpoint(base_url: &str, path: &str) -> Result<Url, SetupError> {
     Url::parse(&joined).map_err(|_| SetupError::InvalidBaseUrl)
 }
 
+/// Sends a request, waiting no longer than the stall limit for the response's headers.
+pub(crate) async fn send(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, ModelFailure> {
+    let Ok(sent) = tokio::time::timeout(STALL_LIMIT, request.send()).await else {
+        return Err(ModelFailure::Stalled);
+    };
+    sent.map_err(|error| transport_failure(&error))
+}
+
 /// The failure for a request that got no answer from the server.
 pub(crate) fn transport_failure(error: &reqwest::Error) -> ModelFailure {
     match certificate_problem(error) {

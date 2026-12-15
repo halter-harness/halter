@@ -1,0 +1,18 @@
+: keep-alive
+
+data: {"id":"example-1","object":"chat.completion.chunk","created":1765000000,"model":"example-flash","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"example-1","object":"chat.completion.chunk","created":1765000000,"model":"example-flash","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"The user asks "},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"example-1","object":"chat.completion.chunk","created":1765000000,"model":"example-flash","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"about the tests."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"example-1","object":"chat.completion.chunk","created":1765000000,"model":"example-flash","choices":[{"index":0,"delta":{"content":"The tests ","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"example-1","object":"chat.completion.chunk","created":1765000000,"model":"example-flash","choices":[{"index":0,"delta":{"content":"pass. Café is open.","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"example-1","object":"chat.completion.chunk","created":1765000000,"model":"example-flash","choices":[{"index":0,"delta":{"content":"","reasoning_content":null},"logprobs":null,"finish_reason":"stop"}],"usage":null}
+
+data: {"id":"example-1","object":"chat.completion.chunk","created":1765000000,"model":"example-flash","choices":[],"usage":{"prompt_tokens":1020,"completion_tokens":31,"total_tokens":1051,"prompt_tokens_details":{"cached_tokens":900},"prompt_cache_hit_tokens":900,"prompt_cache_miss_tokens":120,"completion_tokens_details":{"reasoning_tokens":9}}}
+
+data: [DONE]
+

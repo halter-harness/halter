@@ -8,10 +8,7 @@ use halter_core::model::ModelFailure;
 use reqwest::Response;
 use serde_json::Value;
 
-use crate::client::{STALL_LIMIT, retry_after_ms};
-
-/// The most bytes of an error body that are read. A real error body is a few hundred bytes.
-const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+use crate::error_response::{ErrorResponse, failure_for_status};
 
 /// The error codes that mean a spending limit is used up. The API sends them with a 429, which
 /// would otherwise read as a rate limit and be retried for nothing.
@@ -22,30 +19,9 @@ const SPEND_LIMIT_CODES: [&str; 3] = [
 ];
 
 /// The failure for a response whose status is not a success.
-///
-/// The body is read only for the detail it adds. When it stalls, breaks off or is not JSON, the
-/// status alone decides, so a 529 still reads as overloaded.
 pub(super) async fn from_response(response: Response) -> ModelFailure {
-    let status = response.status().as_u16();
-    let retry_after = retry_after_ms(response.headers());
-    let body = read_body(response).await;
-    let parsed = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    from_error(Some(status), &parsed, retry_after)
-}
-
-/// As much of the body as arrives in one piece of at most 64 KiB, waiting no longer than the
-/// stall limit for each chunk.
-async fn read_body(mut response: Response) -> Vec<u8> {
-    let mut body = Vec::new();
-    while body.len() < MAX_ERROR_BODY_BYTES {
-        match tokio::time::timeout(STALL_LIMIT, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
-            Ok(Ok(None)) => break,
-            // A body that breaks off or stalls part way is not JSON, so nothing of it is kept.
-            Ok(Err(_)) | Err(_) => return Vec::new(),
-        }
-    }
-    body
+    let error = ErrorResponse::read(response).await;
+    from_error(Some(error.status), &error.body, error.retry_after_ms)
 }
 
 /// The failure for an error object, from a response body or from an `error` event in a stream.
@@ -66,8 +42,7 @@ pub(super) fn from_error(
         "api_error" | "timeout_error" => ModelFailure::ServerError,
         "authentication_error" | "permission_error" => ModelFailure::AuthFailed,
         "not_found_error" => ModelFailure::ModelNotFound,
-        // A request over the API's size limit holds far more than any context window, so a
-        // retry cannot pass either way, and shortening the history is the fix for both.
+        // Read as the 413 it comes with, for the reason given there.
         "request_too_large" => ModelFailure::ContextTooLong,
         "invalid_request_error" => invalid_request(message),
         _ => from_status(status, kind, message, retry_after_ms),
@@ -92,17 +67,8 @@ fn from_status(
     retry_after_ms: Option<u64>,
 ) -> ModelFailure {
     match status {
-        Some(429) => ModelFailure::RateLimited { retry_after_ms },
-        Some(402) => ModelFailure::QuotaExhausted,
-        Some(503 | 529) => ModelFailure::Overloaded,
-        Some(401 | 403) => ModelFailure::AuthFailed,
-        Some(404) => ModelFailure::ModelNotFound,
-        Some(413) => ModelFailure::ContextTooLong,
         Some(400) => invalid_request(message),
-        Some(500..=599) => ModelFailure::ServerError,
-        Some(other) => ModelFailure::BadRequest {
-            message: format!("HTTP status {other}: {message}"),
-        },
+        Some(status) => failure_for_status(status, message, retry_after_ms),
         // An error event in a stream with a type this adapter does not know.
         None => ModelFailure::BadReply {
             message: format!("the stream sent an error of unknown type {kind:?}: {message}"),

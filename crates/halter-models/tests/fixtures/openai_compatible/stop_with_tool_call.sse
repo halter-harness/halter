@@ -1,0 +1,6 @@
+data: {"id":"example-3","object":"chat.completion.chunk","created":1765000002,"model":"example-pro","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-example-a","type":"function","function":{"name":"shell","arguments":"{\"command\":\"ls\"}"},"extra_content":{"google":{"thought_signature":"ZXhhbXBsZS1zaWduYXR1cmU="}}}]}}]}
+
+data: {"id":"example-3","object":"chat.completion.chunk","created":1765000002,"model":"example-pro","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}],"usage":{"prompt_tokens":300,"completion_tokens":12,"total_tokens":312}}
+
+data: [DONE]
+
