@@ -1,7 +1,9 @@
 //! Runs whole sessions with a scripted model, a test clock and the real tools.
 
+use std::collections::HashSet;
 use std::fs;
 use std::future::{Future, pending};
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -177,8 +179,13 @@ impl Running {
     }
 
     /// Reads events until a recorded line matches, and returns it.
-    async fn line_where(&mut self, wanted: impl Fn(&Entry) -> bool) -> Line {
-        within_3_seconds(async {
+    #[track_caller]
+    fn line_where<'a>(
+        &'a mut self,
+        wanted: impl Fn(&Entry) -> bool + 'a,
+    ) -> impl Future<Output = Line> + 'a {
+        let waited_at = Location::caller();
+        within(PATIENCE, waited_at, async move {
             loop {
                 let event = self.handle.events.recv().await.expect("the line comes");
                 self.events.push(event.clone());
@@ -189,31 +196,34 @@ impl Running {
                 }
             }
         })
-        .await
     }
 
     /// Reads every event until the stream closes, and returns why the prompt ended.
-    async fn end(mut self) -> Ended {
-        let end = within_3_seconds(async {
-            while let Some(event) = self.handle.events.recv().await {
-                self.events.push(event);
-            }
-            self.handle.finish().await
-        })
-        .await
-        .expect("the session ends without an error");
-        let lines = self
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Recorded(line) => Some(line.clone()),
-                Event::MessageDelta { .. } => None,
+    #[track_caller]
+    fn end(mut self) -> impl Future<Output = Ended> {
+        let waited_at = Location::caller();
+        async move {
+            let end = within(PATIENCE, waited_at, async {
+                while let Some(event) = self.handle.events.recv().await {
+                    self.events.push(event);
+                }
+                self.handle.finish().await
             })
-            .collect();
-        Ended {
-            end,
-            events: self.events,
-            lines,
+            .await
+            .expect("the session ends without an error");
+            let lines = self
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Recorded(line) => Some(line.clone()),
+                    Event::MessageDelta { .. } => None,
+                })
+                .collect();
+            Ended {
+                end,
+                events: self.events,
+                lines,
+            }
         }
     }
 }
@@ -275,12 +285,91 @@ impl Ended {
     }
 }
 
-/// Fails the test instead of hanging it. Real time is only the bound here; no result depends
-/// on it.
-async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), work)
+/// How long a test waits for the session to get somewhere before it fails. Real time is only
+/// this bound; no result depends on it.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Fails the test instead of hanging it, naming the line that waited.
+#[track_caller]
+fn within_3_seconds<T>(work: impl Future<Output = T>) -> impl Future<Output = T> {
+    within(PATIENCE, Location::caller(), work)
+}
+
+/// Waits for `work` for at most `bound`. On a hang it panics with the line that waited and the
+/// processes the tests left alive, so a hang on a machine nobody can log in to shows where it
+/// stopped.
+async fn within<T>(
+    bound: Duration,
+    waited_at: &'static Location<'static>,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::time::timeout(bound, work)
         .await
-        .expect("the session should get there within 3 seconds")
+        .unwrap_or_else(|elapsed| {
+            panic!(
+                "the session should get past {waited_at} within {bound:?} ({elapsed})\n{}",
+                processes_left()
+            )
+        })
+}
+
+/// The processes this test binary started, their children, and any other process left in
+/// their groups, each with its parent, group and state, as `ps` shows them.
+fn processes_left() -> String {
+    let ps = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid=,stat=,command="])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let ps_id = ps.as_ref().map(std::process::Child::id).ok();
+    let listed = match ps.and_then(std::process::Child::wait_with_output) {
+        Ok(listed) if listed.status.success() => listed,
+        Ok(listed) => {
+            return format!(
+                "ps failed with {}: {}",
+                listed.status,
+                String::from_utf8_lossy(&listed.stderr)
+            );
+        }
+        Err(error) => return format!("ps could not run: {error}"),
+    };
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let rows: Vec<(u32, u32, u32, &str)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            let parent = fields.next()?.parse().ok()?;
+            let group = fields.next()?.parse().ok()?;
+            Some((pid, parent, group, line.trim()))
+        })
+        .collect();
+    let me = std::process::id();
+    let mut ours = HashSet::from([me]);
+    loop {
+        let known = ours.len();
+        for &(pid, parent, _, _) in &rows {
+            if ours.contains(&parent) {
+                ours.insert(pid);
+            }
+        }
+        if ours.len() == known {
+            break;
+        }
+    }
+    // A process whose parent has died keeps its group, so the groups find it.
+    let my_group = rows.iter().find(|row| row.0 == me).map(|row| row.2);
+    let groups: HashSet<u32> = rows
+        .iter()
+        .filter(|row| ours.contains(&row.0) && Some(row.2) != my_group)
+        .map(|row| row.2)
+        .collect();
+    rows.iter()
+        .filter(|row| row.0 != me && Some(row.0) != ps_id)
+        .filter(|row| ours.contains(&row.0) || groups.contains(&row.2))
+        .map(|row| row.3.chars().take(300).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 async fn run(script: Vec<Result<ModelReply, ModelFailure>>, limits: Limits) -> (Ended, Scratch) {
@@ -846,7 +935,9 @@ impl NamedPipe {
     /// Opening a named pipe blocks until a writer comes, so a plain thread waits for it. If no
     /// writer ever comes, the thread is left waiting and the test fails on its time bound.
     /// The thread starts at once, so the pipe has its reader before the future is awaited.
+    #[track_caller]
     fn closed(&self) -> impl Future<Output = ()> + use<> {
+        let waited_at = Location::caller();
         let (closed, wait) = tokio::sync::oneshot::channel();
         let path = self.0.clone();
         std::thread::spawn(move || {
@@ -854,8 +945,8 @@ impl NamedPipe {
             // The test may have ended already, and then nobody is waiting.
             let _ = closed.send(());
         });
-        async {
-            within_3_seconds(wait)
+        async move {
+            within(PATIENCE, waited_at, wait)
                 .await
                 .expect("the thread reading the pipe sends once it is closed");
         }
@@ -1507,4 +1598,29 @@ async fn a_cap_of_zero_allows_no_turn() {
         assert_eq!(ended.end, end);
         assert_eq!(model.requests().len(), 0);
     }
+}
+
+#[tokio::test]
+async fn a_wait_that_runs_out_names_its_line_and_the_processes_left() {
+    let mut sleeper = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let waited_at = Location::caller();
+    let hang = tokio::spawn(within(Duration::ZERO, waited_at, pending::<()>()));
+    let message = hang.await.unwrap_err().into_panic();
+    sleeper.kill().unwrap();
+    sleeper.wait().unwrap();
+
+    let message = message.downcast::<String>().unwrap();
+    assert!(message.contains(&format!("past {waited_at} ")), "{message}");
+    let listed: Vec<&str> = message.lines().skip(1).collect();
+    assert!(
+        listed
+            .iter()
+            .any(|row| row.starts_with(&format!("{} ", sleeper.id())) && row.ends_with("sleep 30")),
+        "{message}"
+    );
+    let me = format!("{} ", std::process::id());
+    assert!(!listed.iter().any(|row| row.starts_with(&me)), "{message}");
 }
