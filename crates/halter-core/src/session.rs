@@ -15,7 +15,9 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::event::{EndReason, Entry, Line, ToolStatus};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError};
-use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
+use crate::model::{
+    DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
+};
 use crate::profile::{Prices, Profile};
 use crate::record::{Record, RecordError};
 use crate::retry::{retry_wait, spread_permille};
@@ -58,8 +60,8 @@ pub enum Event {
     /// Text from the model as it arrives, before its reply is complete.
     ///
     /// The text belongs to no reply, and a client drops what it showed of it, when the next
-    /// recorded line is not the reply: a `model_call_failed` line for the same attempt, or
-    /// `prompt_ended` after a cancel or the prompt's time ran out during the call.
+    /// recorded line is not the reply: a `model_call_failed` line for the same attempt, or a
+    /// `model_call_stopped` line after a cancel or the prompt's time ran out during the call.
     MessageDelta {
         /// The turn the text belongs to.
         turn: u32,
@@ -262,8 +264,14 @@ enum CallOutcome {
     Ended(EndReason),
 }
 
+/// One attempt at a model call: how it ended, and the token counts it reported before then.
+struct Attempt {
+    ended: AttemptEnd,
+    usage: Option<Usage>,
+}
+
 /// How one attempt at a model call ended.
-enum Attempt {
+enum AttemptEnd {
     Done(Result<ModelReply, ModelFailure>),
     Cancelled,
     OutOfTime,
@@ -315,7 +323,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         self.write(Entry::AssistantMessage {
             turn,
             stop: reply.stop,
-            cost_usd: cost_usd(&reply.usage, self.prices.as_ref()),
+            cost_usd: self.cost_of(reply.usage.as_ref()),
             blocks: reply.blocks,
             usage: reply.usage,
             model: reply.model,
@@ -468,16 +476,27 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     ) -> Result<CallOutcome, SessionError> {
         let mut attempt = 1;
         loop {
-            let failure = match self.call_once(request, turn, attempt).await {
-                Attempt::Done(Ok(reply)) => return Ok(CallOutcome::Reply(reply)),
-                Attempt::Done(Err(failure)) => failure,
-                Attempt::Cancelled => return Ok(CallOutcome::Ended(EndReason::Cancelled)),
-                Attempt::OutOfTime => return Ok(CallOutcome::Ended(EndReason::TimeCap)),
+            let Attempt { ended, usage } = self.call_once(request, turn, attempt).await;
+            let failure = match ended {
+                AttemptEnd::Done(Ok(reply)) => return Ok(CallOutcome::Reply(reply)),
+                AttemptEnd::Done(Err(failure)) => failure,
+                AttemptEnd::Cancelled => {
+                    self.write_stopped(turn, attempt, usage).await?;
+                    return Ok(CallOutcome::Ended(EndReason::Cancelled));
+                }
+                AttemptEnd::OutOfTime => {
+                    self.write_stopped(turn, attempt, usage).await?;
+                    return Ok(CallOutcome::Ended(EndReason::TimeCap));
+                }
             };
             let spread = spread_permille(&self.id, self.prompt, turn, attempt);
             let time_left = self.limits.time_left(self.prompt_time());
             let (wait, ends) = match retry_wait(&failure, attempt, spread) {
-                Some(wait) if wait < time_left => (Some(wait), None),
+                // A failed attempt can be billed, so it can use up the cost cap too.
+                Some(wait) if wait < time_left => match self.cap_after(turn, usage.as_ref()) {
+                    Some(cap) => (None, Some(cap)),
+                    None => (Some(wait), None),
+                },
                 // A wait that would outlast the prompt's time is not started.
                 Some(_) => (None, Some(EndReason::TimeCap)),
                 None => (None, Some(end_after(&failure))),
@@ -487,6 +506,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 attempt,
                 failure,
                 retry_in_ms: wait.map(millis),
+                cost_usd: self.cost_of(usage.as_ref()),
+                usage,
             })
             .await?;
             if let Some(reason) = ends {
@@ -505,24 +526,56 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// Writes that an attempt was stopped part way, with what it had used by then.
+    async fn write_stopped(
+        &mut self,
+        turn: u32,
+        attempt: u32,
+        usage: Option<Usage>,
+    ) -> Result<(), SessionError> {
+        self.write(Entry::ModelCallStopped {
+            turn,
+            attempt,
+            cost_usd: self.cost_of(usage.as_ref()),
+            usage,
+        })
+        .await
+    }
+
+    /// The cap that would end the prompt once an attempt that used `usage` is counted, before
+    /// its line is written.
+    fn cap_after(&self, turn: u32, usage: Option<&Usage>) -> Option<EndReason> {
+        let mut used = self.used(turn - 1);
+        used.session_cost_usd = used
+            .session_cost_usd
+            .map(|cost| cost + self.cost_of(usage).unwrap_or_default());
+        self.limits.reached(&used)
+    }
+
+    /// What tokens cost, or none without prices or without the tokens.
+    fn cost_of(&self, usage: Option<&Usage>) -> Option<f64> {
+        cost_usd(usage?, self.prices.as_ref())
+    }
+
     /// Makes one model call, passing its text on as it arrives, unless the prompt is cancelled
-    /// or its time runs out first.
+    /// or its time runs out first. Either way the attempt carries the token counts the call
+    /// reported, since the provider bills a call cut off part way too.
     async fn call_once(&mut self, request: &ModelRequest, turn: u32, attempt: u32) -> Attempt {
         let time_left = self.limits.time_left(self.prompt_time());
         let out_of_time = self.clock.sleep(time_left);
         let (sink, mut deltas) = DeltaSink::channel();
         let call = self.model.call(request, &sink);
         tokio::pin!(out_of_time, call);
-        loop {
+        let ended = loop {
             tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => return Attempt::Cancelled,
-                () = &mut out_of_time => return Attempt::OutOfTime,
+                () = self.cancel.cancelled() => break AttemptEnd::Cancelled,
+                () = &mut out_of_time => break AttemptEnd::OutOfTime,
                 Some(text) = deltas.recv() => {
                     // A client that has fallen behind holds up the stream, but not a cancel.
                     tokio::select! {
                         biased;
-                        () = self.cancel.cancelled() => return Attempt::Cancelled,
+                        () = self.cancel.cancelled() => break AttemptEnd::Cancelled,
                         () = send(&self.events, Event::MessageDelta { turn, attempt, text }) => {}
                     }
                 }
@@ -531,9 +584,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     while let Ok(text) = deltas.try_recv() {
                         send(&self.events, Event::MessageDelta { turn, attempt, text }).await;
                     }
-                    return Attempt::Done(result);
+                    break AttemptEnd::Done(result);
                 }
             }
+        };
+        Attempt {
+            ended,
+            usage: sink.usage_seen(),
         }
     }
 
@@ -630,7 +687,7 @@ fn end_after(failure: &ModelFailure) -> EndReason {
         | ModelFailure::Stalled
         | ModelFailure::QuotaExhausted
         | ModelFailure::AuthFailed
-        | ModelFailure::ModelNotFound
+        | ModelFailure::ModelNotFound { .. }
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
         | ModelFailure::BadReply { .. } => EndReason::ModelError {

@@ -21,7 +21,11 @@ const SPEND_LIMIT_CODES: [&str; 3] = [
 /// The failure for a response whose status is not a success.
 pub(super) async fn from_response(response: Response) -> ModelFailure {
     let error = ErrorResponse::read(response).await;
-    from_error(Some(error.status), &error.body, error.retry_after_ms)
+    error.explain(from_error(
+        Some(error.status),
+        &error.body,
+        error.retry_after_ms,
+    ))
 }
 
 /// The failure for an error object, from a response body or from an `error` event in a stream.
@@ -41,7 +45,7 @@ pub(super) fn from_error(
         "overloaded_error" => ModelFailure::Overloaded,
         "api_error" | "timeout_error" => ModelFailure::ServerError,
         "authentication_error" | "permission_error" => ModelFailure::AuthFailed,
-        "not_found_error" => ModelFailure::ModelNotFound,
+        "not_found_error" => ModelFailure::ModelNotFound { message },
         // Read as the 413 it comes with, for the reason given there.
         "request_too_large" => ModelFailure::ContextTooLong,
         "invalid_request_error" => invalid_request(message),
@@ -100,7 +104,12 @@ mod tests {
             ("timeout_error", ModelFailure::ServerError),
             ("authentication_error", ModelFailure::AuthFailed),
             ("permission_error", ModelFailure::AuthFailed),
-            ("not_found_error", ModelFailure::ModelNotFound),
+            (
+                "not_found_error",
+                ModelFailure::ModelNotFound {
+                    message: "x".to_owned(),
+                },
+            ),
             ("request_too_large", ModelFailure::ContextTooLong),
         ] {
             for status in [None, Some(200), Some(500)] {
@@ -171,7 +180,12 @@ mod tests {
             (529, ModelFailure::Overloaded),
             (401, ModelFailure::AuthFailed),
             (403, ModelFailure::AuthFailed),
-            (404, ModelFailure::ModelNotFound),
+            (
+                404,
+                ModelFailure::ModelNotFound {
+                    message: String::new(),
+                },
+            ),
             (413, ModelFailure::ContextTooLong),
             (500, ModelFailure::ServerError),
             (502, ModelFailure::ServerError),

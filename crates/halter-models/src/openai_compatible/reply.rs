@@ -56,7 +56,8 @@ struct ReplyBuilder {
     /// The tool calls so far, by the index the stream gives each one.
     tool_calls: BTreeMap<u64, PartialCall>,
     finish_reason: Option<String>,
-    usage: Usage,
+    /// The token counts, or none until the server sends them.
+    usage: Option<Usage>,
 }
 
 #[derive(Default)]
@@ -84,7 +85,9 @@ impl ReplyBuilder {
         // With usage asked for, the counts come in a chunk of their own near the end. Some
         // servers send a count on every chunk instead, so the last one wins.
         if chunk["usage"].is_object() {
-            self.usage = usage(&chunk["usage"]);
+            let counts = usage(&chunk["usage"]);
+            self.usage = Some(counts);
+            deltas.report_usage(counts);
         }
         for choice in chunk["choices"].as_array().into_iter().flatten() {
             self.apply_choice(choice, deltas)?;

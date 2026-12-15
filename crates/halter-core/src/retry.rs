@@ -41,7 +41,7 @@ pub(crate) fn retry_wait(
         ModelFailure::BadReply { .. }
         | ModelFailure::QuotaExhausted
         | ModelFailure::AuthFailed
-        | ModelFailure::ModelNotFound
+        | ModelFailure::ModelNotFound { .. }
         | ModelFailure::ContextTooLong
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. } => None,

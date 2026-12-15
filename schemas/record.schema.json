@@ -100,6 +100,14 @@
           "format": "uint32",
           "minimum": 0
         },
+        "cost_usd": {
+          "description": "What those tokens cost in US dollars, or none without prices or without usage.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "failure": {
           "description": "Why it failed.",
           "$ref": "#/$defs/ModelFailure"
@@ -122,6 +130,17 @@
         "type": {
           "type": "string",
           "const": "model_call_failed"
+        },
+        "usage": {
+          "description": "The tokens the attempt used as far as the server said before it failed, or none\nwhen it said nothing.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -129,6 +148,52 @@
         "turn",
         "attempt",
         "failure"
+      ]
+    },
+    {
+      "description": "A model call was stopped part way, by a cancel or by the prompt's time running out.",
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "description": "Which attempt was stopped, counted from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "description": "What those tokens cost in US dollars, or none without prices or without usage.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "turn": {
+          "description": "The turn the call belongs to.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "model_call_stopped"
+        },
+        "usage": {
+          "description": "The tokens the attempt used as far as the server said before it was stopped, or\nnone when it said nothing.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "turn",
+        "attempt"
       ]
     },
     {
@@ -143,7 +208,7 @@
           }
         },
         "cost_usd": {
-          "description": "What the call cost in US dollars, or none when the profile has no prices.",
+          "description": "What the call cost in US dollars, or none when the profile has no prices or the\nserver did not report the tokens.",
           "type": [
             "number",
             "null"
@@ -173,8 +238,15 @@
           "const": "assistant_message"
         },
         "usage": {
-          "description": "The tokens the call used.",
-          "$ref": "#/$defs/Usage"
+          "description": "The tokens the call used, or none when the server did not report them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -182,7 +254,6 @@
         "turn",
         "stop",
         "blocks",
-        "usage",
         "model",
         "provider_content"
       ]
@@ -388,6 +459,19 @@
             "reason": {
               "type": "string",
               "const": "cost_cap"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The session has a cost cap, and a reply's cost could not be counted because the server\ndid not report its tokens.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "cost_unknown"
             }
           },
           "required": [
@@ -821,16 +905,21 @@
           ]
         },
         {
-          "description": "The provider does not know the model id.",
+          "description": "The server answered 404: it does not know the model id, or the base URL points at the\nwrong path.",
           "type": "object",
           "properties": {
             "kind": {
               "type": "string",
               "const": "model_not_found"
+            },
+            "message": {
+              "description": "What the server said, which tells the two apart.",
+              "type": "string"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "message"
           ]
         },
         {
@@ -1169,7 +1258,7 @@
       "type": "object",
       "properties": {
         "cost_usd": {
-          "description": "Cost in US dollars, or none when the profile has no prices.",
+          "description": "Cost in US dollars of those tokens, or none when the profile has no prices or a reply's\ntokens were not reported.",
           "type": [
             "number",
             "null"
@@ -1183,7 +1272,7 @@
           "minimum": 0
         },
         "usage": {
-          "description": "Tokens, added up over those calls.",
+          "description": "Tokens the server reported, added up over every attempt, failed and stopped ones too.",
           "$ref": "#/$defs/Usage"
         }
       },
