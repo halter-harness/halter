@@ -1,0 +1,44 @@
+# Halter
+
+An open-source agent harness: a Rust core in one binary, with Python at the edges for evaluation. It runs commands that a model writes, so correct behaviour and tight limits come before everything else.
+
+## How work is done here
+
+- Claude writes the code, tests, config and docs. The owner reads the pull request's summary and evidence, and very little of the code.
+- So a change has to prove itself. It is done when `scripts/check.sh` passes, its tests fail when the code is broken, and a fresh review has run with each finding fixed or answered.
+- Build what the task asks for and nothing for a future need.
+
+## Commands
+
+- Every check CI runs: `scripts/check.sh`
+- One Rust test: `cargo test -p <crate> <test_name>`
+- One Python test file: `cd python && uv run pytest tests/<file>.py`
+- Fix formatting: `cargo fmt --all`, and `cd python && uv run ruff format .`
+- Show breaks the tests would miss: `scripts/mutants.sh`. If `cargo mutants` is missing, `cargo install cargo-mutants --locked` takes about a minute.
+
+## Layout
+
+- `crates/`: the Rust workspace. Each crate is a folder directly under it.
+- `python/`: the `halter-harness` Python package, for evaluation and the experiment checker.
+- `experiments/`: one folder per experiment, holding its plan and result. `experiments/README.md` has the rules.
+- `scripts/`: the check command and other small repo scripts.
+- `.claude/rules/`: the rules for Rust code, tests and writing. They load with this file.
+- `REVIEW.md`: what a review looks for.
+
+## Before you open a pull request
+
+1. Run `scripts/check.sh`. Keep the last lines of its output.
+2. Run `scripts/mutants.sh`. For each missed break, add or sharpen a test, or write down why it cannot matter.
+3. If the task came with a design, go through it line by line. Each requirement has code and a test, or the pull request says what was left out and why.
+4. Run `/code-review high`, which reviews the change with fresh eyes against `REVIEW.md`. Fix each Important finding. Fix or answer the rest.
+5. Run `/security-review` too when the change runs commands, writes files, talks to the network or handles keys.
+6. Fill in every section of the pull request template. Paste evidence; do not describe it.
+
+## Easy to get wrong
+
+- Tests never wait on real time and never reach the network or a real model.
+- No secret, real personal data or real trace goes into code, a test, a fixture or a pull request. Use made-up data.
+- Claude never adds a `Signed-off-by` line. The owner's merge on GitHub adds his.
+- A change that claims to make Halter score higher, cost less or behave better needs an experiment whose plan merged first.
+- Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the pull request.
+- Nothing new goes into the pull request checks in `.github/workflows/` without the owner's go-ahead. They stay under three minutes.

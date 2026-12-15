@@ -18,7 +18,7 @@ Git adds a line like this to the message, using your `user.name` and `user.email
 Signed-off-by: Your Name <you@example.com>
 ```
 
-The sign-off must match the commit's author. CI checks every commit in a pull request and fails if one is missing. To fix commits you have already made:
+The sign-off must match the commit's author. CI checks every commit in a pull request and fails if one is missing. The one exception is a commit written by Claude: the maintainer who merges it signs off the squashed commit, and CI checks that on `main`. To fix commits you have already made:
 
 ```sh
 git rebase --signoff main
@@ -32,15 +32,7 @@ There is no CLA. Contributions are accepted under the Apache License 2.0, as sec
 Run the same checks CI runs:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked
-cargo test --workspace --locked
-
-cd python
-uv run ruff format --check .
-uv run ruff check .
-uv run pytest -q
-uv run halter-check-experiments ../experiments
+scripts/check.sh
 ```
 
 ## Changes that claim to improve the harness

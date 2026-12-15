@@ -1,3 +1,5 @@
 [toolchain]
-channel = "stable"
+# A fixed version, so a new compiler release never fails a change that did not touch the code.
+# Raise it in a pull request of its own.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

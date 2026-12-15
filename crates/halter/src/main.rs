@@ -1,5 +1,11 @@
 //! The `halter` command. For now it only reports its version: the harness itself is not built yet.
 
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the command writes its answer and its errors straight to the terminal"
+)]
+
 use std::process::ExitCode;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");

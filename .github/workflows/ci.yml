@@ -8,46 +8,51 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run for the older one. Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
-  rust:
-    name: Rust (fmt, clippy, test)
+  check:
+    # The one check a pull request needs to merge. It runs the same script a person runs locally.
+    name: check
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # rustup reads rust-toolchain.toml and installs the pinned channel with rustfmt and clippy.
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked
-      - run: cargo test --workspace --locked
-
-  python:
-    name: Python (format, lint, test)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: python
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv sync --locked
-      - run: uv run ruff format --check .
-      - run: uv run ruff check .
-      - run: uv run pytest -q
+      # Installs the Rust version rust-toolchain.toml names, with rustfmt and clippy.
+      - run: rustup toolchain install
+      - run: scripts/check.sh
 
-  experiments:
-    name: Experiment schemas
-    runs-on: ubuntu-latest
+  macos:
+    # Halter starts and stops processes, which differs between Linux and macOS. GitHub runs few
+    # macOS jobs at once, so this runs after a merge and never holds a pull request up.
+    name: check on macOS
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv run --project python --locked halter-check-experiments experiments
+      - run: rustup toolchain install
+      - run: scripts/check.sh
 
   dco:
     name: DCO sign-off
-    # Only pull requests: every change reaches main through one, so each commit is checked there.
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - run: scripts/check-dco.sh "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+      # In a pull request, commits written by Claude are signed off later, by the person who merges.
+      - if: github.event_name == 'pull_request'
+        run: >-
+          scripts/check-dco.sh
+          "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"
+          --signed-at-merge "noreply@anthropic.com"
+      # On main there is no exception: every commit carries its author's sign-off.
+      - if: github.event_name == 'push'
+        run: scripts/check-dco.sh "${{ github.event.before }}" "${{ github.sha }}"
