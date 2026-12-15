@@ -36,6 +36,22 @@ pub(crate) const KEY: &str = "example-key-not-real";
 
 pub(crate) struct Scratch(PathBuf);
 
+/// Where scratch folders go: memory-backed `/dev/shm` where the machine has it, else the
+/// temporary folder.
+///
+/// Halter syncs every record line and every edit to disk, 22 syncs in one dates
+/// session. On a shared CI disk the syncs of one edit have taken over a second, which breaks the
+/// 3-second limit on a test. A sync to memory returns at once, so the tests time Halter
+/// rather than the disk.
+fn scratch_root() -> PathBuf {
+    let memory = Path::new("/dev/shm");
+    if memory.is_dir() {
+        memory.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 impl Scratch {
     /// Makes the folder, with a profile that points at `base_url`.
     pub(crate) fn new(base_url: &str) -> Scratch {
@@ -45,7 +61,7 @@ impl Scratch {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
-        let path = std::env::temp_dir().join(name);
+        let path = scratch_root().join(name);
         fs::create_dir_all(path.join("workspace/src")).unwrap();
         fs::create_dir_all(path.join("workspace/tests")).unwrap();
         fs::create_dir_all(path.join("home")).unwrap();
