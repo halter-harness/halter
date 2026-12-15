@@ -4,6 +4,7 @@
 //! reach the loop. The provider adapters live in `halter-models`.
 
 pub mod clock;
+pub mod context;
 pub mod event;
 pub mod limits;
 pub mod manifest;

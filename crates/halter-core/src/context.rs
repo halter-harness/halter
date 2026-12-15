@@ -1,0 +1,238 @@
+//! The context builder: turns a session record into the next model request.
+//!
+//! It keeps no memory of its own. The same lines always give the same request, byte for byte.
+//! In a record with no branches, each request only adds to the end of the one before it, which
+//! keeps a provider's reasoning blocks valid and its prompt cache warm.
+
+use crate::event::{Entry, Line, ToolStatus};
+use crate::manifest::Manifest;
+use crate::model::{Block, Message, ModelRequest, StopReason, ToolResult};
+use crate::sha256::sha256_hex;
+
+/// Why a record cannot be turned into a request.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ContextError {
+    /// The lines do not start with the session's manifest.
+    #[error("the record does not start with a session_started line")]
+    NoManifest,
+    /// A line's parent is not one of the lines before it.
+    #[error("line {seq} names a parent that is not in the record")]
+    BrokenChain {
+        /// The line with the bad parent.
+        seq: u64,
+    },
+    /// A tool call in a reply has no result yet, and both API formats refuse such a history.
+    #[error("tool call {call_id:?} has no result")]
+    MissingResult {
+        /// The call with no result.
+        call_id: String,
+    },
+    /// A result answers no tool call of the reply before it.
+    #[error(
+        "line {seq} is a result for tool call {call_id:?}, which the reply before it did not make"
+    )]
+    StrayResult {
+        /// The result line.
+        seq: u64,
+        /// The call id it names.
+        call_id: String,
+    },
+}
+
+/// Builds the request for the next model call from the record's lines.
+///
+/// A caller can rely on this:
+/// - The history is the chain of lines found by walking `parent` back from the last line.
+/// - `system`, `tools`, the output limit and the effort come from line 0, never from the build
+///   that is running, so a resumed session sends what it sent before.
+/// - Each prompt becomes a user message. Each complete reply, one that stopped as `end_turn`
+///   or `tool_use` with text or a tool call in it, becomes an assistant message, followed by
+///   one message holding a result for every tool call it made, in the order of the calls. A
+///   reply that was cut off or refused is left out, and so is one with no text and no call,
+///   which both API formats refuse in the middle of a history. Lines that are not messages,
+///   such as `turn_started`, are left out too.
+/// - Results are paired with calls only within the reply they follow, so a call id that a
+///   provider reuses in a later reply cannot pick up an earlier result.
+/// - A result is marked as an error unless its status is `completed`.
+pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
+    let chain = chain(lines)?;
+    let Some((first, rest)) = chain.split_first() else {
+        return Err(ContextError::NoManifest);
+    };
+    let Entry::SessionStarted(manifest) = &first.entry else {
+        return Err(ContextError::NoManifest);
+    };
+    let mut messages = Messages::default();
+    for line in rest {
+        messages.add(line)?;
+    }
+    Ok(request(manifest, messages.finish()?))
+}
+
+/// The SHA-256 of a request's JSON form, in lowercase hex, as `turn_started` stores it.
+///
+/// # Panics
+///
+/// Never: only a map with keys that are not strings fails to convert, and the only maps in a
+/// request are JSON values, whose keys are strings.
+pub fn request_sha256(request: &ModelRequest) -> String {
+    let json = serde_json::to_vec(request)
+        .expect("a request's only maps are JSON values with string keys, so it converts to JSON");
+    sha256_hex(&json)
+}
+
+fn request(manifest: &Manifest, messages: Vec<Message>) -> ModelRequest {
+    ModelRequest {
+        system: manifest.prompt.text.clone(),
+        tools: manifest.tools.clone(),
+        messages,
+        max_output_tokens: manifest.profile.model.max_output_tokens,
+        effort: manifest.profile.model.effort,
+    }
+}
+
+/// The lines from line 0 to the last line, following each line's parent.
+fn chain(lines: &[Line]) -> Result<Vec<&Line>, ContextError> {
+    let mut chain = Vec::new();
+    let mut next = lines.last();
+    while let Some(line) = next {
+        chain.push(line);
+        next = match line.parent {
+            None => None,
+            Some(parent) => {
+                // A parent too large for an index cannot be in the slice, and is reported as a
+                // broken chain below like any other missing parent.
+                let found = usize::try_from(parent)
+                    .ok()
+                    .and_then(|index| lines.get(index))
+                    .filter(|found| found.seq == parent && parent < line.seq);
+                Some(found.ok_or(ContextError::BrokenChain { seq: line.seq })?)
+            }
+        };
+    }
+    chain.reverse();
+    Ok(chain)
+}
+
+/// The messages built so far, with the calls of the last reply still waiting for results.
+#[derive(Default)]
+struct Messages {
+    done: Vec<Message>,
+    open: Vec<OpenCall>,
+}
+
+struct OpenCall {
+    id: String,
+    result: Option<ToolResult>,
+}
+
+impl Messages {
+    fn add(&mut self, line: &Line) -> Result<(), ContextError> {
+        match &line.entry {
+            Entry::PromptStarted { text, .. } => {
+                self.close_reply()?;
+                self.done.push(Message::User { text: text.clone() });
+            }
+            Entry::AssistantMessage {
+                stop,
+                blocks,
+                provider_content,
+                ..
+            } => {
+                self.close_reply()?;
+                if is_complete(*stop) && !blocks.is_empty() {
+                    self.open = blocks
+                        .iter()
+                        .filter_map(call_id)
+                        .map(OpenCall::new)
+                        .collect();
+                    self.done.push(Message::Assistant {
+                        blocks: blocks.clone(),
+                        provider_content: provider_content.clone(),
+                    });
+                }
+            }
+            Entry::ToolCallFinished {
+                call_id,
+                status,
+                output,
+                ..
+            } => self.answer(line.seq, call_id, *status, output)?,
+            Entry::SessionStarted(_)
+            | Entry::TurnStarted { .. }
+            | Entry::ModelCallFailed { .. }
+            | Entry::ToolCallStarted { .. }
+            | Entry::SessionResumed { .. }
+            | Entry::PromptEnded { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn answer(
+        &mut self,
+        seq: u64,
+        call_id: &str,
+        status: ToolStatus,
+        output: &str,
+    ) -> Result<(), ContextError> {
+        let stray = || ContextError::StrayResult {
+            seq,
+            call_id: call_id.to_owned(),
+        };
+        let call = self
+            .open
+            .iter_mut()
+            .find(|call| call.id == call_id && call.result.is_none())
+            .ok_or_else(stray)?;
+        call.result = Some(ToolResult {
+            call_id: call_id.to_owned(),
+            output: output.to_owned(),
+            is_error: status != ToolStatus::Completed,
+        });
+        Ok(())
+    }
+
+    /// Puts the results of the last reply's calls into one message, once every call has one.
+    fn close_reply(&mut self) -> Result<(), ContextError> {
+        if self.open.is_empty() {
+            return Ok(());
+        }
+        let mut results = Vec::with_capacity(self.open.len());
+        for call in self.open.drain(..) {
+            results.push(
+                call.result
+                    .ok_or(ContextError::MissingResult { call_id: call.id })?,
+            );
+        }
+        self.done.push(Message::ToolResults { results });
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<Message>, ContextError> {
+        self.close_reply()?;
+        Ok(self.done)
+    }
+}
+
+impl OpenCall {
+    fn new(id: String) -> OpenCall {
+        OpenCall { id, result: None }
+    }
+}
+
+/// Whether a reply was finished, so its tool calls run and it is sent back on later turns.
+fn is_complete(stop: StopReason) -> bool {
+    match stop {
+        StopReason::EndTurn | StopReason::ToolUse => true,
+        StopReason::OutputLimit | StopReason::ContextFull | StopReason::Refused => false,
+    }
+}
+
+/// The id of a block that asks for a tool, including one whose input is not valid JSON, since
+/// that call also needs a result.
+fn call_id(block: &Block) -> Option<String> {
+    match block {
+        Block::ToolCall { id, .. } | Block::MalformedToolCall { id, .. } => Some(id.clone()),
+        Block::Text { .. } => None,
+    }
+}

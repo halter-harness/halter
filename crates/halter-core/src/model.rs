@@ -155,7 +155,10 @@ pub enum ModelFailure {
 
 /// One call to a model: everything the adapter sends, apart from the model id and the endpoint,
 /// which the adapter was set up with.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Its JSON form is Halter's own, not any provider's, so its hash in the record does not change
+/// with the adapter.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelRequest {
     /// The system prompt.
     pub system: String,
@@ -170,7 +173,8 @@ pub struct ModelRequest {
 }
 
 /// One message of the conversation sent to a model.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
 pub enum Message {
     /// What the user asked.
     User {
@@ -193,7 +197,7 @@ pub enum Message {
 }
 
 /// What one tool call gave back, as the model will read it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolResult {
     /// The id of the tool call this answers.
     pub call_id: String,
