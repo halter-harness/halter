@@ -1,0 +1,28 @@
+[project]
+name = "halter-harness"
+version = "0.0.1"
+description = "Python side of Halter: the Harbor adapter and eval tools. Being built."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = ["jsonschema[format-nongpl]>=4.23"]
+
+[project.scripts]
+halter-check-experiments = "halter_harness.check_experiments:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "D100", "D103"]
+
+[tool.ruff.lint.per-file-ignores]
+# A test's name already says what it checks.
+"tests/*" = ["D103"]

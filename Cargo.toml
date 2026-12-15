@@ -1,0 +1,16 @@
+[workspace]
+members = ["crates/halter"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/halter-harness/halter"
+
+[workspace.lints.rust]
+# The core runs model-written commands, so it never opts out of Rust's memory checks.
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "plan_sha256": "REPLACED_BY_TEST",
+  "started_at": "2027-01-10T09:00:00Z",
+  "finished_at": "2027-01-10T15:30:00Z",
+  "harbor": { "job_ids": ["job-example-1"], "lock_sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
+  "harness_manifest": {
+    "version": "0.0.1",
+    "commit": "2222222222222222222222222222222222222222",
+    "dirty": false,
+    "profile_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "model_id": "example-model-1",
+    "provider": "example-provider"
+  },
+  "dataset": { "name": "example-bench", "version": "1.0", "split_sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
+  "tries_per_task": 3,
+  "trial_counts": { "run": 60, "graded": 59, "infrastructure_error": 1, "excluded": 0 },
+  "scores": { "baseline": { "solved_percent": 40.0 }, "candidate": { "solved_percent": 41.5 } },
+  "paired_difference": { "estimate": 1.5, "lower": -2.1, "upper": 5.1, "confidence": 0.9, "method": "paired-t" },
+  "cost_usd": { "baseline": 12.4, "candidate": 10.9 },
+  "decision": "not-proven",
+  "stats": { "script_version": "0.0.1", "bootstrap_seed": 7 },
+  "trace_links": { "harbor_job": "https://example.com/jobs/job-example-1" }
+}

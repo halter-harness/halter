@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/halter-harness/halter/experiments/schema/result.schema.json",
+  "title": "Experiment result",
+  "description": "result.json: written only by the Python eval tool after the run, never by hand.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "plan_sha256", "started_at", "finished_at", "harbor", "harness_manifest", "dataset", "tries_per_task", "trial_counts", "scores", "paired_difference", "cost_usd", "decision", "stats", "trace_links"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "plan_sha256": { "$ref": "#/$defs/sha256", "description": "Hash of plan.toml as it was when the run started. CI fails if plan.toml changes afterwards." },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "harbor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_ids", "lock_sha256"],
+      "properties": {
+        "job_ids": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "lock_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "harness_manifest": {
+      "type": "object",
+      "description": "Copied from the run manifest the halter binary emits.",
+      "additionalProperties": false,
+      "required": ["version", "commit", "dirty", "profile_sha256", "model_id", "provider"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "dirty": { "type": "boolean" },
+        "profile_sha256": { "$ref": "#/$defs/sha256" },
+        "model_id": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 }
+      }
+    },
+    "dataset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "split_sha256"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "split_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "tries_per_task": { "type": "integer", "minimum": 1 },
+    "trial_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run", "graded", "infrastructure_error", "excluded"],
+      "properties": {
+        "run": { "type": "integer", "minimum": 0 },
+        "graded": { "type": "integer", "minimum": 0 },
+        "infrastructure_error": { "type": "integer", "minimum": 0 },
+        "excluded": { "type": "integer", "minimum": 0 },
+        "exclusion_reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "candidate"],
+      "properties": {
+        "baseline": { "$ref": "#/$defs/score" },
+        "candidate": { "$ref": "#/$defs/score" }
+      }
+    },
+    "paired_difference": {
+      "type": "object",
+      "description": "Candidate minus baseline, in percentage points, averaged per task first.",
+      "additionalProperties": false,
+      "required": ["estimate", "lower", "upper", "confidence", "method"],
+      "properties": {
+        "estimate": { "type": "number" },
+        "lower": { "type": "number" },
+        "upper": { "type": "number" },
+        "confidence": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "method": { "enum": ["paired-t", "task-bootstrap"] }
+      }
+    },
+    "cost_usd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "candidate"],
+      "properties": {
+        "baseline": { "type": "number", "minimum": 0 },
+        "candidate": { "type": "number", "minimum": 0 }
+      }
+    },
+    "decision": { "enum": ["keep", "not-proven", "vetoed"] },
+    "veto_reason": { "type": "string", "description": "Required when the decision is vetoed." },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["script_version"],
+      "properties": {
+        "script_version": { "type": "string", "minLength": 1 },
+        "bootstrap_seed": { "type": "integer" }
+      }
+    },
+    "trace_links": {
+      "type": "object",
+      "description": "Where the full traces live. The repo holds entries, not artifacts.",
+      "additionalProperties": { "type": "string", "format": "uri" }
+    }
+  },
+  "if": { "properties": { "decision": { "const": "vetoed" } } },
+  "then": { "required": ["veto_reason"] },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "score": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["solved_percent"],
+      "properties": {
+        "solved_percent": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    }
+  }
+}
