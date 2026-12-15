@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::failure;
 use crate::sse::{EventStream, SseEvent};
+use crate::tool_call_ids::check_tool_calls;
 
 /// Reads events until the message ends, and returns the whole reply.
 ///
@@ -143,6 +144,7 @@ impl ReplyBuilder {
                 _ => {}
             }
         }
+        check_tool_calls(&blocks)?;
         Ok(ModelReply {
             blocks,
             stop,
@@ -431,6 +433,28 @@ mod tests {
                 cache_write_tokens: 30,
                 output_tokens: 40,
             }
+        );
+    }
+
+    #[test]
+    fn two_tool_calls_with_one_id_are_a_bad_reply() {
+        let tool_use = |index: usize| {
+            json!({"type": "content_block_start", "index": index, "content_block":
+                {"type": "tool_use", "id": "toolu_same", "name": "shell", "input": {}}})
+        };
+        let reply = apply_all(&[
+            json!({"type": "message_start", "message": {"model": "claude-example-1", "usage": {}}}),
+            tool_use(0),
+            tool_use(1),
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {}}),
+        ])
+        .unwrap()
+        .finish();
+        assert_eq!(
+            reply.err(),
+            Some(bad_reply(
+                "two tool calls share the id \"toolu_same\"".to_owned()
+            ))
         );
     }
 }

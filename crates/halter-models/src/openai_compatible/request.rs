@@ -41,7 +41,7 @@ fn messages(system: &str, messages: &[Message]) -> Vec<Value> {
     let mut written = vec![json!({"role": "system", "content": system})];
     for message in messages {
         match message {
-            Message::User { text } => written.push(json!({"role": "user", "content": text})),
+            Message::User { text } => add_user(&mut written, text),
             Message::Assistant {
                 blocks,
                 provider_content,
@@ -55,6 +55,20 @@ fn messages(system: &str, messages: &[Message]) -> Vec<Value> {
         }
     }
     written
+}
+
+/// Adds a user message. Two in a row, such as when a prompt ended with no complete reply and
+/// the next one followed, become one, because some servers refuse two user messages in a row.
+fn add_user(written: &mut Vec<Value>, text: &str) {
+    if let Some(last) = written.last_mut()
+        && last["role"] == "user"
+        && let Some(Value::String(earlier)) = last.get_mut("content")
+    {
+        earlier.push_str("\n\n");
+        earlier.push_str(text);
+        return;
+    }
+    written.push(json!({"role": "user", "content": text}));
 }
 
 /// One tool message. The format has no flag for a failed call, so the output text alone tells
@@ -73,12 +87,9 @@ fn assistant_from_blocks(blocks: &[Block]) -> Value {
             Block::ToolCall { id, name, input } => {
                 tool_calls.push(tool_call(id, name, &input.to_string()));
             }
-            Block::MalformedToolCall {
-                id,
-                name,
-                arguments,
-                ..
-            } => tool_calls.push(tool_call(id, name, arguments)),
+            // A server whose chat template parses arguments would refuse the text that was not
+            // valid JSON. The call's result already tells the model what was wrong.
+            Block::MalformedToolCall { id, name, .. } => tool_calls.push(tool_call(id, name, "{}")),
         }
     }
     let mut message = json!({"role": "assistant", "content": content});
@@ -101,6 +112,12 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Value {
 mod tests {
     use super::*;
     use halter_core::model::{Effort, ProviderContent};
+
+    fn ask(text: &str) -> Message {
+        Message::User {
+            text: text.to_owned(),
+        }
+    }
 
     fn request(messages: Vec<Message>) -> ModelRequest {
         ModelRequest {
@@ -201,9 +218,39 @@ mod tests {
                     {"id": "toolu_1", "type": "function",
                      "function": {"name": "shell", "arguments": "{\"command\":\"ls\"}"}},
                     {"id": "toolu_2", "type": "function",
-                     "function": {"name": "shell", "arguments": "{\"command\": "}},
+                     "function": {"name": "shell", "arguments": "{}"}},
                 ],
             })
+        );
+    }
+
+    #[test]
+    fn user_messages_in_a_row_become_one() {
+        let asked = request(vec![ask("Fix the test."), ask("Use the dates module.")]);
+        assert_eq!(
+            body("m", &asked)["messages"],
+            json!([
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Fix the test.\n\nUse the dates module."},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_user_message_after_tool_results_stays_apart() {
+        let asked = request(vec![
+            Message::ToolResults {
+                results: vec![ToolResult {
+                    call_id: "call_a".to_owned(),
+                    output: "ok".to_owned(),
+                    is_error: false,
+                }],
+            },
+            ask("Now commit."),
+        ]);
+        assert_eq!(
+            body("m", &asked)["messages"][2],
+            json!({"role": "user", "content": "Now commit."})
         );
     }
 
