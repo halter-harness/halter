@@ -1,0 +1,530 @@
+//! Writes session records to a scratch folder and reads them back.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use halter_core::event::{Entry, Line, SCHEMA_VERSION};
+use halter_core::manifest::Manifest;
+use halter_core::record::{Record, RecordError};
+use jiff::Timestamp;
+
+const FIXTURE: &str = include_str!("fixtures/record.jsonl");
+const SESSION: &str = "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90";
+
+/// A folder under the system's temporary folder, removed when the test ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-record-test-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        // Left over only if an earlier run was killed; a missing folder is fine.
+        let _ = fs::remove_dir_all(&path);
+        Scratch(path)
+    }
+
+    fn sessions(&self) -> &Path {
+        &self.0
+    }
+
+    fn record_file(&self) -> PathBuf {
+        self.0.join(SESSION).join("record.jsonl")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A test that failed may not have made the folder, and a drop cannot report an error.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture_lines() -> Vec<Line> {
+    FIXTURE
+        .lines()
+        .map(|text| serde_json::from_str(text).expect("the fixture's lines are valid"))
+        .collect()
+}
+
+fn manifest() -> Manifest {
+    match fixture_lines().remove(0).entry {
+        Entry::SessionStarted(manifest) => *manifest,
+        other => panic!("fixture line 0 is {other:?}"),
+    }
+}
+
+fn time(text: &str) -> Timestamp {
+    text.parse().expect("the tests write valid times")
+}
+
+/// Creates a session and appends fixture lines 1 to `count`, then lets the record go.
+fn write_session(scratch: &Scratch, count: usize) -> Vec<Line> {
+    let (mut record, first) =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), manifest())
+            .expect("a new session in an empty folder can be created");
+    let mut written = vec![first];
+    for line in fixture_lines().into_iter().skip(1).take(count) {
+        let line = record
+            .append(line.ts, line.entry)
+            .expect("the record takes the line");
+        written.push(line);
+    }
+    written
+}
+
+fn add_bytes(path: &Path, bytes: &[u8]) {
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .expect("the record file can be added to");
+}
+
+#[test]
+fn lines_read_back_are_the_lines_written() {
+    let scratch = Scratch::new();
+    let written = write_session(&scratch, 4);
+
+    let reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    assert_eq!(reopened.lines, written);
+    assert_eq!(reopened.bytes_cut, 0);
+}
+
+#[test]
+fn lines_are_chained_by_seq_and_parent() {
+    let scratch = Scratch::new();
+    let written = write_session(&scratch, 3);
+    let chain: Vec<(u64, Option<u64>)> = written.iter().map(|l| (l.seq, l.parent)).collect();
+    assert_eq!(chain, [(0, None), (1, Some(0)), (2, Some(1)), (3, Some(2))]);
+}
+
+#[test]
+fn the_file_holds_the_lines_byte_for_byte() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 18);
+    let fixture_after_line_0: Vec<&str> = FIXTURE.lines().skip(1).collect();
+    let file = fs::read_to_string(scratch.record_file()).unwrap();
+    let file_after_line_0: Vec<&str> = file.lines().skip(1).collect();
+    assert_eq!(file_after_line_0, fixture_after_line_0);
+    assert!(file.ends_with('\n'));
+}
+
+#[test]
+fn a_reopened_record_carries_on_from_the_next_seq() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 2);
+    let mut reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    let entry = fixture_lines().remove(3).entry;
+    let line = reopened
+        .record
+        .append(time("2027-01-10T09:02:00Z"), entry)
+        .unwrap();
+    assert_eq!((line.seq, line.parent), (3, Some(2)));
+    drop(reopened);
+    assert_eq!(
+        Record::open(scratch.sessions(), SESSION)
+            .unwrap()
+            .lines
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn the_time_is_cut_to_the_millisecond() {
+    let scratch = Scratch::new();
+    let (mut record, _) =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), manifest()).unwrap();
+    let entry = fixture_lines().remove(1).entry;
+    let line = record
+        .append(time("2027-01-10T09:00:01.123987Z"), entry)
+        .unwrap();
+    assert_eq!(line.ts, time("2027-01-10T09:00:01.123Z"));
+}
+
+#[test]
+fn a_half_written_last_line_is_cut_off() {
+    let scratch = Scratch::new();
+    let written = write_session(&scratch, 3);
+    let good_len = fs::metadata(scratch.record_file()).unwrap().len();
+    let torn = br#"{"seq":4,"parent":3,"ts":"2027-01"#;
+    add_bytes(&scratch.record_file(), torn);
+
+    let reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    assert_eq!(reopened.bytes_cut, torn.len() as u64);
+    assert_eq!(reopened.lines, written);
+    assert_eq!(fs::metadata(scratch.record_file()).unwrap().len(), good_len);
+}
+
+#[test]
+fn a_complete_last_line_that_does_not_parse_is_kept_and_reported() {
+    // A write puts its newline last, so a line that has one was not cut short. It may come
+    // from a newer build, and cutting it could lose a step that really happened.
+    let scratch = Scratch::new();
+    write_session(&scratch, 3);
+    add_bytes(&scratch.record_file(), b"{\"seq\":4,\"par\n");
+    let before = fs::read(scratch.record_file()).unwrap();
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 4, .. }),
+        "got {error}"
+    );
+    assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+}
+
+#[test]
+fn a_bad_line_before_the_last_means_the_record_is_damaged() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 3);
+    let file = fs::read_to_string(scratch.record_file()).unwrap();
+    let mut lines: Vec<&str> = file.lines().collect();
+    lines[2] = "not json";
+    fs::write(scratch.record_file(), lines.join("\n") + "\n").unwrap();
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 2, .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_line_out_of_order_means_the_record_is_damaged() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 3);
+    let file = fs::read_to_string(scratch.record_file()).unwrap();
+    let mut lines: Vec<&str> = file.lines().collect();
+    lines.swap(1, 2);
+    fs::write(scratch.record_file(), lines.join("\n") + "\n").unwrap();
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 1, .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_record_whose_line_0_was_never_finished_is_damaged() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.sessions().join(SESSION)).unwrap();
+    fs::write(scratch.record_file(), br#"{"seq":0,"par"#).unwrap();
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 0, .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_session_folder_with_no_record_file_is_damaged() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.sessions().join(SESSION)).unwrap();
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 0, .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_record_from_a_newer_format_is_refused() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 1);
+    let file = fs::read_to_string(scratch.record_file()).unwrap();
+    let newer = SCHEMA_VERSION + 1;
+    let changed = file.replacen(
+        &format!("\"schema_version\":{SCHEMA_VERSION},"),
+        &format!("\"schema_version\":{newer},"),
+        1,
+    );
+    assert_ne!(changed, file);
+    fs::write(scratch.record_file(), changed).unwrap();
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::NewerFormat { found, .. } if found == u64::from(newer)),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_session_in_use_cannot_be_opened_a_second_time() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 1);
+    let held = Record::open(scratch.sessions(), SESSION).unwrap();
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(matches!(error, RecordError::InUse { .. }), "got {error}");
+    drop(held);
+    assert!(Record::open(scratch.sessions(), SESSION).is_ok());
+}
+
+#[test]
+fn a_new_session_is_held_from_the_moment_it_is_created() {
+    let scratch = Scratch::new();
+    let (_record, _) =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), manifest()).unwrap();
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(matches!(error, RecordError::InUse { .. }), "got {error}");
+}
+
+#[test]
+fn a_session_id_cannot_be_created_twice() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 1);
+    let error =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), manifest()).unwrap_err();
+    assert!(
+        matches!(error, RecordError::AlreadyExists { .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn opening_a_session_that_does_not_exist_is_refused() {
+    let scratch = Scratch::new();
+    let error = Record::open(scratch.sessions(), "no-such-session").unwrap_err();
+    assert!(matches!(error, RecordError::NotFound { .. }), "got {error}");
+}
+
+#[test]
+fn a_session_id_that_reads_as_a_path_is_refused() {
+    let scratch = Scratch::new();
+    for id in [
+        "",
+        "..",
+        "../elsewhere",
+        "a/b",
+        "a\\b",
+        "with space",
+        "Upper-Case",
+    ] {
+        let error = Record::open(scratch.sessions(), id).unwrap_err();
+        assert!(
+            matches!(error, RecordError::BadSessionId(_)),
+            "{id:?} gave {error}"
+        );
+
+        let mut bad = manifest();
+        bad.session_id = id.to_owned();
+        let error =
+            Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), bad).unwrap_err();
+        assert!(
+            matches!(error, RecordError::BadSessionId(_)),
+            "{id:?} gave {error}"
+        );
+    }
+    assert!(!scratch.sessions().exists());
+}
+
+/// Replaces line `index` of the record file with `text`.
+fn replace_line(scratch: &Scratch, index: usize, text: &str) {
+    let file = fs::read_to_string(scratch.record_file()).expect("the record file exists");
+    let mut lines: Vec<&str> = file.lines().collect();
+    lines[index] = text;
+    fs::write(scratch.record_file(), lines.join("\n") + "\n").expect("the file can be written");
+}
+
+#[test]
+fn a_damaged_line_is_reported_without_quoting_it() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 3);
+    replace_line(
+        &scratch,
+        2,
+        r#"{"seq":"made-up-secret-value","parent":1,"ts":"2027-01-10T09:00:00.000Z","type":"x"}"#,
+    );
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 2, .. }),
+        "got {error}"
+    );
+    assert!(
+        error.to_string().contains("not a valid record line"),
+        "got {error}"
+    );
+    assert!(
+        !error.to_string().contains("made-up-secret-value"),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_second_session_started_line_means_the_record_is_damaged() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 3);
+    let file = fs::read_to_string(scratch.record_file()).unwrap();
+    let line_0 = file.lines().next().unwrap().to_owned();
+    replace_line(
+        &scratch,
+        3,
+        &line_0.replacen(r#""seq":0,"parent":null"#, r#""seq":3,"parent":2"#, 1),
+    );
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 3, .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_parent_that_is_not_an_earlier_line_means_the_record_is_damaged() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 3);
+    let file = fs::read_to_string(scratch.record_file()).unwrap();
+    let line_2 = file.lines().nth(2).unwrap().to_owned();
+    replace_line(
+        &scratch,
+        2,
+        &line_2.replacen(r#""parent":1"#, r#""parent":2"#, 1),
+    );
+
+    let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 2, .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_record_whose_line_0_names_another_session_is_damaged() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 1);
+    fs::rename(
+        scratch.sessions().join(SESSION),
+        scratch.sessions().join("copied"),
+    )
+    .unwrap();
+
+    let error = Record::open(scratch.sessions(), "copied").unwrap_err();
+    assert!(
+        matches!(error, RecordError::Damaged { line: 0, .. }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn session_started_is_refused_after_line_0() {
+    let scratch = Scratch::new();
+    let (mut record, _) =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), manifest()).unwrap();
+    let before = fs::read(scratch.record_file()).unwrap();
+
+    let entry = Entry::SessionStarted(Box::new(manifest()));
+    let error = record
+        .append(time("2027-01-10T09:00:01Z"), entry)
+        .unwrap_err();
+    assert!(
+        matches!(error, RecordError::Unwritable { seq: 1, .. }),
+        "got {error}"
+    );
+    assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+}
+
+#[test]
+fn a_line_with_a_cost_that_is_not_a_number_is_refused_and_the_record_carries_on() {
+    let scratch = Scratch::new();
+    let (mut record, _) =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), manifest()).unwrap();
+    let mut message = fixture_lines().remove(4);
+    let Entry::AssistantMessage { cost_usd, .. } = &mut message.entry else {
+        panic!("fixture line 4 is {:?}", message.entry);
+    };
+    *cost_usd = Some(f64::NAN);
+    let before = fs::read(scratch.record_file()).unwrap();
+
+    let error = record.append(message.ts, message.entry).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Unwritable { seq: 1, .. }),
+        "got {error}"
+    );
+    assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+
+    let next = fixture_lines().remove(1);
+    assert_eq!(record.append(next.ts, next.entry).unwrap().seq, 1);
+}
+
+#[test]
+fn a_manifest_in_another_record_format_is_refused_before_anything_is_made() {
+    let scratch = Scratch::new();
+    let mut other = manifest();
+    other.schema_version = SCHEMA_VERSION + 1;
+    let error =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), other).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Unwritable { seq: 0, .. }),
+        "got {error}"
+    );
+    assert!(!scratch.sessions().exists());
+}
+
+#[test]
+fn a_summed_cost_reads_back_exactly() {
+    let scratch = Scratch::new();
+    let (mut record, _) =
+        Record::create(scratch.sessions(), time("2027-01-10T09:00:00Z"), manifest()).unwrap();
+    let mut message = fixture_lines().remove(4);
+    let Entry::AssistantMessage { cost_usd, .. } = &mut message.entry else {
+        panic!("fixture line 4 is {:?}", message.entry);
+    };
+    // Adding prices the way a session does gives a number with all 17 digits in use, which
+    // a fast but inexact reading of JSON turns into a neighbouring number.
+    let summed = 0.000_045_600_000_000_000_004_f64;
+    *cost_usd = Some(summed);
+
+    let written = record.append(message.ts, message.entry).unwrap();
+    drop(record);
+    let reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    assert_eq!(reopened.lines[1], written);
+}
+
+#[test]
+fn missing_folders_above_the_sessions_folder_are_created() {
+    let scratch = Scratch::new();
+    let nested = scratch
+        .sessions()
+        .join("home")
+        .join(".halter")
+        .join("sessions");
+    Record::create(&nested, time("2027-01-10T09:00:00Z"), manifest()).unwrap();
+    assert!(nested.join(SESSION).join("record.jsonl").is_file());
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path)
+        .expect("the path exists")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[test]
+fn only_the_owner_can_read_a_session() {
+    let scratch = Scratch::new();
+    let sessions = scratch
+        .sessions()
+        .join("home")
+        .join(".halter")
+        .join("sessions");
+    Record::create(&sessions, time("2027-01-10T09:00:00Z"), manifest()).unwrap();
+    let folder = sessions.join(SESSION);
+    assert_eq!(mode(&scratch.sessions().join("home")), 0o700);
+    assert_eq!(mode(&sessions), 0o700);
+    assert_eq!(mode(&folder), 0o700);
+    assert_eq!(mode(&folder.join("record.jsonl")), 0o600);
+    assert_eq!(mode(&folder.join("lock")), 0o600);
+}

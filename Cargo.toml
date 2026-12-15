@@ -13,7 +13,9 @@ clap = { version = "4.6", features = ["derive", "string"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip reads every number back exactly, so a cost read from a record equals the one written.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+thiserror = "2.0"
 
 [workspace.lints.rust]
 # The core runs model-written commands, so it never opts out of Rust's memory checks.

@@ -8,4 +8,5 @@ pub mod limits;
 pub mod manifest;
 pub mod model;
 pub mod profile;
+pub mod record;
 pub mod tool;
