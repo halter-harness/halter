@@ -1,10 +1,13 @@
-//! The parts of a model call that the session record keeps, in Halter's own terms.
+//! The model interface: one call to a model, its reply and its failures, in Halter's own terms.
 //!
 //! Each adapter converts its provider's reply into these types, so no provider's field names
 //! reach the record or the loop.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::tool::ToolSpec;
 
 /// The API format a model is reached through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -148,4 +151,113 @@ pub enum ModelFailure {
         /// What was wrong with it.
         message: String,
     },
+}
+
+/// One call to a model: everything the adapter sends, apart from the model id and the endpoint,
+/// which the adapter was set up with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelRequest {
+    /// The system prompt.
+    pub system: String,
+    /// The tools the model may call.
+    pub tools: Vec<ToolSpec>,
+    /// The conversation so far, oldest first.
+    pub messages: Vec<Message>,
+    /// The most tokens the reply may hold, thinking included.
+    pub max_output_tokens: u32,
+    /// How hard the model is asked to think, or none for the provider's default.
+    pub effort: Option<Effort>,
+}
+
+/// One message of the conversation sent to a model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    /// What the user asked.
+    User {
+        /// The user's text.
+        text: String,
+    },
+    /// An earlier reply from the model.
+    Assistant {
+        /// The reply's text and tool calls.
+        blocks: Vec<Block>,
+        /// The reply as the provider sent it. The adapter for that provider sends this back
+        /// instead of `blocks`.
+        provider_content: ProviderContent,
+    },
+    /// The results of the tool calls in the reply before.
+    ToolResults {
+        /// One result for each tool call, in the order of the calls.
+        results: Vec<ToolResult>,
+    },
+}
+
+/// What one tool call gave back, as the model will read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolResult {
+    /// The id of the tool call this answers.
+    pub call_id: String,
+    /// The text the model is shown.
+    pub output: String,
+    /// Whether the call failed, so the provider can mark the result as an error.
+    pub is_error: bool,
+}
+
+/// A model's whole reply to one call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelReply {
+    /// The text and tool calls, in the order the model wrote them.
+    pub blocks: Vec<Block>,
+    /// Why the model stopped.
+    pub stop: StopReason,
+    /// The tokens the call used.
+    pub usage: Usage,
+    /// The model that answered, as the provider named it.
+    pub model: String,
+    /// The reply as the provider sent it, to be sent back on later turns.
+    pub provider_content: ProviderContent,
+}
+
+/// A model that Halter can call.
+///
+/// A caller can rely on this:
+/// - The call resolves to a whole reply or to one named failure, never to part of a reply.
+/// - Text is pushed to `deltas` as it arrives, before the call resolves. When the call fails,
+///   the text it pushed belongs to no reply, and the caller discards it.
+/// - Dropping the future cancels the call. Nothing is left running, and nothing more is pushed.
+/// - The future can move between threads, so the loop can run as a task on any of them.
+pub trait ModelClient {
+    /// Sends one request and waits for the whole reply.
+    fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> impl Future<Output = Result<ModelReply, ModelFailure>> + Send;
+}
+
+/// Where an adapter puts a reply's text as it streams in, so a client can show it early.
+///
+/// Make a new sink for each call. The text of a failed attempt then never mixes with the text of
+/// the next one, and the caller drops it by dropping that attempt's receiver.
+///
+/// The channel has no bound. One call's text adds up to no more than the reply itself, and a push
+/// that waited for a slow client would hold up reading the stream.
+#[derive(Debug)]
+pub struct DeltaSink {
+    sender: UnboundedSender<String>,
+}
+
+impl DeltaSink {
+    /// Makes a sink and the receiver that gets everything pushed into it, in order.
+    pub fn channel() -> (Self, UnboundedReceiver<String>) {
+        let (sender, receiver) = unbounded_channel();
+        (Self { sender }, receiver)
+    }
+
+    /// Passes on a piece of the reply's text.
+    pub fn push(&self, text: &str) {
+        // The receiver is gone only when nobody is watching the text any more. The reply is still
+        // returned in full, so the text is safe to drop.
+        let _ = self.sender.send(text.to_owned());
+    }
 }
