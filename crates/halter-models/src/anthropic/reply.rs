@@ -59,12 +59,16 @@ impl ReplyBuilder {
         let data: Value = serde_json::from_str(&event.data)
             .map_err(|_| bad_reply(format!("the data of a {} event is not JSON", event.name)))?;
         match data["type"].as_str().unwrap_or_default() {
-            "message_start" => self.start(&data["message"]),
+            "message_start" => {
+                self.start(&data["message"]);
+                deltas.report_usage(self.usage);
+            }
             "content_block_start" => self.start_block(&data)?,
             "content_block_delta" => self.grow_block(&data, deltas)?,
             "message_delta" => {
                 self.stop_reason = data["delta"]["stop_reason"].as_str().map(str::to_owned);
                 read_usage(&mut self.usage, &data["usage"]);
+                deltas.report_usage(self.usage);
             }
             "message_stop" => return Ok(Progress::Finished),
             "error" => return Err(failure::from_error(None, &data, None)),
@@ -148,7 +152,7 @@ impl ReplyBuilder {
         Ok(ModelReply {
             blocks,
             stop,
-            usage: self.usage,
+            usage: Some(self.usage),
             model,
             provider_content: ProviderContent {
                 provider: Provider::Anthropic,
@@ -427,12 +431,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             reply.usage,
-            Usage {
+            Some(Usage {
                 input_tokens: 11,
                 cache_read_tokens: 20,
                 cache_write_tokens: 30,
                 output_tokens: 40,
-            }
+            })
         );
     }
 

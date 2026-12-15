@@ -18,6 +18,7 @@ const TOOL_USE: &str = include_str!("fixtures/anthropic/tool_use.sse");
 const OVERLOADED_MID_STREAM: &str = include_str!("fixtures/anthropic/overloaded_mid_stream.sse");
 const CUT_OFF: &str = include_str!("fixtures/anthropic/cut_off.sse");
 const REFUSAL: &str = include_str!("fixtures/anthropic/refusal.sse");
+const CUT_OFF_MID_TEXT: &str = include_str!("fixtures/anthropic/cut_off_mid_text.sse");
 
 const KEY: &str = "sk-made-up-key-for-tests";
 
@@ -98,12 +99,12 @@ async fn a_text_reply_is_whole_with_its_usage_and_its_text_streamed_in_order() {
     assert_eq!(reply.model, "claude-example-1");
     assert_eq!(
         reply.usage,
-        Usage {
+        Some(Usage {
             input_tokens: 120,
             cache_read_tokens: 900,
             cache_write_tokens: 40,
             output_tokens: 25,
-        }
+        })
     );
     assert_eq!(
         received(&mut receiver),
@@ -189,10 +190,47 @@ async fn an_error_event_after_a_200_is_the_failure_it_names() {
 }
 
 #[tokio::test]
-async fn a_stream_that_stops_before_message_stop_is_a_lost_connection() {
+async fn a_stream_that_stops_before_message_stop_is_a_lost_connection_with_its_tokens_reported() {
     let server = ScriptedServer::start(vec![Reply::stream(CUT_OFF)]).await;
-    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+    let (deltas, _receiver) = DeltaSink::channel();
+
+    let failure = model_at(&server)
+        .call(&request(vec![ask("hi")]), &deltas)
+        .await
+        .unwrap_err();
+
     assert_eq!(failure, ModelFailure::ConnectionLost);
+    assert_eq!(
+        deltas.usage_seen(),
+        Some(Usage {
+            input_tokens: 10,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 3,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_stream_cut_off_mid_text_reports_the_tokens_from_its_start() {
+    let server = ScriptedServer::start(vec![Reply::stream(CUT_OFF_MID_TEXT)]).await;
+    let (deltas, _receiver) = DeltaSink::channel();
+
+    let failure = model_at(&server)
+        .call(&request(vec![ask("hi")]), &deltas)
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure, ModelFailure::ConnectionLost);
+    assert_eq!(
+        deltas.usage_seen(),
+        Some(Usage {
+            input_tokens: 10,
+            cache_read_tokens: 900,
+            cache_write_tokens: 0,
+            output_tokens: 1,
+        })
+    );
 }
 
 #[tokio::test]

@@ -53,14 +53,22 @@ fn turns_are_checked_before_time_and_time_before_cost() {
 }
 
 #[test]
-fn no_cost_cap_or_no_cost_never_ends_a_prompt_on_cost() {
+fn without_a_cost_cap_cost_never_ends_a_prompt() {
     let no_cap = Limits {
         max_cost_usd: None,
         ..LIMITS
     };
 
     assert_eq!(no_cap.reached(&used(0, 0, Some(1_000.0))), None);
-    assert_eq!(LIMITS.reached(&used(0, 0, None)), None);
+    assert_eq!(no_cap.reached(&used(0, 0, None)), None);
+}
+
+#[test]
+fn a_cost_cap_with_a_cost_that_could_not_be_counted_ends_the_prompt() {
+    assert_eq!(
+        LIMITS.reached(&used(0, 0, None)),
+        Some(EndReason::CostUnknown)
+    );
 }
 
 #[test]

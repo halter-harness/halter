@@ -23,7 +23,7 @@ fn reply(blocks: Vec<Block>) -> ModelReply {
     ModelReply {
         blocks,
         stop: StopReason::EndTurn,
-        usage: Usage::default(),
+        usage: Some(Usage::default()),
         model: "example-model-1".to_owned(),
         provider_content: ProviderContent {
             provider: Provider::OpenaiCompatible,

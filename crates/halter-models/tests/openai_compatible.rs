@@ -22,6 +22,7 @@ const STOP_WITH_TOOL_CALL: &str =
 const REPEATED_CALL_ID: &str = include_str!("fixtures/openai_compatible/repeated_call_id.sse");
 const CUT_OFF: &str = include_str!("fixtures/openai_compatible/cut_off.sse");
 const ERROR_MID_STREAM: &str = include_str!("fixtures/openai_compatible/error_mid_stream.sse");
+const NO_USAGE: &str = include_str!("fixtures/openai_compatible/no_usage.sse");
 
 const KEY: &str = "sk-made-up-key-for-tests";
 
@@ -133,12 +134,12 @@ async fn a_text_reply_is_whole_with_its_usage_and_its_text_streamed_in_order() {
     assert_eq!(reply.model, "example-flash");
     assert_eq!(
         reply.usage,
-        Usage {
+        Some(Usage {
             input_tokens: 120,
             cache_read_tokens: 900,
             cache_write_tokens: 0,
             output_tokens: 31,
-        }
+        })
     );
     assert_eq!(
         received(&mut receiver),
@@ -253,12 +254,53 @@ async fn a_reply_that_stops_with_tool_calls_wants_them_run_and_keeps_their_extra
     );
     assert_eq!(
         reply.usage,
-        Usage {
+        Some(Usage {
             input_tokens: 300,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             output_tokens: 12,
-        }
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_reply_with_no_token_counts_has_unknown_usage() {
+    let server = ScriptedServer::start(vec![Reply::stream(NO_USAGE)]).await;
+    let (deltas, _receiver) = DeltaSink::channel();
+
+    let reply = model_at(&server)
+        .call(&request(vec![ask("hi")]), &deltas)
+        .await
+        .unwrap();
+
+    assert_eq!(reply.usage, None);
+    assert_eq!(deltas.usage_seen(), None);
+}
+
+#[tokio::test]
+async fn a_reply_refused_after_its_token_counts_still_reports_them() {
+    // The counts arrive, then the reply turns out to repeat a call id.
+    let stream = REPEATED_CALL_ID.replace(
+        "data: [DONE]",
+        "data: {\"model\":\"example-local\",\"choices\":[],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":7}}\n\ndata: [DONE]",
+    );
+    let server = ScriptedServer::start(vec![Reply::stream(&stream)]).await;
+    let (deltas, _receiver) = DeltaSink::channel();
+
+    let failure = model_at(&server)
+        .call(&request(vec![ask("hi")]), &deltas)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(failure, ModelFailure::BadReply { .. }));
+    assert_eq!(
+        deltas.usage_seen(),
+        Some(Usage {
+            input_tokens: 50,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 7,
+        })
     );
 }
 
@@ -345,6 +387,28 @@ async fn error_statuses_map_to_named_failures() {
         (
             Reply::status(502, "<html>Bad gateway</html>"),
             ModelFailure::ServerError,
+        ),
+        // A wrong base URL gets the web server's own page, which says so.
+        (
+            Reply::status(404, "404 page not found\n"),
+            ModelFailure::ModelNotFound {
+                message: "404 page not found".to_owned(),
+            },
+        ),
+        (
+            Reply::status(404, r#"{"detail":"Not Found"}"#),
+            ModelFailure::ModelNotFound {
+                message: "Not Found".to_owned(),
+            },
+        ),
+        (
+            Reply::status(
+                404,
+                r#"{"error":{"message":"The model `example-flash` does not exist","type":"invalid_request_error","code":"model_not_found"}}"#,
+            ),
+            ModelFailure::ModelNotFound {
+                message: "The model `example-flash` does not exist".to_owned(),
+            },
         ),
     ];
     for (reply, failure) in cases {

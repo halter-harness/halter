@@ -15,7 +15,11 @@ use crate::error_response::{ErrorResponse, failure_for_status};
 /// The failure for a response whose status is not a success.
 pub(super) async fn from_response(response: Response) -> ModelFailure {
     let error = ErrorResponse::read(response).await;
-    from_error(Some(error.status), &error.body, error.retry_after_ms)
+    error.explain(from_error(
+        Some(error.status),
+        &error.body,
+        error.retry_after_ms,
+    ))
 }
 
 /// The wordings servers use for a prompt longer than the context window, often with no code of
@@ -40,14 +44,15 @@ pub(super) fn from_error(
     } else {
         body
     };
-    // Some servers send the error as a bare string.
+    // Some servers send the error as a bare string, and some web frameworks put it in `detail`.
     let message = body["error"]
         .as_str()
         .or_else(|| error["message"].as_str())
+        .or_else(|| error["detail"].as_str())
         .unwrap_or_default()
         .to_owned();
-    if let Some(failure) = from_name(error["code"].as_str(), retry_after_ms)
-        .or_else(|| from_name(error["type"].as_str(), retry_after_ms))
+    if let Some(failure) = from_name(error["code"].as_str(), &message, retry_after_ms)
+        .or_else(|| from_name(error["type"].as_str(), &message, retry_after_ms))
     {
         return failure;
     }
@@ -71,14 +76,20 @@ pub(super) fn from_error(
 
 /// The failure an error's code or type names, for the names that say more than a status does.
 /// An error inside a stream has no status, so for it the name is often all there is.
-fn from_name(name: Option<&str>, retry_after_ms: Option<u64>) -> Option<ModelFailure> {
+fn from_name(
+    name: Option<&str>,
+    message: &str,
+    retry_after_ms: Option<u64>,
+) -> Option<ModelFailure> {
     match name? {
         "insufficient_quota" => Some(ModelFailure::QuotaExhausted),
         "rate_limit_exceeded" => Some(ModelFailure::RateLimited { retry_after_ms }),
         "context_length_exceeded" | "exceed_context_size_error" => {
             Some(ModelFailure::ContextTooLong)
         }
-        "model_not_found" => Some(ModelFailure::ModelNotFound),
+        "model_not_found" => Some(ModelFailure::ModelNotFound {
+            message: message.to_owned(),
+        }),
         "invalid_api_key" => Some(ModelFailure::AuthFailed),
         "server_error" => Some(ModelFailure::ServerError),
         _ => None,
@@ -105,7 +116,12 @@ mod tests {
                 },
             ),
             ("context_length_exceeded", ModelFailure::ContextTooLong),
-            ("model_not_found", ModelFailure::ModelNotFound),
+            (
+                "model_not_found",
+                ModelFailure::ModelNotFound {
+                    message: "x".to_owned(),
+                },
+            ),
             ("invalid_api_key", ModelFailure::AuthFailed),
             ("server_error", ModelFailure::ServerError),
         ] {

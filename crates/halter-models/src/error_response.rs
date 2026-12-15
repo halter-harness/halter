@@ -9,6 +9,9 @@ use crate::client::{STALL_LIMIT, retry_after_ms};
 /// The most bytes of an error body that are read. A real error body is a few hundred bytes.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// The most characters of a body that is not JSON kept as the failure's message.
+const MAX_TEXT_CHARS: usize = 200;
+
 /// A response whose status is not a success, with as much of its body as could be read.
 pub(crate) struct ErrorResponse {
     pub(crate) status: u16,
@@ -17,6 +20,8 @@ pub(crate) struct ErrorResponse {
     /// The body as JSON, or `Null` when it stalled, broke off or is not JSON, so the status
     /// alone decides and a 529 still reads as overloaded.
     pub(crate) body: Value,
+    /// The start of a body that is not JSON, such as a web server's "404 page not found".
+    text: String,
 }
 
 impl ErrorResponse {
@@ -24,12 +29,35 @@ impl ErrorResponse {
     pub(crate) async fn read(response: Response) -> Self {
         let status = response.status().as_u16();
         let retry_after_ms = retry_after_ms(response.headers());
-        let body = read_body(response).await;
+        let bytes = read_body(response).await;
+        let (body, text) = if let Ok(body) = serde_json::from_slice::<Value>(&bytes) {
+            (body, String::new())
+        } else {
+            let text = String::from_utf8_lossy(&bytes);
+            (
+                Value::Null,
+                text.trim().chars().take(MAX_TEXT_CHARS).collect(),
+            )
+        };
         Self {
             status,
             retry_after_ms,
-            body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+            body,
+            text,
         }
+    }
+
+    /// Gives a 404 with no message of its own the body's text, which tells a wrong base URL,
+    /// whose server answers with a page of its own, from a model the provider does not know.
+    pub(crate) fn explain(&self, failure: ModelFailure) -> ModelFailure {
+        if let ModelFailure::ModelNotFound { message } = &failure
+            && message.is_empty()
+        {
+            return ModelFailure::ModelNotFound {
+                message: self.text.clone(),
+            };
+        }
+        failure
     }
 }
 
@@ -62,7 +90,7 @@ pub(crate) fn failure_for_status(
         402 => ModelFailure::QuotaExhausted,
         503 | 529 => ModelFailure::Overloaded,
         401 | 403 => ModelFailure::AuthFailed,
-        404 => ModelFailure::ModelNotFound,
+        404 => ModelFailure::ModelNotFound { message },
         // A request over a server's size limit holds far more than any context window, so a
         // retry cannot pass either way, and shortening the history is the fix for both.
         413 => ModelFailure::ContextTooLong,
@@ -92,7 +120,12 @@ mod tests {
             (529, ModelFailure::Overloaded),
             (401, ModelFailure::AuthFailed),
             (403, ModelFailure::AuthFailed),
-            (404, ModelFailure::ModelNotFound),
+            (
+                404,
+                ModelFailure::ModelNotFound {
+                    message: "bad".to_owned(),
+                },
+            ),
             (413, ModelFailure::ContextTooLong),
             (500, ModelFailure::ServerError),
             (502, ModelFailure::ServerError),

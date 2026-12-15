@@ -42,7 +42,7 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Entry {
             message: json!({"role": "assistant", "blocks": blocks.len()}),
         },
         blocks,
-        usage: Usage::default(),
+        usage: Some(Usage::default()),
         cost_usd: None,
         model: "example-model-1".to_owned(),
     }

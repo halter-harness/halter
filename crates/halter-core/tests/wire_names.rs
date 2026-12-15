@@ -45,6 +45,7 @@ fn end_reasons_are_written_under_reason() {
         (EndReason::TurnCap, "turn_cap"),
         (EndReason::TimeCap, "time_cap"),
         (EndReason::CostCap, "cost_cap"),
+        (EndReason::CostUnknown, "cost_unknown"),
         (EndReason::Cancelled, "cancelled"),
         (EndReason::Refused, "refused"),
         (EndReason::OutputLimit, "output_limit"),
@@ -61,6 +62,7 @@ fn end_reasons_are_written_under_reason() {
             | EndReason::TurnCap
             | EndReason::TimeCap
             | EndReason::CostCap
+            | EndReason::CostUnknown
             | EndReason::Cancelled
             | EndReason::Refused
             | EndReason::OutputLimit
@@ -94,8 +96,8 @@ fn model_failures_are_written_under_kind_with_their_details() {
         ),
         (ModelFailure::AuthFailed, json!({"kind": "auth_failed"})),
         (
-            ModelFailure::ModelNotFound,
-            json!({"kind": "model_not_found"}),
+            ModelFailure::ModelNotFound { message: message() },
+            json!({"kind": "model_not_found", "message": "made-up message"}),
         ),
         (
             ModelFailure::ContextTooLong,
@@ -122,7 +124,7 @@ fn model_failures_are_written_under_kind_with_their_details() {
             | ModelFailure::Stalled
             | ModelFailure::QuotaExhausted
             | ModelFailure::AuthFailed
-            | ModelFailure::ModelNotFound
+            | ModelFailure::ModelNotFound { .. }
             | ModelFailure::ContextTooLong
             | ModelFailure::CertificateRejected { .. }
             | ModelFailure::BadRequest { .. }

@@ -161,6 +161,7 @@ impl Messages {
             Entry::SessionStarted(_)
             | Entry::TurnStarted { .. }
             | Entry::ModelCallFailed { .. }
+            | Entry::ModelCallStopped { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}

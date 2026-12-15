@@ -3,6 +3,8 @@
 //! Each adapter converts its provider's reply into these types, so no provider's field names
 //! reach the record or the loop.
 
+use std::sync::{Mutex, PoisonError};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -132,8 +134,12 @@ pub enum ModelFailure {
     QuotaExhausted,
     /// The provider refused the API key.
     AuthFailed,
-    /// The provider does not know the model id.
-    ModelNotFound,
+    /// The server answered 404: it does not know the model id, or the base URL points at the
+    /// wrong path.
+    ModelNotFound {
+        /// What the server said, which tells the two apart.
+        message: String,
+    },
     /// The request is longer than the model's context window.
     ContextTooLong,
     /// The server's TLS certificate is not trusted.
@@ -214,8 +220,8 @@ pub struct ModelReply {
     pub blocks: Vec<Block>,
     /// Why the model stopped.
     pub stop: StopReason,
-    /// The tokens the call used.
-    pub usage: Usage,
+    /// The tokens the call used, or none when the server did not report them.
+    pub usage: Option<Usage>,
     /// The model that answered, as the provider named it.
     pub model: String,
     /// The reply as the provider sent it, to be sent back on later turns.
@@ -228,6 +234,8 @@ pub struct ModelReply {
 /// - The call resolves to a whole reply or to one named failure, never to part of a reply.
 /// - Text is pushed to `deltas` as it arrives, before the call resolves. When the call fails,
 ///   the text it pushed belongs to no reply, and the caller discards it.
+/// - Token counts are reported to `deltas` as soon as they are read, so a call that fails or is
+///   dropped part way still shows what it used, as far as the server said.
 /// - Dropping the future cancels the call. Nothing is left running, and nothing more is pushed.
 /// - The future can move between threads, so the loop can run as a task on any of them.
 pub trait ModelClient {
@@ -249,13 +257,31 @@ pub trait ModelClient {
 #[derive(Debug)]
 pub struct DeltaSink {
     sender: UnboundedSender<String>,
+    /// The latest token counts the call reported. The provider bills a call that fails part way
+    /// too, so the caller reads these after a failure or a cancel.
+    usage: Mutex<Option<Usage>>,
 }
 
 impl DeltaSink {
     /// Makes a sink and the receiver that gets everything pushed into it, in order.
     pub fn channel() -> (Self, UnboundedReceiver<String>) {
         let (sender, receiver) = unbounded_channel();
-        (Self { sender }, receiver)
+        let sink = Self {
+            sender,
+            usage: Mutex::new(None),
+        };
+        (sink, receiver)
+    }
+
+    /// Records the call's token counts so far. A later report replaces an earlier one, since a
+    /// provider's counts only grow.
+    pub fn report_usage(&self, usage: Usage) {
+        *self.usage.lock().unwrap_or_else(PoisonError::into_inner) = Some(usage);
+    }
+
+    /// The latest token counts reported, or none if the call reported none.
+    pub fn usage_seen(&self) -> Option<Usage> {
+        *self.usage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Passes on a piece of the reply's text.
@@ -263,5 +289,29 @@ impl DeltaSink {
         // The receiver is gone only when nobody is watching the text any more. The reply is still
         // returned in full, so the text is safe to drop.
         let _ = self.sender.send(text.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sink_keeps_the_latest_token_counts_reported() {
+        let (sink, _receiver) = DeltaSink::channel();
+        assert_eq!(sink.usage_seen(), None);
+
+        let first = Usage {
+            input_tokens: 10,
+            ..Usage::default()
+        };
+        let later = Usage {
+            output_tokens: 5,
+            ..first
+        };
+        sink.report_usage(first);
+        sink.report_usage(later);
+
+        assert_eq!(sink.usage_seen(), Some(later));
     }
 }
