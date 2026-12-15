@@ -56,6 +56,8 @@ ERROR_FOR_REASON: dict[str, type[NonZeroAgentExitCodeError] | None] = {
     "turn_cap": None,
     "time_cap": None,
     "cost_cap": None,
+    # A cost cap that could not be kept because the server reported no tokens for a reply.
+    "cost_unknown": None,
     "refused": AgentSafetyRefusalError,
     "output_limit": OutputTokenExceededError,
     "context_full": ContextWindowExceededError,

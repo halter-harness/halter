@@ -109,7 +109,9 @@ def make_agent(files: dict[str, Path], **settings: Any) -> HalterAgent:
     )
 
 
-@pytest.mark.parametrize("reason", ["completed", "turn_cap", "time_cap", "cost_cap"])
+@pytest.mark.parametrize(
+    "reason", ["completed", "turn_cap", "time_cap", "cost_cap", "cost_unknown"]
+)
 def test_a_completed_prompt_or_a_cap_is_a_finished_run(reason: str) -> None:
     assert error_for_last_line(f"halter: prompt ended: {reason}") is None
 
@@ -284,17 +286,17 @@ def test_the_context_gets_the_sessions_tokens_and_cost(setup_files: dict[str, Pa
     record = session / "record.jsonl"
     shutil.copy(RECORD, record)
     with record.open("a") as file:
-        file.write('{"seq":19,"type":"prompt_ended","session_totals":')
+        file.write('{"seq":20,"type":"prompt_ended","session_totals":')
     context = AgentContext()
     make_agent(setup_files).populate_context_post_run(context)
-    # The fixture's last whole prompt_ended line: 3,300 fresh, 5,400 cached, 240 out, $0.0024.
-    assert context.n_input_tokens == 8700
+    # The fixture's last whole prompt_ended line: 3,800 fresh, 5,400 cached, 260 out, $0.00269.
+    assert context.n_input_tokens == 9200
     assert context.n_cache_tokens == 5400
-    assert context.n_output_tokens == 240
-    assert context.cost_usd == 0.0024
+    assert context.n_output_tokens == 260
+    assert context.cost_usd == 0.00269
     assert context.metadata == {
         "halter_session_id": "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90",
-        "end_reason": "model_error",
+        "end_reason": "cancelled",
     }
 
 
