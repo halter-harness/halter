@@ -16,6 +16,10 @@ pub(crate) fn make_private() -> Result<(), String> {
 /// Does nothing. macOS has no such switch, so a command there may still read the environment,
 /// as `ps eww` shows it.
 #[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the result has the Linux version's shape, so the caller is the same on every system"
+)]
 pub(crate) fn make_private() -> Result<(), String> {
     Ok(())
 }
