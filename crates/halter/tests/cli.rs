@@ -42,12 +42,13 @@ fn no_arguments_print_usage_and_exit_with_status_2() {
 }
 
 #[test]
-fn run_says_it_is_not_built_and_exits_with_status_2() {
+fn run_without_a_profile_fails_with_usage_error() {
     let output = halter(&["run", "make the tests pass"]);
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "halter: run is not built yet, so the prompt \"make the tests pass\" was not sent\n"
+    assert!(
+        stderr(&output).contains("--profile <FILE>"),
+        "got {:?}",
+        stderr(&output)
     );
 }
 
@@ -91,4 +92,11 @@ fn run_without_a_prompt_fails_with_usage_error() {
         "got {:?}",
         stderr(&output)
     );
+}
+
+#[test]
+fn an_empty_prompt_is_refused_before_anything_else() {
+    let output = halter(&["run", "  ", "--profile", "no-such-profile.toml"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stderr(&output), "halter: the prompt is empty\n");
 }

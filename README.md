@@ -2,7 +2,7 @@
 
 Halter is an open-source agent harness: the program that sits between a language model and your terminal, and turns the model's replies into commands, file edits and answers.
 
-**It is being built. Nothing works yet.** This repository holds the skeleton: the licence, the build setup, the checks and the place where experiments are recorded. The harness itself comes in stages after this.
+**It is being built.** `halter run` works from a terminal with nobody attending. The terminal UI, the sandbox and the rest come in later stages.
 
 ## What it aims to be
 
@@ -32,6 +32,29 @@ These are aims, not claims. The experiment log will show how close it gets.
 scripts/check.sh                # every check CI runs
 cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it was built from>)
 ```
+
+## Run it
+
+A profile names the model and the variable that holds its key:
+
+```toml
+schema_version = 1
+
+[model]
+provider = "openai-compatible"   # or "anthropic", which also needs effort = "high" or another level
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+```
+
+```sh
+halter run "make the failing test pass" --profile profile.toml
+halter run - --profile profile.toml --output json < task.txt   # JSON lines, one per event
+```
+
+Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sessions` when that is set. Its `record.jsonl` holds every step, and with `--output json` standard output carries the same lines. Ctrl-C or SIGTERM cancels the prompt, and a second one exits at once. The exit status is 0 when the prompt completed, 1 when it stopped at a cap or the model stopped short, 2 when the command could not run, 3 when the model provider kept failing, 4 when the record could not be written and 130 when it was cancelled.
+
+Commands run in the workspace with your own permissions. Nothing is sandboxed yet.
 
 ## Contributing
 

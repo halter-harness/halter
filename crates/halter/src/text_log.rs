@@ -1,0 +1,173 @@
+//! The plain log a person reads along with: one or a few lines of text for each recorded line.
+
+use halter_core::event::{EndReason, Entry, Line, Totals};
+use halter_core::model::{Block, ModelFailure};
+use serde::Serialize;
+use serde_json::Value;
+
+/// The text for one recorded line, ending in a newline, or none for a line with nothing to show.
+pub(crate) fn render(line: &Line) -> Option<String> {
+    let text = match &line.entry {
+        Entry::SessionStarted(manifest) => format!(
+            "session {} started: {} through {}, working in {}\n",
+            manifest.session_id,
+            manifest.profile.model.id,
+            wire_name(&manifest.profile.model.provider),
+            manifest.workspace
+        ),
+        Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
+        Entry::TurnStarted { turn, .. } => format!("turn {turn}\n"),
+        Entry::ModelCallFailed {
+            attempt,
+            failure,
+            retry_in_ms,
+            ..
+        } => model_call_failed(*attempt, failure, *retry_in_ms),
+        Entry::AssistantMessage { blocks, .. } => assistant_text(blocks)?,
+        Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
+        Entry::ToolCallFinished {
+            status,
+            output,
+            exit_code,
+            ..
+        } => {
+            let code = exit_code.map_or_else(String::new, |code| format!(", exit code {code}"));
+            let mut text = format!("  {}{code}\n", wire_name(status));
+            for output_line in output.lines() {
+                text.push_str("  | ");
+                text.push_str(&shown(output_line));
+                text.push('\n');
+            }
+            text
+        }
+        Entry::SessionResumed {
+            bytes_cut,
+            calls_in_doubt,
+            ..
+        } => format!(
+            "session resumed: {} calls in doubt, {bytes_cut} bytes of a torn last line cut\n",
+            calls_in_doubt.len()
+        ),
+        Entry::PromptEnded {
+            prompt,
+            end,
+            prompt_totals,
+            ..
+        } => prompt_ended(*prompt, end, prompt_totals),
+    };
+    Some(text)
+}
+
+fn model_call_failed(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
+    let kind = json_of(failure)["kind"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_owned();
+    match retry_in_ms {
+        Some(wait) => format!(
+            "model call failed on attempt {attempt}: {kind}; trying again in {:.1} s\n",
+            seconds(wait)
+        ),
+        None => format!("model call failed on attempt {attempt}: {kind}; giving up\n"),
+    }
+}
+
+/// The reply's text blocks. Its tool calls show as they run.
+fn assistant_text(blocks: &[Block]) -> Option<String> {
+    let mut text = String::new();
+    for block in blocks {
+        match block {
+            Block::Text { text: part } => {
+                text.push_str(&shown(part));
+                text.push('\n');
+            }
+            Block::ToolCall { .. } | Block::MalformedToolCall { .. } => {}
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+fn tool_call(name: &str, input: &Value) -> String {
+    match (name, input["command"].as_str(), input["path"].as_str()) {
+        ("shell", Some(command), _) => format!("$ {}\n", shown(command)),
+        ("edit", _, Some(path)) => format!("edit {}\n", shown(path)),
+        _ => format!("{name} {input}\n"),
+    }
+}
+
+fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
+    let cost = totals
+        .cost_usd
+        .map_or_else(String::new, |cost| format!(", ${cost:.4}"));
+    format!(
+        "prompt {prompt} ended: {}, {} turns, {} tokens in, {} out{cost}\n",
+        json_of(end)["reason"].as_str().unwrap_or("unknown"),
+        totals.turns,
+        totals.usage.input_tokens
+            + totals.usage.cache_read_tokens
+            + totals.usage.cache_write_tokens,
+        totals.usage.output_tokens
+    )
+}
+
+/// Text from a command or the model as it is safe to print to a terminal: control characters
+/// other than newline and tab are written as escapes, so output cannot move the cursor, clear
+/// the screen or set the clipboard.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                format!("\\u{{{:x}}}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// A value's name in the record, such as `timed_out` for a tool status.
+fn wire_name(value: &impl Serialize) -> String {
+    match json_of(value) {
+        Value::String(name) => name,
+        _ => "unknown".to_owned(),
+    }
+}
+
+/// A value of the record's types as JSON.
+fn json_of(value: &impl Serialize) -> Value {
+    serde_json::to_value(value)
+        .expect("the record's types hold no map with keys that are not strings, so they convert")
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a wait of more than 2^52 milliseconds is never shown"
+)]
+fn seconds(millis: u64) -> f64 {
+    millis as f64 / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use halter_core::model::ModelFailure;
+
+    use super::*;
+
+    #[test]
+    fn control_characters_are_escaped_and_newlines_and_tabs_kept() {
+        assert_eq!(shown("a\tb\n\u{1b}[2J\u{7}"), "a\tb\n\\u{1b}[2J\\u{7}");
+    }
+
+    #[test]
+    fn a_failed_call_says_how_long_until_the_next_try_or_that_it_gave_up() {
+        let failure = ModelFailure::Overloaded;
+        assert_eq!(
+            model_call_failed(2, &failure, Some(4_200)),
+            "model call failed on attempt 2: overloaded; trying again in 4.2 s\n"
+        );
+        assert_eq!(
+            model_call_failed(5, &failure, None),
+            "model call failed on attempt 5: overloaded; giving up\n"
+        );
+    }
+}

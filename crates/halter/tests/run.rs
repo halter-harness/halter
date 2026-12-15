@@ -1,0 +1,365 @@
+//! Runs `halter run` the way a user would, against a stand-in model server on the local machine
+//! and a copy of the made-up dates repository.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the helpers here belong to the tests, where a panic is a failed test"
+)]
+
+#[path = "support/model_server.rs"]
+mod model_server;
+#[path = "support/scratch.rs"]
+mod scratch;
+
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Stdio};
+
+use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::record::Record;
+use model_server::{ModelServer, Reply, said_then_tool_call, text, tool_call};
+use nix::sys::signal::{Signal, kill, killpg};
+use nix::unistd::Pid;
+use scratch::{KEY, RUN_TEST, Scratch, finish, last_error_line, output};
+use serde_json::json;
+
+const TASK: &str = "make the failing test in tests/test_dates.py pass";
+
+/// The dates task as a model would solve it: run the test, fix the code, run the test again.
+fn dates_script() -> Vec<Reply> {
+    vec![
+        tool_call("call_1", "shell", &json!({"command": RUN_TEST})),
+        tool_call(
+            "call_2",
+            "edit",
+            &json!({
+                "path": "src/dates.py",
+                "old_text": "return end - start",
+                "new_text": "return (end - start).days"
+            }),
+        ),
+        tool_call("call_3", "shell", &json!({"command": RUN_TEST})),
+        text("days_between now returns a count of days, and the test passes."),
+    ]
+}
+
+/// The lines of the record, read back the way a resume reads them, which refuses any line that
+/// does not fit the record's format.
+fn record_lines(scratch: &Scratch) -> Vec<Line> {
+    Record::open(&scratch.sessions(), &scratch.session_id())
+        .unwrap()
+        .lines
+}
+
+fn end_of(lines: &[Line]) -> EndReason {
+    match &lines.last().unwrap().entry {
+        Entry::PromptEnded { end, .. } => end.clone(),
+        other => panic!("the record ends with {other:?}"),
+    }
+}
+
+fn statuses(lines: &[Line]) -> Vec<ToolStatus> {
+    lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::ToolCallFinished { status, .. } => Some(*status),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn run_solves_the_dates_task_and_prints_each_recorded_line_as_the_record_holds_it() {
+    let server = ModelServer::start(dates_script());
+    let scratch = Scratch::new(&server.base_url);
+    assert!(!scratch.repository_test().status.success());
+
+    let output = output(scratch.run(TASK, &["--output", "json"]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    assert_eq!(last_error_line(&output), "halter: prompt ended: completed");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let recorded: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("{\"seq\":"))
+        .collect();
+    let record = scratch.record();
+    assert_eq!(recorded, record.lines().collect::<Vec<_>>());
+    assert!(stdout.lines().all(
+        |line| line.starts_with("{\"seq\":") || line.starts_with("{\"type\":\"message_delta\"")
+    ));
+    let lines = record_lines(&scratch);
+    assert_eq!(end_of(&lines), EndReason::Completed);
+    assert_eq!(statuses(&lines), vec![ToolStatus::Completed; 3]);
+    assert!(scratch.repository_test().status.success());
+    let requests = server.finish();
+    assert_eq!(requests.len(), 4);
+    let bearer = format!("Bearer {KEY}");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.authorization.as_deref() == Some(bearer.as_str()))
+    );
+}
+
+#[test]
+fn the_text_log_shows_each_command_edit_and_the_end() {
+    let server = ModelServer::start(dates_script());
+    let scratch = Scratch::new(&server.base_url);
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let expected_in_order = [
+        format!("prompt 1: {TASK}"),
+        "turn 1".to_owned(),
+        format!("$ {RUN_TEST}"),
+        "  completed, exit code 1".to_owned(),
+        "edit src/dates.py".to_owned(),
+        "  completed".to_owned(),
+        "  completed, exit code 0".to_owned(),
+        "  | 1 passed".to_owned(),
+        "days_between now returns a count of days, and the test passes.".to_owned(),
+        "prompt 1 ended: completed, 4 turns, 4000 tokens in, 200 out, $0.0024".to_owned(),
+    ];
+    let mut rest = stdout.lines();
+    for wanted in &expected_in_order {
+        assert!(
+            rest.any(|line| line == wanted),
+            "{wanted:?} is missing or out of order in:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn the_prompt_can_come_from_standard_input() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+
+    let mut child = scratch
+        .run("-", &["--output", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), TASK.as_bytes()).unwrap();
+    let output = finish(child);
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    let lines = record_lines(&scratch);
+    assert!(matches!(&lines[1].entry, Entry::PromptStarted { text, .. } if text == TASK));
+}
+
+#[test]
+fn a_missing_key_variable_is_refused_before_any_session_is_made() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+
+    let mut command = scratch.run(TASK, &[]);
+    command.env_remove("EXAMPLE_API_KEY");
+    let output = output(command);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&output),
+        "halter: the profile's key variable EXAMPLE_API_KEY is not set, or not valid UTF-8"
+    );
+    assert!(!scratch.sessions().exists());
+}
+
+#[test]
+fn a_flag_replaces_the_profiles_model_and_the_manifest_hashes_the_result() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+
+    let output = output(scratch.run(TASK, &["--model", "example-model-2", "--max-turns", "3"]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    let lines = record_lines(&scratch);
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    assert_eq!(manifest.profile.model.id, "example-model-2");
+    assert_eq!(manifest.profile_sha256, manifest.profile.sha256());
+    assert_eq!(manifest.limits.max_turns, 3);
+    assert_eq!(server.finish()[0].body["model"], "example-model-2");
+}
+
+#[test]
+fn a_turn_cap_ends_the_prompt_early_with_status_1() {
+    let server = ModelServer::start(dates_script());
+    let scratch = Scratch::new(&server.base_url);
+
+    let output = output(scratch.run(TASK, &["--max-turns", "1"]));
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(last_error_line(&output), "halter: prompt ended: turn_cap");
+}
+
+#[test]
+fn a_closed_standard_output_cancels_the_prompt() {
+    // The reply never comes, so only the cancel can end the prompt.
+    let server = ModelServer::start(vec![Reply::Silence]);
+    let scratch = Scratch::new(&server.base_url);
+
+    // The read end is closed before halter starts, so its first write fails.
+    let (read_end, write_end) = nix::unistd::pipe().unwrap();
+    drop(read_end);
+    let child = scratch
+        .run(TASK, &["--output", "json"])
+        .stdout(Stdio::from(write_end))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = finish(child);
+
+    assert_eq!(output.status.code(), Some(130));
+    // A reader that went away is the normal end of `| head`, so it gets no message.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "halter: prompt ended: cancelled\n"
+    );
+    assert_eq!(end_of(&record_lines(&scratch)), EndReason::Cancelled);
+}
+
+/// Starts a run whose one command reports its process group through a named pipe in the
+/// scratch folder, then waits. Returns the server, the scratch folder, the child and the
+/// command's process group. `command` writes `$$` to `../ready`, since it runs in the workspace.
+fn run_with_a_waiting_command(command: &str) -> (ModelServer, Scratch, Child, Pid) {
+    run_with_a_waiting_command_after(None, Stdio::null(), command)
+}
+
+/// The same, with the model saying `text` before the call, and standard output going to
+/// `stdout`.
+fn run_with_a_waiting_command_after(
+    text: Option<&str>,
+    stdout: Stdio,
+    command: &str,
+) -> (ModelServer, Scratch, Child, Pid) {
+    let server = ModelServer::start(vec![said_then_tool_call(
+        text,
+        "call_1",
+        "shell",
+        &json!({"command": command}),
+    )]);
+    let scratch = Scratch::new(&server.base_url);
+    let pipe = scratch.path().join("ready");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let child = scratch
+        .run(TASK, &["--output", "json"])
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The open waits for the command to open its end, so no test waits on time.
+    let mut group = String::new();
+    BufReader::new(File::open(&pipe).unwrap())
+        .read_line(&mut group)
+        .unwrap();
+    let group = Pid::from_raw(group.trim().parse().unwrap());
+    (server, scratch, child, group)
+}
+
+#[test]
+fn ctrl_c_cancels_the_running_command_and_the_prompt() {
+    let (_server, scratch, child, _) = run_with_a_waiting_command("echo $$ > ../ready; sleep 30");
+
+    kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
+    let output = finish(child);
+
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(last_error_line(&output), "halter: prompt ended: cancelled");
+    let lines = record_lines(&scratch);
+    assert_eq!(statuses(&lines), vec![ToolStatus::Cancelled]);
+    assert_eq!(end_of(&lines), EndReason::Cancelled);
+}
+
+#[test]
+fn a_second_ctrl_c_exits_at_once() {
+    // The command ignores the polite stop, so the cancel waits for the forced one.
+    let (_server, scratch, mut child, group) =
+        run_with_a_waiting_command("trap '' TERM; echo $$ > ../ready; sleep 30");
+
+    let halter = Pid::from_raw(child.id().cast_signed());
+    // Two signals sent together can arrive as one, so this sends until the process has gone.
+    while child.try_wait().unwrap().is_none() {
+        kill(halter, Signal::SIGINT).unwrap();
+    }
+    let output = finish(child);
+    // The watchdog stops the command too, 2 seconds after its polite stop, so the group may
+    // already be gone on a slow machine.
+    let _ = killpg(group, Signal::SIGKILL);
+
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(
+        last_error_line(&output),
+        "halter: stopped at once; the record ends where the session was"
+    );
+    assert_eq!(statuses(&record_lines(&scratch)), vec![]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_output_that_cannot_be_written_says_why_and_cancels_the_prompt() {
+    let server = ModelServer::start(vec![Reply::Silence]);
+    let scratch = Scratch::new(&server.base_url);
+
+    // Every write to /dev/full fails with "no space left on device".
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let child = scratch
+        .run(TASK, &[])
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = finish(child);
+
+    assert_eq!(output.status.code(), Some(130));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("halter: standard output failed, so the prompt is cancelled: "),
+        "got {stderr:?}"
+    );
+    assert_eq!(last_error_line(&output), "halter: prompt ended: cancelled");
+}
+
+#[test]
+fn ctrl_c_cancels_even_while_nobody_reads_standard_output() {
+    // The reply's line is longer than a pipe holds, so writing it waits for a reader that never
+    // comes, while the session runs the command.
+    let long_text = "a".repeat(200_000);
+    let (_server, scratch, mut child, _) = run_with_a_waiting_command_after(
+        Some(&long_text),
+        Stdio::piped(),
+        "echo $$ > ../ready; sleep 30",
+    );
+    // Held open and never read until halter has exited.
+    let _unread = child.stdout.take();
+
+    kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
+    let output = finish(child);
+
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(end_of(&record_lines(&scratch)), EndReason::Cancelled);
+}

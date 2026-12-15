@@ -1,0 +1,162 @@
+//! How a command ended, as an exit status and the one last line on standard error.
+
+use halter_core::event::EndReason;
+use halter_core::record::RecordError;
+use halter_core::session::SessionError;
+
+/// The prompt ended as completed.
+const COMPLETED: u8 = 0;
+
+/// The prompt ended early, at a cap or because the model stopped short.
+const ENDED_EARLY: u8 = 1;
+
+/// The command could not run: flags, profile, key, a session in use or nothing to resume.
+const CANNOT_RUN: u8 = 2;
+
+/// The model provider still failed after the retries.
+const MODEL_FAILED: u8 = 3;
+
+/// The record could not be read or written.
+const RECORD_FAILED: u8 = 4;
+
+/// A state the code says cannot happen, the same status a Rust panic exits with.
+const BUG: u8 = 101;
+
+/// The prompt was cancelled, the status a shell gives a process stopped by Ctrl-C.
+pub(crate) const CANCELLED: u8 = 130;
+
+/// How a command ended.
+#[derive(Debug)]
+pub(crate) enum Outcome {
+    /// The prompt ran and ended for this reason.
+    Ended(EndReason),
+    /// The command could not start or carry on a session, for the reason given.
+    CannotRun(String),
+    /// The record could not be read or written.
+    RecordFailed(String),
+    /// Halter reached a state it says cannot happen.
+    Bug(String),
+}
+
+impl Outcome {
+    /// The exit status and the last line on standard error, without its `halter: ` start.
+    ///
+    /// The line for an ended prompt has a fixed form, such as
+    /// `prompt ended: model_error (rate_limited)`, because a caller sorts failed runs by it.
+    pub(crate) fn status_and_last_line(&self) -> (u8, String) {
+        match self {
+            Outcome::Ended(end) => (status_for(end), format!("prompt ended: {}", end_text(end))),
+            Outcome::CannotRun(problem) => (CANNOT_RUN, problem.clone()),
+            Outcome::RecordFailed(problem) => (RECORD_FAILED, problem.clone()),
+            Outcome::Bug(problem) => (BUG, format!("a bug in Halter: {problem}")),
+        }
+    }
+}
+
+impl From<SessionError> for Outcome {
+    fn from(error: SessionError) -> Outcome {
+        let text = error.to_string();
+        match error {
+            SessionError::Workspace { .. } | SessionError::Manifest(_) => Outcome::CannotRun(text),
+            SessionError::Record(record) => match record {
+                RecordError::BadSessionId(_)
+                | RecordError::AlreadyExists { .. }
+                | RecordError::NotFound { .. }
+                | RecordError::InUse { .. } => Outcome::CannotRun(text),
+                RecordError::Io { .. }
+                | RecordError::Unwritable { .. }
+                | RecordError::Stopped { .. }
+                | RecordError::Damaged { .. }
+                | RecordError::UnknownField { .. }
+                | RecordError::OtherFormat { .. } => Outcome::RecordFailed(text),
+            },
+            SessionError::Context(_) | SessionError::Stopped => Outcome::Bug(text),
+        }
+    }
+}
+
+fn status_for(end: &EndReason) -> u8 {
+    match end {
+        EndReason::Completed => COMPLETED,
+        EndReason::TurnCap
+        | EndReason::TimeCap
+        | EndReason::CostCap
+        | EndReason::Refused
+        | EndReason::OutputLimit
+        | EndReason::ContextFull => ENDED_EARLY,
+        EndReason::Cancelled => CANCELLED,
+        EndReason::ModelError { .. } => MODEL_FAILED,
+    }
+}
+
+/// The end reason by the names the record uses, with a model failure's kind in brackets.
+fn end_text(end: &EndReason) -> String {
+    // The record's own names, so the line and the record never disagree.
+    let value = serde_json::to_value(end)
+        .expect("an end reason holds no map, so it always converts to JSON");
+    let reason = value["reason"].as_str().unwrap_or("unknown");
+    match value["failure"]["kind"].as_str() {
+        Some(kind) => format!("{reason} ({kind})"),
+        None => reason.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use halter_core::model::ModelFailure;
+
+    use super::*;
+
+    #[test]
+    fn a_model_error_names_its_failure_in_brackets() {
+        let end = EndReason::ModelError {
+            failure: ModelFailure::RateLimited {
+                retry_after_ms: Some(1000),
+            },
+        };
+        assert_eq!(
+            Outcome::Ended(end).status_and_last_line(),
+            (3, "prompt ended: model_error (rate_limited)".to_owned())
+        );
+    }
+
+    #[test]
+    fn each_end_reason_has_its_status() {
+        let cases = [
+            (EndReason::Completed, 0, "completed"),
+            (EndReason::TurnCap, 1, "turn_cap"),
+            (EndReason::TimeCap, 1, "time_cap"),
+            (EndReason::CostCap, 1, "cost_cap"),
+            (EndReason::Refused, 1, "refused"),
+            (EndReason::OutputLimit, 1, "output_limit"),
+            (EndReason::ContextFull, 1, "context_full"),
+            (EndReason::Cancelled, 130, "cancelled"),
+        ];
+        for (end, status, name) in cases {
+            assert_eq!(
+                Outcome::Ended(end).status_and_last_line(),
+                (status, format!("prompt ended: {name}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_in_use_cannot_run_and_a_damaged_record_failed() {
+        let in_use = SessionError::Record(RecordError::InUse {
+            folder: "/tmp/sessions/example".into(),
+        });
+        let damaged = SessionError::Record(RecordError::Damaged {
+            path: "/tmp/sessions/example/record.jsonl".into(),
+            line: 3,
+            problem: "made up".to_owned(),
+        });
+        assert_eq!(Outcome::from(in_use).status_and_last_line().0, 2);
+        assert_eq!(Outcome::from(damaged).status_and_last_line().0, 4);
+        assert_eq!(
+            Outcome::from(SessionError::Stopped)
+                .status_and_last_line()
+                .0,
+            101
+        );
+    }
+}
