@@ -23,6 +23,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             retry_in_ms,
             ..
         } => model_call_failed(*attempt, failure, *retry_in_ms),
+        Entry::ModelCallStopped { attempt, .. } => {
+            format!("model call stopped on attempt {attempt}\n")
+        }
         Entry::AssistantMessage { blocks, .. } => assistant_text(blocks)?,
         Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
         Entry::ToolCallFinished {
@@ -156,6 +159,25 @@ mod tests {
     #[test]
     fn control_characters_are_escaped_and_newlines_and_tabs_kept() {
         assert_eq!(shown("a\tb\n\u{1b}[2J\u{7}"), "a\tb\n\\u{1b}[2J\\u{7}");
+    }
+
+    #[test]
+    fn a_stopped_call_says_which_attempt() {
+        let line = Line {
+            seq: 3,
+            parent: Some(2),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry: Entry::ModelCallStopped {
+                turn: 1,
+                attempt: 2,
+                usage: None,
+                cost_usd: None,
+            },
+        };
+        assert_eq!(
+            render(&line).as_deref(),
+            Some("model call stopped on attempt 2\n")
+        );
     }
 
     #[test]

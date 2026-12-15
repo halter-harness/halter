@@ -32,12 +32,12 @@ fn line_zero_holds_the_manifest_at_the_current_schema_version() {
 
 #[test]
 fn a_model_error_names_its_failure_beside_the_reason() {
-    let last = parse(RECORD.lines().last().unwrap());
-    let Entry::PromptEnded { end, .. } = last.entry else {
-        panic!("the last line is {:?}", last.entry);
+    let end = EndReason::ModelError {
+        failure: ModelFailure::QuotaExhausted,
     };
-    let failure = ModelFailure::QuotaExhausted;
-    assert_eq!(end, EndReason::ModelError { failure });
+    let written = r#"{"reason":"model_error","failure":{"kind":"quota_exhausted"}}"#;
+    assert_eq!(serde_json::to_string(&end).unwrap(), written);
+    assert_eq!(serde_json::from_str::<EndReason>(written).unwrap(), end);
 }
 
 #[test]

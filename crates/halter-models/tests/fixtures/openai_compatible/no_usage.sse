@@ -1,0 +1,6 @@
+data: {"id":"example-7","object":"chat.completion.chunk","created":1765000006,"model":"example-local","choices":[{"index":0,"delta":{"role":"assistant","content":"Done."},"finish_reason":null}]}
+
+data: {"id":"example-7","object":"chat.completion.chunk","created":1765000006,"model":"example-local","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

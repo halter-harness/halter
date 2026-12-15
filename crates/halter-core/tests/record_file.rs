@@ -109,7 +109,7 @@ fn lines_are_chained_by_seq_and_parent() {
 #[test]
 fn the_file_holds_the_lines_byte_for_byte() {
     let scratch = Scratch::new();
-    write_session(&scratch, 18);
+    write_session(&scratch, 19);
     let fixture_after_line_0: Vec<&str> = FIXTURE.lines().skip(1).collect();
     let file = fs::read_to_string(scratch.record_file()).unwrap();
     let file_after_line_0: Vec<&str> = file.lines().skip(1).collect();

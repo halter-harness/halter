@@ -8,6 +8,7 @@ mod error_response;
 mod openai_compatible;
 mod setup_error;
 mod sse;
+mod tool_call_ids;
 
 pub use anthropic::AnthropicModel;
 pub use openai_compatible::OpenaiCompatibleModel;

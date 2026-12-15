@@ -18,7 +18,7 @@ use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 /// not know. This crate's reader is stricter: it refuses a record in another format, a line it
 /// cannot parse and a field it does not know, because a resume that skipped one could repeat an
 /// action. Only a last line that is not JSON at all is cut off, as a write cut short.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// One line of the session record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -68,6 +68,23 @@ pub enum Entry {
         failure: ModelFailure,
         /// How long the loop waits before the next attempt, or none if it gives up.
         retry_in_ms: Option<u64>,
+        /// The tokens the attempt used as far as the server said before it failed, or none
+        /// when it said nothing.
+        usage: Option<Usage>,
+        /// What those tokens cost in US dollars, or none without prices or without usage.
+        cost_usd: Option<f64>,
+    },
+    /// A model call was stopped part way, by a cancel or by the prompt's time running out.
+    ModelCallStopped {
+        /// The turn the call belongs to.
+        turn: u32,
+        /// Which attempt was stopped, counted from 1.
+        attempt: u32,
+        /// The tokens the attempt used as far as the server said before it was stopped, or
+        /// none when it said nothing.
+        usage: Option<Usage>,
+        /// What those tokens cost in US dollars, or none without prices or without usage.
+        cost_usd: Option<f64>,
     },
     /// A model's reply arrived in full.
     AssistantMessage {
@@ -77,9 +94,10 @@ pub enum Entry {
         stop: StopReason,
         /// The text and tool calls in the reply.
         blocks: Vec<Block>,
-        /// The tokens the call used.
-        usage: Usage,
-        /// What the call cost in US dollars, or none when the profile has no prices.
+        /// The tokens the call used, or none when the server did not report them.
+        usage: Option<Usage>,
+        /// What the call cost in US dollars, or none when the profile has no prices or the
+        /// server did not report the tokens.
         cost_usd: Option<f64>,
         /// The model that answered, as the provider named it.
         model: String,
@@ -178,6 +196,9 @@ pub enum EndReason {
     TimeCap,
     /// The session spent all it may spend.
     CostCap,
+    /// The session has a cost cap, and a reply's cost could not be counted because the server
+    /// did not report its tokens.
+    CostUnknown,
     /// Someone cancelled the prompt.
     Cancelled,
     /// The model declined to answer.
@@ -198,9 +219,10 @@ pub enum EndReason {
 pub struct Totals {
     /// Model calls that got a reply.
     pub turns: u32,
-    /// Tokens, added up over those calls.
+    /// Tokens the server reported, added up over every attempt, failed and stopped ones too.
     pub usage: Usage,
-    /// Cost in US dollars, or none when the profile has no prices.
+    /// Cost in US dollars of those tokens, or none when the profile has no prices or a reply's
+    /// tokens were not reported.
     pub cost_usd: Option<f64>,
 }
 

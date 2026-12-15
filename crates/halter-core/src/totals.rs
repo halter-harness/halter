@@ -20,9 +20,13 @@ pub(crate) fn cost_usd(usage: &Usage, prices: Option<&Prices>) -> Option<f64> {
     )
 }
 
-/// What the latest prompt and the whole session have used, from every reply in `lines`.
+/// What the latest prompt and the whole session have used, from every reply and every failed or
+/// stopped attempt in `lines`.
 ///
-/// With prices, a prompt with no reply cost 0. Without them, every cost is none.
+/// With prices, a prompt with no reply cost 0, and a reply whose tokens were not reported makes
+/// the cost unknown from then on. An attempt that failed or was stopped with no tokens reported
+/// adds nothing: it may have cost nothing, such as a refused request. Without prices, every cost
+/// is none.
 pub(crate) fn prompt_and_session_totals(
     lines: &[Line],
     prices: Option<&Prices>,
@@ -35,23 +39,44 @@ pub(crate) fn prompt_and_session_totals(
     let mut prompt = empty;
     let mut session = empty;
     for line in lines {
-        if let Entry::PromptStarted { .. } = line.entry {
-            prompt = empty;
-        }
-        if let Entry::AssistantMessage {
-            usage, cost_usd, ..
-        } = &line.entry
-        {
-            add(&mut prompt, usage, *cost_usd);
-            add(&mut session, usage, *cost_usd);
+        match &line.entry {
+            Entry::PromptStarted { .. } => prompt = empty,
+            Entry::AssistantMessage {
+                usage, cost_usd, ..
+            } => {
+                for totals in [&mut prompt, &mut session] {
+                    totals.turns = totals.turns.saturating_add(1);
+                    match usage {
+                        Some(usage) => add(totals, usage, *cost_usd),
+                        None => totals.cost_usd = None,
+                    }
+                }
+            }
+            Entry::ModelCallFailed {
+                usage, cost_usd, ..
+            }
+            | Entry::ModelCallStopped {
+                usage, cost_usd, ..
+            } => {
+                if let Some(usage) = usage {
+                    add(&mut prompt, usage, *cost_usd);
+                    add(&mut session, usage, *cost_usd);
+                }
+            }
+            Entry::SessionStarted(_)
+            | Entry::TurnStarted { .. }
+            | Entry::ToolCallStarted { .. }
+            | Entry::ToolCallFinished { .. }
+            | Entry::SessionResumed { .. }
+            | Entry::PromptEnded { .. } => {}
         }
     }
     (prompt, session)
 }
 
+/// Adds one attempt's tokens and cost.
 fn add(totals: &mut Totals, usage: &Usage, cost_usd: Option<f64>) {
     // The counts come from a provider, so a wild one saturates rather than panics.
-    totals.turns = totals.turns.saturating_add(1);
     let sum = &mut totals.usage;
     sum.input_tokens = sum.input_tokens.saturating_add(usage.input_tokens);
     sum.cache_read_tokens = sum

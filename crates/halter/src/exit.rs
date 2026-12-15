@@ -81,6 +81,7 @@ fn status_for(end: &EndReason) -> u8 {
         EndReason::TurnCap
         | EndReason::TimeCap
         | EndReason::CostCap
+        | EndReason::CostUnknown
         | EndReason::Refused
         | EndReason::OutputLimit
         | EndReason::ContextFull => ENDED_EARLY,
@@ -127,6 +128,7 @@ mod tests {
             (EndReason::TurnCap, 1, "turn_cap"),
             (EndReason::TimeCap, 1, "time_cap"),
             (EndReason::CostCap, 1, "cost_cap"),
+            (EndReason::CostUnknown, 1, "cost_unknown"),
             (EndReason::Refused, 1, "refused"),
             (EndReason::OutputLimit, 1, "output_limit"),
             (EndReason::ContextFull, 1, "context_full"),

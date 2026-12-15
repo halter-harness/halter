@@ -65,13 +65,18 @@ pub(crate) fn calls(blocks: &[Block]) -> Vec<Call> {
                 name: name.clone(),
                 checked: check(name, input),
             }),
+            // The adapters send such a call back with an empty input, since a server may refuse
+            // the broken text, so the result quotes the text for the model to see its mistake.
             Block::MalformedToolCall {
-                id, name, error, ..
+                id,
+                name,
+                arguments,
+                error,
             } => calls.push(Call {
                 id: id.clone(),
                 name: name.clone(),
                 checked: Checked::Rejected(format!(
-                    "the input for {name} is not valid JSON: {error}"
+                    "the input for {name} is not valid JSON: {error}. The input was: {arguments}"
                 )),
             }),
         }

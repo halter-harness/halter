@@ -1,11 +1,12 @@
 //! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
 
 use std::fmt;
-use std::io::{self, PipeWriter};
+use std::io::{self, PipeWriter, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use nix::sys::signal::{Signal, killpg};
@@ -32,6 +33,27 @@ const DRAIN: Duration = Duration::from_millis(250);
 /// way a timeout does. The group's id is the first argument and the grace in seconds the second.
 const WATCHDOG_SCRIPT: &str =
     r#"read -r _; kill -TERM -- "-$1"; kill -CONT -- "-$1"; sleep "$2"; kill -KILL -- "-$1""#;
+
+/// Holds the command back until Halter lets it go, so none of it runs before its watchdog
+/// exists. bash first reads one line from its input, which Halter writes once the watchdog is
+/// up. If Halter dies before that, the input closes and bash exits with nothing run. Then the
+/// input becomes empty and a fresh bash takes the process over to run the command, so its
+/// messages, line numbers, arguments and exit code are those of a plain `bash -c`.
+///
+/// The waiting bash is started without `BASH_ENV`, so no startup script runs before the
+/// watchdog. When Halter has one, its path comes as the second argument, and only the fresh
+/// bash reads it.
+const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt 1 ]; then export BASH_ENV="$2"; fi; exec bash -c -- "$1" bash"#;
+
+/// Held while a shell makes its pipes and starts its processes.
+///
+/// On macOS a new pipe is made first and marked close-on-exec a moment later. A process
+/// started by another thread in that moment inherits the pipe, and a long-lived one, such as
+/// another command's `sleep`, then holds this command's output open long after it ends. Making
+/// pipes and starting processes one shell at a time closes that gap between shells. Linux makes
+/// a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs only
+/// the time of a spawn, and one rule for both is simpler to trust.
+static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,19 +200,28 @@ impl Shell {
 
     /// Starts bash and its watchdog, or says how the command ended without running.
     fn start(&self, command: &str) -> Result<Running, Ending> {
+        // The lock guards no data, so one a panicking thread left poisoned is still sound.
+        let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
         let (output, writer) = io::pipe().map_err(could_not_start)?;
         let writer_too = writer.try_clone().map_err(could_not_start)?;
         let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
+        let (gate, mut let_go) = io::pipe().map_err(could_not_start)?;
         let mut bash = Command::new("bash");
         bash.arg("-c")
+            .arg(GATE_SCRIPT)
+            .arg("bash")
             .arg(command)
+            .env_remove("BASH_ENV")
             .current_dir(&self.workspace)
-            .stdin(Stdio::null())
+            .stdin(gate)
             .stdout(writer_too)
             .stderr(writer)
             .env("GIT_TERMINAL_PROMPT", "0")
             .process_group(0);
+        if let Some(startup) = std::env::var_os("BASH_ENV") {
+            bash.arg(startup);
+        }
         for name in &self.hidden_env {
             bash.env_remove(name);
         }
@@ -205,12 +236,19 @@ impl Shell {
         match Watchdog::start(group.command) {
             Ok(watchdog) => group.watchdog = Some(watchdog),
             Err(error) => {
+                // bash is still waiting at the gate, so nothing of the command has run.
                 group.kill();
-                return Err(Ending::Abandoned(format!(
+                return Err(Ending::CouldNotStart(format!(
                     "its watchdog could not start: {error}"
                 )));
             }
         }
+        // The write fails only if bash has already died, and then the group is killed as the
+        // group is dropped, with nothing of the command run.
+        let_go
+            .write_all(b"\n")
+            .map_err(|error| Ending::CouldNotStart(format!("bash went away: {error}")))?;
+        drop(let_go);
         Ok(Running {
             bash: bash_process,
             output,
@@ -432,8 +470,9 @@ impl Drop for Group {
 struct Watchdog {
     process: Child,
     group: Pid,
-    // Held, never written: closing it is the signal. Rust opens pipes close-on-exec, so no
-    // command inherits this end and keeps the watchdog waiting after Halter has gone.
+    // Held, never written: closing it is the signal. Rust opens pipes close-on-exec, and on
+    // macOS before any other shell can start a process, so no command a shell starts inherits
+    // this end and keeps the watchdog waiting after Halter has gone.
     _alive: PipeWriter,
 }
 
@@ -651,6 +690,90 @@ impl fmt::Display for Seconds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `command` behind the gate as `Shell::start` does, passing `startup` the way it
+    /// passes Halter's `BASH_ENV`, then writes `input` to bash's input and closes it. Returns
+    /// bash's exit code and its output.
+    fn behind_the_gate_with(
+        command: &str,
+        input: &[u8],
+        startup: Option<&std::path::Path>,
+    ) -> (Option<i32>, String) {
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let (gate, mut let_go) = io::pipe().unwrap();
+        let mut bash = std::process::Command::new("bash");
+        bash.arg("-c")
+            .arg(GATE_SCRIPT)
+            .arg("bash")
+            .arg(command)
+            .env_remove("BASH_ENV")
+            .stdin(gate)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(startup) = startup {
+            bash.arg(startup);
+        }
+        let mut bash = bash.spawn().unwrap();
+        drop(starting);
+        let_go.write_all(input).unwrap();
+        drop(let_go);
+        let mut output = String::new();
+        let mut stdout = bash.stdout.take().unwrap();
+        io::Read::read_to_string(&mut stdout, &mut output).unwrap();
+        let mut stderr = String::new();
+        io::Read::read_to_string(&mut bash.stderr.take().unwrap(), &mut stderr).unwrap();
+        output.push_str(&stderr);
+        (bash.wait().unwrap().code(), output)
+    }
+
+    fn behind_the_gate(command: &str, input: &[u8]) -> (Option<i32>, String) {
+        behind_the_gate_with(command, input, None)
+    }
+
+    #[test]
+    fn a_startup_script_runs_once_and_only_after_the_gate_opens() {
+        let folder = std::env::temp_dir().join(format!("halter-gate-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let startup = folder.join("startup.sh");
+        let log = folder.join("log");
+        std::fs::write(&startup, format!("echo sourced >> '{}'\n", log.display())).unwrap();
+        let sourced = || std::fs::read_to_string(&log).unwrap_or_default();
+
+        behind_the_gate_with("true", b"", Some(&startup));
+        let held = sourced();
+        behind_the_gate_with("true", b"\n", Some(&startup));
+        let let_go = sourced();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        assert_eq!(held, "");
+        assert_eq!(let_go, "sourced\n");
+    }
+
+    #[test]
+    fn a_command_that_starts_with_a_dash_or_a_plus_is_a_command_not_an_option() {
+        for command in ["-x", "+x"] {
+            let (code, output) = behind_the_gate(command, b"\n");
+            // bash 3.2, the one macOS ships, leaves out the "line 1: " that later ones print.
+            assert_eq!(code, Some(127), "{output}");
+            assert!(output.ends_with(&format!("{command}: command not found\n")));
+        }
+    }
+
+    #[test]
+    fn nothing_runs_if_the_gate_closes_unopened() {
+        assert_eq!(behind_the_gate("echo ran", b""), (Some(1), String::new()));
+    }
+
+    #[test]
+    fn a_command_let_through_the_gate_runs_as_plain_bash_would_run_it() {
+        let (code, output) = behind_the_gate(
+            "echo \"args=$# zero=$0 line=$LINENO\"; read -r x || echo no-input; missing_x; exit 7",
+            b"\n",
+        );
+        assert_eq!(code, Some(7));
+        assert!(output.starts_with("args=0 zero=bash line=1\nno-input\nbash: "));
+        assert!(output.ends_with("missing_x: command not found\n"));
+    }
 
     fn capped(chunks: &[&[u8]]) -> Capped {
         let mut cap = OutputCap::default();

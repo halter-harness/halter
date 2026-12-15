@@ -3,9 +3,10 @@
 //! A streamed reply never arrives as a whole message, only as pieces of one. The pieces are
 //! joined into the assistant message the server would have sent unstreamed, reasoning fields
 //! included, and that message is what goes back to the server on later turns. Each tool call's
-//! arguments are kept as the exact text the model wrote, so they go back unchanged too.
+//! arguments are kept as the exact text the model wrote, so they go back unchanged too, unless
+//! they are not valid JSON.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use futures_util::Stream;
 use halter_core::model::{
@@ -15,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use super::failure;
 use crate::sse::EventStream;
+use crate::tool_call_ids::check_tool_calls;
 
 /// The data of the event that ends every stream.
 const END_OF_STREAM: &str = "[DONE]";
@@ -54,7 +56,8 @@ struct ReplyBuilder {
     /// The tool calls so far, by the index the stream gives each one.
     tool_calls: BTreeMap<u64, PartialCall>,
     finish_reason: Option<String>,
-    usage: Usage,
+    /// The token counts, or none until the server sends them.
+    usage: Option<Usage>,
 }
 
 #[derive(Default)]
@@ -82,7 +85,9 @@ impl ReplyBuilder {
         // With usage asked for, the counts come in a chunk of their own near the end. Some
         // servers send a count on every chunk instead, so the last one wins.
         if chunk["usage"].is_object() {
-            self.usage = usage(&chunk["usage"]);
+            let counts = usage(&chunk["usage"]);
+            self.usage = Some(counts);
+            deltas.report_usage(counts);
         }
         for choice in chunk["choices"].as_array().into_iter().flatten() {
             self.apply_choice(choice, deltas)?;
@@ -157,7 +162,6 @@ impl ReplyBuilder {
         let model = self
             .model
             .ok_or_else(|| bad_reply("the stream never named the model".to_owned()))?;
-        check_calls(&self.tool_calls)?;
         let stop = stop_reason(self.finish_reason.as_deref(), !self.tool_calls.is_empty())?;
         let mut blocks = Vec::new();
         if !self.content.is_empty() {
@@ -165,7 +169,24 @@ impl ReplyBuilder {
                 text: self.content.clone(),
             });
         }
-        blocks.extend(self.tool_calls.values().map(tool_call));
+        let calls: Vec<Block> = self.tool_calls.values().map(tool_call).collect();
+        check_tool_calls(&calls)?;
+        let wire_calls: Vec<Value> = calls
+            .iter()
+            .zip(self.tool_calls.into_values())
+            .map(|(block, mut call)| {
+                // Arguments that are blank or not valid JSON go back as `{}`: a server whose
+                // chat template parses them would refuse every later request. A malformed
+                // call's result quotes the text the model wrote.
+                if matches!(block, Block::MalformedToolCall { .. })
+                    || call.arguments.trim().is_empty()
+                {
+                    "{}".clone_into(&mut call.arguments);
+                }
+                wire_call(call)
+            })
+            .collect();
+        blocks.extend(calls);
 
         let mut message = json!({"role": "assistant", "content": self.content});
         if let Some(text) = self.reasoning_content {
@@ -177,8 +198,8 @@ impl ReplyBuilder {
         if !self.reasoning_details.is_empty() {
             message["reasoning_details"] = Value::Array(self.reasoning_details);
         }
-        if !self.tool_calls.is_empty() {
-            message["tool_calls"] = self.tool_calls.into_values().map(wire_call).collect();
+        if !wire_calls.is_empty() {
+            message["tool_calls"] = Value::Array(wire_calls);
         }
         Ok(ModelReply {
             blocks,
@@ -212,27 +233,6 @@ fn set_once(
         }
         _ => Ok(()),
     }
-}
-
-/// Refuses calls whose results could not be told apart: one with no id or name, or two that
-/// share an id. Halter never makes up an id, since the server would not know it.
-fn check_calls(calls: &BTreeMap<u64, PartialCall>) -> Result<(), ModelFailure> {
-    let mut seen = HashSet::new();
-    for (index, call) in calls {
-        if call.id.is_empty() {
-            return Err(bad_reply(format!("tool call {index} has no id")));
-        }
-        if call.name.is_empty() {
-            return Err(bad_reply(format!("tool call {index} names no tool")));
-        }
-        if !seen.insert(call.id.as_str()) {
-            return Err(bad_reply(format!(
-                "two tool calls share the id {:?}",
-                call.id
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// The stop reason, read together with whether the reply holds tool calls.
@@ -278,7 +278,7 @@ fn tool_call(call: &PartialCall) -> Block {
     }
 }
 
-/// The call as the server would have sent it unstreamed, arguments as the model wrote them.
+/// The call in the shape the server sends, with whatever arguments it is given.
 fn wire_call(call: PartialCall) -> Value {
     let mut wire = call.other_fields;
     wire.insert("id".to_owned(), Value::String(call.id));
@@ -474,7 +474,28 @@ mod tests {
         );
         assert_eq!(
             reply.provider_content.message["tool_calls"][1]["function"]["arguments"],
-            "{\"command\": \"pwd\""
+            "{}"
+        );
+    }
+
+    #[test]
+    fn invalid_or_blank_arguments_go_back_as_an_empty_object() {
+        let reply = finished(&[
+            call_piece(0, Some("call_a"), Some("shell"), "{\"command\": "),
+            call_piece(1, Some("call_b"), Some("list"), " "),
+            call_piece(2, Some("call_c"), Some("shell"), "{\"command\":  \"ls\"}"),
+            end("tool_calls"),
+        ])
+        .unwrap();
+        let arguments: Vec<&Value> = reply.provider_content.message["tool_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| &call["function"]["arguments"])
+            .collect();
+        assert_eq!(
+            arguments,
+            [&json!("{}"), &json!("{}"), &json!("{\"command\":  \"ls\"}")]
         );
     }
 
@@ -496,7 +517,7 @@ mod tests {
     fn a_call_with_no_id_or_no_name_is_a_bad_reply() {
         assert_eq!(
             finished(&[call_piece(0, None, Some("shell"), "{}"), end("tool_calls")]).err(),
-            Some(bad_reply("tool call 0 has no id".to_owned()))
+            Some(bad_reply("tool call 1 has no id".to_owned()))
         );
         assert_eq!(
             finished(&[
@@ -504,11 +525,11 @@ mod tests {
                 end("tool_calls")
             ])
             .err(),
-            Some(bad_reply("tool call 0 has no id".to_owned()))
+            Some(bad_reply("tool call 1 has no id".to_owned()))
         );
         assert_eq!(
             finished(&[call_piece(0, Some("call_a"), None, "{}"), end("tool_calls")]).err(),
-            Some(bad_reply("tool call 0 names no tool".to_owned()))
+            Some(bad_reply("tool call \"call_a\" names no tool".to_owned()))
         );
     }
 

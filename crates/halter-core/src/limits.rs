@@ -23,8 +23,9 @@ impl Limits {
     /// The cap that ends the prompt, if one has been reached, checked in the order turns, time,
     /// cost.
     ///
-    /// A cap is reached when what was used is at or past it. A cost cap with no cost to compare
-    /// is never reached; a session with a cost cap and no prices is refused before it starts.
+    /// A cap is reached when what was used is at or past it. A session with a cost cap and no
+    /// prices is refused before it starts, so a cost cap with no cost to compare means a reply's
+    /// cost could not be counted, and that ends the prompt too.
     pub fn reached(&self, used: &Used) -> Option<EndReason> {
         if used.prompt_turns >= self.max_turns {
             return Some(EndReason::TurnCap);
@@ -34,7 +35,8 @@ impl Limits {
         }
         match (self.max_cost_usd, used.session_cost_usd) {
             (Some(cap), Some(cost)) if cost >= cap => Some(EndReason::CostCap),
-            _ => None,
+            (Some(_), Some(_)) | (None, _) => None,
+            (Some(_), None) => Some(EndReason::CostUnknown),
         }
     }
 
@@ -55,6 +57,7 @@ pub struct Used {
     pub prompt_turns: u32,
     /// Time this prompt has run in this process.
     pub prompt_time: Duration,
-    /// What the whole session has cost, or none when the profile has no prices.
+    /// What the whole session has cost, or none when the profile has no prices or a reply's
+    /// tokens were not reported.
     pub session_cost_usd: Option<f64>,
 }

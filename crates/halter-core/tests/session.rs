@@ -121,12 +121,12 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailur
         },
         blocks,
         stop,
-        usage: Usage {
+        usage: Some(Usage {
             input_tokens: 1000,
             cache_read_tokens: 2000,
             cache_write_tokens: 300,
             output_tokens: 100,
-        },
+        }),
         model: "example-model-1".to_owned(),
     })
 }
@@ -582,7 +582,8 @@ async fn calls_that_fit_no_tool_are_rejected_and_the_prompt_goes_on() {
     assert_eq!(outputs[3], "timeout_seconds must be from 1 to 3600");
     assert_eq!(
         outputs[4],
-        "the input for shell is not valid JSON: EOF while parsing an object"
+        "the input for shell is not valid JSON: EOF while parsing an object. \
+         The input was: {\"command\": \"touch ran\""
     );
     assert!(outputs[5].starts_with("the input does not fit the edit tool: missing field"));
     // The model hears about every one of them, as errors.
@@ -676,6 +677,34 @@ async fn a_failed_call_is_tried_again_after_its_wait() {
     }));
 }
 
+#[tokio::test]
+async fn a_failed_call_on_the_last_allowed_turn_is_still_tried_again() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let one_turn = Limits {
+        max_turns: 1,
+        ..limits()
+    };
+    let model = ScriptedModel::new(vec![Err(ModelFailure::Overloaded), done("done")]);
+    let mut running = Running::start(&scratch, one_turn, &clock, model.clone());
+
+    let failed = running
+        .line_where(|entry| matches!(entry, Entry::ModelCallFailed { .. }))
+        .await;
+    let Entry::ModelCallFailed {
+        retry_in_ms: Some(wait),
+        ..
+    } = failed.entry
+    else {
+        panic!("the failed attempt waits to be tried again");
+    };
+    within_3_seconds(clock.advance_through_sleep(Duration::from_millis(wait))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(model.requests().len(), 2);
+}
+
 /// Runs a session whose model fails with these, and lets each wait it asks for pass.
 async fn run_failing(failures: Vec<ModelFailure>, limits: Limits) -> (Ended, ScriptedModel) {
     let scratch = Scratch::new();
@@ -730,7 +759,9 @@ async fn a_failure_no_retry_can_fix_ends_the_prompt_at_once() {
     for failure in [
         ModelFailure::QuotaExhausted,
         ModelFailure::AuthFailed,
-        ModelFailure::ModelNotFound,
+        ModelFailure::ModelNotFound {
+            message: "no such model".to_owned(),
+        },
         ModelFailure::BadRequest {
             message: "unknown field".to_owned(),
         },
@@ -961,6 +992,219 @@ async fn a_cancel_drops_the_model_call() {
             .iter()
             .any(|entry| matches!(entry, Entry::AssistantMessage { .. }))
     );
+}
+
+/// Made-up counts a call reports before it fails or is stopped. At the test prices they cost
+/// $0.0007: 1,000 input tokens at $0.50 and 100 output tokens at $2 per million.
+const BILLED: Usage = Usage {
+    input_tokens: 1000,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    output_tokens: 100,
+};
+
+/// A model that reports some tokens on every call and then fails with `failure`, or never
+/// answers when there is none.
+struct BilledModel {
+    failure: Option<ModelFailure>,
+}
+
+impl ModelClient for BilledModel {
+    async fn call(
+        &self,
+        _request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        deltas.report_usage(BILLED);
+        match &self.failure {
+            Some(failure) => Err(failure.clone()),
+            None => pending().await,
+        }
+    }
+}
+
+fn assert_billed_once(ended: &Ended) {
+    let Entry::PromptEnded {
+        prompt_totals,
+        session_totals,
+        ..
+    } = ended.last_entry()
+    else {
+        panic!("the last line is prompt_ended");
+    };
+    assert_eq!(session_totals, prompt_totals);
+    assert_eq!(prompt_totals.turns, 0);
+    assert_eq!(prompt_totals.usage, BILLED);
+    let cost = prompt_totals.cost_usd.expect("the profile has prices");
+    assert!((cost - 0.0007).abs() < 1e-12, "cost {cost}");
+}
+
+#[tokio::test]
+async fn the_tokens_of_a_failed_attempt_are_recorded_and_counted() {
+    let scratch = Scratch::new();
+    let model = BilledModel {
+        failure: Some(ModelFailure::AuthFailed),
+    };
+    let ended = Running::start(&scratch, limits(), &clock(), model)
+        .end()
+        .await;
+
+    let failed = ended
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry {
+            Entry::ModelCallFailed {
+                usage, cost_usd, ..
+            } => Some((*usage, *cost_usd)),
+            _ => None,
+        })
+        .expect("the attempt failed");
+    assert_eq!(failed.0, Some(BILLED));
+    assert!(failed.1.is_some_and(|cost| (cost - 0.0007).abs() < 1e-12));
+    assert_billed_once(&ended);
+}
+
+#[tokio::test]
+async fn a_failed_attempt_that_uses_up_the_cost_cap_is_not_tried_again() {
+    let scratch = Scratch::new();
+    let capped = Limits {
+        max_cost_usd: Some(0.0005),
+        ..limits()
+    };
+    let model = BilledModel {
+        failure: Some(ModelFailure::ConnectionLost),
+    };
+    let ended = Running::start(&scratch, capped, &clock(), model)
+        .end()
+        .await;
+
+    assert_eq!(ended.end, EndReason::CostCap);
+    assert_eq!(ended.failures(), [(1, ModelFailure::ConnectionLost, None)]);
+    assert_billed_once(&ended);
+}
+
+#[tokio::test]
+async fn the_tokens_of_a_call_stopped_by_a_cancel_are_recorded_and_counted() {
+    let scratch = Scratch::new();
+    let mut running = Running::start(&scratch, limits(), &clock(), BilledModel { failure: None });
+
+    running
+        .line_where(|entry| matches!(entry, Entry::TurnStarted { .. }))
+        .await;
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Cancelled);
+    assert!(ended.entries().iter().any(|entry| matches!(
+        entry,
+        Entry::ModelCallStopped {
+            turn: 1,
+            attempt: 1,
+            usage: Some(BILLED),
+            ..
+        }
+    )));
+    assert_billed_once(&ended);
+}
+
+#[tokio::test]
+async fn the_tokens_of_a_call_stopped_by_the_time_cap_are_recorded_and_counted() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let short = Limits {
+        max_seconds: 5,
+        ..limits()
+    };
+    let mut running = Running::start(&scratch, short, &clock, BilledModel { failure: None });
+
+    running
+        .line_where(|entry| matches!(entry, Entry::TurnStarted { .. }))
+        .await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(5))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert!(ended.entries().iter().any(|entry| matches!(
+        entry,
+        Entry::ModelCallStopped {
+            usage: Some(BILLED),
+            ..
+        }
+    )));
+    assert_billed_once(&ended);
+}
+
+#[tokio::test]
+async fn a_call_stopped_before_any_tokens_is_recorded_with_none() {
+    let scratch = Scratch::new();
+    let mut running = Running::start(&scratch, limits(), &clock(), SilentModel);
+
+    running
+        .line_where(|entry| matches!(entry, Entry::TurnStarted { .. }))
+        .await;
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+
+    assert!(ended.entries().iter().any(|entry| matches!(
+        entry,
+        Entry::ModelCallStopped {
+            usage: None,
+            cost_usd: None,
+            ..
+        }
+    )));
+}
+
+fn unreported(result: Result<ModelReply, ModelFailure>) -> Result<ModelReply, ModelFailure> {
+    result.map(|reply| ModelReply {
+        usage: None,
+        ..reply
+    })
+}
+
+#[tokio::test]
+async fn a_reply_with_no_token_counts_has_no_cost_and_the_prompt_goes_on_without_a_cost_cap() {
+    let script = vec![
+        unreported(reply(StopReason::ToolUse, vec![shell("call_1", "true")])),
+        done("done"),
+    ];
+    let (ended, _scratch) = run(script, limits()).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    let replies: Vec<(Option<Usage>, Option<f64>)> = ended
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::AssistantMessage {
+                usage, cost_usd, ..
+            } => Some((*usage, *cost_usd)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies[0], (None, None));
+    assert!(replies[1].1.is_some());
+    let Entry::PromptEnded { prompt_totals, .. } = ended.last_entry() else {
+        panic!("the last line is prompt_ended");
+    };
+    assert_eq!(prompt_totals.turns, 2);
+    assert_eq!(prompt_totals.cost_usd, None);
+}
+
+#[tokio::test]
+async fn with_a_cost_cap_a_reply_with_no_token_counts_ends_the_prompt_after_its_calls() {
+    let capped = Limits {
+        max_cost_usd: Some(10.0),
+        ..limits()
+    };
+    let script = vec![
+        unreported(reply(StopReason::ToolUse, vec![shell("call_1", "true")])),
+        done("never sent"),
+    ];
+    let (ended, _scratch) = run(script, capped).await;
+
+    assert_eq!(ended.end, EndReason::CostUnknown);
+    let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
+    assert_eq!(statuses, [ToolStatus::Completed]);
 }
 
 #[tokio::test]
