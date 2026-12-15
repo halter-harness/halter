@@ -1,0 +1,36 @@
+name: Static Linux builds
+
+# Builds the halter binary that Harbor uploads into a task's sandbox. A sandbox's image may have
+# no C library Halter can link against, so the build is static. Started by hand from the Actions
+# tab, never on a pull request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: halter-linux-${{ matrix.machine }}
+    strategy:
+      matrix:
+        include:
+          - machine: x86_64
+            runner: ubuntu-latest
+          - machine: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install && rustup target add ${{ matrix.machine }}-unknown-linux-musl
+      # The TLS library compiles C code, which has to link against musl too.
+      - run: >-
+          env CC_${{ matrix.machine }}_unknown_linux_musl=musl-gcc
+          cargo build --release --locked -p halter-harness --target ${{ matrix.machine }}-unknown-linux-musl
+      - run: cp target/${{ matrix.machine }}-unknown-linux-musl/release/halter halter-linux-${{ matrix.machine }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: halter-linux-${{ matrix.machine }}
+          path: halter-linux-${{ matrix.machine }}
