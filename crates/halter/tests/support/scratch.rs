@@ -1,0 +1,178 @@
+//! A folder for one command test: the made-up dates repository as the workspace, a sessions
+//! folder, a home folder and a profile, with a way to run the built binary against them.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support, where a panic fails the test that hit it, as a test's own unwrap does"
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
+
+/// The made-up code under test: it returns a time span where a count of days is wanted.
+pub(crate) const DATES: &str = "def days_between(start, end):\n    return end - start\n";
+
+/// The made-up repository's one test, run with plain `python3` so no test runner is needed.
+const TEST_DATES: &str = "\
+import sys
+sys.path.insert(0, 'src')
+from datetime import date
+from dates import days_between
+
+assert days_between(date(2027, 1, 1), date(2027, 1, 11)) == 10, 'days_between must count days'
+print('1 passed')
+";
+
+/// The command that runs the made-up repository's test.
+pub(crate) const RUN_TEST: &str = "python3 tests/test_dates.py";
+
+/// The made-up key the profile's variable holds.
+pub(crate) const KEY: &str = "example-key-not-real";
+
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    /// Makes the folder, with a profile that points at `base_url`.
+    pub(crate) fn new(base_url: &str) -> Scratch {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-command-test-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(path.join("workspace/src")).unwrap();
+        fs::create_dir_all(path.join("workspace/tests")).unwrap();
+        fs::create_dir_all(path.join("home")).unwrap();
+        fs::write(path.join("workspace/src/dates.py"), DATES).unwrap();
+        fs::write(path.join("workspace/tests/test_dates.py"), TEST_DATES).unwrap();
+        let profile = format!(
+            "schema_version = 1\n\
+             [model]\n\
+             provider = \"openai-compatible\"\n\
+             id = \"example-model-1\"\n\
+             base_url = \"{base_url}\"\n\
+             api_key_env = \"EXAMPLE_API_KEY\"\n\
+             [price_usd_per_million_tokens]\n\
+             input = 0.5\noutput = 2.0\ncache_read = 0.05\ncache_write = 0.6\n"
+        );
+        fs::write(path.join("profile.toml"), profile).unwrap();
+        Scratch(path.canonicalize().unwrap())
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn workspace(&self) -> PathBuf {
+        self.0.join("workspace")
+    }
+
+    pub(crate) fn sessions(&self) -> PathBuf {
+        self.0.join("sessions")
+    }
+
+    /// The command for `halter <args>`, with a clean environment that holds only the key, a
+    /// `PATH` and a home folder inside the scratch folder.
+    pub(crate) fn halter(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_halter"));
+        command
+            .args(args)
+            .current_dir(self.workspace())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.0.join("home"))
+            .env("EXAMPLE_API_KEY", KEY);
+        command
+    }
+
+    /// `halter run` on this folder's profile and sessions folder, with `extra` flags after.
+    pub(crate) fn run(&self, prompt: &str, extra: &[&str]) -> Command {
+        let profile = self.0.join("profile.toml");
+        let sessions = self.sessions();
+        let mut args = vec![
+            "run",
+            prompt,
+            "--profile",
+            profile.to_str().unwrap(),
+            "--session-dir",
+            sessions.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        self.halter(&args)
+    }
+
+    /// The only session's id.
+    pub(crate) fn session_id(&self) -> String {
+        let mut ids: Vec<String> = fs::read_dir(self.sessions())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 1, "one session, got {ids:?}");
+        ids.pop().unwrap()
+    }
+
+    /// The only session's record, as text.
+    pub(crate) fn record(&self) -> String {
+        fs::read_to_string(self.sessions().join(self.session_id()).join("record.jsonl")).unwrap()
+    }
+
+    /// Runs the made-up repository's own test.
+    pub(crate) fn repository_test(&self) -> Output {
+        Command::new("python3")
+            .arg("tests/test_dates.py")
+            .current_dir(self.workspace())
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The last line a command wrote to standard error.
+pub(crate) fn last_error_line(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Runs a command to its end with no input, keeping what it printed.
+pub(crate) fn output(mut command: Command) -> Output {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    finish(child)
+}
+
+/// Waits for a started command and keeps what it printed. One that has not ended within 3
+/// seconds is killed and fails the test, so a broken build cannot hang the suite.
+pub(crate) fn finish(mut child: Child) -> Output {
+    drop(child.stdin.take());
+    let pid = Pid::from_raw(child.id().cast_signed());
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || sender.send(child.wait_with_output()));
+    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(3)) {
+        return output.unwrap();
+    }
+    // It may have ended just now, so a failed kill is no surprise.
+    let _ = kill(pid, Signal::SIGKILL);
+    panic!("halter did not end within 3 seconds");
+}

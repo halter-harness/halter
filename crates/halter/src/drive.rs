@@ -1,0 +1,79 @@
+//! Drives a running session: prints its events until the prompt ends, passes signals on as
+//! cancels, and reports how the prompt ended.
+
+use std::io;
+
+use halter_core::session::{Command, SessionHandle};
+
+use crate::exit::Outcome;
+use crate::output::{OutputForm, Printer};
+use crate::signals::{Request, Signals, exit_at_once};
+
+/// Prints every event to standard output, then waits for the prompt to end.
+///
+/// The first signal cancels the prompt, and the second exits at once. When standard output
+/// fails, as when its reader goes away in `halter run ... | head`, printing stops and the
+/// prompt is cancelled, so it still ends with a complete record. A signal that comes while a
+/// write is stuck, as when nobody reads the pipe, also stops printing: the session waits for
+/// each event to be taken, so it could not see the cancel otherwise.
+pub(crate) async fn drive(
+    mut handle: SessionHandle,
+    mut signals: Signals,
+    form: OutputForm,
+) -> Outcome {
+    let mut printer = Printer::new(form, tokio::io::stdout());
+    let mut printing = true;
+    loop {
+        let event = tokio::select! {
+            request = signals.next() => {
+                act_on(request, &handle).await;
+                continue;
+            }
+            event = handle.events.recv() => event,
+        };
+        let Some(event) = event else { break };
+        if !printing {
+            continue;
+        }
+        tokio::select! {
+            result = printer.print(&event) => {
+                if let Err(error) = result {
+                    printing = false;
+                    report_output_failure(&error);
+                    cancel(&handle).await;
+                }
+            }
+            request = signals.next() => {
+                printing = false;
+                act_on(request, &handle).await;
+            }
+        }
+    }
+    match handle.finish().await {
+        Ok(end) => Outcome::Ended(end),
+        Err(error) => error.into(),
+    }
+}
+
+async fn act_on(request: Request, handle: &SessionHandle) {
+    match request {
+        Request::Cancel => cancel(handle).await,
+        Request::ExitAtOnce => exit_at_once(),
+    }
+}
+
+async fn cancel(handle: &SessionHandle) {
+    // The send fails only once the session has ended, when there is nothing to cancel.
+    let _ = handle.commands.send(Command::Cancel).await;
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "standard output has failed, so the reason goes to the terminal"
+)]
+fn report_output_failure(error: &io::Error) {
+    // A reader that went away is the normal end of `| head`, which needs no message.
+    if error.kind() != io::ErrorKind::BrokenPipe {
+        eprintln!("halter: standard output failed, so the prompt is cancelled: {error}");
+    }
+}

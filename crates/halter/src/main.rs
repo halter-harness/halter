@@ -1,17 +1,29 @@
-//! The `halter` command: reads the command line and reports that the harness is not built yet.
+//! The `halter` command: reads the command line, runs the command and turns its outcome into an
+//! exit status.
 
+mod adapter;
+mod drive;
+mod exit;
+mod output;
+mod private_process;
+mod run;
+mod sessions_dir;
+mod signals;
+mod text_log;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+
+use crate::exit::Outcome;
+use crate::output::OutputForm;
 
 /// The commit the binary was built from, or "unknown". Set by `build.rs`.
 const COMMIT: &str = env!("HALTER_COMMIT");
 
 /// Whether the source differed from that commit when it was built. Set by `build.rs`.
 const DIRTY: bool = matches!(env!("HALTER_DIRTY").as_bytes(), b"true");
-
-/// Exit status for a command that could not run.
-const CANNOT_RUN: u8 = 2;
 
 /// Halter, an open-source agent harness.
 #[derive(Parser)]
@@ -24,10 +36,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Start a session on a prompt.
-    Run {
-        /// What the agent should do.
-        prompt: String,
-    },
+    Run(RunArgs),
     /// Carry on a session, or give it its next prompt.
     Resume {
         /// The session to carry on.
@@ -35,6 +44,47 @@ enum Command {
         /// The session's next prompt, once its last one has ended.
         prompt: Option<String>,
     },
+}
+
+/// What `halter run` takes.
+#[derive(Args)]
+struct RunArgs {
+    /// What the agent should do, or "-" to read it from standard input.
+    prompt: String,
+    /// The profile to use.
+    #[arg(long, value_name = "FILE")]
+    profile: PathBuf,
+    /// Replace the profile's model id.
+    #[arg(long, value_name = "ID")]
+    model: Option<String>,
+    /// Replace the profile's endpoint.
+    #[arg(long, value_name = "URL")]
+    base_url: Option<String>,
+    /// Where the tools work.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    workspace: PathBuf,
+    #[command(flatten)]
+    common: CommonArgs,
+}
+
+/// The flags `run` and `resume` share.
+#[derive(Args)]
+struct CommonArgs {
+    /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
+    #[arg(long, value_name = "DIR")]
+    session_dir: Option<PathBuf>,
+    /// A plain log for a person, or one JSON event per line.
+    #[arg(long, value_enum, default_value_t = OutputForm::Text)]
+    output: OutputForm,
+    /// The most model calls the prompt may make.
+    #[arg(long, value_name = "N", default_value_t = 150)]
+    max_turns: u32,
+    /// The most seconds the prompt may run in this process.
+    #[arg(long, value_name = "N", default_value_t = 7200)]
+    max_seconds: u64,
+    /// The most the session may spend, in US dollars. Needs prices in the profile.
+    #[arg(long, value_name = "USD")]
+    max_cost_usd: Option<f64>,
 }
 
 /// The version and the source it was built from, such as `0.1.0 (commit 2f1e…, dirty)`.
@@ -45,26 +95,37 @@ fn version_line() -> String {
 
 #[expect(
     clippy::print_stderr,
-    reason = "the command writes its errors straight to the terminal"
+    reason = "the command writes its last line straight to the terminal"
 )]
 fn main() -> ExitCode {
-    let not_built = match Cli::parse().command {
-        Command::Run { prompt } => {
-            format!("run is not built yet, so the prompt {prompt:?} was not sent")
-        }
-        Command::Resume {
-            session_id,
-            prompt: None,
-        } => {
-            format!("resume is not built yet, so session {session_id:?} was not resumed")
-        }
-        Command::Resume {
-            session_id,
-            prompt: Some(prompt),
-        } => {
-            format!("resume is not built yet, so session {session_id:?} was not sent {prompt:?}")
-        }
+    let command = Cli::parse().command;
+    let outcome = match private_process::make_private() {
+        Err(problem) => Outcome::CannotRun(problem),
+        Ok(()) => match command {
+            Command::Run(args) => run::run(args),
+            Command::Resume {
+                session_id,
+                prompt: None,
+            } => Outcome::CannotRun(format!(
+                "resume is not built yet, so session {session_id:?} was not resumed"
+            )),
+            Command::Resume {
+                session_id,
+                prompt: Some(prompt),
+            } => Outcome::CannotRun(format!(
+                "resume is not built yet, so session {session_id:?} was not sent {prompt:?}"
+            )),
+        },
     };
-    eprintln!("halter: {not_built}");
-    ExitCode::from(CANNOT_RUN)
+    let (status, last_line) = outcome.status_and_last_line();
+    eprintln!("halter: {last_line}");
+    ExitCode::from(status)
+}
+
+/// Starts the async runtime the session runs on.
+fn runtime() -> Result<tokio::runtime::Runtime, Outcome> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))
 }
