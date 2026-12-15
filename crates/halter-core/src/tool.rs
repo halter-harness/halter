@@ -60,3 +60,21 @@ fn edit_spec() -> ToolSpec {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sha256::sha256_hex;
+
+    // Line 0 stores the specs, and a provider's prompt cache and reasoning checks depend on them
+    // staying the same. A change to a tool's wording is an experiment, so this makes it a
+    // deliberate one: put the new hash here when the specs change.
+    #[test]
+    fn the_tool_specs_are_pinned() {
+        let json = serde_json::to_vec(&tool_specs()).unwrap();
+        assert_eq!(
+            sha256_hex(&json),
+            "a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c"
+        );
+    }
+}

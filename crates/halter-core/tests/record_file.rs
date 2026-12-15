@@ -165,12 +165,32 @@ fn a_half_written_last_line_is_cut_off() {
 }
 
 #[test]
-fn a_complete_last_line_that_does_not_parse_is_kept_and_reported() {
-    // A write puts its newline last, so a line that has one was not cut short. It may come
-    // from a newer build, and cutting it could lose a step that really happened.
+fn a_last_line_that_is_not_json_at_all_is_cut_off() {
+    // A crash can put the end of a write on disk without its start, which leaves a newline
+    // after bytes that are not JSON.
+    for torn in [&b"{\"seq\":4,\"par\n"[..], b"\0\0\0\0\n", b"\0\0\n{\"seq"] {
+        let scratch = Scratch::new();
+        let written = write_session(&scratch, 3);
+        let before = fs::read(scratch.record_file()).unwrap();
+        add_bytes(&scratch.record_file(), torn);
+
+        let reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+        assert_eq!(reopened.lines, written);
+        assert_eq!(reopened.bytes_cut, torn.len() as u64);
+        assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_complete_last_line_that_is_json_but_not_a_record_line_is_kept_and_reported() {
+    // A line that parses as JSON was written whole. It may come from a newer build, and cutting
+    // it could lose a step that really happened.
     let scratch = Scratch::new();
     write_session(&scratch, 3);
-    add_bytes(&scratch.record_file(), b"{\"seq\":4,\"par\n");
+    add_bytes(
+        &scratch.record_file(),
+        b"{\"seq\":4,\"parent\":3,\"ts\":\"2027-01-10T09:00:09.000Z\",\"type\":\"newer_event\"}\n",
+    );
     let before = fs::read(scratch.record_file()).unwrap();
 
     let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
@@ -239,24 +259,62 @@ fn a_session_folder_with_no_record_file_is_damaged() {
 }
 
 #[test]
-fn a_record_from_a_newer_format_is_refused() {
+fn a_record_from_another_format_is_refused() {
+    // No build migrates an older record yet, and a newer one may hold lines this build misreads.
+    for other in [SCHEMA_VERSION + 1, SCHEMA_VERSION - 1] {
+        let scratch = Scratch::new();
+        write_session(&scratch, 1);
+        let file = fs::read_to_string(scratch.record_file()).unwrap();
+        let changed = file.replacen(
+            &format!("\"schema_version\":{SCHEMA_VERSION},"),
+            &format!("\"schema_version\":{other},"),
+            1,
+        );
+        assert_ne!(changed, file);
+        fs::write(scratch.record_file(), changed).unwrap();
+
+        let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
+        assert!(
+            matches!(error, RecordError::OtherFormat { found, .. } if found == u64::from(other)),
+            "format {other} gave {error}"
+        );
+    }
+}
+
+#[test]
+fn a_line_with_a_field_this_build_does_not_know_is_refused() {
+    // Resuming would drop the field from the history the model sees, so the record is refused.
     let scratch = Scratch::new();
-    write_session(&scratch, 1);
+    write_session(&scratch, 4);
     let file = fs::read_to_string(scratch.record_file()).unwrap();
-    let newer = SCHEMA_VERSION + 1;
-    let changed = file.replacen(
-        &format!("\"schema_version\":{SCHEMA_VERSION},"),
-        &format!("\"schema_version\":{newer},"),
-        1,
-    );
-    assert_ne!(changed, file);
-    fs::write(scratch.record_file(), changed).unwrap();
+    let mut line_4: serde_json::Value = serde_json::from_str(file.lines().nth(4).unwrap()).unwrap();
+    line_4["blocks"][0]["from_a_newer_build"] = serde_json::json!(true);
+    replace_line(&scratch, 4, &line_4.to_string());
+    let before = fs::read(scratch.record_file()).unwrap();
 
     let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
     assert!(
-        matches!(error, RecordError::NewerFormat { found, .. } if found == u64::from(newer)),
+        matches!(&error, RecordError::UnknownField { line: 4, field, .. } if field == "blocks[0].from_a_newer_build"),
         "got {error}"
     );
+    assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+}
+
+#[test]
+fn a_line_without_an_optional_field_still_opens() {
+    // An older build of the same format may not have written a field that was added later.
+    let scratch = Scratch::new();
+    write_session(&scratch, 4);
+    let file = fs::read_to_string(scratch.record_file()).unwrap();
+    let mut line_4: serde_json::Value = serde_json::from_str(file.lines().nth(4).unwrap()).unwrap();
+    assert!(line_4.as_object_mut().unwrap().remove("cost_usd").is_some());
+    replace_line(&scratch, 4, &line_4.to_string());
+
+    let reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    let Entry::AssistantMessage { cost_usd, .. } = &reopened.lines[4].entry else {
+        panic!("line 4 is {:?}", reopened.lines[4].entry);
+    };
+    assert_eq!(*cost_usd, None);
 }
 
 #[test]

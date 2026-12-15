@@ -64,12 +64,22 @@ fn a_missing_reply_limit_gets_the_default_and_a_given_one_is_kept() {
 
 #[test]
 fn a_profile_without_optional_settings_reads() {
-    let text = "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\nid = \"m\"\n";
+    let text =
+        "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"m\"\neffort = \"low\"\n";
     let profile = read(text).unwrap();
     assert_eq!(profile.model.base_url, None);
     assert_eq!(profile.model.api_key_env, None);
-    assert_eq!(profile.model.effort, None);
     assert_eq!(profile.price_usd_per_million_tokens, None);
+
+    let text = "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\nid = \"m\"\n\
+        base_url = \"http://localhost:8080/v1\"\n";
+    assert_eq!(read(text).unwrap().model.effort, None);
+}
+
+#[test]
+fn an_openai_compatible_profile_must_name_its_endpoint() {
+    let error = read(&example_with("base_url = \"http://localhost:8080/v1\"", "")).unwrap_err();
+    assert!(matches!(error, ProfileError::NoBaseUrl), "got {error}");
 }
 
 #[test]
