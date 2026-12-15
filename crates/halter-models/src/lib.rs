@@ -4,8 +4,11 @@
 
 mod anthropic;
 mod client;
+mod error_response;
+mod openai_compatible;
 mod setup_error;
 mod sse;
 
 pub use anthropic::AnthropicModel;
+pub use openai_compatible::OpenaiCompatibleModel;
 pub use setup_error::SetupError;

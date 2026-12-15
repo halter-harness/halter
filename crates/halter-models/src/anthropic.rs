@@ -11,7 +11,7 @@ use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, Model
 use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 
-use crate::client::{STALL_LIMIT, endpoint, http_client, transport_failure};
+use crate::client::{self, STALL_LIMIT, endpoint, http_client, transport_failure};
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
 
@@ -55,12 +55,8 @@ impl AnthropicModel {
             .header("x-api-key", self.api_key.clone())
             .header("anthropic-version", API_VERSION)
             .header(CONTENT_TYPE, "application/json")
-            .body(request::body(&self.model, request).to_string())
-            .send();
-        let Ok(sent) = tokio::time::timeout(STALL_LIMIT, sending).await else {
-            return Err(ModelFailure::Stalled);
-        };
-        let response = sent.map_err(|error| transport_failure(&error))?;
+            .body(request::body(&self.model, request).to_string());
+        let response = client::send(sending).await?;
         if response.status().is_success() {
             Ok(response)
         } else {

@@ -1,0 +1,20 @@
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":"The test file "},"finish_reason":null}],"usage":null}
+
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"comes first."},"finish_reason":null}],"usage":null}
+
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[{"index":0,"delta":{"content":"Running the tests.","reasoning_content":null},"finish_reason":null}],"usage":null}
+
+: keep-alive
+
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[{"index":0,"delta":{"content":null,"tool_calls":[{"index":0,"id":"call_0_example","type":"function","function":{"name":"shell","arguments":""}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[{"index":0,"delta":{"content":null,"tool_calls":[{"index":0,"function":{"arguments":"{\"timeout_seconds\": 60, "}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[{"index":0,"delta":{"content":null,"tool_calls":[{"index":0,"function":{"arguments":"\"command\": \"python -m pytest tests\"}"}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[{"index":0,"delta":{"content":null},"finish_reason":"tool_calls"}],"usage":null}
+
+data: {"id":"example-2","object":"chat.completion.chunk","created":1765000001,"model":"example-flash","choices":[],"usage":{"prompt_tokens":800,"completion_tokens":40,"total_tokens":840,"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":800}}
+
+data: [DONE]
+
