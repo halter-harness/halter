@@ -1,0 +1,795 @@
+//! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
+
+use std::fmt;
+use std::io::{self, PipeWriter};
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::pin::{Pin, pin};
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use tokio::io::AsyncReadExt;
+use tokio::net::unix::pipe::Receiver;
+use tokio::process::{Child, Command};
+use tokio::task::JoinSet;
+
+use crate::clock::Clock;
+use crate::event::ToolStatus;
+
+/// How much of the start and of the end of a command's output is kept.
+const KEPT_BYTES: usize = 8 * 1024;
+
+/// How long a stopped command gets to exit after the polite signal, before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// How long the output is still read after bash exits. A child of the command can hold the pipe
+/// open, and its last lines may still be on the way.
+const DRAIN: Duration = Duration::from_millis(250);
+
+/// Waits for Halter to die, which closes this script's input, then stops the command's group the
+/// way a timeout does. The group's id is the first argument and the grace in seconds the second.
+const WATCHDOG_SCRIPT: &str =
+    r#"read -r _; kill -TERM -- "-$1"; kill -CONT -- "-$1"; sleep "$2"; kill -KILL -- "-$1""#;
+
+/// The time a command may take, and which rule set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeLimit {
+    /// The command's own limit, from the call or the default.
+    Command(Duration),
+    /// The time the prompt has left, which is shorter than the command's own limit.
+    PromptTime(Duration),
+}
+
+impl TimeLimit {
+    fn duration(self) -> Duration {
+        match self {
+            TimeLimit::Command(duration) | TimeLimit::PromptTime(duration) => duration,
+        }
+    }
+}
+
+/// How a command ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// bash exited with this code. A command that failed counts, since the tool did its job.
+    Exited(i32),
+    /// bash was stopped by a signal Halter did not send, given by its number.
+    Signalled(i32),
+    /// The time limit ran out, and the command's group was stopped.
+    TimedOut(TimeLimit),
+    /// The prompt was cancelled, and the command's group was stopped.
+    Cancelled,
+    /// The command could not be started, for the reason given. Nothing ran.
+    CouldNotStart(String),
+    /// bash started, but Halter could not keep watch over it, for the reason given, so it
+    /// killed the command's group. Part of the command may have run.
+    Abandoned(String),
+}
+
+/// What one command did, ready for its result line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellRun {
+    /// How the command ended.
+    pub ending: Ending,
+    /// What the model is shown: how the command ended, then its output.
+    pub output: String,
+    /// How many bytes were cut from the middle of the output.
+    pub bytes_left_out: u64,
+    /// How long the command ran, by the clock passed in.
+    pub duration: Duration,
+}
+
+impl ShellRun {
+    /// The status of the tool call.
+    pub fn status(&self) -> ToolStatus {
+        match self.ending {
+            Ending::Exited(_) | Ending::Signalled(_) => ToolStatus::Completed,
+            Ending::TimedOut(_) => ToolStatus::TimedOut,
+            Ending::Cancelled => ToolStatus::Cancelled,
+            Ending::CouldNotStart(_) | Ending::Abandoned(_) => ToolStatus::Failed,
+        }
+    }
+
+    /// The exit code, or none when bash did not exit on its own.
+    pub fn exit_code(&self) -> Option<i32> {
+        match self.ending {
+            Ending::Exited(code) => Some(code),
+            Ending::Signalled(_)
+            | Ending::TimedOut(_)
+            | Ending::Cancelled
+            | Ending::CouldNotStart(_)
+            | Ending::Abandoned(_) => None,
+        }
+    }
+}
+
+/// Runs commands with bash in one workspace, one at a time.
+///
+/// A job a command starts with `&` keeps running after its call returns. Its output is read and
+/// thrown away until it closes, so a job that prints is not killed by a closed pipe. Dropping
+/// the shell stops that reading, and such a job then dies the next time it prints.
+#[derive(Debug)]
+pub struct Shell {
+    workspace: PathBuf,
+    hidden_env: Vec<String>,
+    leftover_output: JoinSet<()>,
+}
+
+impl Shell {
+    /// Makes a shell whose commands start in `workspace`, with the variables named in
+    /// `hidden_env`, such as the one holding the model's API key, taken out of their
+    /// environment.
+    pub fn new(workspace: PathBuf, hidden_env: Vec<String>) -> Shell {
+        Shell {
+            workspace,
+            hidden_env,
+            leftover_output: JoinSet::new(),
+        }
+    }
+
+    /// Runs `bash -c <command>` and waits for it to end.
+    ///
+    /// A caller can rely on this:
+    /// - The command starts in the workspace in a new process group, with standard input
+    ///   empty, standard output and standard error on one pipe, `GIT_TERMINAL_PROMPT=0`, and
+    ///   none of the hidden variables.
+    /// - When `limit` runs out or `cancel` resolves, the whole group gets SIGTERM and SIGCONT.
+    ///   It gets SIGKILL `GRACE` later, or as soon as bash has exited and nothing holds the
+    ///   output open any more. The call returns once bash has exited.
+    /// - A watchdog process stops the group in the same way if Halter dies while the command
+    ///   runs.
+    /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
+    ///   `&` keeps running, and the output is read for at most `DRAIN` more.
+    /// - Dropping the future kills the command's group and the watchdog at once.
+    /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
+    ///   bytes that are not UTF-8 as U+FFFD.
+    pub async fn run(
+        &mut self,
+        command: &str,
+        limit: TimeLimit,
+        clock: &impl Clock,
+        cancel: impl Future<Output = ()>,
+    ) -> ShellRun {
+        // Readers whose jobs have closed their output are done, and only need collecting.
+        while self.leftover_output.try_join_next().is_some() {}
+        let started = clock.now();
+        let (ending, capped) = match self.start(command) {
+            Ok(running) => {
+                let (ending, capped, still_open) = running.finish(limit, clock, cancel).await;
+                if let Some(output) = still_open {
+                    self.leftover_output.spawn(discard(output));
+                }
+                (ending, capped)
+            }
+            Err(ending) => (ending, Capped::default()),
+        };
+        // The clock can be stepped back while a command runs. A time that went backwards
+        // counts as no time.
+        let duration = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
+        ShellRun {
+            output: model_text(&ending, &capped.text),
+            bytes_left_out: capped.bytes_left_out,
+            ending,
+            duration,
+        }
+    }
+
+    /// Starts bash and its watchdog, or says how the command ended without running.
+    fn start(&self, command: &str) -> Result<Running, Ending> {
+        let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
+        let (output, writer) = io::pipe().map_err(could_not_start)?;
+        let writer_too = writer.try_clone().map_err(could_not_start)?;
+        let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
+        let mut bash = Command::new("bash");
+        bash.arg("-c")
+            .arg(command)
+            .current_dir(&self.workspace)
+            .stdin(Stdio::null())
+            .stdout(writer_too)
+            .stderr(writer)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .process_group(0);
+        for name in &self.hidden_env {
+            bash.env_remove(name);
+        }
+        let bash_process = bash.spawn().map_err(could_not_start)?;
+        // The parent's ends of the pipe go with `bash`, so the output ends when the command's
+        // processes close it.
+        drop(bash);
+        let mut group = Group {
+            command: group_of(&bash_process),
+            watchdog: None,
+        };
+        match Watchdog::start(group.command) {
+            Ok(watchdog) => group.watchdog = Some(watchdog),
+            Err(error) => {
+                group.kill();
+                return Err(Ending::Abandoned(format!(
+                    "its watchdog could not start: {error}"
+                )));
+            }
+        }
+        Ok(Running {
+            bash: bash_process,
+            output,
+            group,
+        })
+    }
+}
+
+/// A command that has started, with its watchdog.
+struct Running {
+    bash: Child,
+    output: Receiver,
+    group: Group,
+}
+
+impl Running {
+    /// Waits for the command to end, or stops it when the limit runs out or the prompt is
+    /// cancelled. Returns how it ended, its output, and the pipe if a job still holds it open.
+    async fn finish(
+        mut self,
+        limit: TimeLimit,
+        clock: &impl Clock,
+        cancel: impl Future<Output = ()>,
+    ) -> (Ending, Capped, Option<Receiver>) {
+        let mut cap = OutputCap::default();
+        let mut reading = Reading::Open;
+        let ending = {
+            let mut read = pin!(read_into(&mut self.output, &mut cap));
+            let mut time_up = pin!(clock.sleep(limit.duration()));
+            let mut cancel = pin!(cancel);
+            let stop = loop {
+                // Biased, so an exit that came at the same moment as the limit counts as an
+                // exit, and an output that never pauses cannot keep the limit from being seen.
+                tokio::select! {
+                    biased;
+                    status = self.bash.wait() => break Stop::Exited(status),
+                    () = &mut time_up => break Stop::Stopped(Ending::TimedOut(limit)),
+                    () = &mut cancel => break Stop::Stopped(Ending::Cancelled),
+                    result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
+                }
+            };
+            match stop {
+                Stop::Exited(status) => {
+                    if status.is_err() {
+                        self.group.kill();
+                    }
+                    self.group.stop_watchdog().await;
+                    drain(&mut read, &mut reading, clock).await;
+                    exit_ending(status)
+                }
+                Stop::Stopped(ending) => {
+                    stop_group(
+                        &mut self.bash,
+                        &mut self.group,
+                        &mut read,
+                        &mut reading,
+                        clock,
+                    )
+                    .await;
+                    drain(&mut read, &mut reading, clock).await;
+                    ending
+                }
+            }
+        };
+        if let Reading::Ended(Err(error)) = &reading {
+            cap.note_read_error(error);
+        }
+        let still_open = reading.is_open().then_some(self.output);
+        (ending, cap.finish(), still_open)
+    }
+}
+
+/// Stops the command's group: SIGTERM and SIGCONT, then SIGKILL once bash has exited and the
+/// output has closed, or after `GRACE`. Returns once bash has exited.
+async fn stop_group<F>(
+    bash: &mut Child,
+    group: &mut Group,
+    read: &mut Pin<&mut F>,
+    reading: &mut Reading,
+    clock: &impl Clock,
+) where
+    F: Future<Output = io::Result<()>>,
+{
+    group.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
+    let ended = async {
+        let status = bash.wait().await;
+        if reading.is_open() {
+            *reading = Reading::Ended(read.await);
+        }
+        status
+    };
+    tokio::select! {
+        _ = ended => {}
+        () = clock.sleep(GRACE) => {}
+    }
+    group.signal(&[Signal::SIGKILL]);
+    // SIGKILL cannot be caught, so this returns at once, and it reaps bash. A failure here
+    // leaves nothing to do: the group has already been killed.
+    let _ = bash.wait().await;
+    group.stop_watchdog().await;
+}
+
+/// What ended the wait for bash.
+enum Stop {
+    Exited(io::Result<ExitStatus>),
+    Stopped(Ending),
+}
+
+/// Whether the output pipe is still being read.
+enum Reading {
+    Open,
+    Ended(io::Result<()>),
+}
+
+impl Reading {
+    fn is_open(&self) -> bool {
+        matches!(self, Reading::Open)
+    }
+}
+
+/// Reads what is left of the output, for at most `DRAIN`.
+async fn drain<F>(read: &mut Pin<&mut F>, reading: &mut Reading, clock: &impl Clock)
+where
+    F: Future<Output = io::Result<()>>,
+{
+    if reading.is_open() {
+        tokio::select! {
+            result = read => *reading = Reading::Ended(result),
+            () = clock.sleep(DRAIN) => {}
+        }
+    }
+}
+
+/// Reads the pipe into the cap until every process holding its other end has closed it.
+async fn read_into(pipe: &mut Receiver, cap: &mut OutputCap) -> io::Result<()> {
+    // On the heap, so the future that holds it stays small.
+    let mut buffer = vec![0; 8 * 1024];
+    loop {
+        match pipe.read(&mut buffer).await {
+            Ok(0) => return Ok(()),
+            Ok(count) => cap.push(&buffer[..count]),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Reads a pipe that a background job still holds and throws the bytes away, until the job
+/// closes it or the read fails.
+async fn discard(mut pipe: Receiver) {
+    let mut buffer = vec![0; 8 * 1024];
+    // Nothing is waiting for these bytes. A failed read ends the job's output early, which is
+    // what the end of the call would have done anyway.
+    while let Ok(1..) = pipe.read(&mut buffer).await {}
+}
+
+/// How bash ended, from what waiting for it returned.
+fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
+    match status {
+        Ok(status) => match (status.code(), status.signal()) {
+            (Some(code), _) => Ending::Exited(code),
+            (None, Some(signal)) => Ending::Signalled(signal),
+            (None, None) => {
+                Ending::Abandoned("bash ended with neither an exit code nor a signal".into())
+            }
+        },
+        Err(error) => Ending::Abandoned(format!("waiting for bash failed: {error}")),
+    }
+}
+
+/// The process group of a command that was just started in a new group of its own, whose id is
+/// its own process id.
+fn group_of(child: &Child) -> Pid {
+    let id = child
+        .id()
+        .expect("a child has an id until it has been waited for, and this one was just started");
+    let id = i32::try_from(id).expect("process ids on Linux and macOS fit in an i32");
+    Pid::from_raw(id)
+}
+
+/// The command's process group and its watchdog. Dropping it kills both at once.
+struct Group {
+    command: Pid,
+    watchdog: Option<Watchdog>,
+}
+
+impl Group {
+    fn signal(&self, signals: &[Signal]) {
+        for &signal in signals {
+            send(self.command, signal);
+        }
+    }
+
+    fn kill(&self) {
+        send(self.command, Signal::SIGKILL);
+    }
+
+    async fn stop_watchdog(&mut self) {
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.stop().await;
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(watchdog) = self.watchdog.take() {
+            // Still set only when the run was dropped part way, so the command may be running.
+            self.kill();
+            send(watchdog.group, Signal::SIGKILL);
+        }
+    }
+}
+
+/// A bash process that stops the command's group when Halter dies.
+///
+/// Its standard input is a pipe whose other end only Halter holds. When Halter dies for any
+/// reason, the kernel closes that end, the script's `read` returns, and the script stops the
+/// group. It runs in a group of its own, so stopping the command's group leaves it alone.
+struct Watchdog {
+    process: Child,
+    group: Pid,
+    // Held, never written: closing it is the signal. Rust opens pipes close-on-exec, so no
+    // command inherits this end and keeps the watchdog waiting after Halter has gone.
+    _alive: PipeWriter,
+}
+
+impl Watchdog {
+    fn start(command_group: Pid) -> io::Result<Watchdog> {
+        let (input, alive) = io::pipe()?;
+        let mut watchdog = Command::new("bash");
+        watchdog
+            .arg("-c")
+            .arg(WATCHDOG_SCRIPT)
+            .arg("halter-watchdog")
+            .arg(command_group.as_raw().to_string())
+            .arg(GRACE.as_secs().to_string())
+            // The command can read the watchdog's environment, and the script needs only PATH.
+            .env_clear()
+            .stdin(input)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        if let Some(path) = std::env::var_os("PATH") {
+            watchdog.env("PATH", path);
+        }
+        let process = watchdog.spawn()?;
+        let group = group_of(&process);
+        Ok(Watchdog {
+            process,
+            group,
+            _alive: alive,
+        })
+    }
+
+    async fn stop(mut self) {
+        send(self.group, Signal::SIGKILL);
+        // The kill cannot be ignored, and waiting reaps the process.
+        let _ = self.process.wait().await;
+    }
+}
+
+/// Sends a signal to a process group.
+fn send(group: Pid, signal: Signal) {
+    // The one error that can come back is ESRCH: no process is left in the group, which is
+    // what the signal was for. Halter started the group as its own user, so it is not refused.
+    let _ = killpg(group, signal);
+}
+
+/// A command's output with its middle cut out.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Capped {
+    text: String,
+    bytes_left_out: u64,
+}
+
+/// Keeps the first and last `KEPT_BYTES` of a stream as it arrives, so a long output never sits
+/// in memory.
+#[derive(Debug, Default)]
+struct OutputCap {
+    head: Vec<u8>,
+    // The last bytes after the head, oldest first once rotated by `start`.
+    tail: Vec<u8>,
+    start: usize,
+    total: u64,
+    read_error: Option<String>,
+}
+
+impl OutputCap {
+    fn push(&mut self, mut bytes: &[u8]) {
+        self.total += bytes.len() as u64;
+        let room = KEPT_BYTES - self.head.len();
+        let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
+        self.head.extend_from_slice(to_head);
+        bytes = rest;
+        if bytes.len() >= KEPT_BYTES {
+            self.tail.clear();
+            self.tail
+                .extend_from_slice(&bytes[bytes.len() - KEPT_BYTES..]);
+            self.start = 0;
+            return;
+        }
+        for &byte in bytes {
+            if self.tail.len() < KEPT_BYTES {
+                self.tail.push(byte);
+            } else {
+                self.tail[self.start] = byte;
+                self.start = (self.start + 1) % KEPT_BYTES;
+            }
+        }
+    }
+
+    fn note_read_error(&mut self, error: &io::Error) {
+        self.read_error = Some(format!(
+            "\n[the rest of the output could not be read: {error}]"
+        ));
+    }
+
+    fn finish(mut self) -> Capped {
+        self.tail.rotate_left(self.start);
+        let kept = (self.head.len() + self.tail.len()) as u64;
+        let mut capped = if kept == self.total {
+            let mut all = self.head;
+            all.extend_from_slice(&self.tail);
+            Capped {
+                text: String::from_utf8_lossy(&all).into_owned(),
+                bytes_left_out: 0,
+            }
+        } else {
+            let head = &self.head[..whole_chars_end(&self.head)];
+            let tail = &self.tail[whole_chars_start(&self.tail)..];
+            let left_out = self.total - (head.len() + tail.len()) as u64;
+            Capped {
+                text: format!(
+                    "{}\n[{left_out} bytes left out]\n{}",
+                    String::from_utf8_lossy(head),
+                    String::from_utf8_lossy(tail)
+                ),
+                bytes_left_out: left_out,
+            }
+        };
+        if let Some(note) = self.read_error {
+            capped.text.push_str(&note);
+        }
+        capped
+    }
+}
+
+/// Where the last whole character of `bytes` ends, so a cut there splits no character.
+fn whole_chars_end(bytes: &[u8]) -> usize {
+    let lead = bytes
+        .iter()
+        .rposition(|&byte| !is_continuation(byte))
+        .unwrap_or(0);
+    let needed = match bytes.get(lead) {
+        Some(&byte) if byte >= 0xF0 => 4,
+        Some(&byte) if byte >= 0xE0 => 3,
+        Some(&byte) if byte >= 0xC0 => 2,
+        _ => 1,
+    };
+    // Only the last three bytes can belong to a character the cut would split.
+    if bytes.len() - lead < needed && bytes.len() - lead <= 3 {
+        lead
+    } else {
+        bytes.len()
+    }
+}
+
+/// Where the first whole character of `bytes` starts, skipping the end of one cut in two.
+fn whole_chars_start(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .take(3)
+        .take_while(|&&byte| is_continuation(byte))
+        .count()
+}
+
+fn is_continuation(byte: u8) -> bool {
+    byte & 0b1100_0000 == 0b1000_0000
+}
+
+/// The text the model reads: how the command ended, then what it printed.
+fn model_text(ending: &Ending, output: &str) -> String {
+    let headline = Headline(ending);
+    if let Ending::CouldNotStart(_) = ending {
+        return headline.to_string();
+    }
+    let output = if output.is_empty() {
+        "(no output)"
+    } else {
+        output
+    };
+    format!("{headline}\n{output}")
+}
+
+struct Headline<'a>(&'a Ending);
+
+impl fmt::Display for Headline<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Ending::Exited(code) => write!(f, "exit code {code}"),
+            Ending::Signalled(number) => match Signal::try_from(*number) {
+                Ok(signal) => write!(f, "stopped by signal {}", signal.as_str()),
+                Err(_) => write!(f, "stopped by signal {number}"),
+            },
+            Ending::TimedOut(TimeLimit::Command(limit)) => {
+                write!(f, "timed out after {} and was stopped", Seconds(*limit))
+            }
+            Ending::TimedOut(TimeLimit::PromptTime(limit)) => write!(
+                f,
+                "stopped after {} because the prompt's time ran out",
+                Seconds(*limit)
+            ),
+            Ending::Cancelled => write!(f, "stopped because the prompt was cancelled"),
+            Ending::CouldNotStart(reason) => write!(f, "the command could not start: {reason}"),
+            Ending::Abandoned(reason) => {
+                write!(
+                    f,
+                    "the command started and was then killed, because {reason}"
+                )
+            }
+        }
+    }
+}
+
+/// A duration in seconds, whole when it is whole, as in "120 s" or "0.5 s".
+struct Seconds(Duration);
+
+impl fmt::Display for Seconds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.subsec_nanos() == 0 {
+            write!(f, "{} s", self.0.as_secs())
+        } else {
+            write!(f, "{:.1} s", self.0.as_secs_f64())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capped(chunks: &[&[u8]]) -> Capped {
+        let mut cap = OutputCap::default();
+        for chunk in chunks {
+            cap.push(chunk);
+        }
+        cap.finish()
+    }
+
+    #[test]
+    fn output_up_to_twice_the_kept_size_is_kept_whole() {
+        let bytes = vec![b'x'; 2 * KEPT_BYTES];
+
+        let capped = capped(&[&bytes]);
+
+        assert_eq!(capped.text.len(), 2 * KEPT_BYTES);
+        assert_eq!(capped.bytes_left_out, 0);
+    }
+
+    #[test]
+    fn the_tail_is_the_last_bytes_whatever_the_chunk_sizes() {
+        let bytes: Vec<u8> = (0..3 * KEPT_BYTES + 5)
+            .map(|index| b'a' + u8::try_from(index % 26).unwrap())
+            .collect();
+        let whole = capped(&[&bytes]);
+
+        let in_pieces: Vec<&[u8]> = bytes.chunks(1000).collect();
+        let pieces = capped(&in_pieces);
+
+        let expected = format!(
+            "{}\n[{} bytes left out]\n{}",
+            String::from_utf8_lossy(&bytes[..KEPT_BYTES]),
+            KEPT_BYTES + 5,
+            String::from_utf8_lossy(&bytes[bytes.len() - KEPT_BYTES..])
+        );
+        assert_eq!(whole.text, expected);
+        assert_eq!(pieces, whole);
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        // "é" is two bytes and "€" three, placed so each cut would land inside one.
+        let mut bytes = vec![b'a'; KEPT_BYTES - 1];
+        bytes.extend_from_slice("é".as_bytes());
+        bytes.extend_from_slice(&vec![b'b'; KEPT_BYTES]);
+        bytes.extend_from_slice("€".as_bytes());
+        bytes.extend_from_slice(&vec![b'c'; KEPT_BYTES - 1]);
+
+        let capped = capped(&[&bytes]);
+
+        let head = "a".repeat(KEPT_BYTES - 1);
+        let tail = "c".repeat(KEPT_BYTES - 1);
+        let left_out = bytes.len() - head.len() - tail.len();
+        assert_eq!(capped.bytes_left_out, left_out as u64);
+        assert_eq!(
+            capped.text,
+            format!("{head}\n[{left_out} bytes left out]\n{tail}")
+        );
+    }
+
+    #[test]
+    fn whole_characters_at_the_cut_are_kept() {
+        assert_eq!(whole_chars_end("abé".as_bytes()), 4);
+        assert_eq!(whole_chars_end(&"ab€".as_bytes()[..4]), 2);
+        assert_eq!(whole_chars_end(&"a😀".as_bytes()[..4]), 1);
+        assert_eq!(whole_chars_end("a😀".as_bytes()), 5);
+        assert_eq!(whole_chars_end(&[b'a', 0x80, 0x80, 0x80, 0x80]), 5);
+        assert_eq!(whole_chars_end(b""), 0);
+        assert_eq!(whole_chars_start(&"€x".as_bytes()[1..]), 2);
+        assert_eq!(whole_chars_start(&"😀x".as_bytes()[1..]), 3);
+        assert_eq!(whole_chars_start(&[0x80, 0x80, 0x80, 0x80, b'x']), 3);
+        assert_eq!(whole_chars_start(b"x"), 0);
+    }
+
+    #[test]
+    fn a_read_error_is_shown_after_the_output() {
+        let mut cap = OutputCap::default();
+        cap.push(b"partial");
+        cap.note_read_error(&io::Error::other("broken"));
+
+        let capped = cap.finish();
+
+        assert_eq!(
+            capped.text,
+            "partial\n[the rest of the output could not be read: broken]"
+        );
+    }
+
+    #[test]
+    fn durations_read_as_seconds() {
+        assert_eq!(Seconds(Duration::from_secs(120)).to_string(), "120 s");
+        assert_eq!(Seconds(Duration::from_millis(500)).to_string(), "0.5 s");
+    }
+
+    #[test]
+    fn a_signal_is_named() {
+        assert_eq!(
+            model_text(&Ending::Signalled(9), ""),
+            "stopped by signal SIGKILL\n(no output)"
+        );
+        assert_eq!(
+            model_text(&Ending::Abandoned("it was lost".into()), "x"),
+            "the command started and was then killed, because it was lost\nx"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_watchdog_stops_the_group_once_its_pipe_closes() {
+        let (output, writer) = io::pipe().unwrap();
+        let mut command = Command::new("bash");
+        command
+            .args(["-c", "sleep 30 & sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .process_group(0);
+        let mut bash = command.spawn().unwrap();
+        drop(command);
+        let group = group_of(&bash);
+        let Watchdog {
+            process,
+            group: watchdog_group,
+            _alive: alive,
+        } = Watchdog::start(group).unwrap();
+
+        // The end of the pipe closes as it would if Halter died.
+        drop(alive);
+        let mut output = Receiver::from_owned_fd(output.into()).unwrap();
+        let mut cap = OutputCap::default();
+        let stopped = tokio::time::timeout(Duration::from_secs(3), async {
+            read_into(&mut output, &mut cap).await.unwrap();
+            bash.wait().await.unwrap()
+        })
+        .await;
+
+        send(watchdog_group, Signal::SIGKILL);
+        drop(process);
+        assert_eq!(
+            stopped.expect("the group should be stopped").signal(),
+            Some(Signal::SIGTERM as i32)
+        );
+    }
+}

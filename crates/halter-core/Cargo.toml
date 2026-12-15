@@ -8,12 +8,13 @@ repository.workspace = true
 
 [dependencies]
 jiff.workspace = true
+nix = { workspace = true, features = ["signal", "process"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 toml.workspace = true
 
 [dev-dependencies]
