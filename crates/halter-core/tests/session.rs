@@ -582,7 +582,8 @@ async fn calls_that_fit_no_tool_are_rejected_and_the_prompt_goes_on() {
     assert_eq!(outputs[3], "timeout_seconds must be from 1 to 3600");
     assert_eq!(
         outputs[4],
-        "the input for shell is not valid JSON: EOF while parsing an object"
+        "the input for shell is not valid JSON: EOF while parsing an object. \
+         The input was: {\"command\": \"touch ran\""
     );
     assert!(outputs[5].starts_with("the input does not fit the edit tool: missing field"));
     // The model hears about every one of them, as errors.
