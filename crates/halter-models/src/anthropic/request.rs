@@ -1,0 +1,265 @@
+//! Writes a model request as the body of a Messages API call.
+
+use halter_core::model::{Block, Effort, Message, ModelRequest, Provider, ToolResult};
+use halter_core::tool::ToolSpec;
+use serde_json::{Map, Value, json};
+
+/// The JSON body for one streamed call to `model`.
+pub(super) fn body(model: &str, request: &ModelRequest) -> Value {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": request.max_output_tokens,
+        "stream": true,
+        "system": request.system,
+        "messages": messages(&request.messages),
+        // The model decides how much to think. Left out, some models would not think at all.
+        "thinking": {"type": "adaptive"},
+        // One mark at the top level lets the API place the cache breakpoint at the end of the
+        // request, so each turn reads the history before it from the cache.
+        "cache_control": {"type": "ephemeral"},
+    });
+    if !request.tools.is_empty() {
+        body["tools"] = request.tools.iter().map(tool).collect();
+    }
+    if let Some(effort) = request.effort {
+        body["output_config"] = json!({"effort": effort_name(effort)});
+    }
+    body
+}
+
+fn tool(spec: &ToolSpec) -> Value {
+    json!({
+        "name": spec.name,
+        "description": spec.description,
+        "input_schema": spec.input_schema,
+    })
+}
+
+fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::XHigh => "xhigh",
+        Effort::Max => "max",
+    }
+}
+
+/// The messages in the API's shape. Two user messages in a row, such as tool results followed
+/// by the next prompt, become one, because the API wants the roles to take turns.
+fn messages(messages: &[Message]) -> Vec<Value> {
+    let mut written: Vec<Value> = Vec::new();
+    for message in messages {
+        let next = match message {
+            Message::User { text } => user(vec![json!({"type": "text", "text": text})]),
+            Message::Assistant {
+                blocks,
+                provider_content,
+            } => match provider_content.provider {
+                // Sent back exactly as it arrived, thinking blocks and their signatures included,
+                // because the API refuses a history whose reasoning was changed.
+                Provider::Anthropic => provider_content.message.clone(),
+                Provider::OpenaiCompatible => assistant_from_blocks(blocks),
+            },
+            Message::ToolResults { results } => user(results.iter().map(tool_result).collect()),
+        };
+        match written.last_mut() {
+            Some(last) if is_user(last) && is_user(&next) => append_content(last, next),
+            _ => written.push(next),
+        }
+    }
+    written
+}
+
+fn user(content: Vec<Value>) -> Value {
+    json!({"role": "user", "content": Value::Array(content)})
+}
+
+fn is_user(message: &Value) -> bool {
+    message["role"] == "user"
+}
+
+fn append_content(message: &mut Value, mut next: Value) {
+    if let (Some(content), Value::Array(more)) =
+        (message["content"].as_array_mut(), next["content"].take())
+    {
+        content.extend(more);
+    }
+}
+
+fn tool_result(result: &ToolResult) -> Value {
+    json!({
+        "type": "tool_result",
+        "tool_use_id": result.call_id,
+        "content": result.output,
+        "is_error": result.is_error,
+    })
+}
+
+/// An assistant message rebuilt from the plain blocks, for a reply that another provider wrote.
+fn assistant_from_blocks(blocks: &[Block]) -> Value {
+    let content: Vec<Value> = blocks
+        .iter()
+        .map(|block| match block {
+            Block::Text { text } => json!({"type": "text", "text": text}),
+            Block::ToolCall { id, name, input } => {
+                json!({"type": "tool_use", "id": id, "name": name, "input": input})
+            }
+            // The API takes only an object as a tool's input. The call's result already tells
+            // the model its arguments were not valid JSON.
+            Block::MalformedToolCall { id, name, .. } => {
+                json!({"type": "tool_use", "id": id, "name": name, "input": Map::new()})
+            }
+        })
+        .collect();
+    json!({"role": "assistant", "content": content})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use halter_core::model::ProviderContent;
+
+    fn request(messages: Vec<Message>) -> ModelRequest {
+        ModelRequest {
+            system: "Be brief.".to_owned(),
+            tools: Vec::new(),
+            messages,
+            max_output_tokens: 64_000,
+            effort: None,
+        }
+    }
+
+    fn user_text(text: &str) -> Message {
+        Message::User {
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_plain_request_streams_with_adaptive_thinking_and_the_cache_mark() {
+        let written = body("claude-example-1", &request(vec![user_text("hi")]));
+        assert_eq!(
+            written,
+            json!({
+                "model": "claude-example-1",
+                "max_tokens": 64_000,
+                "stream": true,
+                "system": "Be brief.",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+                "thinking": {"type": "adaptive"},
+                "cache_control": {"type": "ephemeral"},
+            })
+        );
+    }
+
+    #[test]
+    fn effort_goes_in_the_output_config_under_the_api_names() {
+        for (effort, name) in [
+            (Effort::Low, "low"),
+            (Effort::Medium, "medium"),
+            (Effort::High, "high"),
+            (Effort::XHigh, "xhigh"),
+            (Effort::Max, "max"),
+        ] {
+            let mut asked = request(vec![user_text("hi")]);
+            asked.effort = Some(effort);
+            assert_eq!(body("m", &asked)["output_config"], json!({"effort": name}));
+        }
+    }
+
+    #[test]
+    fn tools_are_sent_with_their_schemas() {
+        let mut asked = request(vec![user_text("hi")]);
+        asked.tools = vec![ToolSpec {
+            name: "shell".to_owned(),
+            description: "Run a command.".to_owned(),
+            input_schema: json!({"type": "object"}),
+        }];
+        assert_eq!(
+            body("m", &asked)["tools"],
+            json!([{"name": "shell", "description": "Run a command.", "input_schema": {"type": "object"}}])
+        );
+    }
+
+    #[test]
+    fn an_anthropic_reply_goes_back_exactly_as_stored() {
+        let stored = json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"},
+            {"type": "text", "text": "Looking."},
+        ]});
+        let reply = Message::Assistant {
+            blocks: vec![Block::Text {
+                text: "something else".to_owned(),
+            }],
+            provider_content: ProviderContent {
+                provider: Provider::Anthropic,
+                message: stored.clone(),
+            },
+        };
+        let written = body("m", &request(vec![user_text("hi"), reply]));
+        assert_eq!(written["messages"][1], stored);
+    }
+
+    #[test]
+    fn another_providers_reply_is_rebuilt_from_its_blocks() {
+        let reply = Message::Assistant {
+            blocks: vec![
+                Block::Text {
+                    text: "Looking.".to_owned(),
+                },
+                Block::ToolCall {
+                    id: "call_1".to_owned(),
+                    name: "shell".to_owned(),
+                    input: json!({"command": "ls"}),
+                },
+                Block::MalformedToolCall {
+                    id: "call_2".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: "{\"command\":".to_owned(),
+                    error: "EOF while parsing".to_owned(),
+                },
+            ],
+            provider_content: ProviderContent {
+                provider: Provider::OpenaiCompatible,
+                message: json!({"role": "assistant", "reasoning_content": "hidden"}),
+            },
+        };
+        let written = body("m", &request(vec![user_text("hi"), reply]));
+        assert_eq!(
+            written["messages"][1],
+            json!({"role": "assistant", "content": [
+                {"type": "text", "text": "Looking."},
+                {"type": "tool_use", "id": "call_1", "name": "shell", "input": {"command": "ls"}},
+                {"type": "tool_use", "id": "call_2", "name": "shell", "input": {}},
+            ]})
+        );
+    }
+
+    #[test]
+    fn tool_results_and_a_following_prompt_share_one_user_message() {
+        let results = Message::ToolResults {
+            results: vec![
+                ToolResult {
+                    call_id: "call_1".to_owned(),
+                    output: "exit code 0".to_owned(),
+                    is_error: false,
+                },
+                ToolResult {
+                    call_id: "call_2".to_owned(),
+                    output: "not run".to_owned(),
+                    is_error: true,
+                },
+            ],
+        };
+        let written = body("m", &request(vec![results, user_text("next")]));
+        assert_eq!(
+            written["messages"],
+            json!([{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "call_1", "content": "exit code 0", "is_error": false},
+                {"type": "tool_result", "tool_use_id": "call_2", "content": "not run", "is_error": true},
+                {"type": "text", "text": "next"},
+            ]}])
+        );
+    }
+}

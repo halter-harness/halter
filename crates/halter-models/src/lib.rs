@@ -1,3 +1,11 @@
 //! Halter's model adapters, one for each provider API.
 //!
 //! No provider's types, errors or field names leave this crate.
+
+mod anthropic;
+mod client;
+mod setup_error;
+mod sse;
+
+pub use anthropic::AnthropicModel;
+pub use setup_error::SetupError;
