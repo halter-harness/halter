@@ -1,7 +1,10 @@
 //! Runs whole sessions with a scripted model, a test clock and the real tools.
 
+use std::collections::HashSet;
 use std::fs;
 use std::future::{Future, pending};
+use std::os::unix::process::CommandExt;
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -18,6 +21,8 @@ use halter_core::model::{
 use halter_core::profile::Profile;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use serde_json::json;
 
 const SESSION: &str = "example-session";
@@ -177,8 +182,13 @@ impl Running {
     }
 
     /// Reads events until a recorded line matches, and returns it.
-    async fn line_where(&mut self, wanted: impl Fn(&Entry) -> bool) -> Line {
-        within_3_seconds(async {
+    #[track_caller]
+    fn line_where<'a>(
+        &'a mut self,
+        wanted: impl Fn(&Entry) -> bool + 'a,
+    ) -> impl Future<Output = Line> + 'a {
+        let waited_at = Location::caller();
+        within(PATIENCE, waited_at, async move {
             loop {
                 let event = self.handle.events.recv().await.expect("the line comes");
                 self.events.push(event.clone());
@@ -189,31 +199,34 @@ impl Running {
                 }
             }
         })
-        .await
     }
 
     /// Reads every event until the stream closes, and returns why the prompt ended.
-    async fn end(mut self) -> Ended {
-        let end = within_3_seconds(async {
-            while let Some(event) = self.handle.events.recv().await {
-                self.events.push(event);
-            }
-            self.handle.finish().await
-        })
-        .await
-        .expect("the session ends without an error");
-        let lines = self
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Recorded(line) => Some(line.clone()),
-                Event::MessageDelta { .. } => None,
+    #[track_caller]
+    fn end(mut self) -> impl Future<Output = Ended> {
+        let waited_at = Location::caller();
+        async move {
+            let end = within(PATIENCE, waited_at, async {
+                while let Some(event) = self.handle.events.recv().await {
+                    self.events.push(event);
+                }
+                self.handle.finish().await
             })
-            .collect();
-        Ended {
-            end,
-            events: self.events,
-            lines,
+            .await
+            .expect("the session ends without an error");
+            let lines = self
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Recorded(line) => Some(line.clone()),
+                    Event::MessageDelta { .. } => None,
+                })
+                .collect();
+            Ended {
+                end,
+                events: self.events,
+                lines,
+            }
         }
     }
 }
@@ -275,12 +288,191 @@ impl Ended {
     }
 }
 
-/// Fails the test instead of hanging it. Real time is only the bound here; no result depends
-/// on it.
-async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), work)
+/// How long a test waits for the session to get somewhere before it fails. Real time is only
+/// this bound; no result depends on it.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Fails the test instead of hanging it, naming the line that waited.
+#[track_caller]
+fn within_3_seconds<T>(work: impl Future<Output = T>) -> impl Future<Output = T> {
+    within(PATIENCE, Location::caller(), work)
+}
+
+/// Waits for `work` for at most `bound`. On a hang it panics with the line that waited and the
+/// processes the tests left alive, so a hang on a machine nobody can log in to shows where it
+/// stopped.
+async fn within<T>(
+    bound: Duration,
+    waited_at: &'static Location<'static>,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::time::timeout(bound, work)
         .await
-        .expect("the session should get there within 3 seconds")
+        .unwrap_or_else(|elapsed| {
+            panic!(
+                "the session should get past {waited_at} within {bound:?} ({elapsed})\n{}",
+                processes_left()
+            )
+        })
+}
+
+/// The `ps` columns of a hang report, ahead of the command. macOS `ps` cannot show the signals
+/// a process ignores, so there it shows only the ones it blocks.
+#[cfg(target_os = "linux")]
+const REPORT_COLUMNS: &str = "pid=,ppid=,pgid=,stat=,sigignore=,sigmask=,command=";
+#[cfg(not(target_os = "linux"))]
+const REPORT_COLUMNS: &str = "pid=,ppid=,pgid=,stat=,sigmask=,command=";
+
+/// What a hang leaves behind: the processes `ps` lists, how a child of this binary finds
+/// SIGTERM, and the open files of each `sleep 30` listed, since a sleep that outlives its stop
+/// holds the pipes its command had.
+fn processes_left() -> String {
+    let rows = match report_rows() {
+        Ok(rows) => rows,
+        Err(problem) => return problem,
+    };
+    let left = rows_left(&rows);
+    let me = std::process::id();
+    let mut report = format!(
+        "this test binary: {}",
+        rows.iter()
+            .find(|row| row.pid == me)
+            .map_or("not listed by ps", |row| row.line.as_str())
+    );
+    for row in &left {
+        report.push('\n');
+        report.push_str(&row.line);
+    }
+    report.push_str("\nSIGTERM in a child of this binary: ");
+    report.push_str(&sigterm_in_a_child());
+    for row in left.iter().filter(|row| row.command == "sleep 30") {
+        report.push_str("\nopen files of ");
+        report.push_str(&row.pid.to_string());
+        report.push_str(":\n");
+        report.push_str(&open_files(row.pid));
+    }
+    report
+}
+
+/// One process in a hang report.
+struct ReportRow {
+    pid: u32,
+    parent: u32,
+    group: u32,
+    command: String,
+    line: String,
+}
+
+/// Every process on the machine, as `ps` shows it with `REPORT_COLUMNS`.
+fn report_rows() -> Result<Vec<ReportRow>, String> {
+    // Never cut a line to the width of a terminal, which hides a watchdog's group.
+    let listed = run_for_report("ps", &["-A", "-ww", "-o", REPORT_COLUMNS])?;
+    let before_command = REPORT_COLUMNS.split(',').count() - 1;
+    Ok(listed
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            Some(ReportRow {
+                pid: fields.first()?.parse().ok()?,
+                parent: fields.get(1)?.parse().ok()?,
+                group: fields.get(2)?.parse().ok()?,
+                command: fields.get(before_command..)?.join(" "),
+                line: line.trim().chars().take(300).collect(),
+            })
+        })
+        .collect())
+}
+
+/// The rows a hang leaves: the processes this binary started and their children, any other
+/// process in their groups or in a group a watchdog guards, and any `sleep 30` whose parent is
+/// none of those, as when its own parent died and another process took it over.
+fn rows_left(rows: &[ReportRow]) -> Vec<&ReportRow> {
+    let me = std::process::id();
+    let mut ours = HashSet::from([me]);
+    loop {
+        let known = ours.len();
+        for row in rows {
+            if ours.contains(&row.parent) {
+                ours.insert(row.pid);
+            }
+        }
+        if ours.len() == known {
+            break;
+        }
+    }
+    // A process whose parent has died keeps its group, and a watchdog names the group of a
+    // command that may already be gone.
+    let my_group = rows.iter().find(|row| row.pid == me).map(|row| row.group);
+    let mut groups: HashSet<u32> = rows
+        .iter()
+        .filter(|row| ours.contains(&row.pid) && Some(row.group) != my_group)
+        .map(|row| row.group)
+        .collect();
+    for row in rows.iter().filter(|row| ours.contains(&row.pid)) {
+        if let Some(guarded) = row.command.split(" halter-watchdog ").nth(1)
+            && let Some(Ok(group)) = guarded.split_whitespace().next().map(str::parse)
+            && group != 0
+            && Some(group) != my_group
+        {
+            groups.insert(group);
+        }
+    }
+    let this_listing = format!("ps -A -ww -o {REPORT_COLUMNS}");
+    rows.iter()
+        .filter(|row| row.pid != me && row.command != this_listing)
+        .filter(|row| {
+            ours.contains(&row.pid)
+                || groups.contains(&row.group)
+                || (row.command == "sleep 30" && !ours.contains(&row.parent))
+        })
+        .collect()
+}
+
+/// Whether a child of this binary starts with SIGTERM at its default or ignored. A child
+/// inherits an ignored signal, so a command that should stop on SIGTERM would not.
+fn sigterm_in_a_child() -> String {
+    run_for_report(
+        "python3",
+        &[
+            "-c",
+            "import signal as s; h = s.getsignal(s.SIGTERM); \
+             print({s.SIG_IGN: 'ignored', s.SIG_DFL: 'default'}.get(h, h))",
+        ],
+    )
+    .map_or_else(|problem| problem, |said| said.trim().to_owned())
+}
+
+/// The first 31 open files of a process, as `lsof` shows them.
+fn open_files(pid: u32) -> String {
+    // Without blocking on the kernel or warning, so a stale mount cannot stall the report.
+    run_for_report(
+        "lsof",
+        &[
+            "-b",
+            "-w",
+            "-n",
+            "-P",
+            "-a",
+            "-p",
+            &pid.to_string(),
+            "-d",
+            "0-30",
+        ],
+    )
+    .map_or_else(|problem| problem, |files| files.trim_end().to_owned())
+}
+
+/// Runs a program for a hang report and returns what it printed, or what went wrong.
+fn run_for_report(program: &str, args: &[&str]) -> Result<String, String> {
+    match std::process::Command::new(program).args(args).output() {
+        Ok(ran) if ran.status.success() => Ok(String::from_utf8_lossy(&ran.stdout).into_owned()),
+        Ok(ran) => Err(format!(
+            "{program} failed with {}: {}",
+            ran.status,
+            String::from_utf8_lossy(&ran.stderr).trim()
+        )),
+        Err(error) => Err(format!("{program} could not run: {error}")),
+    }
 }
 
 async fn run(script: Vec<Result<ModelReply, ModelFailure>>, limits: Limits) -> (Ended, Scratch) {
@@ -837,8 +1029,12 @@ impl NamedPipe {
     }
 
     /// A command that writes to the pipe, then sleeps far longer than any test runs.
+    ///
+    /// The sleep takes over bash's own process, so nothing forks while a stop comes. On macOS a
+    /// signal sent to a group can miss a child forked at that moment, and the child then holds
+    /// the output open until the forced stop, which these tests' clock never reaches.
     fn then_sleep(&self) -> String {
-        format!("echo > '{}'; sleep 30", self.0.display())
+        format!("echo > '{}'; exec sleep 30", self.0.display())
     }
 
     /// Resolves once something has written to the pipe and closed it.
@@ -846,7 +1042,9 @@ impl NamedPipe {
     /// Opening a named pipe blocks until a writer comes, so a plain thread waits for it. If no
     /// writer ever comes, the thread is left waiting and the test fails on its time bound.
     /// The thread starts at once, so the pipe has its reader before the future is awaited.
+    #[track_caller]
     fn closed(&self) -> impl Future<Output = ()> + use<> {
+        let waited_at = Location::caller();
         let (closed, wait) = tokio::sync::oneshot::channel();
         let path = self.0.clone();
         std::thread::spawn(move || {
@@ -854,8 +1052,8 @@ impl NamedPipe {
             // The test may have ended already, and then nobody is waiting.
             let _ = closed.send(());
         });
-        async {
-            within_3_seconds(wait)
+        async move {
+            within(PATIENCE, waited_at, wait)
                 .await
                 .expect("the thread reading the pipe sends once it is closed");
         }
@@ -1352,9 +1550,10 @@ async fn dropping_the_session_stops_its_command() {
     let scratch = Scratch::new();
     let ready = NamedPipe::new(&scratch, "ready");
     let held = NamedPipe::new(&scratch, "held");
-    // The command holds `held` open from before it writes to `ready` until it dies.
+    // The command holds `held` open from before it writes to `ready` until it dies. Its sleep
+    // takes over bash's process, as in `NamedPipe::then_sleep`.
     let command = format!(
-        "{{ echo > '{}'; sleep 30; }} > '{}'",
+        "{{ echo > '{}'; exec sleep 30; }} > '{}'",
         ready.0.display(),
         held.0.display()
     );
@@ -1507,4 +1706,117 @@ async fn a_cap_of_zero_allows_no_turn() {
         assert_eq!(ended.end, end);
         assert_eq!(model.requests().len(), 0);
     }
+}
+
+#[tokio::test]
+async fn a_wait_that_runs_out_names_its_line_and_the_processes_left() {
+    let mut left_behind = KilledOnDrop(Vec::new());
+    // A group whose first process has exited, leaving a sleep behind that only the group finds.
+    let (guarded_group, guarded_sleep) = leave_behind("sleep 31");
+    left_behind.0.push(guarded_group);
+    // A stand-in for the watchdog that guards that group.
+    let mut guard = std::process::Command::new("bash")
+        .args(["-c", "sleep 30; true", "halter-watchdog"])
+        .arg(guarded_group.to_string())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    left_behind.0.push(guard.id());
+    // A sleep whose parent has gone and that no watchdog guards.
+    let (stray_group, stray_sleep) = leave_behind("sleep 30");
+    left_behind.0.push(stray_group);
+    let waited_at = Location::caller();
+    let hang = tokio::spawn(within(Duration::ZERO, waited_at, pending::<()>()));
+    let message = hang.await.unwrap_err().into_panic();
+    drop(left_behind);
+    guard.wait().unwrap();
+
+    let message = message.downcast::<String>().unwrap();
+    assert!(message.contains(&format!("past {waited_at} ")), "{message}");
+    let me = format!("{} ", std::process::id());
+    let lines: Vec<&str> = message.lines().collect();
+    assert!(
+        lines
+            .get(1)
+            .is_some_and(|line| line.starts_with(&format!("this test binary: {me}"))),
+        "{message}"
+    );
+    let rows: Vec<&str> = lines
+        .iter()
+        .skip(2)
+        .take_while(|line| !line.starts_with("SIGTERM in a child"))
+        .copied()
+        .collect();
+    let row_of = |pid: &str| {
+        rows.iter()
+            .find(|row| row.split_whitespace().next() == Some(pid))
+            .unwrap_or_else(|| panic!("process {pid} is listed:\n{message}"))
+    };
+    assert!(
+        row_of(&guard.id().to_string()).ends_with(&format!("halter-watchdog {guarded_group}")),
+        "{message}"
+    );
+    assert!(row_of(&guarded_sleep).ends_with(" sleep 31"), "{message}");
+    assert!(row_of(&stray_sleep).ends_with(" sleep 30"), "{message}");
+    assert!(!rows.iter().any(|row| row.starts_with(&me)), "{message}");
+    let signal_columns = REPORT_COLUMNS.split(',').count() - 5;
+    // Ignored and blocked on Linux; macOS `ps` shows only blocked.
+    assert_eq!(
+        signal_columns,
+        if cfg!(target_os = "linux") { 2 } else { 1 }
+    );
+    for row in &rows {
+        let fields: Vec<&str> = row.split_whitespace().collect();
+        assert!(
+            fields[4..4 + signal_columns]
+                .iter()
+                .all(|set| set.chars().all(|c| c.is_ascii_hexdigit())),
+            "{row}"
+        );
+    }
+    let sigterm = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("SIGTERM in a child of this binary: "))
+        .unwrap_or_else(|| panic!("the report says how a child finds SIGTERM:\n{message}"));
+    assert!(
+        ["default", "ignored"].contains(&sigterm) || sigterm.starts_with("python3 "),
+        "{message}"
+    );
+    let files = lines
+        .iter()
+        .position(|line| *line == format!("open files of {stray_sleep}:"))
+        .unwrap_or_else(|| panic!("the stray sleep's open files are listed:\n{message}"));
+    let first = lines.get(files + 1).copied().unwrap_or_default();
+    assert!(
+        first.starts_with("COMMAND") || first.starts_with("lsof "),
+        "{message}"
+    );
+}
+
+/// Process groups killed when it is dropped, so a failing test leaves nothing running.
+struct KilledOnDrop(Vec<u32>);
+
+impl Drop for KilledOnDrop {
+    fn drop(&mut self) {
+        for &group in &self.0 {
+            let group = Pid::from_raw(i32::try_from(group).expect("process ids fit in an i32"));
+            // A group that is already gone needs no kill.
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+}
+
+/// Starts `command` in a new group behind a bash that exits at once, and returns the group and
+/// the left-behind process's id.
+fn leave_behind(command: &str) -> (u32, String) {
+    let leaver = std::process::Command::new("bash")
+        .args(["-c", &format!("{command} >/dev/null 2>&1 & echo $!")])
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("bash is installed");
+    let group = leaver.id();
+    let printed = leaver.wait_with_output().expect("bash can be waited for");
+    let left = String::from_utf8(printed.stdout).expect("a process id is plain text");
+    (group, left.trim().to_owned())
 }

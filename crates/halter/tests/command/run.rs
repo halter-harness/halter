@@ -218,6 +218,10 @@ fn run_with_a_waiting_command(command: &str) -> (ModelServer, Scratch, Child, Pi
 
 /// The same, with the model saying `text` before the call, and standard output going to
 /// `stdout`.
+///
+/// `command` must wait with `exec sleep`, so nothing forks while a stop comes. On macOS a signal
+/// sent to a group can miss a child forked at that moment, and the child then lives until the
+/// forced stop 2 seconds later.
 fn run_with_a_waiting_command_after(
     text: Option<&str>,
     stdout: Stdio,
@@ -249,7 +253,8 @@ fn run_with_a_waiting_command_after(
 
 #[test]
 fn ctrl_c_cancels_the_running_command_and_the_prompt() {
-    let (_server, scratch, child, _) = run_with_a_waiting_command("echo $$ > ../ready; sleep 30");
+    let (_server, scratch, child, _) =
+        run_with_a_waiting_command("echo $$ > ../ready; exec sleep 30");
 
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
     let output = finish(child);
@@ -265,7 +270,7 @@ fn ctrl_c_cancels_the_running_command_and_the_prompt() {
 fn a_second_ctrl_c_exits_at_once() {
     // The command ignores the polite stop, so the cancel waits for the forced one.
     let (_server, scratch, mut child, group) =
-        run_with_a_waiting_command("trap '' TERM; echo $$ > ../ready; sleep 30");
+        run_with_a_waiting_command("trap '' TERM; echo $$ > ../ready; exec sleep 30");
 
     let halter = Pid::from_raw(child.id().cast_signed());
     // Two signals sent together can arrive as one, so this sends until the process has gone.
@@ -318,7 +323,7 @@ fn ctrl_c_cancels_even_while_nobody_reads_standard_output() {
     let (_server, scratch, mut child, _) = run_with_a_waiting_command_after(
         Some(&long_text),
         Stdio::piped(),
-        "echo $$ > ../ready; sleep 30",
+        "echo $$ > ../ready; exec sleep 30",
     );
     // Read only until the long text's first event starts to arrive, so halter is part way
     // through writing it, and then never again until halter has exited.
