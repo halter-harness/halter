@@ -374,16 +374,17 @@ async fn dropping_the_call_stops_the_command() {
     let clock = clock();
     let mut shell = shell(scratch.path());
 
-    let one_second = Duration::from_secs(1);
-    tokio::time::timeout(one_second, async {
+    let mut run = Box::pin(shell.run(&command, LIMIT, &clock, pending()));
+    within_3_seconds(async {
         tokio::select! {
-            _ = shell.run(&command, LIMIT, &clock, pending()) => {
-                panic!("the command should still be running");
-            }
+            _ = &mut run => panic!("the command should still be running"),
             () = ready.closed() => {}
         }
-        all_ended.await;
     })
-    .await
-    .expect("the command should be killed at once");
+    .await;
+    // The start has the usual 3 seconds, which a busy machine can need. The kill has 1.
+    drop(run);
+    tokio::time::timeout(Duration::from_secs(1), all_ended)
+        .await
+        .expect("the command should be killed at once");
 }

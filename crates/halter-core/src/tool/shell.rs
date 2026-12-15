@@ -6,6 +6,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use nix::sys::signal::{Signal, killpg};
@@ -32,6 +33,16 @@ const DRAIN: Duration = Duration::from_millis(250);
 /// way a timeout does. The group's id is the first argument and the grace in seconds the second.
 const WATCHDOG_SCRIPT: &str =
     r#"read -r _; kill -TERM -- "-$1"; kill -CONT -- "-$1"; sleep "$2"; kill -KILL -- "-$1""#;
+
+/// Held while a shell makes its pipes and starts its processes.
+///
+/// On macOS a new pipe is made first and marked close-on-exec a moment later. A process
+/// started by another thread in that moment inherits the pipe, and a long-lived one, such as
+/// another command's `sleep`, then holds this command's output open long after it ends. Making
+/// pipes and starting processes one shell at a time closes that gap between shells. Linux makes
+/// a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs only
+/// the time of a spawn, and one rule for both is simpler to trust.
+static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +189,8 @@ impl Shell {
 
     /// Starts bash and its watchdog, or says how the command ended without running.
     fn start(&self, command: &str) -> Result<Running, Ending> {
+        // The lock guards no data, so one a panicking thread left poisoned is still sound.
+        let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
         let (output, writer) = io::pipe().map_err(could_not_start)?;
         let writer_too = writer.try_clone().map_err(could_not_start)?;
@@ -432,8 +445,9 @@ impl Drop for Group {
 struct Watchdog {
     process: Child,
     group: Pid,
-    // Held, never written: closing it is the signal. Rust opens pipes close-on-exec, so no
-    // command inherits this end and keeps the watchdog waiting after Halter has gone.
+    // Held, never written: closing it is the signal. Rust opens pipes close-on-exec, and on
+    // macOS before any other shell can start a process, so no command a shell starts inherits
+    // this end and keeps the watchdog waiting after Halter has gone.
     _alive: PipeWriter,
 }
 
