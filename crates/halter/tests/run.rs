@@ -12,7 +12,7 @@ mod model_server;
 mod scratch;
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Stdio};
 
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
@@ -354,8 +354,16 @@ fn ctrl_c_cancels_even_while_nobody_reads_standard_output() {
         Stdio::piped(),
         "echo $$ > ../ready; sleep 30",
     );
-    // Held open and never read until halter has exited.
-    let _unread = child.stdout.take();
+    // Read only until the long text's first event starts to arrive, so halter is part way
+    // through writing it, and then never again until halter has exited.
+    let mut unread = child.stdout.take().unwrap();
+    let mut seen = Vec::new();
+    let mut chunk = [0; 4096];
+    while !String::from_utf8_lossy(&seen).contains("{\"type\":\"message_delta\"") {
+        let read = unread.read(&mut chunk).unwrap();
+        assert_ne!(read, 0, "standard output closed early");
+        seen.extend_from_slice(&chunk[..read]);
+    }
 
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
     let output = finish(child);
