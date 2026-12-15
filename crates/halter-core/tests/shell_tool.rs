@@ -148,6 +148,19 @@ async fn exit_code_and_both_streams_are_reported_in_order() {
 }
 
 #[tokio::test]
+async fn a_command_that_starts_with_a_dash_runs_as_a_command() {
+    let scratch = Scratch::new();
+    let run = run_to_end("-x", scratch.path()).await;
+
+    assert_eq!(run.exit_code(), Some(127));
+    assert!(
+        run.output.contains("-x: command not found"),
+        "{}",
+        run.output
+    );
+}
+
+#[tokio::test]
 async fn a_silent_command_says_it_printed_nothing() {
     let scratch = Scratch::new();
 
