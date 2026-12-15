@@ -1,14 +1,19 @@
 [project]
 name = "halter-harness"
 version = "0.0.1"
-description = "Python side of Halter: the Harbor adapter and eval tools. Being built."
+description = "Python side of Halter: the Harbor adapter, the task draw and the experiment checker."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
-dependencies = ["jsonschema[format-nongpl]>=4.23"]
+dependencies = [
+    "certifi>=2024",
+    "harbor>=0.28",
+    "jsonschema[format-nongpl]>=4.23",
+]
 
 [project.scripts]
 halter-check-experiments = "halter_harness.check_experiments:main"
+halter-draw-tasks = "halter_harness.draw_tasks:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]

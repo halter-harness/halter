@@ -1,0 +1,267 @@
+"""Harbor's way to run Halter: install it in a task's sandbox, start it and read back its record."""
+
+import json
+import shlex
+import tomllib
+from pathlib import Path
+from typing import Any, override
+
+import certifi
+from harbor.agents.installed.base import (
+    AgentAuthenticationError,
+    AgentSafetyRefusalError,
+    ApiConnectionClosedError,
+    ApiInternalServerError,
+    ApiOverloadedError,
+    ApiRateLimitError,
+    ApiResponseStalledError,
+    ApiUsageLimitError,
+    BaseInstalledAgent,
+    ContextWindowExceededError,
+    ModelNotFoundError,
+    NonZeroAgentExitCodeError,
+    OutputTokenExceededError,
+    UnknownApiError,
+)
+from harbor.agents.options import InstalledAgentOptions
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+from pydantic import Field
+
+INSTALL_DIR = "/installed-agent"
+BINARY = f"{INSTALL_DIR}/halter"
+CERTIFICATES = f"{INSTALL_DIR}/ca-certificates.pem"
+PROFILE = f"{INSTALL_DIR}/profile.toml"
+INSTRUCTION = f"{INSTALL_DIR}/instruction.md"
+
+# Harbor copies everything under /logs/agent back to the trial's logs folder on the host.
+SESSIONS = "/logs/agent/halter"
+EVENTS = "/logs/agent/halter-events.jsonl"
+STDERR = "/logs/agent/halter-stderr.txt"
+
+LAST_LINE_START = "halter: prompt ended: "
+
+# Each way a prompt can end, by the name Halter's last line uses, and the Harbor error it becomes.
+# None means the run worked and the verifier grades the workspace: a cap is a limit the run was
+# given, not a failure.
+ERROR_FOR_REASON: dict[str, type[NonZeroAgentExitCodeError] | None] = {
+    "completed": None,
+    "turn_cap": None,
+    "time_cap": None,
+    "cost_cap": None,
+    "refused": AgentSafetyRefusalError,
+    "output_limit": OutputTokenExceededError,
+    "context_full": ContextWindowExceededError,
+    "cancelled": NonZeroAgentExitCodeError,
+}
+
+# The same for `model_error`, by the kind of failure in brackets.
+ERROR_FOR_MODEL_FAILURE: dict[str, type[NonZeroAgentExitCodeError]] = {
+    "rate_limited": ApiRateLimitError,
+    "overloaded": ApiOverloadedError,
+    "server_error": ApiInternalServerError,
+    "connection_lost": ApiConnectionClosedError,
+    "stalled": ApiResponseStalledError,
+    "quota_exhausted": ApiUsageLimitError,
+    "auth_failed": AgentAuthenticationError,
+    "model_not_found": ModelNotFoundError,
+    "context_too_long": ContextWindowExceededError,
+    "bad_request": UnknownApiError,
+    "bad_reply": UnknownApiError,
+    # A rejected certificate means the sandbox's network is set up wrong, which no Harbor class
+    # names, so it keeps the class for an exit Harbor cannot sort.
+    "certificate_rejected": NonZeroAgentExitCodeError,
+}
+
+
+class HalterAgentOptions(InstalledAgentOptions):
+    """The settings `HalterAgent` takes, given to Harbor as `--ak name=value`."""
+
+    binaries: str = Field(
+        description=(
+            "Folder on this machine holding static Linux builds of halter, named "
+            "halter-linux-<machine> after `uname -m`, such as halter-linux-x86_64."
+        ),
+    )
+    profile: str = Field(description="Halter profile file on this machine.")
+    max_seconds: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Seconds the prompt may run. Set it a little under the task's agent timeout, so "
+            "Halter ends the prompt and closes its record before Harbor stops it."
+        ),
+    )
+    max_cost_usd: float | None = Field(
+        default=None,
+        gt=0,
+        description="Most the session may spend, in US dollars. Needs prices in the profile.",
+    )
+
+
+class HalterAgent(BaseInstalledAgent):
+    """Runs one Halter session per trial, on the model the profile names.
+
+    The model comes from the profile, so Harbor's `-m` is refused rather than ignored. The key is
+    read from the variable the profile's `api_key_env` names, on this machine or from `--ae`, and
+    reaches Halter only through its environment. A prompt that ends at a cap counts as a finished
+    run; every other ending raises the Harbor error that sorts it, named in
+    `ERROR_FOR_REASON` and `ERROR_FOR_MODEL_FAILURE`.
+    """
+
+    options_model = HalterAgentOptions
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Check the settings, and refuse a model given to Harbor instead of the profile."""
+        super().__init__(*args, **kwargs)
+        if self.model_name:
+            raise ValueError("HalterAgent takes its model from the profile, so leave out -m")
+        if not isinstance(self.options, HalterAgentOptions):
+            raise TypeError("Harbor did not parse HalterAgent's settings")
+        self._settings = self.options
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "halter"
+
+    @override
+    def get_version_command(self) -> str | None:
+        return f"{BINARY} --version"
+
+    @override
+    def parse_version(self, stdout: str) -> str:
+        return stdout.strip().removeprefix("halter ").strip()
+
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        """Upload the build for the sandbox's machine type and a set of root certificates."""
+        machine = await environment.exec(command="uname -m")
+        binary = Path(self._settings.binaries) / f"halter-linux-{(machine.stdout or '').strip()}"
+        if not binary.is_file():
+            raise RuntimeError(f"no Halter build at {binary} for this sandbox")
+        await environment.upload_file(binary, BINARY)
+        # Mozilla's roots, because a task's image may have no certificate store at all.
+        await environment.upload_file(certifi.where(), CERTIFICATES)
+        await self.exec_as_root(
+            environment, command=f"chmod 755 {BINARY} && chmod 644 {CERTIFICATES}"
+        )
+
+    @override
+    async def configure(self, environment: BaseEnvironment) -> None:
+        """Upload the profile, which names no key, only the variable that holds it."""
+        await environment.upload_file(self._settings.profile, PROFILE)
+        await self.exec_as_root(environment, command=f"chmod 644 {PROFILE}")
+
+    @override
+    async def run(
+        self,
+        instruction: str,
+        environment: BaseEnvironment,
+        context: AgentContext,
+    ) -> None:
+        """Run the prompt to its end and raise the Harbor error for an ending that failed."""
+        await self._upload_config_text(
+            environment,
+            content=self.render_instruction(instruction),
+            remote_path=INSTRUCTION,
+            filename="instruction.md",
+        )
+        result = await environment.exec(command=self.command(), env=self.session_env())
+        lines = (result.stdout or "").strip().splitlines()
+        last_line = lines[-1] if lines else ""
+        error = error_for_last_line(last_line)
+        if error is not None:
+            # The shell's own standard error holds what went wrong when halter could not start.
+            raise error(
+                f"halter exited with status {result.return_code}: {last_line}\n"
+                f"shell: {self._truncate_output(result.stderr)}"
+            )
+
+    def command(self) -> str:
+        """The shell command that runs Halter and prints its last line on standard error."""
+        flags = [
+            "run",
+            "--profile",
+            PROFILE,
+            "--output",
+            "json",
+            "--session-dir",
+            SESSIONS,
+        ]
+        if self._settings.max_seconds is not None:
+            flags += ["--max-seconds", str(self._settings.max_seconds)]
+        if self._settings.max_cost_usd is not None:
+            flags += ["--max-cost-usd", str(self._settings.max_cost_usd)]
+        # The instruction comes on standard input, so its text never meets the shell.
+        halter = shlex.join([BINARY, *flags, "-"])
+        return (
+            f"{halter} < {INSTRUCTION} > {EVENTS} 2> {STDERR}; "
+            f"status=$?; tail -n 1 {STDERR}; exit $status"
+        )
+
+    def session_env(self) -> dict[str, str]:
+        """The variables Halter needs: where its certificates are, and the key if one is set."""
+        env = {"SSL_CERT_FILE": CERTIFICATES}
+        profile = tomllib.loads(Path(self._settings.profile).read_text())
+        key_variable = profile.get("model", {}).get("api_key_env")
+        if isinstance(key_variable, str):
+            key = self._get_env(key_variable)
+            if key is not None:
+                env[key_variable] = key
+        return env
+
+    @override
+    def populate_context_post_run(self, context: AgentContext) -> None:
+        """Give Harbor the session's tokens and cost from the record's last `prompt_ended` line.
+
+        The context is left as it is when the record has no such line, as when Harbor stopped
+        Halter before the prompt ended.
+        """
+        records = sorted((self.logs_dir / "halter").glob("*/record.jsonl"))
+        if not records:
+            self.logger.warning("Halter left no record in %s", self.logs_dir)
+            return
+        # Session ids are UUIDv7, which sort by time, so the last folder is the newest session.
+        ended = last_prompt_ended(records[-1])
+        if ended is None:
+            self.logger.warning("Halter's record %s has no prompt_ended line", records[-1])
+            return
+        totals = ended["session_totals"]
+        usage = totals["usage"]
+        context.n_input_tokens = (
+            usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
+        )
+        context.n_cache_tokens = usage["cache_read_tokens"]
+        context.n_output_tokens = usage["output_tokens"]
+        context.cost_usd = totals["cost_usd"]
+        context.metadata = {
+            "halter_session_id": records[-1].parent.name,
+            "end_reason": ended["reason"],
+        }
+
+
+def error_for_last_line(line: str) -> type[NonZeroAgentExitCodeError] | None:
+    """The Harbor error for Halter's last line on standard error, or None for a finished run.
+
+    A line that is not a prompt's ending, such as a profile Halter could not read, and an ending
+    this adapter does not know both give Harbor's class for an exit it cannot sort.
+    """
+    if not line.startswith(LAST_LINE_START):
+        return NonZeroAgentExitCodeError
+    reason, _, bracket = line.removeprefix(LAST_LINE_START).partition(" (")
+    if reason == "model_error":
+        return ERROR_FOR_MODEL_FAILURE.get(bracket.removesuffix(")"), NonZeroAgentExitCodeError)
+    return ERROR_FOR_REASON.get(reason, NonZeroAgentExitCodeError)
+
+
+def last_prompt_ended(record: Path) -> dict[str, Any] | None:
+    """The last `prompt_ended` line of a record, skipping a last line that was cut short."""
+    for text in reversed(record.read_text().splitlines()):
+        try:
+            line = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(line, dict) and line.get("type") == "prompt_ended":
+            return line
+    return None

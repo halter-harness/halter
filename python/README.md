@@ -2,4 +2,8 @@
 
 The Python side of [Halter](https://github.com/halter-harness/halter): the Harbor adapter and the eval tools. The harness itself is a Rust binary; this package never runs it in-process.
 
-Being built. Today it holds only the experiment checker that CI runs.
+It holds:
+
+- `harbor_agent.py`: `HalterAgent`, which Harbor runs as `-a halter_harness.harbor_agent:HalterAgent`. The job files in `harbor/` show its settings.
+- `draw_tasks.py`: `halter-draw-tasks <tasks folder> <seed>`, which prints a dataset's tasks without a GPU in a fixed random order.
+- `check_experiments.py`: `halter-check-experiments`, which CI runs on `experiments/`.

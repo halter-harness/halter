@@ -1,0 +1,16 @@
+# DeepSeek V4.1 Flash on DeepSeek's own API. `deepseek-flash` is an alias that follows the newest
+# snapshot. The prices are DeepSeek's off-peak ones, checked on 15 Dec 2026; peak hours, 01:00 to
+# 04:00 and 06:00 to 10:00 UTC on weekdays, cost double, and the record would show half the spend.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "deepseek-flash"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[price_usd_per_million_tokens]
+input = 0.15
+output = 0.60
+cache_read = 0.003
+cache_write = 0.0

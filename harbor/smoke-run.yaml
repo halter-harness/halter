@@ -1,0 +1,11 @@
+# Halter on DeepSeek V4.1 Flash, one try per task. Run from the repository root, after the static
+# Linux builds are in target/static-linux/. A prompt stops at an hour or at $2, well inside the
+# tasks' 8-hour limit and the $25 prepaid balance.
+schema_version: 2
+agents:
+  - import_path: halter_harness.harbor_agent:HalterAgent
+    kwargs:
+      binaries: target/static-linux
+      profile: harbor/deepseek-flash.toml
+      max_seconds: 3600
+      max_cost_usd: 2.0
