@@ -4,7 +4,7 @@ One arm, one try on each of 10 Terminal-Bench 4.1.0 tasks, on `deepseek-flash` t
 
 ## Checking the tasks first
 
-Before any model call, every task ran under Harbor's `nop` agent, which does nothing and must score 0, and its `oracle` agent, which runs the task's own solution and must score 1. A task that failed either was swapped for the next name `halter-draw-tasks` printed.
+Before any model call, every task ran under Harbor's `nop` agent, which does nothing and must score 0, and its `oracle` agent, which runs the task's own solution and must score 1. A task that failed either was swapped for the next name `halter-draw-tasks` printed. Three of the first 10 failed, and so did the first replacement, distributed-dedup.
 
 | Task | nop | oracle | Kept |
 |---|---|---|---|
@@ -16,11 +16,11 @@ Before any model call, every task ran under Harbor's `nop` agent, which does not
 | glycan-ms2-elucidation | 0 | 1 | Yes |
 | bun-sourcemap-leak | 0 | 1 | Yes |
 
-The other 7 drawn tasks passed both checks. `harbor/first-ten-tasks.yaml` lists the final 10.
+The other 7 of the first 10 passed both checks. `harbor/first-ten-tasks.yaml` lists the final 10.
 
 ## Results
 
-Job `smoke-1`: 10 trials, 0 exceptions, mean reward 0.200, 1 hour 10 minutes with 2 trials at a time. Tokens and cost are Halter's own record totals. The cost uses peak prices, so the $2 per task cap never under-counts.
+Job `smoke-1`: 10 trials, 0 exceptions, mean reward 0.200, 1 hour 10 minutes with 2 trials at a time. Tokens and cost are the ones Harbor shows for each trial, which the adapter fills from Halter's record. The cost uses peak prices, so the $2 per task cap never under-counts.
 
 | Task | Reward | Halter's end | Input tokens | Output tokens | Cost at peak prices |
 |---|---|---|---|---|---|
@@ -37,12 +37,12 @@ Job `smoke-1`: 10 trials, 0 exceptions, mean reward 0.200, 1 hour 10 minutes wit
 
 Totals: 64.4 M input tokens, 1.06 M output tokens, $1.86 at peak prices, about $0.19 a trial. DeepSeek's dashboard showed $0.93 actually spent, about half, since the run fell in off-peak hours.
 
-The run passes its three checks: every trial ended with one of Halter's end reasons, each trial wrote exactly one session record, and every line of every record fits the record schema.
+The run passes the plan's rule: every trial ended with one of Halter's end reasons, every line of every record fits the record schema (each trial wrote exactly one record), and Harbor shows tokens and cost for every trial.
 
 ## What we learned
 
-- Prompt caching carries the cost. Had every input token been a cache miss, the run would have cost $19.33 at peak prices instead of $1.86.
-- 8 of the 10 trials ended `completed` with reward 0. The model decided it was done, and nothing checked its work against the task's tests before it stopped.
+- Prompt caching carries the cost. Had every input token been a cache miss, the run would have cost $20.61 at peak prices instead of $1.86.
+- 7 of the 10 trials ended `completed` with reward 0. The model decided it was done, and nothing checked its work against the task's tests before it stopped.
 - pretrain-shard-corruption hit the 150 turn cap and used more than half of the run's input tokens. Each turn resends the whole context, so a long session costs far more per turn near its end.
 - 2 of 10 solved is one try on 10 tasks. It says nothing about Halter's real pass rate.
 

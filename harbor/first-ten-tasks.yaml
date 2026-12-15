@@ -1,7 +1,8 @@
-# The 10 Terminal-Bench 4.1.0 tasks of the first measurement, run in local Docker. They are the first
-# 10 names printed by `halter-draw-tasks <tasks folder> 20261215`, which leaves out tasks that need a
-# GPU. A task that fails the nop or the oracle check is swapped for the next unused name it printed.
-# Five were swapped: experiments/2026-12-15-first-smoke-run/notes.md says why.
+# The 10 Terminal-Bench 4.1.0 tasks of the first measurement, run in local Docker. They come from the
+# names printed by `halter-draw-tasks <tasks folder> 20261215`, which leaves out tasks that need a GPU.
+# A task that fails the nop or the oracle check is swapped for the next unused name it printed. Three
+# of the first 10 names were swapped, and four drawn tasks failed a check in all:
+# experiments/2026-12-15-first-smoke-run/notes.md says why.
 schema_version: 2
 n_concurrent_trials: 2
 environment:
