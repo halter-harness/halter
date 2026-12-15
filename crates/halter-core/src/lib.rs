@@ -9,4 +9,5 @@ pub mod manifest;
 pub mod model;
 pub mod profile;
 pub mod record;
+pub mod scripted_model;
 pub mod tool;
