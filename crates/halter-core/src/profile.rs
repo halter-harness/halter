@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Effort, Provider};
 use crate::sha256::sha256_hex;
+use crate::unknown_key::first_unknown_key;
 
 /// The profile format this build reads.
 const PROFILE_FORMAT: u32 = 1;
@@ -34,7 +35,8 @@ pub struct ModelSettings {
     pub provider: Provider,
     /// The model id the provider knows it by.
     pub id: String,
-    /// The endpoint, or none for the provider's own.
+    /// The endpoint. An Anthropic profile may leave it out to use Anthropic's own, and an
+    /// OpenAI-compatible profile must name one.
     pub base_url: Option<String>,
     /// The environment variable that holds the API key, or none for a server that needs none.
     /// The key itself is never stored.
@@ -84,6 +86,9 @@ pub enum ProfileError {
         "an anthropic profile must name an effort, because Claude models differ in their default"
     )]
     NoEffort,
+    /// An OpenAI-compatible profile names no endpoint.
+    #[error("an openai-compatible profile must name its endpoint in base_url")]
+    NoBaseUrl,
     /// The endpoint is not a plain web address.
     #[error("base_url {0}")]
     BadBaseUrl(&'static str),
@@ -132,7 +137,7 @@ impl Profile {
             .map_err(|error| ProfileError::Unreadable(type_problem(&table, &error)))?;
         let used = serde_json::to_value(&profile)
             .map_err(|error| ProfileError::Unreadable(error.to_string()))?;
-        if let Some(key) = first_unknown_key(&given, &used, "") {
+        if let Some(key) = first_unknown_key(&given, &used) {
             return Err(ProfileError::UnknownKey(key));
         }
         profile.check()?;
@@ -152,6 +157,10 @@ impl Profile {
         }
         if model.provider == Provider::Anthropic && model.effort.is_none() {
             return Err(ProfileError::NoEffort);
+        }
+        // Many servers speak this format, so there is no one endpoint to fall back on.
+        if model.provider == Provider::OpenaiCompatible && model.base_url.is_none() {
+            return Err(ProfileError::NoBaseUrl);
         }
         if let Some(problem) = model.base_url.as_deref().and_then(base_url_problem) {
             return Err(ProfileError::BadBaseUrl(problem));
@@ -248,28 +257,6 @@ fn collect_strings<'a>(value: &'a toml::Value, strings: &mut Vec<&'a str>) {
         | toml::Value::Boolean(_)
         | toml::Value::Datetime(_) => {}
     }
-}
-
-/// The dotted path of the first key in `given` that has no place in `used`, if any.
-fn first_unknown_key(
-    given: &serde_json::Value,
-    used: &serde_json::Value,
-    prefix: &str,
-) -> Option<String> {
-    let (serde_json::Value::Object(given), serde_json::Value::Object(used)) = (given, used) else {
-        return None;
-    };
-    given.iter().find_map(|(key, value)| {
-        let path = if prefix.is_empty() {
-            key.clone()
-        } else {
-            format!("{prefix}.{key}")
-        };
-        match used.get(key) {
-            None => Some(path),
-            Some(inner) => first_unknown_key(value, inner, &path),
-        }
-    })
 }
 
 /// Says what is wrong with an endpoint, if anything.

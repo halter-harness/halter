@@ -285,7 +285,7 @@
       "type": "object",
       "properties": {
         "bytes_cut": {
-          "description": "How many bytes of a half-written last line were cut off.",
+          "description": "How many bytes of a last write that was cut short were cut off the file.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -914,7 +914,7 @@
           ]
         },
         "base_url": {
-          "description": "The endpoint, or none for the provider's own.",
+          "description": "The endpoint. An Anthropic profile may leave it out to use Anthropic's own, and an\nOpenAI-compatible profile must name one.",
           "type": [
             "string",
             "null"
