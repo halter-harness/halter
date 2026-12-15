@@ -1,0 +1,1232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Line",
+  "description": "One line of the session record.",
+  "type": "object",
+  "properties": {
+    "parent": {
+      "description": "The `seq` of the line this one follows, or none for line 0.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "seq": {
+      "description": "The line's position in the record, counted from 0.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "ts": {
+      "description": "When the line was written, in UTC to the millisecond.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "oneOf": [
+    {
+      "description": "The session began. Always line 0, and written only there.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_started"
+        }
+      },
+      "$ref": "#/$defs/Manifest",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "A prompt arrived: the task, or a later message from the user.",
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "description": "The prompt's number in the session, counted from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "text": {
+          "description": "What the user asked.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "prompt_started"
+        }
+      },
+      "required": [
+        "type",
+        "prompt",
+        "text"
+      ]
+    },
+    {
+      "description": "A model call is about to be made.",
+      "type": "object",
+      "properties": {
+        "request_sha256": {
+          "description": "The SHA-256 of the request, in lowercase hex. The request itself is rebuilt from the\nrecord, so this is enough to check that a rebuild matches.",
+          "type": "string"
+        },
+        "turn": {
+          "description": "The turn's number in its prompt, counted from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "turn_started"
+        }
+      },
+      "required": [
+        "type",
+        "turn",
+        "request_sha256"
+      ]
+    },
+    {
+      "description": "A model call failed. The text streamed during this attempt is void.",
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "description": "Which attempt failed, counted from 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "failure": {
+          "description": "Why it failed.",
+          "$ref": "#/$defs/ModelFailure"
+        },
+        "retry_in_ms": {
+          "description": "How long the loop waits before the next attempt, or none if it gives up.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "turn": {
+          "description": "The turn the call belongs to.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "model_call_failed"
+        }
+      },
+      "required": [
+        "type",
+        "turn",
+        "attempt",
+        "failure"
+      ]
+    },
+    {
+      "description": "A model's reply arrived in full.",
+      "type": "object",
+      "properties": {
+        "blocks": {
+          "description": "The text and tool calls in the reply.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Block"
+          }
+        },
+        "cost_usd": {
+          "description": "What the call cost in US dollars, or none when the profile has no prices.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "model": {
+          "description": "The model that answered, as the provider named it.",
+          "type": "string"
+        },
+        "provider_content": {
+          "description": "The reply as the provider sent it, to be sent back on later turns.",
+          "$ref": "#/$defs/ProviderContent"
+        },
+        "stop": {
+          "description": "Why the model stopped.",
+          "$ref": "#/$defs/StopReason"
+        },
+        "turn": {
+          "description": "The turn the reply belongs to.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "assistant_message"
+        },
+        "usage": {
+          "description": "The tokens the call used.",
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "type",
+        "turn",
+        "stop",
+        "blocks",
+        "usage",
+        "model",
+        "provider_content"
+      ]
+    },
+    {
+      "description": "A tool is about to run. Written before the tool starts, so a resume knows it may have run.",
+      "type": "object",
+      "properties": {
+        "after_sha256": {
+          "description": "For an edit, the SHA-256 the file will have after it.\n\nNone when the tool is not an edit. With `before_sha256` it tells a resume whether an\ninterrupted edit landed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "before_sha256": {
+          "description": "For an edit, the file's SHA-256 before it.\n\nNone when the file does not exist yet, or when the tool is not an edit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "call_id": {
+          "description": "The id of the tool call in the reply.",
+          "type": "string"
+        },
+        "input": {
+          "description": "The tool's input."
+        },
+        "name": {
+          "description": "The tool.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "tool_call_started"
+        }
+      },
+      "required": [
+        "type",
+        "call_id",
+        "name",
+        "input"
+      ]
+    },
+    {
+      "description": "A tool call ended. Every tool call in a complete reply gets exactly one of these.",
+      "type": "object",
+      "properties": {
+        "bytes_left_out": {
+          "description": "How many bytes of output were cut from the middle to keep it short.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "call_id": {
+          "description": "The id of the tool call in the reply.",
+          "type": "string"
+        },
+        "duration_ms": {
+          "description": "How long the tool ran.\n\nNone when it never started, or when a resume closed the call and could not time it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "exit_code": {
+          "description": "The command's exit code, or none when no command ran to its end.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "output": {
+          "description": "What the model will be shown.",
+          "type": "string"
+        },
+        "status": {
+          "description": "How the call ended.",
+          "$ref": "#/$defs/ToolStatus"
+        },
+        "type": {
+          "type": "string",
+          "const": "tool_call_finished"
+        }
+      },
+      "required": [
+        "type",
+        "call_id",
+        "status",
+        "output",
+        "bytes_left_out"
+      ]
+    },
+    {
+      "description": "A new process took over the record.",
+      "type": "object",
+      "properties": {
+        "bytes_cut": {
+          "description": "How many bytes of a half-written last line were cut off.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "calls_in_doubt": {
+          "description": "The tool calls that may have been interrupted part way, by call id.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "halter": {
+          "description": "The build that took over.",
+          "$ref": "#/$defs/BuildInfo"
+        },
+        "limits": {
+          "description": "The caps for this process.",
+          "$ref": "#/$defs/Limits"
+        },
+        "type": {
+          "type": "string",
+          "const": "session_resumed"
+        }
+      },
+      "required": [
+        "type",
+        "halter",
+        "bytes_cut",
+        "calls_in_doubt",
+        "limits"
+      ]
+    },
+    {
+      "description": "A prompt ended. The session can take another prompt after this.",
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "description": "The prompt that ended.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "prompt_totals": {
+          "description": "What this prompt used.",
+          "$ref": "#/$defs/Totals"
+        },
+        "session_totals": {
+          "description": "What the whole session has used so far.",
+          "$ref": "#/$defs/Totals"
+        },
+        "type": {
+          "type": "string",
+          "const": "prompt_ended"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "The model finished and asked for no more tools.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "completed"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The prompt used all its turns.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "turn_cap"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The prompt used all its time.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "time_cap"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The session spent all it may spend.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "cost_cap"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "Someone cancelled the prompt.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The model declined to answer.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The model's reply was cut off at its output limit.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "output_limit"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The conversation outgrew the model's context window.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "context_full"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The model call still failed after its retries.",
+          "type": "object",
+          "properties": {
+            "failure": {
+              "description": "The last failure.",
+              "$ref": "#/$defs/ModelFailure"
+            },
+            "reason": {
+              "type": "string",
+              "const": "model_error"
+            }
+          },
+          "required": [
+            "reason",
+            "failure"
+          ]
+        }
+      ],
+      "required": [
+        "type",
+        "prompt",
+        "prompt_totals",
+        "session_totals"
+      ]
+    }
+  ],
+  "required": [
+    "seq",
+    "ts"
+  ],
+  "$defs": {
+    "Block": {
+      "description": "One piece of a model's reply.",
+      "oneOf": [
+        {
+          "description": "Text for the user.",
+          "type": "object",
+          "properties": {
+            "text": {
+              "description": "The text itself.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "A request to run a tool.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "The id the provider gave the call. Its result goes back under the same id.",
+              "type": "string"
+            },
+            "input": {
+              "description": "The tool's input, as the model wrote it."
+            },
+            "name": {
+              "description": "The tool to run.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "tool_call"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "input"
+          ]
+        },
+        {
+          "description": "A request to run a tool whose input is not valid JSON.\n\nKept as written, so the call can be answered with a rejection the model can learn from.",
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "description": "The input text exactly as the model wrote it.",
+              "type": "string"
+            },
+            "error": {
+              "description": "Why the text is not valid JSON.",
+              "type": "string"
+            },
+            "id": {
+              "description": "The id the provider gave the call. Its result goes back under the same id.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The tool the model named.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "malformed_tool_call"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "arguments",
+            "error"
+          ]
+        }
+      ]
+    },
+    "BuildInfo": {
+      "description": "Which build of Halter wrote a line.",
+      "type": "object",
+      "properties": {
+        "commit": {
+          "description": "The git commit the build came from, or \"unknown\".",
+          "type": "string"
+        },
+        "dirty": {
+          "description": "Whether the source differed from that commit.",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "The crate version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "commit",
+        "dirty"
+      ]
+    },
+    "Effort": {
+      "description": "How hard the model is asked to think before it answers.",
+      "oneOf": [
+        {
+          "description": "The least thinking.",
+          "type": "string",
+          "const": "low"
+        },
+        {
+          "description": "A middle level.",
+          "type": "string",
+          "const": "medium"
+        },
+        {
+          "description": "More thinking than medium.",
+          "type": "string",
+          "const": "high"
+        },
+        {
+          "description": "More thinking than high.",
+          "type": "string",
+          "const": "xhigh"
+        },
+        {
+          "description": "The most thinking the model offers.",
+          "type": "string",
+          "const": "max"
+        }
+      ]
+    },
+    "Limits": {
+      "description": "The caps on one run. Turns and time count per prompt, and cost counts the whole session.",
+      "type": "object",
+      "properties": {
+        "max_cost_usd": {
+          "description": "The most the session may spend, in US dollars, or no cap.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "max_seconds": {
+          "description": "The most wall-clock seconds one prompt may take in this process.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_turns": {
+          "description": "The most model calls one prompt may make.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_turns",
+        "max_seconds"
+      ]
+    },
+    "Manifest": {
+      "description": "Line 0 of every session record.\n\nIt stores the profile, the system prompt and the tool specs in full, and every request in the\nsession is built from this copy, after a resume too. A newer build with a reworded prompt or\ntool would otherwise change a history that some providers check.",
+      "type": "object",
+      "properties": {
+        "halter": {
+          "description": "The build that started the session.",
+          "$ref": "#/$defs/BuildInfo"
+        },
+        "limits": {
+          "description": "The caps the session started with.",
+          "$ref": "#/$defs/Limits"
+        },
+        "mode": {
+          "description": "How the session is run.",
+          "$ref": "#/$defs/Mode"
+        },
+        "profile": {
+          "description": "The profile as applied.",
+          "$ref": "#/$defs/Profile"
+        },
+        "profile_sha256": {
+          "description": "The SHA-256 of the profile as applied, in lowercase hex. Two sessions with the same hash\nran with the same settings.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "The system prompt.",
+          "$ref": "#/$defs/PromptCopy"
+        },
+        "schema_version": {
+          "description": "The version of the record format the session was written in.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "session_id": {
+          "description": "The session's id.",
+          "type": "string"
+        },
+        "tools": {
+          "description": "The tools the model is offered.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolSpec"
+          }
+        },
+        "workspace": {
+          "description": "The folder the tools work in.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "session_id",
+        "mode",
+        "halter",
+        "profile_sha256",
+        "profile",
+        "prompt",
+        "tools",
+        "limits",
+        "workspace"
+      ]
+    },
+    "Mode": {
+      "description": "How a session is run.",
+      "oneOf": [
+        {
+          "description": "Nobody is watching: the session runs to its end on its own.",
+          "type": "string",
+          "const": "headless"
+        }
+      ]
+    },
+    "ModelFailure": {
+      "description": "A model call that failed, named so the loop can decide what to do next.",
+      "oneOf": [
+        {
+          "description": "The provider asked for fewer requests.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rate_limited"
+            },
+            "retry_after_ms": {
+              "description": "How long the provider asked to wait, when it said.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The provider was too busy to answer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "overloaded"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The provider failed with a server error.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "server_error"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The connection dropped, or the reply ended before its last event.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "connection_lost"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "No bytes arrived for too long.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stalled"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The account's credit or spending limit is used up.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "quota_exhausted"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The provider refused the API key.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "auth_failed"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The provider does not know the model id.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "model_not_found"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The request is longer than the model's context window.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "context_too_long"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The server's TLS certificate is not trusted.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "certificate_rejected"
+            },
+            "message": {
+              "description": "What the TLS library said.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
+          "description": "The provider refused the request as malformed.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bad_request"
+            },
+            "message": {
+              "description": "What the provider said.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
+          "description": "The reply could not be understood.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bad_reply"
+            },
+            "message": {
+              "description": "What was wrong with it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        }
+      ]
+    },
+    "ModelSettings": {
+      "description": "The model a profile names and how to reach it.",
+      "type": "object",
+      "properties": {
+        "api_key_env": {
+          "description": "The environment variable that holds the API key, or none for a server that needs none.\nThe key itself is never stored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "description": "The endpoint, or none for the provider's own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "description": "How hard the model is asked to think, or none for the provider's default.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Effort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "description": "The model id the provider knows it by.",
+          "type": "string"
+        },
+        "max_output_tokens": {
+          "description": "The most tokens one reply may hold, thinking included.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "provider": {
+          "description": "The API format the model is reached through.",
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "required": [
+        "provider",
+        "id",
+        "max_output_tokens"
+      ]
+    },
+    "Prices": {
+      "description": "Prices in US dollars per million tokens, one for each kind of token in `Usage`.",
+      "type": "object",
+      "properties": {
+        "cache_read": {
+          "description": "Input read from the cache.",
+          "type": "number",
+          "format": "double"
+        },
+        "cache_write": {
+          "description": "Input written to the cache.",
+          "type": "number",
+          "format": "double"
+        },
+        "input": {
+          "description": "Input not read from the cache.",
+          "type": "number",
+          "format": "double"
+        },
+        "output": {
+          "description": "Output, thinking included.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "input",
+        "output",
+        "cache_read",
+        "cache_write"
+      ]
+    },
+    "Profile": {
+      "description": "A profile as a session applied it, after any command-line flags replaced its values.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "The model and how to reach it.",
+          "$ref": "#/$defs/ModelSettings"
+        },
+        "price_usd_per_million_tokens": {
+          "description": "What the model costs. Without prices the session cannot work out a cost or keep a cost cap.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Prices"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema_version": {
+          "description": "The version of the profile format.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "schema_version",
+        "model"
+      ]
+    },
+    "PromptCopy": {
+      "description": "The system prompt a session uses.",
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "description": "The SHA-256 of the text, in lowercase hex.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The prompt itself.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The prompt's version number, raised with every change to its text.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "version",
+        "sha256",
+        "text"
+      ]
+    },
+    "Provider": {
+      "description": "The API format a model is reached through.",
+      "oneOf": [
+        {
+          "description": "Anthropic's Messages API.",
+          "type": "string",
+          "const": "anthropic"
+        },
+        {
+          "description": "Any server that speaks OpenAI's chat completions format.",
+          "type": "string",
+          "const": "openai-compatible"
+        }
+      ]
+    },
+    "ProviderContent": {
+      "description": "The assistant message in the provider's own shape, with every field it sent.\n\nThe adapter that produced it sends it back on later turns, because some providers refuse a\nhistory whose reasoning was changed or left out. Field order and number formatting are not\nkept, and the providers check neither. Any other adapter uses the plain blocks.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "The message in that provider's own shape."
+        },
+        "provider": {
+          "description": "The API format the message came from.",
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "required": [
+        "provider",
+        "message"
+      ]
+    },
+    "StopReason": {
+      "description": "Why the model stopped writing.",
+      "oneOf": [
+        {
+          "description": "The reply is finished and asks for no tool.",
+          "type": "string",
+          "const": "end_turn"
+        },
+        {
+          "description": "The reply asks for one or more tools to run.",
+          "type": "string",
+          "const": "tool_use"
+        },
+        {
+          "description": "The reply was cut off at the output token limit.",
+          "type": "string",
+          "const": "output_limit"
+        },
+        {
+          "description": "The reply was cut off because the context window was full.",
+          "type": "string",
+          "const": "context_full"
+        },
+        {
+          "description": "The model declined to answer.",
+          "type": "string",
+          "const": "refused"
+        }
+      ]
+    },
+    "ToolSpec": {
+      "description": "A tool as the model sees it: its name, what it does and the input it takes.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What the tool does, written for the model.",
+          "type": "string"
+        },
+        "input_schema": {
+          "description": "A JSON Schema for the tool's input."
+        },
+        "name": {
+          "description": "The name the model calls the tool by.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_schema"
+      ]
+    },
+    "ToolStatus": {
+      "description": "How a tool call ended.",
+      "oneOf": [
+        {
+          "description": "The tool ran. For the shell this includes a command that exited with an error code.",
+          "type": "string",
+          "const": "completed"
+        },
+        {
+          "description": "The tool could not do its job, such as an edit whose text was not found.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The command passed its time limit and was stopped.",
+          "type": "string",
+          "const": "timed_out"
+        },
+        {
+          "description": "The prompt was cancelled while the tool ran.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "The prompt ended before this call's turn came.",
+          "type": "string",
+          "const": "not_run"
+        },
+        {
+          "description": "The call named no known tool, or its input did not fit the tool's schema. Nothing ran.",
+          "type": "string",
+          "const": "rejected"
+        },
+        {
+          "description": "The harness stopped while the tool ran, and nobody can tell how far it got.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Totals": {
+      "description": "What a prompt or a session has used.",
+      "type": "object",
+      "properties": {
+        "cost_usd": {
+          "description": "Cost in US dollars, or none when the profile has no prices.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "turns": {
+          "description": "Model calls that got a reply.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "usage": {
+          "description": "Tokens, added up over those calls.",
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "turns",
+        "usage"
+      ]
+    },
+    "Usage": {
+      "description": "Tokens used by one model call. Every adapter fills these the same way, so a cost worked out\nfrom them means the same thing for every provider.",
+      "type": "object",
+      "properties": {
+        "cache_read_tokens": {
+          "description": "Input tokens read from the provider's prompt cache.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cache_write_tokens": {
+          "description": "Input tokens written to the provider's prompt cache.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "input_tokens": {
+          "description": "Input tokens the provider did not read from its prompt cache.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "description": "Tokens the model wrote, thinking included.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "input_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "output_tokens"
+      ]
+    }
+  }
+}
