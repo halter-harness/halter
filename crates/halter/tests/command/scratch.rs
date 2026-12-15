@@ -36,6 +36,22 @@ pub(crate) const KEY: &str = "example-key-not-real";
 
 pub(crate) struct Scratch(PathBuf);
 
+/// Makes the scratch folder `name` in memory-backed `/dev/shm` where it can, else in the
+/// temporary folder.
+///
+/// Halter syncs every record line and every edit to disk, and a slow shared disk can make those
+/// syncs alone outlast the 3-second limit on a test. A sync to memory returns at once, so the
+/// tests time Halter rather than the disk.
+fn make_scratch_folder(name: &str) -> PathBuf {
+    let in_memory = Path::new("/dev/shm").join(name);
+    if fs::create_dir_all(&in_memory).is_ok() {
+        return in_memory;
+    }
+    let on_disk = std::env::temp_dir().join(name);
+    fs::create_dir_all(&on_disk).unwrap();
+    on_disk
+}
+
 impl Scratch {
     /// Makes the folder, with a profile that points at `base_url`.
     pub(crate) fn new(base_url: &str) -> Scratch {
@@ -45,7 +61,7 @@ impl Scratch {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
-        let path = std::env::temp_dir().join(name);
+        let path = make_scratch_folder(&name);
         fs::create_dir_all(path.join("workspace/src")).unwrap();
         fs::create_dir_all(path.join("workspace/tests")).unwrap();
         fs::create_dir_all(path.join("home")).unwrap();
@@ -156,7 +172,8 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+        // A drop cannot report an error. A folder left behind holds a few kilobytes until the
+        // machine restarts or the temporary folder is cleaned.
         let _ = fs::remove_dir_all(&self.0);
     }
 }
