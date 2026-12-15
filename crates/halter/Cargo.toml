@@ -10,5 +10,11 @@ repository.workspace = true
 name = "halter"
 path = "src/main.rs"
 
+[dependencies]
+clap.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

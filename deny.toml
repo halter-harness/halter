@@ -1,0 +1,24 @@
+# Settings for `cargo deny check`, which the weekly dependency job runs.
+# Every dependency is compiled into the one binary, so each one has to be safe to ship.
+
+[graph]
+all-features = true
+
+[advisories]
+# Any crate with a known vulnerability, or one its authors no longer maintain, fails the job.
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# Licences that let Halter ship under Apache 2.0. A new one is added here only after reading it.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Code only comes from crates.io.
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,4 @@
+//! Halter's core: the agent loop and the record it keeps.
+//!
+//! It depends on no HTTP client and on no other Halter crate, so no model provider's code can
+//! reach the loop. The provider adapters live in `halter-models`.

@@ -1,0 +1,21 @@
+name: Dependencies
+
+# Checks every dependency for known vulnerabilities, unmaintained crates, licences and sources,
+# against deny.toml. A new advisory can appear without any change here, so it runs weekly. It
+# never runs on a pull request, so it adds no time to one.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
