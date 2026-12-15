@@ -154,10 +154,24 @@ impl Scratch {
 
     /// The lines of the only session's record, read back the way a resume reads them, which
     /// refuses any line that does not fit the record's format.
+    ///
+    /// A resume takes the session's lock, so the record is read from a copy. The test process
+    /// starts children from several threads at once, and a child keeps every lock the process
+    /// held at that moment until it starts its program. A lock taken on the real session here
+    /// could still be held by such a child when the next `halter` opens the session.
     pub(crate) fn lines(&self) -> Vec<Line> {
-        Record::open(&self.sessions(), &self.session_id())
-            .unwrap()
-            .lines
+        let id = self.session_id();
+        let copies = self.0.join("read-back");
+        if copies.exists() {
+            fs::remove_dir_all(&copies).unwrap();
+        }
+        fs::create_dir_all(copies.join(&id)).unwrap();
+        fs::copy(
+            self.sessions().join(&id).join("record.jsonl"),
+            copies.join(&id).join("record.jsonl"),
+        )
+        .unwrap();
+        Record::open(&copies, &id).unwrap().lines
     }
 
     /// Runs the made-up repository's own test.
