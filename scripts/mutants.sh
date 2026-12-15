@@ -31,4 +31,6 @@ if [ ! -s "$changes" ]; then
   exit 0
 fi
 
-cargo mutants --in-diff "$changes" --no-shuffle
+# All features and the whole workspace's tests, so the command and crash tests run against a
+# break in the core too.
+cargo mutants --in-diff "$changes" --no-shuffle --all-features --test-workspace=true

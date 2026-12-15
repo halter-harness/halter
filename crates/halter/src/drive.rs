@@ -1,13 +1,45 @@
-//! Drives a running session: prints its events until the prompt ends, passes signals on as
-//! cancels, and reports how the prompt ended.
+//! Drives a session: starts it on an async runtime, prints its events until the prompt ends,
+//! passes signals on as cancels, and reports how the prompt ended.
 
 use std::io;
 
-use halter_core::session::{Command, SessionHandle};
+use halter_core::session::{Command, SessionError, SessionHandle};
 
 use crate::exit::Outcome;
 use crate::output::{OutputForm, Printer};
 use crate::signals::{Request, Signals, exit_at_once};
+
+/// Starts a session with `start` and drives it until its prompt ends.
+///
+/// Signals are listened for before the session starts, so none goes unheard.
+pub(crate) fn run_session(
+    start: impl FnOnce() -> Result<SessionHandle, SessionError>,
+    form: OutputForm,
+) -> Outcome {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return Outcome::CannotRun(format!("cannot start the async runtime: {error}"));
+        }
+    };
+    let outcome = runtime.block_on(async move {
+        let signals = match Signals::listen() {
+            Ok(signals) => signals,
+            Err(problem) => return Outcome::CannotRun(problem),
+        };
+        match start() {
+            Ok(handle) => drive(handle, signals, form).await,
+            Err(error) => error.into(),
+        }
+    });
+    // A write to standard output that nobody reads never returns, and a normal shutdown would
+    // wait for it. The prompt has ended, so nothing is left to wait for.
+    runtime.shutdown_background();
+    outcome
+}
 
 /// Prints every event to standard output, then waits for the prompt to end.
 ///
@@ -16,11 +48,7 @@ use crate::signals::{Request, Signals, exit_at_once};
 /// prompt is cancelled, so it still ends with a complete record. A signal that comes while a
 /// write is stuck, as when nobody reads the pipe, also stops printing: the session waits for
 /// each event to be taken, so it could not see the cancel otherwise.
-pub(crate) async fn drive(
-    mut handle: SessionHandle,
-    mut signals: Signals,
-    form: OutputForm,
-) -> Outcome {
+async fn drive(mut handle: SessionHandle, mut signals: Signals, form: OutputForm) -> Outcome {
     let mut printer = Printer::new(form, tokio::io::stdout());
     let mut printing = true;
     loop {

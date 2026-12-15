@@ -280,6 +280,8 @@ impl Record {
 
     /// Writes one encoded line and flushes it, or stops the record if either fails.
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), RecordError> {
+        #[cfg(feature = "crash-points")]
+        crate::crash_point::before_line(self.next_seq);
         self.stopped = true;
         // The line is passed in one buffer, so a crash can cut off only the end of this line.
         self.file
@@ -289,6 +291,8 @@ impl Record {
             .sync_data()
             .map_err(io_error("flush", &self.path))?;
         self.stopped = false;
+        #[cfg(feature = "crash-points")]
+        crate::crash_point::after_line(self.next_seq);
         self.next_seq += 1;
         Ok(())
     }

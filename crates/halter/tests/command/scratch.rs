@@ -1,11 +1,6 @@
 //! A folder for one command test: the made-up dates repository as the workspace, a sessions
 //! folder, a home folder and a profile, with a way to run the built binary against them.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "test support, where a panic fails the test that hit it, as a test's own unwrap does"
-)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -14,6 +9,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::record::Record;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
@@ -125,6 +122,28 @@ impl Scratch {
         fs::read_to_string(self.sessions().join(self.session_id()).join("record.jsonl")).unwrap()
     }
 
+    /// `halter resume` on this folder's sessions folder, with `extra` arguments after the id.
+    pub(crate) fn resume(&self, extra: &[&str]) -> Command {
+        let id = self.session_id();
+        let sessions = self.sessions();
+        let mut args = vec![
+            "resume",
+            id.as_str(),
+            "--session-dir",
+            sessions.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        self.halter(&args)
+    }
+
+    /// The lines of the only session's record, read back the way a resume reads them, which
+    /// refuses any line that does not fit the record's format.
+    pub(crate) fn lines(&self) -> Vec<Line> {
+        Record::open(&self.sessions(), &self.session_id())
+            .unwrap()
+            .lines
+    }
+
     /// Runs the made-up repository's own test.
     pub(crate) fn repository_test(&self) -> Output {
         Command::new("python3")
@@ -175,4 +194,23 @@ pub(crate) fn finish(mut child: Child) -> Output {
     // It may have ended just now, so a failed kill is no surprise.
     let _ = kill(pid, Signal::SIGKILL);
     panic!("halter did not end within 3 seconds");
+}
+
+/// How the record's last prompt ended.
+pub(crate) fn end_of(lines: &[Line]) -> EndReason {
+    match &lines.last().unwrap().entry {
+        Entry::PromptEnded { end, .. } => end.clone(),
+        other => panic!("the record ends with {other:?}"),
+    }
+}
+
+/// Each tool call's status, in the order the record holds them.
+pub(crate) fn statuses(lines: &[Line]) -> Vec<ToolStatus> {
+    lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::ToolCallFinished { status, .. } => Some(*status),
+            _ => None,
+        })
+        .collect()
 }

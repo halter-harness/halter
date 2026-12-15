@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Lets a test abort the process at a chosen record line. Never on in a release build.
+crash-points = []
+
 [dependencies]
 jiff.workspace = true
 nix = { workspace = true, features = ["signal", "process"] }

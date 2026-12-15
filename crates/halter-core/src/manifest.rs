@@ -66,14 +66,7 @@ impl Manifest {
         workspace: String,
     ) -> Result<Manifest, ManifestError> {
         profile.check()?;
-        if let Some(cap) = limits.max_cost_usd {
-            if !is_amount(cap) {
-                return Err(ManifestError::BadCostCap);
-            }
-            if profile.price_usd_per_million_tokens.is_none() {
-                return Err(ManifestError::CostCapWithoutPrices);
-            }
-        }
+        check_cost_cap(&profile, &limits)?;
         Ok(Manifest {
             schema_version: SCHEMA_VERSION,
             session_id,
@@ -87,6 +80,19 @@ impl Manifest {
             workspace,
         })
     }
+}
+
+/// Checks that a cost cap, if any, is an amount and has prices to count against.
+pub(crate) fn check_cost_cap(profile: &Profile, limits: &Limits) -> Result<(), ManifestError> {
+    if let Some(cap) = limits.max_cost_usd {
+        if !is_amount(cap) {
+            return Err(ManifestError::BadCostCap);
+        }
+        if profile.price_usd_per_million_tokens.is_none() {
+            return Err(ManifestError::CostCapWithoutPrices);
+        }
+    }
+    Ok(())
 }
 
 /// How a session is run.
