@@ -4,6 +4,17 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Effort, Provider};
+use crate::sha256::sha256_hex;
+
+/// The profile format this build reads.
+const PROFILE_FORMAT: u32 = 1;
+
+/// The most tokens one reply may hold when the profile names no limit.
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 64_000;
+
+/// The longest run between two `_` that an environment variable's name may hold. Real names
+/// are made of short words, such as `EXAMPLE_API_KEY`, and a key is one long run.
+const LONGEST_NAME_PART: usize = 20;
 
 /// A profile as a session applied it, after any command-line flags replaced its values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -45,4 +56,258 @@ pub struct Prices {
     pub cache_read: f64,
     /// Input written to the cache.
     pub cache_write: f64,
+}
+
+/// Why a profile was refused.
+///
+/// No message quotes a value from the profile, because a key pasted into the wrong place by
+/// mistake would then reach the terminal or a log.
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileError {
+    /// The file is not TOML, or a value has the wrong type.
+    #[error("the profile cannot be read: {0}")]
+    Unreadable(String),
+    /// A key the profile format does not have, such as a misspelt one.
+    #[error("the profile has an unknown key {0:?}")]
+    UnknownKey(String),
+    /// The profile was written for another version of the format.
+    #[error("the profile uses format {found}, and this build reads format {PROFILE_FORMAT}")]
+    OtherFormat {
+        /// The format the profile names.
+        found: i64,
+    },
+    /// The model id is empty.
+    #[error("the profile names no model id")]
+    NoModelId,
+    /// An Anthropic profile names no effort.
+    #[error(
+        "an anthropic profile must name an effort, because Claude models differ in their default"
+    )]
+    NoEffort,
+    /// The endpoint is not a plain web address.
+    #[error("base_url {0}")]
+    BadBaseUrl(&'static str),
+    /// The name given for the key's environment variable is not a variable name.
+    #[error(
+        "api_key_env must name an environment variable, such as EXAMPLE_API_KEY: capital letters, digits and '_', not starting with a digit"
+    )]
+    BadKeyVariable,
+    /// The reply limit is 0.
+    #[error("max_output_tokens must be more than 0")]
+    NoOutputTokens,
+    /// A price is negative or not a number.
+    #[error("the {0} price must be a number, 0 or more")]
+    BadPrice(&'static str),
+}
+
+impl Profile {
+    /// Reads a profile file and checks it.
+    ///
+    /// A missing `max_output_tokens` becomes 64,000. Any key the format does not have is
+    /// refused, so a misspelt setting cannot quietly fall back to a default.
+    pub fn from_toml(text: &str) -> Result<Profile, ProfileError> {
+        let mut table: toml::Table = text
+            .parse()
+            .map_err(|error| ProfileError::Unreadable(toml_problem(text, &error)))?;
+        // Checked first, because a newer format's keys and types would otherwise be reported as
+        // mistakes in this one.
+        if let Some(found) = table
+            .get("schema_version")
+            .and_then(toml::Value::as_integer)
+            && found != i64::from(PROFILE_FORMAT)
+        {
+            return Err(ProfileError::OtherFormat { found });
+        }
+        if let Some(toml::Value::Table(model)) = table.get_mut("model") {
+            model
+                .entry("max_output_tokens")
+                .or_insert(toml::Value::Integer(DEFAULT_MAX_OUTPUT_TOKENS.into()));
+        }
+        let given = serde_json::to_value(&table)
+            .map_err(|error| ProfileError::Unreadable(error.to_string()))?;
+        let table = toml::Value::Table(table);
+        let profile: Profile = table
+            .clone()
+            .try_into()
+            .map_err(|error| ProfileError::Unreadable(type_problem(&table, &error)))?;
+        let used = serde_json::to_value(&profile)
+            .map_err(|error| ProfileError::Unreadable(error.to_string()))?;
+        if let Some(key) = first_unknown_key(&given, &used, "") {
+            return Err(ProfileError::UnknownKey(key));
+        }
+        profile.check()?;
+        Ok(profile)
+    }
+
+    /// Checks the values a session depends on. Run it again after a flag replaces a value.
+    pub fn check(&self) -> Result<(), ProfileError> {
+        let model = &self.model;
+        if self.schema_version != PROFILE_FORMAT {
+            return Err(ProfileError::OtherFormat {
+                found: self.schema_version.into(),
+            });
+        }
+        if model.id.trim().is_empty() {
+            return Err(ProfileError::NoModelId);
+        }
+        if model.provider == Provider::Anthropic && model.effort.is_none() {
+            return Err(ProfileError::NoEffort);
+        }
+        if let Some(problem) = model.base_url.as_deref().and_then(base_url_problem) {
+            return Err(ProfileError::BadBaseUrl(problem));
+        }
+        if model
+            .api_key_env
+            .as_deref()
+            .is_some_and(|name| !is_variable_name(name))
+        {
+            return Err(ProfileError::BadKeyVariable);
+        }
+        if model.max_output_tokens == 0 {
+            return Err(ProfileError::NoOutputTokens);
+        }
+        self.price_usd_per_million_tokens
+            .map_or(Ok(()), Prices::check)
+    }
+
+    /// The SHA-256 of the profile written as JSON, in lowercase hex.
+    ///
+    /// The keys come in the order the types declare them, so the same settings always give the
+    /// same hash, and the hash can be worked out again from the copy in a record's line 0.
+    ///
+    /// # Panics
+    ///
+    /// Never: only a map with keys that are not strings fails to convert, and a profile has no
+    /// map.
+    pub fn sha256(&self) -> String {
+        let json = serde_json::to_vec(self)
+            .expect("a profile holds no map, so it always converts to JSON");
+        sha256_hex(&json)
+    }
+}
+
+impl Prices {
+    fn check(self) -> Result<(), ProfileError> {
+        let prices = [
+            ("input", self.input),
+            ("output", self.output),
+            ("cache_read", self.cache_read),
+            ("cache_write", self.cache_write),
+        ];
+        match prices.iter().find(|(_, price)| !is_amount(*price)) {
+            Some((which, _)) => Err(ProfileError::BadPrice(which)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Describes a TOML syntax error by its line and toml's own message, without the line's text.
+fn toml_problem(text: &str, error: &toml::de::Error) -> String {
+    match error.span() {
+        Some(span) => {
+            let line = text[..span.start].matches('\n').count() + 1;
+            format!("line {line}: {}", error.message())
+        }
+        None => error.message().to_owned(),
+    }
+}
+
+/// Whether a price or a cap is a usable amount of money: finite, and 0 or more.
+///
+/// -0.0 is refused, because it is written as `-0.0` and would give a profile a different hash
+/// from the same profile with 0.
+pub(crate) fn is_amount(value: f64) -> bool {
+    value.is_finite() && value.is_sign_positive()
+}
+
+/// toml's message for a value of the wrong type, with the profile's longer string values taken
+/// out. serde quotes the value it refused, and a key pasted into the wrong field would otherwise
+/// be printed.
+fn type_problem(profile: &toml::Value, error: &toml::de::Error) -> String {
+    let mut strings = Vec::new();
+    collect_strings(profile, &mut strings);
+    strings
+        .iter()
+        .filter(|text| text.len() >= 8)
+        .fold(error.message().to_owned(), |message, text| {
+            message.replace(text, "(value not shown)")
+        })
+}
+
+fn collect_strings<'a>(value: &'a toml::Value, strings: &mut Vec<&'a str>) {
+    match value {
+        toml::Value::String(text) => strings.push(text),
+        toml::Value::Table(table) => table
+            .values()
+            .for_each(|inner| collect_strings(inner, strings)),
+        toml::Value::Array(items) => items
+            .iter()
+            .for_each(|inner| collect_strings(inner, strings)),
+        toml::Value::Integer(_)
+        | toml::Value::Float(_)
+        | toml::Value::Boolean(_)
+        | toml::Value::Datetime(_) => {}
+    }
+}
+
+/// The dotted path of the first key in `given` that has no place in `used`, if any.
+fn first_unknown_key(
+    given: &serde_json::Value,
+    used: &serde_json::Value,
+    prefix: &str,
+) -> Option<String> {
+    let (serde_json::Value::Object(given), serde_json::Value::Object(used)) = (given, used) else {
+        return None;
+    };
+    given.iter().find_map(|(key, value)| {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match used.get(key) {
+            None => Some(path),
+            Some(inner) => first_unknown_key(value, inner, &path),
+        }
+    })
+}
+
+/// Says what is wrong with an endpoint, if anything.
+fn base_url_problem(url: &str) -> Option<&'static str> {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return Some("must start with http:// or https://");
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty() {
+        Some("names no host")
+    } else if url.contains('@') {
+        // The address is stored in every record, so a password in it would be too. A '@' is
+        // refused anywhere, since a password can itself hold a '/'.
+        Some("must not hold a user name or password")
+    } else if url.contains(['?', '#']) {
+        Some("must not hold a query or a fragment")
+    } else if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        Some("must not hold spaces or backslashes")
+    } else {
+        None
+    }
+}
+
+/// Whether `name` has the usual shape of an environment variable's name: capital letters,
+/// digits and '_', not starting with a digit, in short words.
+///
+/// The value is stored in every record, so this shape is required to keep a key pasted here by
+/// mistake out of it. Keys mix small and capital letters or run long without a '_'.
+fn is_variable_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| !c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && name.split('_').all(|part| part.len() <= LONGEST_NAME_PART)
 }

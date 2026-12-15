@@ -8,6 +8,8 @@ pub mod limits;
 pub mod manifest;
 pub mod model;
 pub mod profile;
+mod prompt;
 pub mod record;
 pub mod scripted_model;
+mod sha256;
 pub mod tool;
