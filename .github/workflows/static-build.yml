@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sudo apt-get install -y musl-tools
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup toolchain install && rustup target add ${{ matrix.machine }}-unknown-linux-musl
       # The TLS library compiles C code, which has to link against musl too.
       - run: >-

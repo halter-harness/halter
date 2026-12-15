@@ -5,7 +5,9 @@ Halter runs inside Harbor end to end. This run has one arm, so baseline and cand
 build and nothing is compared. It passes when every trial ends with a reason Halter gave, every
 record fits the record schema, and Harbor shows tokens and cost for each trial. How many tasks are
 solved is written down and is not part of the pass. Before it, Harbor's nop agent must fail and its
-oracle agent must pass each of the 10 tasks; a task that fails either check is swapped.
+oracle agent must pass each of the 10 tasks; a task that fails either check is swapped. The adapter
+comes from main and halter from a static Linux build of it. The build's commit, not the branch
+name, says which Halter ran: it is in each record's first line and in Harbor's agent version.
 """
 change = "None. One arm, to check that the harness works inside the benchmark sandbox."
 tries_per_task = 1

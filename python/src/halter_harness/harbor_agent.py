@@ -1,5 +1,6 @@
 """Harbor's way to run Halter: install it in a task's sandbox, start it and read back its record."""
 
+import asyncio
 import json
 import shlex
 import tomllib
@@ -38,6 +39,12 @@ INSTRUCTION = f"{INSTALL_DIR}/instruction.md"
 SESSIONS = "/logs/agent/halter"
 EVENTS = "/logs/agent/halter-events.jsonl"
 STDERR = "/logs/agent/halter-stderr.txt"
+
+# Where the running halter's process id is kept, so a timed-out run can be stopped.
+PID_FILE = "/tmp/halter.pid"
+
+# How many fifths of a second a stopped halter gets to close its record before it is killed.
+STOP_WAIT_STEPS = 50
 
 LAST_LINE_START = "halter: prompt ended: "
 
@@ -111,11 +118,11 @@ class HalterAgent(BaseInstalledAgent):
 
     options_model = HalterAgentOptions
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, logs_dir: Path, model_name: str | None = None, **kwargs: Any) -> None:
         """Check the settings, and refuse a model given to Harbor instead of the profile."""
-        super().__init__(*args, **kwargs)
-        if self.model_name:
+        if model_name:
             raise ValueError("HalterAgent takes its model from the profile, so leave out -m")
+        super().__init__(logs_dir, **kwargs)
         if not isinstance(self.options, HalterAgentOptions):
             raise TypeError("Harbor did not parse HalterAgent's settings")
         self._settings = self.options
@@ -137,7 +144,9 @@ class HalterAgent(BaseInstalledAgent):
     async def install(self, environment: BaseEnvironment) -> None:
         """Upload the build for the sandbox's machine type and a set of root certificates."""
         machine = await environment.exec(command="uname -m")
-        binary = Path(self._settings.binaries) / f"halter-linux-{(machine.stdout or '').strip()}"
+        # Docker mixes its own warnings into the output, and `uname -m` prints last.
+        lines = (machine.stdout or "").strip().splitlines()
+        binary = Path(self._settings.binaries) / f"halter-linux-{lines[-1] if lines else ''}"
         if not binary.is_file():
             raise RuntimeError(f"no Halter build at {binary} for this sandbox")
         await environment.upload_file(binary, BINARY)
@@ -167,19 +176,31 @@ class HalterAgent(BaseInstalledAgent):
             remote_path=INSTRUCTION,
             filename="instruction.md",
         )
-        result = await environment.exec(command=self.command(), env=self.session_env())
+        try:
+            result = await environment.exec(command=self.command(), env=self.session_env())
+        except asyncio.CancelledError:
+            # Harbor cancels run() when the task's agent timeout passes. That stops only the exec
+            # client on the host, so halter would go on working while the verifier grades.
+            await environment.exec(command=stop_command(), user="root")
+            raise
         lines = (result.stdout or "").strip().splitlines()
         last_line = lines[-1] if lines else ""
         error = error_for_last_line(last_line)
         if error is not None:
-            # The shell's own standard error holds what went wrong when halter could not start.
+            # Docker sends the shell's standard error to standard output, so the lines before
+            # the last say what went wrong when halter could not start.
             raise error(
                 f"halter exited with status {result.return_code}: {last_line}\n"
-                f"shell: {self._truncate_output(result.stderr)}"
+                f"output: {self._truncate_output(result.stdout)}"
             )
 
     def command(self) -> str:
-        """The shell command that runs Halter and prints its last line on standard error."""
+        """The shell command that runs Halter and prints its last line on standard error.
+
+        Halter runs in the background so its process id can be written down for
+        `stop_command`. A background job ignores SIGINT, so the stop uses SIGTERM, which Halter
+        also takes as a cancel.
+        """
         flags = [
             "run",
             "--profile",
@@ -196,8 +217,8 @@ class HalterAgent(BaseInstalledAgent):
         # The instruction comes on standard input, so its text never meets the shell.
         halter = shlex.join([BINARY, *flags, "-"])
         return (
-            f"{halter} < {INSTRUCTION} > {EVENTS} 2> {STDERR}; "
-            f"status=$?; tail -n 1 {STDERR}; exit $status"
+            f"{halter} < {INSTRUCTION} > {EVENTS} 2> {STDERR} & echo $! > {PID_FILE}; "
+            f"wait $!; status=$?; tail -n 1 {STDERR}; exit $status"
         )
 
     def session_env(self) -> dict[str, str]:
@@ -239,6 +260,18 @@ class HalterAgent(BaseInstalledAgent):
             "halter_session_id": records[-1].parent.name,
             "end_reason": ended["reason"],
         }
+
+
+def stop_command() -> str:
+    """The shell command that asks a running halter to cancel, and kills it if it does not end.
+
+    A cancelled halter writes its `prompt_ended` line, so the record keeps its totals.
+    """
+    return (
+        f"pid=$(cat {PID_FILE}) || exit 0; kill -TERM $pid 2>/dev/null || exit 0; n=0; "
+        f"while [ $n -lt {STOP_WAIT_STEPS} ] && kill -0 $pid 2>/dev/null; "
+        "do sleep 0.2; n=$((n + 1)); done; kill -KILL $pid 2>/dev/null; exit 0"
+    )
 
 
 def error_for_last_line(line: str) -> type[NonZeroAgentExitCodeError] | None:

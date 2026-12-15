@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import shutil
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ from harbor.agents.installed.base import (
 )
 from harbor.models.agent.context import AgentContext
 
+from halter_harness import harbor_agent
 from halter_harness.harbor_agent import (
     BINARY,
     CERTIFICATES,
@@ -32,6 +35,7 @@ from halter_harness.harbor_agent import (
     PROFILE,
     HalterAgent,
     error_for_last_line,
+    stop_command,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -62,15 +66,20 @@ class FakeSandbox:
 
     machine: str = "x86_64"
     halter_output: Executed = field(default_factory=Executed)
+    halter_is_cancelled: bool = False
     default_user: str | None = None
-    commands: list[tuple[str, dict[str, str] | None]] = field(default_factory=list)
+    commands: list[tuple[str, dict[str, str] | None, str | None]] = field(default_factory=list)
     uploads: dict[str, bytes] = field(default_factory=dict)
 
-    async def exec(self, command: str, env: dict[str, str] | None = None, **_: Any) -> Executed:
-        self.commands.append((command, env))
+    async def exec(
+        self, command: str, env: dict[str, str] | None = None, user: str | None = None, **_: Any
+    ) -> Executed:
+        self.commands.append((command, env, user))
         if command == "uname -m":
-            return Executed(stdout=f"{self.machine}\n")
+            return Executed(stdout=f"WARN[0000] a made-up compose warning\n{self.machine}\n")
         if BINARY in command and " run " in command:
+            if self.halter_is_cancelled:
+                raise asyncio.CancelledError
             return self.halter_output
         return Executed()
 
@@ -101,7 +110,7 @@ def make_agent(files: dict[str, Path], **settings: Any) -> HalterAgent:
 
 
 @pytest.mark.parametrize("reason", ["completed", "turn_cap", "time_cap", "cost_cap"])
-def test_a_completed_prompt_or_a_cap_is_a_finished_run(reason: str):
+def test_a_completed_prompt_or_a_cap_is_a_finished_run(reason: str) -> None:
     assert error_for_last_line(f"halter: prompt ended: {reason}") is None
 
 
@@ -114,7 +123,7 @@ def test_a_completed_prompt_or_a_cap_is_a_finished_run(reason: str):
         ("cancelled", NonZeroAgentExitCodeError),
     ],
 )
-def test_an_early_ending_gets_its_harbor_error(reason: str, error: type):
+def test_an_early_ending_gets_its_harbor_error(reason: str, error: type) -> None:
     assert error_for_last_line(f"halter: prompt ended: {reason}") is error
 
 
@@ -136,7 +145,7 @@ def test_an_early_ending_gets_its_harbor_error(reason: str, error: type):
         ("a_failure_added_later", NonZeroAgentExitCodeError),
     ],
 )
-def test_each_model_failure_gets_its_harbor_error(kind: str, error: type):
+def test_each_model_failure_gets_its_harbor_error(kind: str, error: type) -> None:
     assert error_for_last_line(f"halter: prompt ended: model_error ({kind})") is error
 
 
@@ -149,31 +158,35 @@ def test_each_model_failure_gets_its_harbor_error(kind: str, error: type):
         "prompt ended: completed",
     ],
 )
-def test_a_line_that_is_no_known_ending_gets_the_class_for_an_unsorted_exit(line: str):
+def test_a_line_that_is_no_known_ending_gets_the_class_for_an_unsorted_exit(line: str) -> None:
     assert error_for_last_line(line) is NonZeroAgentExitCodeError
 
 
-def test_install_uploads_the_build_for_the_sandboxs_machine_and_the_roots(setup_files):
+def test_install_uploads_the_build_for_the_sandboxs_machine_and_the_roots(
+    setup_files: dict[str, Path],
+) -> None:
     sandbox = FakeSandbox(machine="aarch64")
     asyncio.run(make_agent(setup_files).install(sandbox))  # type: ignore[arg-type]
     assert sandbox.uploads[BINARY] == b"arm build"
     assert b"BEGIN CERTIFICATE" in sandbox.uploads[CERTIFICATES]
 
 
-def test_install_fails_when_no_build_fits_the_sandbox(setup_files):
+def test_install_fails_when_no_build_fits_the_sandbox(setup_files: dict[str, Path]) -> None:
     sandbox = FakeSandbox(machine="riscv64")
     with pytest.raises(RuntimeError, match="halter-linux-riscv64"):
         asyncio.run(make_agent(setup_files).install(sandbox))  # type: ignore[arg-type]
     assert BINARY not in sandbox.uploads
 
 
-def test_configure_uploads_the_profile(setup_files):
+def test_configure_uploads_the_profile(setup_files: dict[str, Path]) -> None:
     sandbox = FakeSandbox()
     asyncio.run(make_agent(setup_files).configure(sandbox))  # type: ignore[arg-type]
     assert sandbox.uploads[PROFILE] == PROFILE_TEXT.encode()
 
 
-def run_agent(files: dict[str, Path], output: Executed, instruction: str, **settings: Any):
+def run_agent(
+    files: dict[str, Path], output: Executed, instruction: str, **settings: Any
+) -> "FakeSandbox":
     sandbox = FakeSandbox(halter_output=output)
     agent = make_agent(files, **settings)
     asyncio.run(agent.run(instruction, sandbox, AgentContext()))  # type: ignore[arg-type]
@@ -181,14 +194,16 @@ def run_agent(files: dict[str, Path], output: Executed, instruction: str, **sett
 
 
 def halter_call(sandbox: FakeSandbox) -> tuple[str, dict[str, str]]:
-    calls = [(command, env) for command, env in sandbox.commands if " run " in command]
+    calls = [(command, env) for command, env, _ in sandbox.commands if " run " in command]
     assert len(calls) == 1
     command, env = calls[0]
     assert env is not None
     return command, env
 
 
-def test_run_sends_the_instruction_on_standard_input_and_returns_at_a_cap(setup_files):
+def test_run_sends_the_instruction_on_standard_input_and_returns_at_a_cap(
+    setup_files: dict[str, Path],
+) -> None:
     instruction = "Write 'hello' to a file; then $(rm -rf /) `stop`"
     ended = Executed(stdout="halter: prompt ended: turn_cap\n", return_code=1)
     sandbox = run_agent(setup_files, ended, instruction)
@@ -200,7 +215,7 @@ def test_run_sends_the_instruction_on_standard_input_and_returns_at_a_cap(setup_
     assert "--max-cost-usd" not in command
 
 
-def test_run_raises_the_error_named_by_halters_last_line(setup_files):
+def test_run_raises_the_error_named_by_halters_last_line(setup_files: dict[str, Path]) -> None:
     failed = Executed(
         stdout="halter: an earlier line\nhalter: prompt ended: model_error (rate_limited)\n",
         return_code=3,
@@ -209,13 +224,28 @@ def test_run_raises_the_error_named_by_halters_last_line(setup_files):
         run_agent(setup_files, failed, "Do the task.")
 
 
-def test_run_raises_with_the_shells_words_when_halter_cannot_start(setup_files):
-    failed = Executed(stderr="cannot execute binary file: Exec format error", return_code=126)
+def test_run_raises_with_the_shells_words_when_halter_cannot_start(
+    setup_files: dict[str, Path],
+) -> None:
+    failed = Executed(
+        stdout="bash: cannot execute binary file: Exec format error\ntail: cannot open\n",
+        return_code=126,
+    )
     with pytest.raises(NonZeroAgentExitCodeError, match="Exec format error"):
         run_agent(setup_files, failed, "Do the task.")
 
 
-def test_run_passes_the_time_and_cost_caps(setup_files):
+def test_a_cancelled_run_stops_halter_as_root_and_stays_cancelled(
+    setup_files: dict[str, Path],
+) -> None:
+    sandbox = FakeSandbox(halter_is_cancelled=True)
+    agent = make_agent(setup_files)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(agent.run("Do the task.", sandbox, AgentContext()))  # type: ignore[arg-type]
+    assert sandbox.commands[-1] == (stop_command(), None, "root")
+
+
+def test_run_passes_the_time_and_cost_caps(setup_files: dict[str, Path]) -> None:
     ended = Executed(stdout="halter: prompt ended: completed\n")
     sandbox = run_agent(setup_files, ended, "Do the task.", max_seconds=3500, max_cost_usd=2.5)
     command, _ = halter_call(sandbox)
@@ -223,7 +253,9 @@ def test_run_passes_the_time_and_cost_caps(setup_files):
     assert "--max-cost-usd 2.5" in command
 
 
-def test_the_key_reaches_halter_from_the_variable_the_profile_names(setup_files, monkeypatch):
+def test_the_key_reaches_halter_from_the_variable_the_profile_names(
+    setup_files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("EXAMPLE_API_KEY", "made-up-key-123")
     monkeypatch.setenv("OTHER_API_KEY", "made-up-other-456")
     ended = Executed(stdout="halter: prompt ended: completed\n")
@@ -232,19 +264,21 @@ def test_the_key_reaches_halter_from_the_variable_the_profile_names(setup_files,
     assert "made-up-key-123" not in command
 
 
-def test_no_key_is_passed_when_its_variable_is_unset(setup_files, monkeypatch):
+def test_no_key_is_passed_when_its_variable_is_unset(
+    setup_files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("EXAMPLE_API_KEY", raising=False)
     ended = Executed(stdout="halter: prompt ended: completed\n")
     _, env = halter_call(run_agent(setup_files, ended, "Do the task."))
     assert env == {"SSL_CERT_FILE": CERTIFICATES}
 
 
-def test_a_model_given_to_harbor_is_refused(setup_files):
+def test_a_model_given_to_harbor_is_refused(setup_files: dict[str, Path]) -> None:
     with pytest.raises(ValueError, match="leave out -m"):
         make_agent(setup_files, model_name="example/example-model")
 
 
-def test_the_context_gets_the_sessions_tokens_and_cost(setup_files):
+def test_the_context_gets_the_sessions_tokens_and_cost(setup_files: dict[str, Path]) -> None:
     session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
     session.mkdir(parents=True)
     record = session / "record.jsonl"
@@ -271,7 +305,9 @@ def write_prompt_ended(session: Path, usage: dict[str, int], cost: float) -> Non
     (session / "record.jsonl").write_text(json.dumps(line) + "\n")
 
 
-def test_the_newest_session_gives_the_tokens_and_cache_writes_count_as_input(setup_files):
+def test_the_newest_session_gives_the_tokens_and_cache_writes_count_as_input(
+    setup_files: dict[str, Path],
+) -> None:
     sessions = setup_files["logs"] / "halter"
     older = {"input_tokens": 1, "cache_read_tokens": 1, "cache_write_tokens": 1, "output_tokens": 1}
     write_prompt_ended(sessions / "0194f3a2-0000-7000-8000-000000000001", older, 0.5)
@@ -288,16 +324,88 @@ def test_the_newest_session_gives_the_tokens_and_cache_writes_count_as_input(set
     assert context.cost_usd == 0.25
 
 
-def test_the_context_is_left_empty_without_a_record(setup_files):
+def test_the_context_is_left_empty_without_a_record(setup_files: dict[str, Path]) -> None:
     context = AgentContext()
     make_agent(setup_files).populate_context_post_run(context)
     assert context.is_empty()
 
 
-def test_the_context_is_left_empty_when_no_prompt_ended(setup_files):
+def test_the_context_is_left_empty_when_no_prompt_ended(setup_files: dict[str, Path]) -> None:
     session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
     session.mkdir(parents=True)
     (session / "record.jsonl").write_text(RECORD.read_text().splitlines()[0] + "\n")
     context = AgentContext()
     make_agent(setup_files).populate_context_post_run(context)
     assert context.is_empty()
+
+
+STAND_IN_HALTER = """\
+#!/bin/sh
+# A made-up halter: echoes the instruction as an event, writes two lines on standard error and
+# exits as a model failure, or, with "wait" as the instruction, waits for SIGTERM like a cancel.
+read -r instruction
+echo "{\\"instruction\\": \\"$instruction\\"}"
+echo "halter: retrying" >&2
+if [ "$instruction" = wait ]; then
+  trap 'kill $child; echo "halter: prompt ended: cancelled" >&2; exit 130' TERM
+  sleep 30 &
+  child=$!
+  echo ready > "$READY_PIPE"
+  wait $child
+fi
+echo "halter: prompt ended: model_error (rate_limited)" >&2
+exit 3
+"""
+
+
+@pytest.fixture
+def local_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    paths = {
+        name: tmp_path / name
+        for name in ["BINARY", "INSTRUCTION", "EVENTS", "STDERR", "PID_FILE", "PROFILE"]
+    }
+    for name, path in paths.items():
+        monkeypatch.setattr(harbor_agent, name, str(path))
+    paths["BINARY"].write_text(STAND_IN_HALTER)
+    paths["BINARY"].chmod(0o755)
+    return paths
+
+
+def test_the_shell_command_prints_halters_last_line_and_exits_with_its_status(
+    setup_files, local_paths: dict[str, Path]
+) -> None:
+    local_paths["INSTRUCTION"].write_text("solve it\n")
+    shell = subprocess.run(
+        ["sh", "-c", make_agent(setup_files).command()], capture_output=True, text=True
+    )
+    assert shell.returncode == 3
+    assert shell.stdout == "halter: prompt ended: model_error (rate_limited)\n"
+    assert local_paths["EVENTS"].read_text() == '{"instruction": "solve it"}\n'
+
+
+def test_the_stop_command_cancels_a_running_halter(
+    setup_files, local_paths: dict[str, Path], tmp_path: Path
+) -> None:
+    local_paths["INSTRUCTION"].write_text("wait\n")
+    ready = tmp_path / "ready"
+    os.mkfifo(ready)
+    running = subprocess.Popen(
+        ["sh", "-c", make_agent(setup_files).command()],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "READY_PIPE": str(ready)},
+    )
+    try:
+        assert ready.read_text() == "ready\n"
+        assert subprocess.run(["sh", "-c", stop_command()], timeout=3).returncode == 0
+        stdout, _ = running.communicate(timeout=3)
+    finally:
+        running.kill()
+    assert running.returncode == 130
+    assert stdout == "halter: prompt ended: cancelled\n"
+
+
+def test_the_stop_command_does_nothing_when_halter_never_started(
+    local_paths: dict[str, Path],
+) -> None:
+    assert subprocess.run(["sh", "-c", stop_command()], timeout=3).returncode == 0

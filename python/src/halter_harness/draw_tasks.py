@@ -29,10 +29,14 @@ def main() -> int:
     A run takes the first tasks it needs. A task that fails a check is swapped for the next one
     not yet used, so the swaps can be drawn again too.
     """
-    if len(sys.argv) != 3:
-        print("usage: halter-draw-tasks <dataset folder> <seed>", file=sys.stderr)
+    if len(sys.argv) != 3 or not sys.argv[2].isdigit():
+        print("usage: halter-draw-tasks <dataset folder> <seed, a whole number>", file=sys.stderr)
         return 2
-    names = tasks_without_gpu(Path(sys.argv[1]))
+    try:
+        names = tasks_without_gpu(Path(sys.argv[1]))
+    except tomllib.TOMLDecodeError as error:
+        print(f"a task.toml is not valid TOML: {error}", file=sys.stderr)
+        return 1
     if not names:
         print(f"no tasks without a GPU in {sys.argv[1]}", file=sys.stderr)
         return 1

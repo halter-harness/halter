@@ -27,11 +27,11 @@ def make_dataset(folder: Path) -> Path:
     return folder
 
 
-def test_tasks_that_need_a_gpu_or_lack_a_task_file_are_left_out(tmp_path: Path):
+def test_tasks_that_need_a_gpu_or_lack_a_task_file_are_left_out(tmp_path: Path) -> None:
     assert tasks_without_gpu(make_dataset(tmp_path)) == ["alpha", "charlie", "delta", "echo"]
 
 
-def test_the_same_seed_gives_the_same_order_whatever_order_the_names_come_in():
+def test_the_same_seed_gives_the_same_order_whatever_order_the_names_come_in() -> None:
     names = sorted(f"task-{number}" for number in range(20))
     first = draw(names, 7)
     assert draw(list(reversed(names)), 7) == first
@@ -39,12 +39,14 @@ def test_the_same_seed_gives_the_same_order_whatever_order_the_names_come_in():
     assert first != names
 
 
-def test_another_seed_gives_another_order():
+def test_another_seed_gives_another_order() -> None:
     names = sorted(f"task-{number}" for number in range(20))
     assert draw(names, 7) != draw(names, 8)
 
 
-def test_main_prints_the_drawn_order(tmp_path: Path, monkeypatch, capsys):
+def test_main_prints_the_drawn_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     dataset = make_dataset(tmp_path)
     monkeypatch.setattr(sys, "argv", ["halter-draw-tasks", str(dataset), "7"])
     assert main() == 0
@@ -52,12 +54,30 @@ def test_main_prints_the_drawn_order(tmp_path: Path, monkeypatch, capsys):
     assert printed == draw(["alpha", "charlie", "delta", "echo"], 7)
 
 
-@pytest.mark.parametrize("argv", [["halter-draw-tasks"], ["halter-draw-tasks", "a", "1", "b"]])
-def test_main_refuses_the_wrong_arguments(argv: list[str], monkeypatch):
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["halter-draw-tasks"],
+        ["halter-draw-tasks", "a", "1", "b"],
+        ["halter-draw-tasks", "a", "2026-12-15"],
+    ],
+)
+def test_main_refuses_the_wrong_arguments(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", argv)
     assert main() == 2
 
 
-def test_main_fails_on_a_folder_with_no_tasks(tmp_path: Path, monkeypatch):
+def test_main_fails_on_a_folder_with_no_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["halter-draw-tasks", str(tmp_path), "7"])
+    assert main() == 1
+
+
+def test_main_fails_on_a_task_file_that_is_not_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "task.toml").write_text("[environment\n")
     monkeypatch.setattr(sys, "argv", ["halter-draw-tasks", str(tmp_path), "7"])
     assert main() == 1
