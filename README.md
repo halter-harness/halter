@@ -25,13 +25,8 @@ These are aims, not claims. The experiment log will show how close it gets.
 ## Build and check
 
 ```sh
-cargo test --workspace          # build and test the binary
+scripts/check.sh                # every check CI runs
 cargo run -- --version          # prints: halter 0.0.1
-
-cd python
-uv sync
-uv run pytest -q                # Python tests
-uv run halter-check-experiments ../experiments
 ```
 
 ## Contributing

@@ -22,15 +22,15 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 - `python/`: the `halter-harness` Python package, for evaluation and the experiment checker.
 - `experiments/`: one folder per experiment, holding its plan and result. `experiments/README.md` has the rules.
 - `scripts/`: the check command and other small repo scripts.
-- `.claude/rules/`: the rules for Rust code, tests and writing. They load with this file.
-- `REVIEW.md`: what a review looks for.
+- `.claude/rules/`: the rules for Rust code, Python code, tests and writing. They load with this file.
+- `REVIEW.md`: what a review looks for. It is included at the end of this file.
 
 ## Before you open a pull request
 
 1. Run `scripts/check.sh`. Keep the last lines of its output.
 2. Run `scripts/mutants.sh`. For each missed break, add or sharpen a test, or write down why it cannot matter.
 3. If the task came with a design, go through it line by line. Each requirement has code and a test, or the pull request says what was left out and why.
-4. Run `/code-review high`, which reviews the change with fresh eyes against `REVIEW.md`. Fix each Important finding. Fix or answer the rest.
+4. Run `/code-review high`, which reviews the change with fresh eyes. The review follows `REVIEW.md`. Fix each Important finding. Fix or answer the rest.
 5. Run `/security-review` too when the change runs commands, writes files, talks to the network or handles keys.
 6. Fill in every section of the pull request template. Paste evidence; do not describe it.
 
@@ -41,4 +41,8 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 - Claude never adds a `Signed-off-by` line. The owner's merge on GitHub adds his.
 - A change that claims to make Halter score higher, cost less or behave better needs an experiment whose plan merged first.
 - Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the pull request.
-- Nothing new goes into the pull request checks in `.github/workflows/` without the owner's go-ahead. They stay under three minutes.
+- Nothing new goes into the pull request checks in `.github/workflows/` without the owner's go-ahead. They are meant to finish in under three minutes, and the job stops itself at ten.
+
+## Review rules
+
+@REVIEW.md

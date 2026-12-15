@@ -15,8 +15,11 @@ if [ "${3:-}" = "--signed-at-merge" ]; then
   signed_at_merge="$4"
 fi
 
+# Listed first, on its own, so a range Git cannot read stops the script and never counts as a pass.
+commits="$(git rev-list --no-merges "$base..$head")"
+
 missing=0
-for commit in $(git rev-list --no-merges "$base..$head"); do
+for commit in $commits; do
   author="$(git log -1 --format='%an <%ae>' "$commit")"
   # The sign-off must name the commit's author: someone else's sign-off does not certify this work.
   if git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$commit" | grep -qxF "$author"; then
