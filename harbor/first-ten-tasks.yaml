@@ -1,6 +1,7 @@
 # The 10 Terminal-Bench 4.1.0 tasks of the first measurement, run in local Docker. They are the first
 # 10 names printed by `halter-draw-tasks <tasks folder> 20261215`, which leaves out tasks that need a
 # GPU. A task that fails the nop or the oracle check is swapped for the next unused name it printed.
+# Five were swapped: experiments/2026-12-15-first-smoke-run/notes.md says why.
 schema_version: 2
 n_concurrent_trials: 2
 environment:
@@ -10,13 +11,13 @@ datasets:
   - name: terminal-bench/terminal-bench
     ref: 4.1.0
     task_names:
-      - terminal-bench/interleaved-vigenere
-      - terminal-bench/layout-config-recreation
       - terminal-bench/ontology-kg-querying
       - terminal-bench/gsea-proteomics
       - terminal-bench/wal-recovery-ordering
       - terminal-bench/pretrain-shard-corruption
       - terminal-bench/atrx-vep-crispr
       - terminal-bench/risk-scorer-replay
-      - terminal-bench/mvcc-lsm-compaction
       - terminal-bench/vllm-deepseek-streaming
+      - terminal-bench/production-planning
+      - terminal-bench/glycan-ms2-elucidation
+      - terminal-bench/bun-sourcemap-leak
