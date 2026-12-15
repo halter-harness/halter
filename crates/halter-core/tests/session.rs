@@ -316,67 +316,100 @@ async fn within<T>(
         })
 }
 
-/// This test binary, then the processes it started, their children, and any other process left
-/// in their groups or in a group a watchdog guards. Each row is as `ps` shows it: process id,
-/// parent, group, state, the signals ignored and the signals blocked, then the command.
+/// The `ps` columns of a hang report, ahead of the command. macOS `ps` cannot show the signals
+/// a process ignores, so there it shows only the ones it blocks.
+#[cfg(target_os = "linux")]
+const REPORT_COLUMNS: &str = "pid=,ppid=,pgid=,stat=,sigignore=,sigmask=,command=";
+#[cfg(not(target_os = "linux"))]
+const REPORT_COLUMNS: &str = "pid=,ppid=,pgid=,stat=,sigmask=,command=";
+
+/// What a hang leaves behind: the processes `ps` lists, how a child of this binary finds
+/// SIGTERM, and the open files of each `sleep 30` listed, since a sleep that outlives its stop
+/// holds the pipes its command had.
 fn processes_left() -> String {
-    let ps = std::process::Command::new("ps")
-        .args([
-            "-A",
-            // Never cut a line to the width of a terminal, which hides a watchdog's group.
-            "-ww",
-            "-o",
-            "pid=,ppid=,pgid=,stat=,sigignore=,sigmask=,command=",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-    let ps_id = ps.as_ref().map(std::process::Child::id).ok();
-    let listed = match ps.and_then(std::process::Child::wait_with_output) {
-        Ok(listed) if listed.status.success() => listed,
-        Ok(listed) => {
-            return format!(
-                "ps failed with {}: {}",
-                listed.status,
-                String::from_utf8_lossy(&listed.stderr)
-            );
-        }
-        Err(error) => return format!("ps could not run: {error}"),
+    let rows = match report_rows() {
+        Ok(rows) => rows,
+        Err(problem) => return problem,
     };
-    let text = String::from_utf8_lossy(&listed.stdout);
-    let rows: Vec<(u32, u32, u32, &str)> = text
+    let left = rows_left(&rows);
+    let me = std::process::id();
+    let mut report = format!(
+        "this test binary: {}",
+        rows.iter()
+            .find(|row| row.pid == me)
+            .map_or("not listed by ps", |row| row.line.as_str())
+    );
+    for row in &left {
+        report.push('\n');
+        report.push_str(&row.line);
+    }
+    report.push_str("\nSIGTERM in a child of this binary: ");
+    report.push_str(&sigterm_in_a_child());
+    for row in left.iter().filter(|row| row.command == "sleep 30") {
+        report.push_str("\nopen files of ");
+        report.push_str(&row.pid.to_string());
+        report.push_str(":\n");
+        report.push_str(&open_files(row.pid));
+    }
+    report
+}
+
+/// One process in a hang report.
+struct ReportRow {
+    pid: u32,
+    parent: u32,
+    group: u32,
+    command: String,
+    line: String,
+}
+
+/// Every process on the machine, as `ps` shows it with `REPORT_COLUMNS`.
+fn report_rows() -> Result<Vec<ReportRow>, String> {
+    // Never cut a line to the width of a terminal, which hides a watchdog's group.
+    let listed = run_for_report("ps", &["-A", "-ww", "-o", REPORT_COLUMNS])?;
+    let before_command = REPORT_COLUMNS.split(',').count() - 1;
+    Ok(listed
         .lines()
         .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let pid = fields.next()?.parse().ok()?;
-            let parent = fields.next()?.parse().ok()?;
-            let group = fields.next()?.parse().ok()?;
-            Some((pid, parent, group, line.trim()))
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            Some(ReportRow {
+                pid: fields.first()?.parse().ok()?,
+                parent: fields.get(1)?.parse().ok()?,
+                group: fields.get(2)?.parse().ok()?,
+                command: fields.get(before_command..)?.join(" "),
+                line: line.trim().chars().take(300).collect(),
+            })
         })
-        .collect();
+        .collect())
+}
+
+/// The rows a hang leaves: the processes this binary started and their children, any other
+/// process in their groups or in a group a watchdog guards, and any `sleep 30` whose parent is
+/// none of those, as when its own parent died and another process took it over.
+fn rows_left(rows: &[ReportRow]) -> Vec<&ReportRow> {
     let me = std::process::id();
     let mut ours = HashSet::from([me]);
     loop {
         let known = ours.len();
-        for &(pid, parent, _, _) in &rows {
-            if ours.contains(&parent) {
-                ours.insert(pid);
+        for row in rows {
+            if ours.contains(&row.parent) {
+                ours.insert(row.pid);
             }
         }
         if ours.len() == known {
             break;
         }
     }
-    // A process whose parent has died keeps its group, so the groups find it, and a watchdog
-    // names the group of a command that may already be gone.
-    let my_group = rows.iter().find(|row| row.0 == me).map(|row| row.2);
+    // A process whose parent has died keeps its group, and a watchdog names the group of a
+    // command that may already be gone.
+    let my_group = rows.iter().find(|row| row.pid == me).map(|row| row.group);
     let mut groups: HashSet<u32> = rows
         .iter()
-        .filter(|row| ours.contains(&row.0) && Some(row.2) != my_group)
-        .map(|row| row.2)
+        .filter(|row| ours.contains(&row.pid) && Some(row.group) != my_group)
+        .map(|row| row.group)
         .collect();
-    for row in rows.iter().filter(|row| ours.contains(&row.0)) {
-        if let Some(guarded) = row.3.split(" halter-watchdog ").nth(1)
+    for row in rows.iter().filter(|row| ours.contains(&row.pid)) {
+        if let Some(guarded) = row.command.split(" halter-watchdog ").nth(1)
             && let Some(Ok(group)) = guarded.split_whitespace().next().map(str::parse)
             && group != 0
             && Some(group) != my_group
@@ -384,19 +417,62 @@ fn processes_left() -> String {
             groups.insert(group);
         }
     }
-    let shown = |row: &(u32, u32, u32, &str)| row.3.chars().take(300).collect::<String>();
-    let this_binary = rows.iter().find(|row| row.0 == me).map(shown);
-    let left: Vec<String> = rows
-        .iter()
-        .filter(|row| row.0 != me && Some(row.0) != ps_id)
-        .filter(|row| ours.contains(&row.0) || groups.contains(&row.2))
-        .map(shown)
-        .collect();
-    format!(
-        "this test binary: {}\n{}",
-        this_binary.unwrap_or_else(|| "not listed by ps".to_owned()),
-        left.join("\n")
+    let this_listing = format!("ps -A -ww -o {REPORT_COLUMNS}");
+    rows.iter()
+        .filter(|row| row.pid != me && row.command != this_listing)
+        .filter(|row| {
+            ours.contains(&row.pid)
+                || groups.contains(&row.group)
+                || (row.command == "sleep 30" && !ours.contains(&row.parent))
+        })
+        .collect()
+}
+
+/// Whether a child of this binary starts with SIGTERM at its default or ignored. A child
+/// inherits an ignored signal, so a command that should stop on SIGTERM would not.
+fn sigterm_in_a_child() -> String {
+    run_for_report(
+        "python3",
+        &[
+            "-c",
+            "import signal as s; h = s.getsignal(s.SIGTERM); \
+             print({s.SIG_IGN: 'ignored', s.SIG_DFL: 'default'}.get(h, h))",
+        ],
     )
+    .map_or_else(|problem| problem, |said| said.trim().to_owned())
+}
+
+/// The first 31 open files of a process, as `lsof` shows them.
+fn open_files(pid: u32) -> String {
+    // Without blocking on the kernel or warning, so a stale mount cannot stall the report.
+    run_for_report(
+        "lsof",
+        &[
+            "-b",
+            "-w",
+            "-n",
+            "-P",
+            "-a",
+            "-p",
+            &pid.to_string(),
+            "-d",
+            "0-30",
+        ],
+    )
+    .map_or_else(|problem| problem, |files| files.trim_end().to_owned())
+}
+
+/// Runs a program for a hang report and returns what it printed, or what went wrong.
+fn run_for_report(program: &str, args: &[&str]) -> Result<String, String> {
+    match std::process::Command::new(program).args(args).output() {
+        Ok(ran) if ran.status.success() => Ok(String::from_utf8_lossy(&ran.stdout).into_owned()),
+        Ok(ran) => Err(format!(
+            "{program} failed with {}: {}",
+            ran.status,
+            String::from_utf8_lossy(&ran.stderr).trim()
+        )),
+        Err(error) => Err(format!("{program} could not run: {error}")),
+    }
 }
 
 async fn run(script: Vec<Result<ModelReply, ModelFailure>>, limits: Limits) -> (Ended, Scratch) {
@@ -1629,63 +1705,113 @@ async fn a_cap_of_zero_allows_no_turn() {
 
 #[tokio::test]
 async fn a_wait_that_runs_out_names_its_line_and_the_processes_left() {
-    // A group whose first process has exited, leaving a sleep behind with no parent of ours.
-    let leaver = std::process::Command::new("bash")
-        .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
-        .stdout(std::process::Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let left_group = leaver.id();
-    let left_sleep = String::from_utf8(leaver.wait_with_output().unwrap().stdout).unwrap();
+    let mut left_behind = KilledOnDrop(Vec::new());
+    // A group whose first process has exited, leaving a sleep behind that only the group finds.
+    let (guarded_group, guarded_sleep) = leave_behind("sleep 31");
+    left_behind.0.push(guarded_group);
     // A stand-in for the watchdog that guards that group.
     let mut guard = std::process::Command::new("bash")
         .args(["-c", "sleep 30; true", "halter-watchdog"])
-        .arg(left_group.to_string())
+        .arg(guarded_group.to_string())
         .process_group(0)
         .spawn()
         .unwrap();
+    left_behind.0.push(guard.id());
+    // A sleep whose parent has gone and that no watchdog guards.
+    let (stray_group, stray_sleep) = leave_behind("sleep 30");
+    left_behind.0.push(stray_group);
     let waited_at = Location::caller();
     let hang = tokio::spawn(within(Duration::ZERO, waited_at, pending::<()>()));
     let message = hang.await.unwrap_err().into_panic();
-    for group in [left_group, guard.id()] {
-        let group = Pid::from_raw(i32::try_from(group).unwrap());
-        killpg(group, Signal::SIGKILL).unwrap();
-    }
+    drop(left_behind);
     guard.wait().unwrap();
 
     let message = message.downcast::<String>().unwrap();
     assert!(message.contains(&format!("past {waited_at} ")), "{message}");
     let me = format!("{} ", std::process::id());
+    let lines: Vec<&str> = message.lines().collect();
     assert!(
-        message
-            .lines()
-            .nth(1)
+        lines
+            .get(1)
             .is_some_and(|line| line.starts_with(&format!("this test binary: {me}"))),
         "{message}"
     );
-    let listed: Vec<&str> = message.lines().skip(2).collect();
+    let rows: Vec<&str> = lines
+        .iter()
+        .skip(2)
+        .take_while(|line| !line.starts_with("SIGTERM in a child"))
+        .copied()
+        .collect();
     let row_of = |pid: &str| {
-        listed
-            .iter()
+        rows.iter()
             .find(|row| row.split_whitespace().next() == Some(pid))
             .unwrap_or_else(|| panic!("process {pid} is listed:\n{message}"))
     };
-    let guard_row = row_of(&guard.id().to_string());
     assert!(
-        guard_row.ends_with(&format!("halter-watchdog {left_group}")),
-        "{guard_row}"
+        row_of(&guard.id().to_string()).ends_with(&format!("halter-watchdog {guarded_group}")),
+        "{message}"
     );
-    assert!(row_of(left_sleep.trim()).ends_with("sleep 30"));
-    for row in &listed {
+    assert!(row_of(&guarded_sleep).ends_with(" sleep 31"), "{message}");
+    assert!(row_of(&stray_sleep).ends_with(" sleep 30"), "{message}");
+    assert!(!rows.iter().any(|row| row.starts_with(&me)), "{message}");
+    let signal_columns = REPORT_COLUMNS.split(',').count() - 5;
+    // Ignored and blocked on Linux; macOS `ps` shows only blocked.
+    assert_eq!(
+        signal_columns,
+        if cfg!(target_os = "linux") { 2 } else { 1 }
+    );
+    for row in &rows {
         let fields: Vec<&str> = row.split_whitespace().collect();
-        let signals = &fields[4..6];
         assert!(
-            signals
+            fields[4..4 + signal_columns]
                 .iter()
                 .all(|set| set.chars().all(|c| c.is_ascii_hexdigit())),
             "{row}"
         );
     }
-    assert!(!listed.iter().any(|row| row.starts_with(&me)), "{message}");
+    let sigterm = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("SIGTERM in a child of this binary: "))
+        .unwrap_or_else(|| panic!("the report says how a child finds SIGTERM:\n{message}"));
+    assert!(
+        ["default", "ignored"].contains(&sigterm) || sigterm.starts_with("python3 "),
+        "{message}"
+    );
+    let files = lines
+        .iter()
+        .position(|line| *line == format!("open files of {stray_sleep}:"))
+        .unwrap_or_else(|| panic!("the stray sleep's open files are listed:\n{message}"));
+    let first = lines.get(files + 1).copied().unwrap_or_default();
+    assert!(
+        first.starts_with("COMMAND") || first.starts_with("lsof "),
+        "{message}"
+    );
+}
+
+/// Process groups killed when it is dropped, so a failing test leaves nothing running.
+struct KilledOnDrop(Vec<u32>);
+
+impl Drop for KilledOnDrop {
+    fn drop(&mut self) {
+        for &group in &self.0 {
+            let group = Pid::from_raw(i32::try_from(group).expect("process ids fit in an i32"));
+            // A group that is already gone needs no kill.
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+}
+
+/// Starts `command` in a new group behind a bash that exits at once, and returns the group and
+/// the left-behind process's id.
+fn leave_behind(command: &str) -> (u32, String) {
+    let leaver = std::process::Command::new("bash")
+        .args(["-c", &format!("{command} >/dev/null 2>&1 & echo $!")])
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("bash is installed");
+    let group = leaver.id();
+    let printed = leaver.wait_with_output().expect("bash can be waited for");
+    let left = String::from_utf8(printed.stdout).expect("a process id is plain text");
+    (group, left.trim().to_owned())
 }
