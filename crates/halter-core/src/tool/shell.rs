@@ -43,7 +43,7 @@ const WATCHDOG_SCRIPT: &str =
 /// The waiting bash is started without `BASH_ENV`, so no startup script runs before the
 /// watchdog. When Halter has one, its path comes as the second argument, and only the fresh
 /// bash reads it.
-const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt 1 ]; then export BASH_ENV="$2"; fi; exec bash -c "$1" bash"#;
+const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt 1 ]; then export BASH_ENV="$2"; fi; exec bash -c -- "$1" bash"#;
 
 /// Held while a shell makes its pipes and starts its processes.
 ///
@@ -750,6 +750,16 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_starts_with_a_dash_or_a_plus_is_a_command_not_an_option() {
+        for command in ["-x", "+x"] {
+            let (code, output) = behind_the_gate(command, b"\n");
+            // bash 3.2, the one macOS ships, leaves out the "line 1: " that later ones print.
+            assert_eq!(code, Some(127), "{output}");
+            assert!(output.ends_with(&format!("{command}: command not found\n")));
+        }
+    }
+
+    #[test]
     fn nothing_runs_if_the_gate_closes_unopened() {
         assert_eq!(behind_the_gate("echo ran", b""), (Some(1), String::new()));
     }
@@ -761,10 +771,8 @@ mod tests {
             b"\n",
         );
         assert_eq!(code, Some(7));
-        assert_eq!(
-            output,
-            "args=0 zero=bash line=1\nno-input\nbash: line 1: missing_x: command not found\n"
-        );
+        assert!(output.starts_with("args=0 zero=bash line=1\nno-input\nbash: "));
+        assert!(output.ends_with("missing_x: command not found\n"));
     }
 
     fn capped(chunks: &[&[u8]]) -> Capped {
