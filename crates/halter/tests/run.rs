@@ -14,6 +14,9 @@ mod scratch;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::record::Record;
@@ -346,8 +349,8 @@ fn an_output_that_cannot_be_written_says_why_and_cancels_the_prompt() {
 
 #[test]
 fn ctrl_c_cancels_even_while_nobody_reads_standard_output() {
-    // The reply's line is longer than a pipe holds, so writing it waits for a reader that never
-    // comes, while the session runs the command.
+    // The reply's text is longer than a pipe holds. The test reads only the start of it and
+    // then stops, so halter's write of it waits while the session runs the command.
     let long_text = "a".repeat(200_000);
     let (_server, scratch, mut child, _) = run_with_a_waiting_command_after(
         Some(&long_text),
@@ -356,14 +359,26 @@ fn ctrl_c_cancels_even_while_nobody_reads_standard_output() {
     );
     // Read only until the long text's first event starts to arrive, so halter is part way
     // through writing it, and then never again until halter has exited.
-    let mut unread = child.stdout.take().unwrap();
-    let mut seen = Vec::new();
-    let mut chunk = [0; 4096];
-    while !String::from_utf8_lossy(&seen).contains("{\"type\":\"message_delta\"") {
-        let read = unread.read(&mut chunk).unwrap();
-        assert_ne!(read, 0, "standard output closed early");
-        seen.extend_from_slice(&chunk[..read]);
-    }
+    let mut stdout = child.stdout.take().unwrap();
+    let (started, write_started) = mpsc::channel();
+    thread::spawn(move || {
+        let mut seen = Vec::new();
+        let mut chunk = [0; 4096];
+        while !String::from_utf8_lossy(&seen).contains("message_delta") {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(read) => seen.extend_from_slice(&chunk[..read]),
+            }
+        }
+        // The test may have failed and gone, which is no failure here.
+        let _ = started.send(stdout);
+    });
+    let Ok(_unread) = write_started.recv_timeout(Duration::from_secs(3)) else {
+        // Halter may have exited just now, so a failed kill is no surprise. Its watchdog then
+        // stops the command.
+        let _ = kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL);
+        panic!("the long text's event did not start within 3 seconds");
+    };
 
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
     let output = finish(child);
