@@ -1,0 +1,342 @@
+//! Calls the Anthropic adapter against a local server that replays stored, made-up streams.
+
+#[path = "support/scripted_server.rs"]
+mod scripted_server;
+
+use halter_core::model::{
+    Block, DeltaSink, Effort, Message, ModelClient, ModelFailure, ModelReply, ModelRequest,
+    Provider, StopReason, ToolResult, Usage,
+};
+use halter_core::tool::ToolSpec;
+use halter_models::{AnthropicModel, SetupError};
+use scripted_server::{Reply, ScriptedServer};
+use serde_json::json;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+const TEXT: &str = include_str!("fixtures/anthropic/text.sse");
+const TOOL_USE: &str = include_str!("fixtures/anthropic/tool_use.sse");
+const OVERLOADED_MID_STREAM: &str = include_str!("fixtures/anthropic/overloaded_mid_stream.sse");
+const CUT_OFF: &str = include_str!("fixtures/anthropic/cut_off.sse");
+const REFUSAL: &str = include_str!("fixtures/anthropic/refusal.sse");
+
+const KEY: &str = "sk-made-up-key-for-tests";
+
+fn request(messages: Vec<Message>) -> ModelRequest {
+    ModelRequest {
+        system: "You are a test.".to_owned(),
+        tools: vec![ToolSpec {
+            name: "shell".to_owned(),
+            description: "Run a command.".to_owned(),
+            input_schema: json!({"type": "object", "properties": {"command": {"type": "string"}}}),
+        }],
+        messages,
+        max_output_tokens: 64_000,
+        effort: Some(Effort::High),
+    }
+}
+
+fn ask(text: &str) -> Message {
+    Message::User {
+        text: text.to_owned(),
+    }
+}
+
+fn model_at(server: &ScriptedServer) -> AnthropicModel {
+    AnthropicModel::new("claude-example-1", Some(server.base_url()), KEY)
+        .expect("a local http URL and a plain key are valid settings")
+}
+
+async fn call(server: &ScriptedServer, asked: &ModelRequest) -> Result<ModelReply, ModelFailure> {
+    let (deltas, _receiver) = DeltaSink::channel();
+    model_at(server).call(asked, &deltas).await
+}
+
+fn received(receiver: &mut UnboundedReceiver<String>) -> Vec<String> {
+    let mut texts = Vec::new();
+    while let Ok(text) = receiver.try_recv() {
+        texts.push(text);
+    }
+    texts
+}
+
+#[tokio::test]
+async fn the_request_carries_the_key_the_version_and_the_body() {
+    let server = ScriptedServer::start(vec![Reply::stream(TEXT)]).await;
+
+    call(&server, &request(vec![ask("Do the tests pass?")]))
+        .await
+        .unwrap();
+
+    let sent = &server.requests()[0];
+    assert_eq!(sent.path, "/v1/messages");
+    assert_eq!(sent.header("x-api-key"), Some(KEY));
+    assert_eq!(sent.header("anthropic-version"), Some("2026-10-21"));
+    assert_eq!(sent.header("content-type"), Some("application/json"));
+    assert_eq!(sent.body["model"], "claude-example-1");
+    assert_eq!(sent.body["stream"], true);
+    assert_eq!(sent.body["output_config"], json!({"effort": "high"}));
+    assert_eq!(sent.body["tools"][0]["name"], "shell");
+}
+
+#[tokio::test]
+async fn a_text_reply_is_whole_with_its_usage_and_its_text_streamed_in_order() {
+    let server = ScriptedServer::start(vec![Reply::stream(TEXT)]).await;
+    let (deltas, mut receiver) = DeltaSink::channel();
+
+    let reply = model_at(&server)
+        .call(&request(vec![ask("Do the tests pass?")]), &deltas)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        reply.blocks,
+        [Block::Text {
+            text: "The tests pass. Caf\u{e9} is open.".to_owned()
+        }]
+    );
+    assert_eq!(reply.stop, StopReason::EndTurn);
+    assert_eq!(reply.model, "claude-example-1");
+    assert_eq!(
+        reply.usage,
+        Usage {
+            input_tokens: 120,
+            cache_read_tokens: 900,
+            cache_write_tokens: 40,
+            output_tokens: 25,
+        }
+    );
+    assert_eq!(
+        received(&mut receiver),
+        ["The tests ", "pass. Caf\u{e9} is open."]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_is_parsed_and_the_thinking_kept_whole_for_the_next_turn() {
+    let server = ScriptedServer::start(vec![Reply::stream(TOOL_USE)]).await;
+
+    let reply = call(&server, &request(vec![ask("Run the tests.")]))
+        .await
+        .unwrap();
+
+    assert_eq!(reply.stop, StopReason::ToolUse);
+    assert_eq!(
+        reply.blocks,
+        [
+            Block::Text {
+                text: "Running the tests.".to_owned()
+            },
+            Block::ToolCall {
+                id: "toolu_01Example".to_owned(),
+                name: "shell".to_owned(),
+                input: json!({"command": "python -m pytest tests", "timeout_seconds": 60}),
+            },
+        ]
+    );
+    assert_eq!(reply.provider_content.provider, Provider::Anthropic);
+    assert_eq!(
+        reply.provider_content.message,
+        json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "The test file comes first.", "signature": "ZXhhbXBsZS1zaWduYXR1cmUtdHdv"},
+            {"type": "text", "text": "Running the tests."},
+            {"type": "tool_use", "id": "toolu_01Example", "name": "shell",
+             "input": {"command": "python -m pytest tests", "timeout_seconds": 60}},
+        ]})
+    );
+}
+
+// The next request must carry the earlier reply exactly as it came, thinking and signature
+// included, followed by the tool results.
+#[tokio::test]
+async fn the_reply_goes_back_unchanged_with_the_tool_results() {
+    let server = ScriptedServer::start(vec![Reply::stream(TOOL_USE), Reply::stream(TEXT)]).await;
+    let first = call(&server, &request(vec![ask("Run the tests.")]))
+        .await
+        .unwrap();
+    let stored = first.provider_content.message.clone();
+
+    let follow_up = request(vec![
+        ask("Run the tests."),
+        Message::Assistant {
+            blocks: first.blocks,
+            provider_content: first.provider_content,
+        },
+        Message::ToolResults {
+            results: vec![ToolResult {
+                call_id: "toolu_01Example".to_owned(),
+                output: "exit code 0".to_owned(),
+                is_error: false,
+            }],
+        },
+    ]);
+    call(&server, &follow_up).await.unwrap();
+
+    let messages = &server.requests()[1].body["messages"];
+    assert_eq!(messages[1], stored);
+    assert_eq!(
+        messages[2],
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_01Example", "content": "exit code 0", "is_error": false},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn an_error_event_after_a_200_is_the_failure_it_names() {
+    let server = ScriptedServer::start(vec![Reply::stream(OVERLOADED_MID_STREAM)]).await;
+    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+    assert_eq!(failure, ModelFailure::Overloaded);
+}
+
+#[tokio::test]
+async fn a_stream_that_stops_before_message_stop_is_a_lost_connection() {
+    let server = ScriptedServer::start(vec![Reply::stream(CUT_OFF)]).await;
+    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+    assert_eq!(failure, ModelFailure::ConnectionLost);
+}
+
+#[tokio::test]
+async fn a_refusal_before_any_output_is_a_refused_reply_with_no_blocks() {
+    let server = ScriptedServer::start(vec![Reply::stream(REFUSAL)]).await;
+    let reply = call(&server, &request(vec![ask("hi")])).await.unwrap();
+    assert_eq!(reply.stop, StopReason::Refused);
+    assert_eq!(reply.blocks, []);
+}
+
+#[tokio::test]
+async fn error_statuses_map_to_named_failures() {
+    let cases = [
+        (
+            Reply::status(
+                429,
+                r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#,
+            )
+            .with_header("retry-after", "12"),
+            ModelFailure::RateLimited {
+                retry_after_ms: Some(12_000),
+            },
+        ),
+        (
+            Reply::status(
+                529,
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            ),
+            ModelFailure::Overloaded,
+        ),
+        (
+            Reply::status(
+                401,
+                r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+            ),
+            ModelFailure::AuthFailed,
+        ),
+        (
+            Reply::status(
+                400,
+                r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 1000001 tokens > 1000000 maximum"}}"#,
+            ),
+            ModelFailure::ContextTooLong,
+        ),
+        (
+            Reply::status(502, "<html>Bad gateway</html>"),
+            ModelFailure::ServerError,
+        ),
+    ];
+    for (reply, failure) in cases {
+        let server = ScriptedServer::start(vec![reply]).await;
+        assert_eq!(call(&server, &request(vec![ask("hi")])).await, Err(failure));
+    }
+}
+
+// A redirect would carry the key header to wherever it points, so it is never followed.
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let elsewhere = ScriptedServer::start(vec![Reply::stream(TEXT)]).await;
+    let target = format!("{}/v1/messages", elsewhere.base_url());
+    let server = ScriptedServer::start(vec![
+        Reply::status(307, "").with_header("location", &target),
+    ])
+    .await;
+
+    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+
+    assert_eq!(
+        failure,
+        ModelFailure::BadRequest {
+            message: "HTTP status 307: ".to_owned()
+        }
+    );
+    assert_eq!(elsewhere.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn a_server_that_is_not_there_is_a_lost_connection() {
+    // A socket that is bound but not listening holds its port, so nothing else can take it,
+    // and every connection to it is refused.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let base_url = format!("http://{}", socket.local_addr().unwrap());
+    let model = AnthropicModel::new("claude-example-1", Some(&base_url), KEY).unwrap();
+    let (deltas, _receiver) = DeltaSink::channel();
+
+    let failure = model
+        .call(&request(vec![ask("hi")]), &deltas)
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure, ModelFailure::ConnectionLost);
+}
+
+// The clock is paused, so tokio moves it on to the stall limit as soon as nothing else can run.
+// The kernel completes the connection and holds the request, so the only wait left is for the
+// reply, and the test takes no real time.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_sends_no_headers_is_stalled() {
+    let server = ScriptedServer::start(vec![Reply::silence()]).await;
+    let started = tokio::time::Instant::now();
+
+    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+
+    assert_eq!(failure, ModelFailure::Stalled);
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(300));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_status_whose_body_stalls_still_reads_by_its_status() {
+    let reply = Reply::status(429, "{\"type\":\"error\",")
+        .with_header("retry-after", "5")
+        .then_silence();
+    let server = ScriptedServer::start(vec![reply]).await;
+
+    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+
+    assert_eq!(
+        failure,
+        ModelFailure::RateLimited {
+            retry_after_ms: Some(5000)
+        }
+    );
+}
+
+#[test]
+fn the_key_never_shows_in_debug_output() {
+    let model = AnthropicModel::new("claude-example-1", None, KEY).unwrap();
+    let shown = format!("{model:?}");
+    assert!(!shown.contains(KEY), "{shown}");
+}
+
+#[test]
+fn a_base_url_with_a_password_is_refused() {
+    let refused = AnthropicModel::new(
+        "claude-example-1",
+        Some("https://user:secret@api.example.com"),
+        KEY,
+    );
+    assert_eq!(refused.unwrap_err(), SetupError::CredentialsInBaseUrl);
+}
+
+#[test]
+fn a_key_that_cannot_go_in_a_header_is_refused() {
+    let refused = AnthropicModel::new("claude-example-1", None, "line\nbreak");
+    assert_eq!(refused.unwrap_err(), SetupError::InvalidApiKey);
+}

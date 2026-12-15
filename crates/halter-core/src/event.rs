@@ -15,8 +15,9 @@ use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 ///
 /// Adding an optional field or a new kind of line keeps the version. Removing a field, renaming
 /// one or changing what one means raises it. A tool that only reads a record skips what it does
-/// not know. This crate's reader is stricter: it stops at a line it cannot parse, because a
-/// resume that skipped a line could repeat an action.
+/// not know. This crate's reader is stricter: it refuses a record in another format, a line it
+/// cannot parse and a field it does not know, because a resume that skipped one could repeat an
+/// action. Only a last line that is not JSON at all is cut off, as a write cut short.
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// One line of the session record.
@@ -124,7 +125,7 @@ pub enum Entry {
     SessionResumed {
         /// The build that took over.
         halter: BuildInfo,
-        /// How many bytes of a half-written last line were cut off.
+        /// How many bytes of a last write that was cut short were cut off the file.
         bytes_cut: u64,
         /// The tool calls that may have been interrupted part way, by call id.
         calls_in_doubt: Vec<String>,

@@ -13,6 +13,7 @@ use jiff::Timestamp;
 
 use crate::event::{Entry, Line, SCHEMA_VERSION};
 use crate::manifest::Manifest;
+use crate::unknown_key::first_unknown_key;
 
 const RECORD_FILE: &str = "record.jsonl";
 const LOCK_FILE: &str = "lock";
@@ -46,7 +47,7 @@ pub struct Reopened {
     pub record: Record,
     /// Every complete line, from line 0 on.
     pub lines: Vec<Line>,
-    /// How many bytes of a half-written last line were cut off, or 0.
+    /// How many bytes of a half-written last write were cut off, or 0.
     pub bytes_cut: u64,
 }
 
@@ -110,9 +111,21 @@ pub enum RecordError {
         /// What is wrong with it.
         problem: String,
     },
-    /// The record was written by a newer build, in a format this build does not know.
-    #[error("{} uses record format {found}, and this build reads up to {SCHEMA_VERSION}", .path.display())]
-    NewerFormat {
+    /// A line holds a field this build does not know, perhaps written by a newer build of the
+    /// same format.
+    #[error("line {line} of {} holds the field {field:?}, which this build does not know", .path.display())]
+    UnknownField {
+        /// The record file.
+        path: PathBuf,
+        /// The position of the line, counted from 0.
+        line: u64,
+        /// The field's path in the line, such as `blocks[0].extra`.
+        field: String,
+    },
+    /// The record was written in another format than this build's. No build migrates an older
+    /// record yet, and a newer one may hold lines this build would misread.
+    #[error("{} uses record format {found}, and this build reads only format {SCHEMA_VERSION}", .path.display())]
+    OtherFormat {
         /// The record file.
         path: PathBuf,
         /// The format version in line 0.
@@ -182,9 +195,10 @@ impl Record {
 
     /// Opens an existing session's record, takes its lock and reads every line.
     ///
-    /// Bytes after the last newline are what a write cut short leaves behind. They are cut off
-    /// the file and counted in `bytes_cut`. Any complete line that is bad means the file was
-    /// damaged, and the record is not opened.
+    /// Bytes after the last newline, and a last line that is not JSON at all, are what a write
+    /// cut short leaves behind. They are cut off the file and counted in `bytes_cut`. Any other
+    /// bad line, a field this build does not know, or a record in another format means the
+    /// record is not opened.
     pub fn open(sessions_dir: &Path, session_id: &str) -> Result<Reopened, RecordError> {
         let folder = session_folder(sessions_dir, session_id)?;
         if !folder.is_dir() {
@@ -359,7 +373,7 @@ fn take_lock(folder: &Path) -> Result<File, RecordError> {
     }
 }
 
-/// Refuses a record whose line 0 names a newer format, before any line is read by this
+/// Refuses a record whose line 0 names another format, before any line is read by this
 /// build's rules.
 fn check_format_version(bytes: &[u8], path: &Path) -> Result<(), RecordError> {
     let first_line = bytes
@@ -371,7 +385,7 @@ fn check_format_version(bytes: &[u8], path: &Path) -> Result<(), RecordError> {
         return Ok(());
     };
     match first["schema_version"].as_u64() {
-        Some(found) if found > u64::from(SCHEMA_VERSION) => Err(RecordError::NewerFormat {
+        Some(found) if found != u64::from(SCHEMA_VERSION) => Err(RecordError::OtherFormat {
             path: path.to_owned(),
             found,
         }),
@@ -381,7 +395,10 @@ fn check_format_version(bytes: &[u8], path: &Path) -> Result<(), RecordError> {
 
 /// Reads every line that ends in a newline, and returns them with the length they fill.
 ///
-/// A write puts its newline last, so bytes after the last newline are a line cut short.
+/// A write puts its newline last, so bytes after the last newline are a line cut short. A crash
+/// can also leave the end of the last write on disk without its start, so a last line that is
+/// not JSON at all is cut short too. A line that is JSON but not a record line, or that holds a
+/// field this build does not know, was written whole, and the record is refused.
 fn parse_lines(bytes: &[u8], path: &Path) -> Result<(Vec<Line>, usize), RecordError> {
     let damaged = |line: usize, problem: String| RecordError::Damaged {
         path: path.to_owned(),
@@ -391,10 +408,24 @@ fn parse_lines(bytes: &[u8], path: &Path) -> Result<(Vec<Line>, usize), RecordEr
     let mut lines = Vec::new();
     let mut good_len = 0;
     while let Some(newline) = bytes[good_len..].iter().position(|&byte| byte == b'\n') {
-        let line: Line = serde_json::from_slice(&bytes[good_len..good_len + newline])
-            .map_err(|error| damaged(lines.len(), parse_problem(&error)))?;
+        let text = &bytes[good_len..good_len + newline];
+        let is_last = !bytes[good_len + newline + 1..].contains(&b'\n');
+        let line: Line = match serde_json::from_slice(text) {
+            Ok(line) => line,
+            Err(error) if is_last && is_garbled(&error) => break,
+            Err(error) => return Err(damaged(lines.len(), parse_problem(&error))),
+        };
         if let Some(problem) = misplaced(&line, lines.len() as u64) {
             return Err(damaged(lines.len(), problem));
+        }
+        // A field this build does not know would be lost from the history a resume rebuilds,
+        // so the record is refused instead.
+        if let Some(field) = unknown_field(text, &line) {
+            return Err(RecordError::UnknownField {
+                path: path.to_owned(),
+                line: lines.len() as u64,
+                field,
+            });
         }
         lines.push(line);
         good_len += newline + 1;
@@ -403,6 +434,27 @@ fn parse_lines(bytes: &[u8], path: &Path) -> Result<(Vec<Line>, usize), RecordEr
         return Err(damaged(0, NO_LINE_0.to_owned()));
     }
     Ok((lines, good_len))
+}
+
+/// The path of the first field in a line's text that this build's types have no place for.
+fn unknown_field(text: &[u8], line: &Line) -> Option<String> {
+    // Both conversions succeed for a line that has just parsed: its text is JSON, and the
+    // record's types hold no map with keys that are not strings.
+    let (Ok(given), Ok(known)) = (
+        serde_json::from_slice::<serde_json::Value>(text),
+        serde_json::to_value(line),
+    ) else {
+        return None;
+    };
+    first_unknown_key(&given, &known)
+}
+
+/// Whether a line failed to parse because it is not JSON at all, as a torn write leaves it.
+fn is_garbled(error: &serde_json::Error) -> bool {
+    match error.classify() {
+        serde_json::error::Category::Syntax | serde_json::error::Category::Eof => true,
+        serde_json::error::Category::Data | serde_json::error::Category::Io => false,
+    }
 }
 
 /// Says what is wrong with where a line stands, if anything.

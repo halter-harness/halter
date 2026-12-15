@@ -1,0 +1,334 @@
+//! Reads profile files the way a user writes them, good and bad.
+
+use halter_core::model::{Effort, Provider};
+use halter_core::profile::{Prices, Profile, ProfileError};
+
+/// The example profile from the docs, with made-up names.
+const EXAMPLE: &str = r#"
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "example-model-1"
+base_url = "http://localhost:8080/v1"
+api_key_env = "EXAMPLE_API_KEY"
+effort = "high"
+
+[price_usd_per_million_tokens]
+input = 0.50
+output = 2.00
+cache_read = 0.05
+cache_write = 0.60
+"#;
+
+/// The example with one line replaced.
+fn example_with(line: &str, replacement: &str) -> String {
+    assert!(EXAMPLE.contains(line), "the example holds {line:?}");
+    EXAMPLE.replacen(line, replacement, 1)
+}
+
+fn read(text: &str) -> Result<Profile, ProfileError> {
+    Profile::from_toml(text)
+}
+
+#[test]
+fn the_example_profile_reads_with_every_value() {
+    let profile = read(EXAMPLE).unwrap();
+    assert_eq!(profile.schema_version, 1);
+    let model = &profile.model;
+    assert_eq!(model.provider, Provider::OpenaiCompatible);
+    assert_eq!(model.id, "example-model-1");
+    assert_eq!(model.base_url.as_deref(), Some("http://localhost:8080/v1"));
+    assert_eq!(model.api_key_env.as_deref(), Some("EXAMPLE_API_KEY"));
+    assert_eq!(model.effort, Some(Effort::High));
+    assert_eq!(
+        profile.price_usd_per_million_tokens,
+        Some(Prices {
+            input: 0.5,
+            output: 2.0,
+            cache_read: 0.05,
+            cache_write: 0.6
+        })
+    );
+}
+
+#[test]
+fn a_missing_reply_limit_gets_the_default_and_a_given_one_is_kept() {
+    assert_eq!(read(EXAMPLE).unwrap().model.max_output_tokens, 64_000);
+    let given = example_with(
+        "effort = \"high\"",
+        "effort = \"high\"\nmax_output_tokens = 8000",
+    );
+    assert_eq!(read(&given).unwrap().model.max_output_tokens, 8000);
+}
+
+#[test]
+fn a_profile_without_optional_settings_reads() {
+    let text =
+        "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"m\"\neffort = \"low\"\n";
+    let profile = read(text).unwrap();
+    assert_eq!(profile.model.base_url, None);
+    assert_eq!(profile.model.api_key_env, None);
+    assert_eq!(profile.price_usd_per_million_tokens, None);
+
+    let text = "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\nid = \"m\"\n\
+        base_url = \"http://localhost:8080/v1\"\n";
+    assert_eq!(read(text).unwrap().model.effort, None);
+}
+
+#[test]
+fn an_openai_compatible_profile_must_name_its_endpoint() {
+    let error = read(&example_with("base_url = \"http://localhost:8080/v1\"", "")).unwrap_err();
+    assert!(matches!(error, ProfileError::NoBaseUrl), "got {error}");
+}
+
+#[test]
+fn a_whole_number_price_reads_as_a_price() {
+    let text = example_with("output = 2.00", "output = 2");
+    let prices = read(&text).unwrap().price_usd_per_million_tokens.unwrap();
+    assert!((prices.output - 2.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn an_unknown_key_is_refused_by_its_path() {
+    // A misspelt optional setting would otherwise leave its default in place without a word.
+    for (line, replacement, path) in [
+        ("effort = \"high\"", "efort = \"high\"", "model.efort"),
+        (
+            "input = 0.50",
+            "input = 0.50\ninput_cached = 0.1",
+            "price_usd_per_million_tokens.input_cached",
+        ),
+        (
+            "schema_version = 1",
+            "schema_version = 1\nnote = \"x\"",
+            "note",
+        ),
+    ] {
+        let error = read(&example_with(line, replacement)).unwrap_err();
+        assert!(
+            matches!(&error, ProfileError::UnknownKey(key) if key == path),
+            "{replacement:?} gave {error}"
+        );
+    }
+}
+
+#[test]
+fn a_profile_in_another_format_is_refused() {
+    let error = read(&example_with("schema_version = 1", "schema_version = 2")).unwrap_err();
+    assert!(
+        matches!(error, ProfileError::OtherFormat { found: 2 }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_profile_in_a_newer_format_is_refused_as_that_and_not_for_its_new_keys() {
+    let newer = example_with(
+        "schema_version = 1",
+        "schema_version = 2\n[sampling]\ntemperature = \"low\"",
+    );
+    let error = read(&newer).unwrap_err();
+    assert!(
+        matches!(error, ProfileError::OtherFormat { found: 2 }),
+        "got {error}"
+    );
+}
+
+#[test]
+fn a_value_of_the_wrong_type_is_reported_without_quoting_it() {
+    for (line, replacement) in [
+        ("effort = \"high\"", "effort = \"made-up-secret-value\""),
+        (
+            "effort = \"high\"",
+            "effort = \"high\"\nmax_output_tokens = \"made-up-secret-value\"",
+        ),
+    ] {
+        let error = read(&example_with(line, replacement)).unwrap_err();
+        assert!(matches!(error, ProfileError::Unreadable(_)), "got {error}");
+        assert!(!error.to_string().contains("made-up"), "got {error}");
+        // The message still says what the setting should have been.
+        assert!(error.to_string().contains("expected"), "got {error}");
+    }
+}
+
+#[test]
+fn a_missing_setting_or_a_wrong_type_is_refused() {
+    for text in [
+        example_with("schema_version = 1", ""),
+        example_with("id = \"example-model-1\"", ""),
+        example_with("id = \"example-model-1\"", "id = 7"),
+        example_with("provider = \"openai-compatible\"", "provider = \"other\""),
+    ] {
+        let error = read(&text).unwrap_err();
+        assert!(matches!(error, ProfileError::Unreadable(_)), "got {error}");
+    }
+}
+
+#[test]
+fn a_syntax_error_names_its_line_without_quoting_it() {
+    let text = "schema_version = 1\n[model]\napi_key_env = made-up-secret-value\n";
+    let error = read(text).unwrap_err();
+    let message = error.to_string();
+    assert!(matches!(error, ProfileError::Unreadable(_)), "got {error}");
+    assert!(message.contains("line 3"), "got {message}");
+    assert!(!message.contains("made-up-secret-value"), "got {message}");
+}
+
+#[test]
+fn an_empty_model_id_is_refused() {
+    let error = read(&example_with("id = \"example-model-1\"", "id = \" \"")).unwrap_err();
+    assert!(matches!(error, ProfileError::NoModelId), "got {error}");
+}
+
+#[test]
+fn an_anthropic_profile_must_name_an_effort() {
+    let anthropic = example_with(
+        "provider = \"openai-compatible\"",
+        "provider = \"anthropic\"",
+    );
+    assert!(read(&anthropic).is_ok());
+
+    let without_effort = anthropic.replacen("effort = \"high\"", "", 1);
+    let error = read(&without_effort).unwrap_err();
+    assert!(matches!(error, ProfileError::NoEffort), "got {error}");
+
+    let other_without_effort = example_with("effort = \"high\"", "");
+    assert!(read(&other_without_effort).is_ok());
+}
+
+#[test]
+fn an_endpoint_that_is_not_a_plain_web_address_is_refused_without_quoting_it() {
+    for url in [
+        "ftp://example.test/v1",
+        "localhost:8080/v1",
+        "http://",
+        "https:///v1",
+        "http://someone:made-up-password@example.test/v1",
+        "http://someone:made/up-password@example.test/v1",
+        "https://example.test/v1?key=made-up-password",
+        "https://example.test/v1#made-up-password",
+        "https://example.test/made up/v1",
+        "https://example.test\\v1",
+    ] {
+        let text = example_with(
+            "base_url = \"http://localhost:8080/v1\"",
+            &format!("base_url = {url:?}"),
+        );
+        let error = read(&text).unwrap_err();
+        assert!(
+            matches!(error, ProfileError::BadBaseUrl(_)),
+            "{url:?} gave {error}"
+        );
+        assert!(!error.to_string().contains("made-up"), "got {error}");
+    }
+}
+
+#[test]
+fn a_plain_endpoint_is_kept_as_written() {
+    for url in [
+        "http://localhost:8080/v1",
+        "https://api.example.test",
+        "https://api.example.test/v1/",
+        "http://[::1]:8080/v1",
+    ] {
+        let text = example_with(
+            "base_url = \"http://localhost:8080/v1\"",
+            &format!("base_url = {url:?}"),
+        );
+        assert_eq!(read(&text).unwrap().model.base_url.as_deref(), Some(url));
+    }
+}
+
+#[test]
+fn a_key_in_place_of_its_variable_name_is_refused_without_quoting_it() {
+    for name in [
+        "made-up-key-0123456789",
+        "gsk_MadeUpKey0123456789abcdefABCDEF",
+        "MadeUpKey0123456789abcdefABCDEF01",
+        "MADEUP0123456789ABCDEF0123456789ABCDEF01",
+        "example_api_key",
+        "1KEY",
+        "",
+        "MY KEY",
+    ] {
+        let text = example_with(
+            "api_key_env = \"EXAMPLE_API_KEY\"",
+            &format!("api_key_env = {name:?}"),
+        );
+        let error = read(&text).unwrap_err();
+        assert!(
+            matches!(error, ProfileError::BadKeyVariable),
+            "{name:?} gave {error}"
+        );
+        assert!(!error.to_string().contains("made-up"), "got {error}");
+    }
+    let lower = example_with(
+        "api_key_env = \"EXAMPLE_API_KEY\"",
+        "api_key_env = \"_OPENROUTER_API_KEY_2\"",
+    );
+    assert!(read(&lower).is_ok());
+}
+
+#[test]
+fn a_reply_limit_of_0_is_refused() {
+    let text = example_with(
+        "effort = \"high\"",
+        "effort = \"high\"\nmax_output_tokens = 0",
+    );
+    let error = read(&text).unwrap_err();
+    assert!(matches!(error, ProfileError::NoOutputTokens), "got {error}");
+}
+
+#[test]
+fn a_price_that_is_negative_or_not_a_number_is_refused_by_name() {
+    for (line, replacement, which) in [
+        ("input = 0.50", "input = -0.50", "input"),
+        ("output = 2.00", "output = nan", "output"),
+        ("cache_read = 0.05", "cache_read = inf", "cache_read"),
+        ("cache_write = 0.60", "cache_write = -1", "cache_write"),
+        ("input = 0.50", "input = -0.0", "input"),
+    ] {
+        let error = read(&example_with(line, replacement)).unwrap_err();
+        assert!(
+            matches!(error, ProfileError::BadPrice(name) if name == which),
+            "{replacement:?} gave {error}"
+        );
+    }
+    assert!(read(&example_with("input = 0.50", "input = 0")).is_ok());
+}
+
+/// The example profile as JSON, keys in the order the types declare them.
+const EXAMPLE_JSON: &str = r#"{"schema_version":1,"model":{"provider":"openai-compatible","id":"example-model-1","base_url":"http://localhost:8080/v1","api_key_env":"EXAMPLE_API_KEY","effort":"high","max_output_tokens":64000},"price_usd_per_million_tokens":{"input":0.5,"output":2.0,"cache_read":0.05,"cache_write":0.6}}"#;
+
+// Experiments match runs by this hash, so it must not move unless the settings do. A new field
+// or a reordered one changes it, and this test then says so.
+#[test]
+fn the_hash_is_of_the_profile_as_json_in_a_fixed_key_order() {
+    let profile = read(EXAMPLE).unwrap();
+    assert_eq!(serde_json::to_string(&profile).unwrap(), EXAMPLE_JSON);
+    assert_eq!(
+        profile.sha256(),
+        "ba9b3c6dc948b85444262485955cdf7cc4c7a5d427651e166696eac0220b15b6"
+    );
+}
+
+#[test]
+fn the_hash_follows_the_settings_not_the_file_layout() {
+    let profile = read(EXAMPLE).unwrap();
+    let reordered = "schema_version = 1\n\
+        [price_usd_per_million_tokens]\n\
+        cache_write = 0.6\ncache_read = 0.05\noutput = 2\ninput = 0.5\n\
+        [model]\n\
+        max_output_tokens = 64000\neffort = \"high\"\napi_key_env = \"EXAMPLE_API_KEY\"\n\
+        base_url = \"http://localhost:8080/v1\"\nid = \"example-model-1\"\n\
+        provider = \"openai-compatible\"\n";
+    assert_eq!(read(reordered).unwrap().sha256(), profile.sha256());
+
+    let mut other_model = profile.clone();
+    other_model.model.id = "example-model-2".to_owned();
+    assert_ne!(other_model.sha256(), profile.sha256());
+
+    let copy: Profile = serde_json::from_str(EXAMPLE_JSON).unwrap();
+    assert_eq!(copy.sha256(), profile.sha256());
+}
