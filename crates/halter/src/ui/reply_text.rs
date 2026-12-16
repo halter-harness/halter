@@ -4,6 +4,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
+use crate::ui::code_colours::coloured_lines;
 use crate::ui::item_lines::{display_width, pieces};
 use crate::ui::theme::Theme;
 
@@ -11,11 +12,15 @@ use crate::ui::theme::Theme;
 pub(crate) type Row = Vec<Span<'static>>;
 
 /// A fenced code block that has opened and not closed yet.
-struct Fence {
+struct Fence<'text> {
     // The character the fence is made of, a backtick or a tilde.
     marker: char,
     // How many of it opened the block. A closing fence needs at least as many.
     length: usize,
+    // The language the fence names, which may be empty.
+    language: &'text str,
+    // The block's lines so far.
+    lines: Vec<&'text str>,
 }
 
 /// The rows of a reply's text, which has already been made harmless, at `width` columns.
@@ -25,32 +30,55 @@ pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut fence: Option<Fence> = None;
     for line in text.split('\n') {
-        if let Some(open) = &fence {
+        if let Some(open) = &mut fence {
             if closes(line, open) {
-                rows.push(code_row(String::new(), Style::new(), width, theme));
+                rows.extend(code_block_rows(open, width, theme));
                 fence = None;
             } else {
-                rows.extend(code_rows(line, width, theme));
+                open.lines.push(line);
             }
             continue;
         }
-        if let Some((open, language)) = opens(line) {
-            let label = Style::new().fg(theme.faint);
-            rows.push(code_row(language.to_owned(), label, width, theme));
+        if let Some(open) = opens(line) {
             fence = Some(open);
             continue;
         }
         rows.extend(text_rows(line, width, theme));
     }
-    if fence.is_some() {
-        rows.push(code_row(String::new(), Style::new(), width, theme));
+    if let Some(open) = &fence {
+        rows.extend(code_block_rows(open, width, theme));
     }
+    rows
+}
+
+/// A code block on its fill: the language at the top, the code coloured by it where Halter
+/// knows it, and an empty row at the foot.
+fn code_block_rows(fence: &Fence, width: usize, theme: &Theme) -> Vec<Row> {
+    let label = Style::new().fg(theme.faint);
+    let mut rows = vec![code_row(
+        vec![(fence.language.to_owned(), label)],
+        width,
+        theme,
+    )];
+    let coloured = coloured_lines(fence.language, &fence.lines);
+    for (index, line) in fence.lines.iter().enumerate() {
+        let runs: Vec<(String, Style)> = match coloured.as_ref().and_then(|lines| lines.get(index))
+        {
+            Some(runs) => runs
+                .iter()
+                .map(|(role, text)| (text.clone(), Style::new().fg(role.colour(theme))))
+                .collect(),
+            None => vec![((*line).to_owned(), Style::new().fg(theme.text))],
+        };
+        rows.extend(code_rows(&runs, width, theme));
+    }
+    rows.push(code_row(Vec::new(), width, theme));
     rows
 }
 
 /// The fence that opens a code block, three or more backticks or tildes, and the language
 /// named after it.
-fn opens(line: &str) -> Option<(Fence, &str)> {
+fn opens(line: &str) -> Option<Fence<'_>> {
     let line = line.trim_start();
     let marker = line
         .chars()
@@ -62,8 +90,12 @@ fn opens(line: &str) -> Option<(Fence, &str)> {
         .count();
     let language = line[length..].trim();
     // A backtick fence's language can't hold a backtick, or it is inline code.
-    (length >= 3 && !(marker == '`' && language.contains('`')))
-        .then_some((Fence { marker, length }, language))
+    (length >= 3 && !(marker == '`' && language.contains('`'))).then(|| Fence {
+        marker,
+        length,
+        language,
+        lines: Vec::new(),
+    })
 }
 
 /// Whether the line closes the open code block: only its fence character, at least as many.
@@ -72,24 +104,45 @@ fn closes(line: &str, open: &Fence) -> bool {
     line.chars().count() >= open.length && line.chars().all(|character| character == open.marker)
 }
 
-/// One line of code, broken into rows where it is too wide, on the code block's fill.
-fn code_rows(line: &str, width: usize, theme: &Theme) -> Vec<Row> {
-    let code = Style::new().fg(theme.text);
-    pieces(line, width.saturating_sub(2).max(1))
-        .into_iter()
-        .map(|piece| code_row(piece, code, width, theme))
-        .collect()
+/// One line of code as coloured runs, broken into rows where it is too wide, on the code
+/// block's fill.
+fn code_rows(runs: &[(String, Style)], width: usize, theme: &Theme) -> Vec<Row> {
+    let room = width.saturating_sub(2).max(1);
+    let mut rows = Vec::new();
+    let mut row: Vec<(String, Style)> = Vec::new();
+    let mut used = 0;
+    for (text, style) in runs {
+        for character in text.chars() {
+            let wide = display_width(character.encode_utf8(&mut [0; 4]));
+            if used > 0 && used + wide > room {
+                rows.push(code_row(std::mem::take(&mut row), width, theme));
+                used = 0;
+            }
+            match row.last_mut() {
+                Some((same, last_style)) if last_style == style => same.push(character),
+                _ => row.push((character.to_string(), *style)),
+            }
+            used += wide;
+        }
+    }
+    rows.push(code_row(row, width, theme));
+    rows
 }
 
-/// A row of the code block's fill, with text one column in.
-fn code_row(text: String, style: Style, width: usize, theme: &Theme) -> Row {
+/// A row of the code block's fill, with its runs one column in.
+fn code_row(runs: Vec<(String, Style)>, width: usize, theme: &Theme) -> Row {
     let fill = Style::new().bg(theme.writing_fill);
-    let rest = width.saturating_sub(1 + display_width(&text));
-    vec![
-        Span::styled(" ", fill),
-        Span::styled(text, style.bg(theme.writing_fill)),
-        Span::styled(" ".repeat(rest), fill),
-    ]
+    let used: usize = runs.iter().map(|(text, _)| display_width(text)).sum();
+    let mut row = vec![Span::styled(" ", fill)];
+    row.extend(
+        runs.into_iter()
+            .map(|(text, style)| Span::styled(text, style.bg(theme.writing_fill))),
+    );
+    row.push(Span::styled(
+        " ".repeat(width.saturating_sub(1 + used)),
+        fill,
+    ));
+    row
 }
 
 /// A line outside code: a heading in bold, a list item with its mark and the rest hanging
@@ -328,6 +381,44 @@ mod tests {
         let rows = reply_rows("```\nabcdefghij\n```", 7, &DARK);
 
         assert_eq!(text(&rows), ["", " abcde", " fghij", ""]);
+    }
+
+    #[test]
+    fn code_in_a_known_language_is_coloured_by_the_theme() {
+        let rows = reply_rows(
+            "```python\ndef visit(node):\n    return \"x\"\n```",
+            40,
+            &DARK,
+        );
+
+        assert_eq!(style_of(&rows, "def").fg, Some(DARK.teal));
+        assert_eq!(style_of(&rows, "visit").fg, Some(DARK.sand));
+        assert_eq!(style_of(&rows, "\"x\"").fg, Some(DARK.green));
+        assert!(
+            rows[1..3]
+                .iter()
+                .flatten()
+                .all(|span| span.style.bg == Some(DARK.writing_fill))
+        );
+    }
+
+    #[test]
+    fn code_in_an_unknown_language_is_one_colour() {
+        let rows = reply_rows("```nothing-known\ndef visit():\n```", 40, &DARK);
+
+        assert_eq!(style_of(&rows, "def visit():").fg, Some(DARK.text));
+    }
+
+    #[test]
+    fn a_coloured_line_too_wide_breaks_and_keeps_its_colours() {
+        let rows = reply_rows("```python\nreturn value\n```", 9, &DARK);
+
+        assert_eq!(text(&rows), [" python", " return", " value", ""]);
+        assert_eq!(style_of(&rows, "return").fg, Some(DARK.teal));
+        assert!(
+            rows.iter()
+                .all(|row| row.iter().map(Span::width).sum::<usize>() == 9)
+        );
     }
 
     #[test]

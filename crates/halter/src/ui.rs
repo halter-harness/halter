@@ -3,6 +3,7 @@
 
 mod ansi_text;
 mod clipboard;
+mod code_colours;
 mod driver;
 mod edit_diff;
 mod editor;
