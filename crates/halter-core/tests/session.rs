@@ -13,7 +13,7 @@ use halter_core::clock::ManualClock;
 use halter_core::context::{build_request, request_sha256};
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::limits::Limits;
-use halter_core::manifest::BuildInfo;
+use halter_core::manifest::{BuildInfo, ProfileDefaults};
 use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
@@ -111,6 +111,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         },
         session_id: SESSION.to_owned(),
         clock: clock.clone(),
+        profile_defaults: None,
     }
 }
 
@@ -565,6 +566,43 @@ async fn the_dates_session_writes_its_checked_in_record() {
         record == DATES_RECORD,
         "the record differs from tests/fixtures/session_dates.jsonl. If the change is meant, run \
          HALTER_BLESS=1 cargo test -p halter-core --test session and commit the new file.\n{record}"
+    );
+}
+
+#[tokio::test]
+async fn the_values_filled_into_the_profile_are_named_in_line_0() {
+    let scratch = Scratch::new();
+    let defaults = ProfileDefaults {
+        catalog: "a made-up catalog".to_owned(),
+        catalog_date: "2027-01-09".to_owned(),
+        filled: vec!["model.window_tokens".to_owned()],
+    };
+    let mut setup = setup(&scratch, limits(), &clock());
+    setup.profile_defaults = Some(defaults.clone());
+    let handle = start(
+        setup,
+        "say hello".to_owned(),
+        ScriptedModel::new(vec![done("hello")]),
+    )
+    .expect("the session starts");
+    let ended = Running {
+        handle,
+        events: Vec::new(),
+    }
+    .end()
+    .await;
+
+    let Entry::SessionStarted(manifest) = &ended.lines[0].entry else {
+        panic!("line 0 is not the manifest: {:?}", ended.lines[0]);
+    };
+    assert_eq!(manifest.profile_defaults, Some(defaults));
+    assert!(
+        scratch
+            .record()
+            .lines()
+            .next()
+            .unwrap()
+            .contains("a made-up catalog")
     );
 }
 
