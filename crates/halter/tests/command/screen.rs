@@ -45,6 +45,9 @@ const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
+/// Ends a frame the terminal shows all at once.
+const END_FRAME: &str = "\u{1b}[?2026l";
+
 /// Asks the terminal to say when its window gains and loses focus.
 const REPORT_FOCUS: &str = "\u{1b}[?1004h";
 
@@ -266,6 +269,13 @@ fn assert_terminal_given_back(written: &str) {
         .rfind(LEAVE_ALTERNATE_SCREEN)
         .expect("the alternate screen was left");
     let shown = written.rfind(SHOW_CURSOR).expect("the cursor was shown");
+    let last_frame = written[..left].rfind(END_FRAME).expect("a frame was drawn");
+    // Wiped after the last frame, so a terminal that draws the alternate screen on the normal
+    // one keeps nothing of it.
+    let cleared = written[..left]
+        .rfind(CLEAR_SCREEN)
+        .expect("the screen was cleared");
+    assert!(last_frame < cleared, "{written:?}");
     assert!(
         entered < keys_apart
             && entered < mouse_taken

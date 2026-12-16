@@ -17,8 +17,9 @@ use ratatui::crossterm::event::{
     EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
     PushKeyboardEnhancementFlags,
 };
+use ratatui::crossterm::style::ResetColor;
 use ratatui::crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::crossterm::{Command, cursor, execute};
 
@@ -93,8 +94,8 @@ pub(crate) fn ask_background(wait: Duration) -> Shade {
 }
 
 /// Puts the terminal back as it was found: gives the mouse back, stops marking pasted text,
-/// reporting focus and telling keys apart, leaves the alternate screen, turns raw mode off and
-/// shows the cursor.
+/// reporting focus and telling keys apart, clears and leaves the alternate screen, turns raw
+/// mode off and shows the cursor.
 ///
 /// Every way out calls this: a quit, a panic, and the signals that end Halter. It is safe to
 /// call more than once and from any thread, and it carries on past a step that fails, since a
@@ -109,6 +110,9 @@ pub(crate) fn give_back() {
     // second call comes after the alternate screen is left, where a shell that runs a program
     // has already taken its own settings off.
     let _ = execute!(out, PopKeyboardEnhancementFlags);
+    // A terminal set to draw the alternate screen on the normal one, as tmux can be, would
+    // keep the last frame above whatever comes next, so the frame is wiped first.
+    let _ = execute!(out, ResetColor, Clear(ClearType::All), cursor::MoveTo(0, 0));
     let _ = execute!(out, LeaveAlternateScreen);
     let _ = execute!(out, cursor::Show);
     let _ = out.flush();
@@ -165,6 +169,9 @@ fn give_back_codes() -> String {
     let _ = DisableBracketedPaste.write_ansi(&mut codes);
     let _ = DisableFocusChange.write_ansi(&mut codes);
     let _ = PopKeyboardEnhancementFlags.write_ansi(&mut codes);
+    let _ = ResetColor.write_ansi(&mut codes);
+    let _ = Clear(ClearType::All).write_ansi(&mut codes);
+    let _ = cursor::MoveTo(0, 0).write_ansi(&mut codes);
     let _ = LeaveAlternateScreen.write_ansi(&mut codes);
     let _ = cursor::Show.write_ansi(&mut codes);
     codes
@@ -242,7 +249,9 @@ mod tests {
             .expect("leaves the alternate screen");
         let mouse = bytes.find("\u{1b}[?1000l").expect("gives the mouse back");
         let cursor = bytes.find("\u{1b}[?25h").expect("shows the cursor");
+        let cleared = bytes.find("\u{1b}[2J").expect("clears the screen");
         assert!(mouse < leave && leave < cursor, "{bytes:?}");
+        assert!(cleared < leave, "{bytes:?}");
     }
 
     #[test]
