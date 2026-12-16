@@ -46,7 +46,7 @@ use uuid::Uuid;
 use crate::adapter::Adapter;
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
-use crate::run::profile;
+use crate::run::{profile, utc_day};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
 use crate::ui::glyphs::Glyphs;
@@ -76,7 +76,8 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
             .and_then(|term| term.to_str()),
     )?;
     let profile_file = profile_path(args.profile).map_err(Outcome::CannotRun)?;
-    let profile = profile(&profile_file, args.model, args.base_url)?;
+    let today = utc_day(SystemClock.now());
+    let (profile, profile_defaults) = profile(&profile_file, args.model, args.base_url, &today)?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
@@ -107,6 +108,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         halter: build_info(),
         session_id: session_id.clone(),
         clock: SystemClock,
+        profile_defaults,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

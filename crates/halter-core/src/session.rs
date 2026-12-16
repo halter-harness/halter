@@ -17,7 +17,7 @@ use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::event::{EndReason, Entry, Line, ToolStatus};
 use crate::limits::{Limits, Used};
-use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode};
+use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults};
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
@@ -61,6 +61,8 @@ pub struct SessionSetup<C> {
     pub session_id: String,
     /// The clock every line is stamped with and every wait is measured by.
     pub clock: C,
+    /// What Halter filled in the profile from a catalog of models, for the record.
+    pub profile_defaults: Option<ProfileDefaults>,
 }
 
 /// What a session tells its client.
@@ -352,6 +354,7 @@ fn create<C: Clock, M>(
     )?;
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
+    manifest.profile_defaults = setup.profile_defaults;
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
         record,

@@ -1,0 +1,666 @@
+//! Prices and window sizes from models.dev, for a profile that leaves them out.
+//!
+//! A catalog is models.dev's provider list in the shape its version 2 API serves one
+//! provider: `{"models": {"<id>": {"cost": {...}, "limit": {"context": N}}}}` for each
+//! provider id. Prices can depend on things Halter can't know ahead, such as the hour a call
+//! is made. Those are read so the price is never lower than the one charged, since a cost
+//! cap counts against it.
+
+use halter_core::manifest::ProfileDefaults;
+use halter_core::model::Provider;
+use halter_core::profile::{Prices, Profile};
+use serde_json::Value;
+
+/// The catalog built into Halter, used when no newer one is at hand.
+const BUILT_IN: &str = include_str!("../data/models-dev.json");
+
+/// The day the built-in catalog was taken from models.dev.
+const BUILT_IN_DATE: &str = "2026-12-16";
+
+/// The built-in catalog's name in the record.
+const BUILT_IN_NAME: &str = "models.dev, built into Halter";
+
+/// Fills what `profile` leaves out from the built-in catalog, as of `today` (`YYYY-MM-DD`),
+/// and says what it filled for the record, or none when it filled nothing.
+pub(crate) fn fill_from_built_in(profile: &mut Profile, today: &str) -> Option<ProfileDefaults> {
+    let filled = fill(profile, BUILT_IN, today);
+    let names: Vec<String> = [
+        (filled.prices, "price_usd_per_million_tokens"),
+        (filled.window_tokens, "model.window_tokens"),
+    ]
+    .into_iter()
+    .filter(|(done, _)| *done)
+    .map(|(_, name)| name.to_owned())
+    .collect();
+    (!names.is_empty()).then(|| ProfileDefaults {
+        catalog: BUILT_IN_NAME.to_owned(),
+        catalog_date: BUILT_IN_DATE.to_owned(),
+        filled: names,
+    })
+}
+
+/// What the catalog says about one model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ModelFacts {
+    /// The highest prices a call can be charged, or none when the catalog has no text prices.
+    pub(crate) prices: Option<Prices>,
+    /// The model's context window in tokens, if the catalog gives it.
+    pub(crate) window_tokens: Option<u64>,
+}
+
+/// Which parts of a profile the catalog filled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Filled {
+    /// The prices came from the catalog.
+    pub(crate) prices: bool,
+    /// The context window came from the catalog.
+    pub(crate) window_tokens: bool,
+}
+
+/// Fills the prices and the context window that `profile` leaves out from `catalog`, as of
+/// `today` (`YYYY-MM-DD`). Says which it filled: nothing when the profile already has both,
+/// or the catalog doesn't know its model. A catalog that isn't valid JSON fills nothing.
+pub(crate) fn fill(profile: &mut Profile, catalog: &str, today: &str) -> Filled {
+    let wants_prices = profile.price_usd_per_million_tokens.is_none();
+    let wants_window = profile.model.window_tokens.is_none();
+    if !wants_prices && !wants_window {
+        return Filled::default();
+    }
+    let Some(provider) = catalog_provider(profile) else {
+        return Filled::default();
+    };
+    let Ok(catalog) = serde_json::from_str::<Value>(catalog) else {
+        return Filled::default();
+    };
+    let Some(facts) = catalog
+        .pointer(&format!("/{provider}/models"))
+        .and_then(|models| models.get(&profile.model.id))
+        .map(|model| model_facts(model, today))
+    else {
+        return Filled::default();
+    };
+    let mut filled = Filled::default();
+    if wants_prices && let Some(prices) = facts.prices {
+        profile.price_usd_per_million_tokens = Some(prices);
+        filled.prices = true;
+    }
+    if wants_window && let Some(window) = facts.window_tokens {
+        profile.model.window_tokens = Some(window);
+        filled.window_tokens = true;
+    }
+    filled
+}
+
+/// The models.dev provider that serves the profile's model: Anthropic for the Anthropic API,
+/// and for an OpenAI-compatible server, the provider whose server it is. A server Halter
+/// doesn't know, such as one on the user's own machine, has none.
+pub(crate) fn catalog_provider(profile: &Profile) -> Option<&'static str> {
+    match profile.model.provider {
+        Provider::Anthropic => Some("anthropic"),
+        Provider::OpenaiCompatible => {
+            let url = profile.model.base_url.as_deref()?;
+            let host = url
+                .split_once("://")
+                .map_or(url, |(_, rest)| rest)
+                .split(['/', ':'])
+                .next()?;
+            HOSTS
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(host))
+                .map(|(_, provider)| *provider)
+        }
+    }
+}
+
+/// The OpenAI-compatible servers whose prices models.dev keeps, by host.
+const HOSTS: [(&str, &str); 13] = [
+    ("api.deepseek.com", "deepseek"),
+    ("api.openai.com", "openai"),
+    ("generativelanguage.googleapis.com", "google"),
+    ("api.x.ai", "xai"),
+    ("api.mistral.ai", "mistral"),
+    ("api.groq.com", "groq"),
+    ("api.together.xyz", "togetherai"),
+    ("api.together.ai", "togetherai"),
+    ("api.fireworks.ai", "fireworks-ai"),
+    ("api.moonshot.ai", "moonshotai"),
+    ("api.z.ai", "zai"),
+    ("api.cerebras.ai", "cerebras"),
+    ("api.anthropic.com", "anthropic"),
+];
+
+/// The facts in one model's catalog entry, as of `today`.
+fn model_facts(model: &Value, today: &str) -> ModelFacts {
+    ModelFacts {
+        prices: model.get("cost").and_then(|cost| prices(cost, today)),
+        window_tokens: model.pointer("/limit/context").and_then(Value::as_u64),
+    }
+}
+
+/// The highest text prices a call can be charged under `cost`, as of `today`.
+fn prices(cost: &Value, today: &str) -> Option<Prices> {
+    let input = cost.pointer("/text/input")?;
+    let output = cost.pointer("/text/output")?;
+    let base_input = number(input, "price")?;
+    let read = input.pointer("/cache/read").and_then(Value::as_f64);
+    let write = input.pointer("/cache/write").and_then(cache_write);
+    let mut prices = Prices {
+        input: base_input,
+        output: number(output, "price")?.max(number(output, "reasoning").unwrap_or(0.0)),
+        cache_read: read.unwrap_or(base_input),
+        cache_write: write.unwrap_or(base_input),
+    };
+    for (side, entry) in [("input", input), ("output", output)] {
+        for over in entry
+            .get("overrides")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            take_override(&mut prices, side, over, today);
+        }
+    }
+    // Without a cache price, cached input is counted as fresh input at its highest tier,
+    // which it never costs more than.
+    if read.is_none() {
+        prices.cache_read = prices.cache_read.max(prices.input);
+    }
+    if write.is_none() {
+        prices.cache_write = prices.cache_write.max(prices.input);
+    }
+    let factor = cost
+        .get("multipliers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|multiplier| {
+            let factor = text_factor(multiplier.get("factor")?)?;
+            applies(multiplier.get("when")?, factor > 1.0, today).then_some(factor)
+        })
+        .product::<f64>();
+    Some(Prices {
+        input: prices.input * factor,
+        output: prices.output * factor,
+        cache_read: prices.cache_read * factor,
+        cache_write: prices.cache_write * factor,
+    })
+}
+
+/// Applies one price override from the `side` ("input" or "output") of a model's prices.
+fn take_override(prices: &mut Prices, side: &str, over: &Value, today: &str) {
+    let Some(when) = over.get("when") else {
+        return;
+    };
+    let take = |current: &mut f64, offered: Option<f64>| {
+        if let Some(offered) = offered
+            && applies(when, offered > *current, today)
+        {
+            *current = offered;
+        }
+    };
+    if side == "input" {
+        take(&mut prices.input, number(over, "price"));
+        take(
+            &mut prices.cache_read,
+            over.pointer("/cache/read").and_then(Value::as_f64),
+        );
+        take(
+            &mut prices.cache_write,
+            over.pointer("/cache/write").and_then(cache_write),
+        );
+    } else {
+        take(&mut prices.output, number(over, "price"));
+        take(&mut prices.output, number(over, "reasoning"));
+    }
+}
+
+/// The price of writing to the cache for five minutes, the time Halter's requests ask for, or
+/// the highest when the catalog doesn't name that one.
+fn cache_write(write: &Value) -> Option<f64> {
+    match write {
+        Value::Object(by_time) => by_time
+            .get("5m")
+            .and_then(Value::as_f64)
+            .or_else(|| by_time.values().filter_map(Value::as_f64).reduce(f64::max)),
+        other => other.as_f64(),
+    }
+}
+
+/// A multiplier's factor for text, given as a number or as `{"text": N}`.
+fn text_factor(factor: &Value) -> Option<f64> {
+    factor
+        .as_f64()
+        .or_else(|| factor.get("text").and_then(Value::as_f64))
+        .filter(|factor| factor.is_finite() && *factor >= 0.0)
+}
+
+fn number(entry: &Value, key: &str) -> Option<f64> {
+    entry
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|price| price.is_finite() && *price >= 0.0)
+}
+
+/// Whether a condition holds for one of Halter's calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Truth {
+    Yes,
+    No,
+    /// It depends on something Halter can't know ahead, such as the hour of the call.
+    Maybe,
+}
+
+/// Whether a price under condition `when` is used: when it holds, or when it may hold and
+/// using it is the careful side (`raises`), so the cost is never under-counted.
+fn applies(when: &Value, raises: bool, today: &str) -> bool {
+    match truth(when, today) {
+        Truth::Yes => true,
+        Truth::No => false,
+        Truth::Maybe => raises,
+    }
+}
+
+/// Whether every condition in `when` holds.
+fn truth(when: &Value, today: &str) -> Truth {
+    let Some(conditions) = when.as_object() else {
+        return Truth::Maybe;
+    };
+    conditions
+        .iter()
+        .map(|(key, value)| condition(key, value, today))
+        .fold(Truth::Yes, both)
+}
+
+fn condition(key: &str, value: &Value, today: &str) -> Truth {
+    match key {
+        "date" => date(value, today),
+        // Halter asks for no service tier and no batch, and its requests go to a provider's
+        // usual, global servers.
+        "service_tier" => Truth::No,
+        "batch" => matches(value, &Value::Bool(false)),
+        "region" => matches(value, &Value::String("global".to_owned())),
+        "not" => match truth(value, today) {
+            Truth::Yes => Truth::No,
+            Truth::No => Truth::Yes,
+            Truth::Maybe => Truth::Maybe,
+        },
+        "all" => each(value, today).fold(Truth::Yes, both),
+        "any" => each(value, today).fold(Truth::No, either),
+        _ => Truth::Maybe,
+    }
+}
+
+/// Whether `actual` is what the condition asks for with `equals` or `in`.
+fn matches(condition: &Value, actual: &Value) -> Truth {
+    let wanted = condition
+        .get("equals")
+        .map(std::slice::from_ref)
+        .or_else(|| {
+            condition
+                .get("in")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+        });
+    match wanted {
+        Some(wanted) if wanted.contains(actual) => Truth::Yes,
+        Some(_) => Truth::No,
+        None => Truth::Maybe,
+    }
+}
+
+/// Whether a date condition's bounds, each written as `YYYY-MM-DD`, hold for every call of a
+/// session started `today`. Prices are fixed when a session starts and kept when it is resumed,
+/// so a bound that holds today but can lapse, or that can start to hold later, may hold.
+fn date(bounds: &Value, today: &str) -> Truth {
+    let Some(bounds) = bounds.as_object() else {
+        return Truth::Maybe;
+    };
+    bounds
+        .iter()
+        .map(|(bound, day)| {
+            let Some(day) = day.as_str() else {
+                return Truth::Maybe;
+            };
+            let holds_today = match bound.as_str() {
+                "gte" => today >= day,
+                "gt" => today > day,
+                "lte" => today <= day,
+                "lt" => today < day,
+                _ => return Truth::Maybe,
+            };
+            let lower_bound = matches!(bound.as_str(), "gte" | "gt");
+            // A lower bound, once reached, holds for good; an upper bound, once passed, never
+            // holds again. The other two can change while a session lasts.
+            match (lower_bound, holds_today) {
+                (true, true) => Truth::Yes,
+                (false, false) => Truth::No,
+                (true, false) | (false, true) => Truth::Maybe,
+            }
+        })
+        .fold(Truth::Yes, both)
+}
+
+fn each<'a>(conditions: &'a Value, today: &'a str) -> impl Iterator<Item = Truth> + 'a {
+    conditions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(move |when| truth(when, today))
+}
+
+fn both(left: Truth, right: Truth) -> Truth {
+    match (left, right) {
+        (Truth::No, _) | (_, Truth::No) => Truth::No,
+        (Truth::Yes, Truth::Yes) => Truth::Yes,
+        _ => Truth::Maybe,
+    }
+}
+
+fn either(left: Truth, right: Truth) -> Truth {
+    match (left, right) {
+        (Truth::Yes, _) | (_, Truth::Yes) => Truth::Yes,
+        (Truth::No, Truth::No) => Truth::No,
+        _ => Truth::Maybe,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TODAY: &str = "2026-12-16";
+
+    fn profile(text: &str) -> Profile {
+        Profile::from_toml(&format!("schema_version = 1\n{text}")).unwrap()
+    }
+
+    fn claude() -> Profile {
+        profile(
+            "[model]\nprovider = \"anthropic\"\nid = \"claude-opus-5-5\"\neffort = \"medium\"\n",
+        )
+    }
+
+    fn deepseek(base_url: &str) -> Profile {
+        profile(&format!(
+            "[model]\nprovider = \"openai-compatible\"\nid = \"deepseek-flash\"\nbase_url = \"{base_url}\"\n"
+        ))
+    }
+
+    #[test]
+    fn a_claude_profile_gets_its_prices_and_window_from_the_built_in_catalog() {
+        let mut claude = claude();
+
+        let defaults = fill_from_built_in(&mut claude, TODAY);
+
+        // The fast, batch and US-only prices are left out: Halter asks for none of them.
+        assert_eq!(
+            claude.price_usd_per_million_tokens,
+            Some(Prices {
+                input: 4.0,
+                output: 20.0,
+                cache_read: 0.2,
+                cache_write: 5.0,
+            })
+        );
+        assert_eq!(claude.model.window_tokens, Some(1_000_000));
+        assert_eq!(
+            defaults,
+            Some(ProfileDefaults {
+                catalog: "models.dev, built into Halter".to_owned(),
+                catalog_date: "2026-12-16".to_owned(),
+                filled: vec![
+                    "price_usd_per_million_tokens".to_owned(),
+                    "model.window_tokens".to_owned()
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn what_the_profile_gives_is_kept() {
+        let own = Prices {
+            input: 1.0,
+            output: 2.0,
+            cache_read: 0.5,
+            cache_write: 1.5,
+        };
+        let mut claude = claude();
+        claude.price_usd_per_million_tokens = Some(own);
+
+        let defaults = fill_from_built_in(&mut claude, TODAY);
+
+        assert_eq!(claude.price_usd_per_million_tokens, Some(own));
+        assert_eq!(
+            defaults.map(|defaults| defaults.filled),
+            Some(vec!["model.window_tokens".to_owned()])
+        );
+
+        claude.model.window_tokens = Some(200_000);
+        assert_eq!(fill_from_built_in(&mut claude, TODAY), None);
+        assert_eq!(claude.model.window_tokens, Some(200_000));
+    }
+
+    #[test]
+    fn a_profile_with_its_own_window_still_gets_prices() {
+        let mut claude = claude();
+        claude.model.window_tokens = Some(200_000);
+
+        let defaults = fill_from_built_in(&mut claude, TODAY);
+
+        assert_eq!(claude.model.window_tokens, Some(200_000));
+        assert_eq!(
+            claude.price_usd_per_million_tokens.map(|p| p.input),
+            Some(4.0)
+        );
+        assert_eq!(
+            defaults.map(|defaults| defaults.filled),
+            Some(vec!["price_usd_per_million_tokens".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_negative_factor_or_price_is_ignored() {
+        let cost = r#"{"text": {"input": {"price": 1,
+                "overrides": [{"when": {"batch": {"equals": false}}, "price": -5}]},
+            "output": {"price": 2}},
+            "multipliers": [{"when": {"batch": {"equals": false}}, "factor": -1}]}"#;
+
+        assert_eq!(prices_of(cost, TODAY).map(|p| p.input), Some(1.0));
+        assert_eq!(
+            prices_of(
+                r#"{"text": {"input": {"price": -1}, "output": {"price": 2}}}"#,
+                TODAY
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn deepseek_is_priced_at_its_peak_hours_so_a_cap_never_under_counts() {
+        let mut flash = deepseek("https://api.deepseek.com");
+
+        fill_from_built_in(&mut flash, TODAY);
+
+        assert_eq!(
+            flash.price_usd_per_million_tokens,
+            Some(Prices {
+                input: 0.3,
+                output: 1.2,
+                cache_read: 0.006,
+                // DeepSeek has no cache write price, so writes count as fresh input.
+                cache_write: 0.3,
+            })
+        );
+        assert_eq!(flash.model.window_tokens, Some(1_048_576));
+    }
+
+    #[test]
+    fn a_server_halter_does_not_know_or_a_model_the_catalog_lacks_gets_nothing() {
+        for url in ["http://127.0.0.1:8080/v1", "https://example.com/v1"] {
+            let mut local = deepseek(url);
+            assert_eq!(fill_from_built_in(&mut local, TODAY), None);
+            assert_eq!(local.price_usd_per_million_tokens, None);
+        }
+        let mut unknown = claude();
+        unknown.model.id = "claude-that-does-not-exist".to_owned();
+        assert_eq!(fill_from_built_in(&mut unknown, TODAY), None);
+    }
+
+    #[test]
+    fn the_host_is_read_from_the_url_whatever_its_path_port_or_case() {
+        assert_eq!(
+            catalog_provider(&deepseek("https://API.DeepSeek.com:443/v1")),
+            Some("deepseek")
+        );
+        assert_eq!(
+            catalog_provider(&deepseek("https://api.groq.com/openai/v1")),
+            Some("groq")
+        );
+        assert_eq!(
+            catalog_provider(&deepseek("https://api.deepseek.com.example.org")),
+            None
+        );
+    }
+
+    /// A catalog with one model, `m` from provider `anthropic`, whose cost is `cost`.
+    fn one_model(cost: &str) -> String {
+        format!(
+            r#"{{"anthropic": {{"models": {{"m": {{"cost": {cost}, "limit": {{"context": 1000}}}}}}}}}}"#
+        )
+    }
+
+    fn prices_of(cost: &str, today: &str) -> Option<Prices> {
+        let mut model = claude();
+        model.model.id = "m".to_owned();
+        fill(&mut model, &one_model(cost), today);
+        model.price_usd_per_million_tokens
+    }
+
+    #[test]
+    fn a_dated_price_change_counts_for_any_day_the_session_may_reach() {
+        let multiplier = |when: &str, factor: f64| {
+            let cost = format!(
+                r#"{{"text": {{"input": {{"price": 1}}, "output": {{"price": 2}}}},
+                "multipliers": [{{"when": {{"date": {when}}}, "factor": {{"text": {factor}}}}}]}}"#
+            );
+            prices_of(&cost, "2026-12-31").map(|p| p.input)
+        };
+
+        // A rise from tomorrow, or one that has started, counts already.
+        assert_eq!(multiplier(r#"{"gte": "2027-01-01"}"#, 2.0), Some(2.0));
+        assert_eq!(multiplier(r#"{"gt": "2026-12-30"}"#, 2.0), Some(2.0));
+        // A discount that has started counts, and one that has not yet started doesn't.
+        assert_eq!(multiplier(r#"{"gte": "2026-12-31"}"#, 0.5), Some(0.5));
+        assert_eq!(multiplier(r#"{"gte": "2027-01-01"}"#, 0.5), Some(1.0));
+        // A discount that ends tomorrow may end mid-session, and one that ended is gone.
+        assert_eq!(multiplier(r#"{"lt": "2027-01-01"}"#, 0.5), Some(1.0));
+        assert_eq!(multiplier(r#"{"lte": "2026-12-30"}"#, 2.0), Some(1.0));
+        // A rise that lasts past today counts.
+        assert_eq!(multiplier(r#"{"lte": "2027-01-01"}"#, 2.0), Some(2.0));
+        // Each bound's edge: a lower bound reached today holds, an upper one passed is gone.
+        assert_eq!(multiplier(r#"{"gt": "2026-12-30"}"#, 0.5), Some(0.5));
+        assert_eq!(multiplier(r#"{"gt": "2026-12-31"}"#, 0.5), Some(1.0));
+        assert_eq!(multiplier(r#"{"lt": "2026-12-31"}"#, 2.0), Some(1.0));
+        assert_eq!(multiplier(r#"{"lt": "2026-12-30"}"#, 2.0), Some(1.0));
+    }
+
+    #[test]
+    fn a_discount_that_may_not_apply_is_left_out_and_a_rise_that_may_is_kept() {
+        let cost = r#"{"text": {"input": {"price": 1}, "output": {"price": 2}},
+            "multipliers": [
+                {"when": {"utc_hours": {"gte": "01:00"}}, "factor": 0.5},
+                {"when": {"utc_hours": {"lt": "04:00"}}, "factor": 3}]}"#;
+
+        assert_eq!(prices_of(cost, TODAY).map(|p| p.input), Some(3.0));
+    }
+
+    #[test]
+    fn conditions_combine_as_written() {
+        let cost = |when: &str| {
+            format!(
+                r#"{{"text": {{"input": {{"price": 1}}, "output": {{"price": 1}}}},
+                "multipliers": [{{"when": {when}, "factor": 0.5}}]}}"#
+            )
+        };
+        let input = |when: &str| prices_of(&cost(when), TODAY).map(|p| p.input);
+
+        assert_eq!(input(r#"{"batch": {"equals": false}}"#), Some(0.5));
+        assert_eq!(input(r#"{"batch": {"equals": true}}"#), Some(1.0));
+        assert_eq!(
+            input(r#"{"not": {"region": {"equals": "global"}}}"#),
+            Some(1.0)
+        );
+        assert_eq!(input(r#"{"region": {"in": ["eu", "global"]}}"#), Some(0.5));
+        assert_eq!(input(r#"{"service_tier": {"equals": "flex"}}"#), Some(1.0));
+        assert_eq!(
+            input(r#"{"any": [{"batch": {"equals": true}}, {"date": {"gte": "2026-01-01"}}]}"#),
+            Some(0.5)
+        );
+        assert_eq!(
+            input(r#"{"all": [{"batch": {"equals": false}}, {"date": {"gt": "2027-01-01"}}]}"#),
+            Some(1.0)
+        );
+        // A discount that rests on something unknown is never counted on.
+        assert_eq!(input(r#"{"holiday": {"equals": "CN"}}"#), Some(1.0));
+        assert_eq!(input(r#"{"not": {"batch": {"equals": true}}}"#), Some(0.5));
+        assert_eq!(
+            input(r#"{"all": [{"batch": {"equals": false}}, {"region": {"equals": "global"}}]}"#),
+            Some(0.5)
+        );
+        // A rise that surely doesn't apply is left out.
+        let rise = r#"{"text": {"input": {"price": 1}, "output": {"price": 1}},
+            "multipliers": [{"when": {"any": [{"batch": {"equals": true}},
+                {"region": {"equals": "eu"}}]}, "factor": 2}]}"#;
+        assert_eq!(prices_of(rise, TODAY).map(|p| p.input), Some(1.0));
+    }
+
+    #[test]
+    fn a_longer_context_tier_that_costs_more_is_counted() {
+        let cost = r#"{"text": {
+            "input": {"price": 1, "cache": {"read": 0.1, "write": {"1h": 4, "5m": 2}},
+                "overrides": [{"when": {"context": {"gt": 200000}}, "price": 1.5,
+                    "cache": {"read": 0.05, "write": 3}}]},
+            "output": {"price": 2, "reasoning": 2.5,
+                "overrides": [{"when": {"context": {"gt": 200000}}, "price": 3}]}}}"#;
+
+        assert_eq!(
+            prices_of(cost, TODAY),
+            Some(Prices {
+                input: 1.5,
+                output: 3.0,
+                cache_read: 0.1,
+                cache_write: 3.0,
+            })
+        );
+    }
+
+    #[test]
+    fn cached_input_without_its_own_price_costs_the_highest_input_tier() {
+        let cost = r#"{"text": {
+            "input": {"price": 30,
+                "overrides": [{"when": {"context": {"gt": 272000}}, "price": 60}]},
+            "output": {"price": 180}}}"#;
+
+        let prices = prices_of(cost, TODAY).unwrap();
+        assert_eq!((prices.cache_read, prices.cache_write), (60.0, 60.0));
+    }
+
+    #[test]
+    fn a_catalog_that_is_not_json_or_has_no_text_prices_fills_nothing_of_them() {
+        let mut model = claude();
+        assert_eq!(fill(&mut model, "not json", TODAY), Filled::default());
+
+        let audio_only = r#"{"anthropic": {"models": {"claude-opus-5-5": {
+            "cost": {"audio": {"input": {"price": 1}}}, "limit": {"context": 5}}}}}"#;
+        let filled = fill(&mut model, audio_only, TODAY);
+        assert_eq!(
+            filled,
+            Filled {
+                prices: false,
+                window_tokens: true
+            }
+        );
+        assert_eq!(model.price_usd_per_million_tokens, None);
+        assert_eq!(model.model.window_tokens, Some(5));
+    }
+}

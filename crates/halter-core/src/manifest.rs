@@ -44,6 +44,25 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ProjectInstructions")]
     pub project_instructions: Option<ProjectInstructions>,
+    /// The settings the profile left out that Halter filled from a catalog of models, or none
+    /// when it filled nothing. The profile above holds the values used.
+    // Left out of the line when absent, so a session that filled nothing writes line 0 as
+    // before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ProfileDefaults")]
+    pub profile_defaults: Option<ProfileDefaults>,
+}
+
+/// Settings a profile left out, which Halter filled from a catalog of models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileDefaults {
+    /// The catalog, such as `models.dev, built into Halter`.
+    pub catalog: String,
+    /// The day the catalog was taken, as `YYYY-MM-DD`.
+    pub catalog_date: String,
+    /// The settings it filled, by their names in the profile, such as `model.window_tokens`.
+    pub filled: Vec<String>,
 }
 
 /// Why a session's manifest could not be built.
@@ -87,6 +106,7 @@ impl Manifest {
             limits,
             workspace,
             project_instructions: None,
+            profile_defaults: None,
         })
     }
 }
