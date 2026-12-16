@@ -23,15 +23,41 @@ struct Fence<'text> {
     lines: Vec<&'text str>,
 }
 
-/// The rows of a reply's text, which has already been made harmless, at `width` columns.
-/// A code block that is still open, as while a reply streams, runs to the end.
-pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> Vec<Row> {
+/// A code block's text, and the row of its label, which a click copies it from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeCopy {
+    /// The row of the block's label, counted from the reply's first row.
+    pub(crate) row: usize,
+    /// The column where the screen writes `copy` on that row, or none when the row has no
+    /// room for it.
+    pub(crate) column: Option<usize>,
+    /// The block's code, its lines joined by line breaks.
+    pub(crate) code: String,
+}
+
+/// The word the screen writes at the right of a code block's label row. Only the screen
+/// shows it, since a click there is what it offers.
+pub(crate) const COPY_LABEL: &str = "copy";
+
+/// The rows of a reply's text, which has already been made harmless, at `width` columns,
+/// with the copy of each closed code block. A code block that is still open, as while a
+/// reply streams, runs to the end.
+pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> (Vec<Row>, Vec<CodeCopy>) {
     let width = width.max(1);
     let mut rows = Vec::new();
+    let mut copies = Vec::new();
     let mut fence: Option<Fence> = None;
     for line in text.split('\n') {
         if let Some(open) = &mut fence {
             if closes(line, open) {
+                // The label row is a lead space, the language and the fill, so `copy` sits in
+                // the fill's last columns but one when it fits after the language.
+                let room = width.saturating_sub(2 + display_width(open.language));
+                copies.push(CodeCopy {
+                    row: rows.len(),
+                    column: (room > COPY_LABEL.len()).then(|| width - 1 - COPY_LABEL.len()),
+                    code: open.lines.join("\n"),
+                });
                 rows.extend(code_block_rows(open, Colours::ByLanguage, width, theme));
                 fence = None;
             } else {
@@ -48,7 +74,7 @@ pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> Vec<Row> {
     if let Some(open) = &fence {
         rows.extend(code_block_rows(open, Colours::NotYet, width, theme));
     }
-    rows
+    (rows, copies)
 }
 
 /// Whether a code block is coloured. One still streaming waits for its closing fence, so
@@ -343,7 +369,7 @@ mod tests {
     #[test]
     fn a_code_block_drops_its_fences_keeps_its_indentation_and_sits_on_a_fill() {
         let reply = "Like this:\n\n```python\ndef dfs(graph):\n    visited = set()\n```\nDone.";
-        let rows = reply_rows(reply, 40, &DARK);
+        let rows = reply_rows(reply, 40, &DARK).0;
 
         assert_eq!(
             text(&rows),
@@ -371,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_code_block_still_streaming_runs_to_the_end_of_the_reply() {
-        let rows = reply_rows("```\nlet a = 1;", 20, &DARK);
+        let rows = reply_rows("```\nlet a = 1;", 20, &DARK).0;
 
         assert_eq!(text(&rows), ["", " let a = 1;", ""]);
         assert!(
@@ -382,16 +408,49 @@ mod tests {
 
     #[test]
     fn a_closing_fence_needs_the_same_character_and_at_least_as_many() {
-        let rows = reply_rows("````\n```\n~~~~\n````", 20, &DARK);
+        let rows = reply_rows("````\n```\n~~~~\n````", 20, &DARK).0;
 
         assert_eq!(text(&rows), ["", " ```", " ~~~~", ""]);
     }
 
     #[test]
     fn a_long_line_of_code_breaks_across_rows_within_the_fill() {
-        let rows = reply_rows("```\nabcdefghij\n```", 7, &DARK);
+        let rows = reply_rows("```\nabcdefghij\n```", 7, &DARK).0;
 
         assert_eq!(text(&rows), ["", " abcde", " fghij", ""]);
+    }
+
+    #[test]
+    fn each_closed_code_block_gives_its_code_and_the_row_of_its_label() {
+        let reply = "One:\n```sh\ncargo test\n```\nTwo:\n~~~\na\n  b\n~~~\nThree:\n```\nopen";
+        let (rows, copies) = reply_rows(reply, 40, &DARK);
+
+        assert_eq!(
+            copies,
+            [
+                CodeCopy {
+                    row: 1,
+                    column: Some(35),
+                    code: "cargo test".to_owned()
+                },
+                CodeCopy {
+                    row: 5,
+                    column: Some(35),
+                    code: "a\n  b".to_owned()
+                },
+            ]
+        );
+        // The block still streaming has no copy yet.
+        assert_eq!(text(&rows)[10], "");
+    }
+
+    #[test]
+    fn a_block_too_narrow_for_the_label_still_copies_from_its_row() {
+        let (_, copies) = reply_rows("```python\nx\n```", 12, &DARK);
+        assert_eq!(copies[0].column, None);
+
+        let (_, copies) = reply_rows("```python\nx\n```", 13, &DARK);
+        assert_eq!(copies[0].column, Some(8));
     }
 
     #[test]
@@ -400,7 +459,8 @@ mod tests {
             "```python\ndef visit(node):\n    return \"x\"\n```",
             40,
             &DARK,
-        );
+        )
+        .0;
 
         assert_eq!(style_of(&rows, "def").fg, Some(DARK.teal));
         assert_eq!(style_of(&rows, "visit").fg, Some(DARK.sand));
@@ -415,30 +475,30 @@ mod tests {
 
     #[test]
     fn code_still_streaming_is_coloured_once_its_fence_closes() {
-        let open = reply_rows("```python\ndef visit():", 40, &DARK);
+        let open = reply_rows("```python\ndef visit():", 40, &DARK).0;
         assert_eq!(style_of(&open, "def visit():").fg, Some(DARK.text));
 
-        let closed = reply_rows("```python\ndef visit():\n```", 40, &DARK);
+        let closed = reply_rows("```python\ndef visit():\n```", 40, &DARK).0;
         assert_eq!(style_of(&closed, "def").fg, Some(DARK.teal));
     }
 
     #[test]
     fn a_character_wider_than_a_code_row_takes_a_row_of_its_own() {
-        let rows = reply_rows("```\n一\n```", 3, &DARK);
+        let rows = reply_rows("```\n一\n```", 3, &DARK).0;
 
         assert_eq!(text(&rows), ["", " 一", ""]);
     }
 
     #[test]
     fn code_in_an_unknown_language_is_one_colour() {
-        let rows = reply_rows("```nothing-known\ndef visit():\n```", 40, &DARK);
+        let rows = reply_rows("```nothing-known\ndef visit():\n```", 40, &DARK).0;
 
         assert_eq!(style_of(&rows, "def visit():").fg, Some(DARK.text));
     }
 
     #[test]
     fn a_coloured_line_too_wide_breaks_and_keeps_its_colours() {
-        let rows = reply_rows("```python\nreturn value\n```", 9, &DARK);
+        let rows = reply_rows("```python\nreturn value\n```", 9, &DARK).0;
 
         assert_eq!(text(&rows), [" python", " return", " value", ""]);
         assert_eq!(style_of(&rows, "return").fg, Some(DARK.teal));
@@ -450,7 +510,7 @@ mod tests {
 
     #[test]
     fn a_heading_drops_its_hashes_and_is_bold() {
-        let rows = reply_rows("## 2. Iterative with a stack", 40, &DARK);
+        let rows = reply_rows("## 2. Iterative with a stack", 40, &DARK).0;
 
         assert_eq!(text(&rows), ["2. Iterative with a stack"]);
         assert!(
@@ -462,16 +522,16 @@ mod tests {
 
     #[test]
     fn hashes_with_no_space_or_more_than_six_are_words() {
-        assert_eq!(text(&reply_rows("#hashtag", 40, &DARK)), ["#hashtag"]);
+        assert_eq!(text(&reply_rows("#hashtag", 40, &DARK).0), ["#hashtag"]);
         assert_eq!(
-            text(&reply_rows("####### seven", 40, &DARK)),
+            text(&reply_rows("####### seven", 40, &DARK).0),
             ["####### seven"]
         );
     }
 
     #[test]
     fn inline_code_is_sand_and_bold_is_bold_without_their_marks() {
-        let rows = reply_rows("Use `graph` and **mark on push** here.", 80, &DARK);
+        let rows = reply_rows("Use `graph` and **mark on push** here.", 80, &DARK).0;
 
         assert_eq!(text(&rows), ["Use graph and mark on push here."]);
         assert_eq!(style_of(&rows, "graph").fg, Some(DARK.sand));
@@ -485,7 +545,7 @@ mod tests {
 
     #[test]
     fn inline_code_between_double_backticks_can_hold_a_backtick() {
-        let rows = reply_rows("Use ``x`y`` or `` `z` `` here", 40, &DARK);
+        let rows = reply_rows("Use ``x`y`` or `` `z` `` here", 40, &DARK).0;
 
         assert_eq!(text(&rows), ["Use x`y or `z` here"]);
         assert_eq!(style_of(&rows, "x`y").fg, Some(DARK.sand));
@@ -495,36 +555,36 @@ mod tests {
     #[test]
     fn a_list_keeps_its_mark_in_a_narrow_row() {
         assert_eq!(
-            text(&reply_rows("   1. step\n      - x", 11, &DARK)),
+            text(&reply_rows("   1. step\n      - x", 11, &DARK).0),
             ["   1. step", "     • x"]
         );
     }
 
     #[test]
     fn two_backticks_or_a_backtick_after_a_backtick_fence_make_no_code_block() {
-        assert_eq!(text(&reply_rows("``\nnext", 20, &DARK)), ["``", "next"]);
-        let words = reply_rows("``` a`b\nnext", 20, &DARK);
+        assert_eq!(text(&reply_rows("``\nnext", 20, &DARK).0), ["``", "next"]);
+        let words = reply_rows("``` a`b\nnext", 20, &DARK).0;
         assert_eq!(words.len(), 2);
         assert!(words.iter().flatten().all(|span| span.style.bg.is_none()));
         assert_eq!(
-            text(&reply_rows("~~~ a`b\nnext", 20, &DARK)),
+            text(&reply_rows("~~~ a`b\nnext", 20, &DARK).0),
             [" a`b", " next", ""]
         );
     }
 
     #[test]
     fn four_stars_with_nothing_between_are_shown_as_written() {
-        assert_eq!(text(&reply_rows("a **** b", 20, &DARK)), ["a **** b"]);
+        assert_eq!(text(&reply_rows("a **** b", 20, &DARK).0), ["a **** b"]);
     }
 
     #[test]
     fn a_mark_with_no_partner_is_shown_as_written() {
-        assert_eq!(text(&reply_rows("a ` b ** c", 40, &DARK)), ["a ` b ** c"]);
+        assert_eq!(text(&reply_rows("a ` b ** c", 40, &DARK).0), ["a ` b ** c"]);
     }
 
     #[test]
     fn list_items_get_a_bullet_or_their_number_and_hang_under_their_words() {
-        let rows = reply_rows("- one two three\n  * inner\n3. four five six", 12, &DARK);
+        let rows = reply_rows("- one two three\n  * inner\n3. four five six", 12, &DARK).0;
 
         assert_eq!(
             text(&rows),
@@ -540,7 +600,7 @@ mod tests {
 
     #[test]
     fn words_wrap_at_spaces_and_keep_their_styles_across_rows() {
-        let rows = reply_rows("see **the bold words** go", 10, &DARK);
+        let rows = reply_rows("see **the bold words** go", 10, &DARK).0;
 
         assert_eq!(text(&rows), ["see the", "bold words", "go"]);
         assert!(
@@ -556,7 +616,7 @@ mod tests {
 
     #[test]
     fn a_word_longer_than_a_row_is_cut() {
-        let rows = reply_rows("abcdefghij k", 4, &DARK);
+        let rows = reply_rows("abcdefghij k", 4, &DARK).0;
 
         assert_eq!(text(&rows), ["abcd", "efgh", "ij k"]);
     }
@@ -564,7 +624,7 @@ mod tests {
     #[test]
     fn indentation_outside_code_is_kept_and_capped_below_half_the_width() {
         assert_eq!(
-            text(&reply_rows("   a\n        b", 10, &DARK)),
+            text(&reply_rows("   a\n        b", 10, &DARK).0),
             ["   a", "    b"]
         );
     }

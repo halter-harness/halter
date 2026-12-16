@@ -18,8 +18,9 @@ use crate::ui::item_lines::{
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::reply_text::COPY_LABEL;
 use crate::ui::slash_command::Choice;
-use crate::ui::state::{Activity, ConversationView, Page, State};
+use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, marks};
@@ -136,22 +137,42 @@ fn draw_everything(
     }
     // An empty row parts the conversation from what is below it, when there is room for one.
     let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
-    let lines = if state.has_prompts() {
+    let (lines, copies) = if state.has_prompts() {
         let layout = Layout {
             view: state.view,
             spacing,
         };
         let drawn = conversation_lines(&state.items, state.activity, now, width, layout, theme);
         state.set_item_starts(drawn.item_starts);
-        drawn.lines
+        (drawn.lines, drawn.copies)
     } else {
-        start_lines(facts, state.instructions.as_ref(), width, look)
+        (
+            start_lines(facts, state.instructions.as_ref(), width, look),
+            Vec::new(),
+        )
     };
     state.set_view(ConversationView {
         lines: lines.len(),
         rows: usize::from(conversation.height),
     });
-    put_lines(buffer, conversation, &lines, state.top_line());
+    let top = state.top_line();
+    put_lines(buffer, conversation, &lines, top);
+    let label = Style::new().fg(theme.quiet).bg(theme.writing_fill);
+    let copy_rows = copies
+        .into_iter()
+        .filter_map(|copy| {
+            let row = shown_row(conversation, top, copy.row)?;
+            if let Some(column) = copy.column.and_then(|column| u16::try_from(column).ok()) {
+                buffer.set_string(column, row, COPY_LABEL, label);
+            }
+            Some(CopyRow {
+                row,
+                text: copy.code,
+                what: "the code block",
+            })
+        })
+        .collect();
+    state.set_copy_rows(copy_rows);
     draw_writing(frame, state, writing_top, writing_rows, pad, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
@@ -163,6 +184,7 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
     let area = frame.area();
     let width = usize::from(area.width);
     let buffer = frame.buffer_mut();
+    let mut copy_lines = 0..0;
     let (lines, foot) = match page {
         Page::Keys => {
             let elsewhere = cut(
@@ -187,7 +209,9 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
                 prices_known: facts.prices_known,
             };
             let rows = state.meter_rows();
-            (status_page_lines(&session, &rows, width, &look.theme), None)
+            let (lines, command) = status_page_lines(&session, &rows, width, &look.theme);
+            copy_lines = command;
+            (lines, None)
         }
     };
     let foot_row = area.height - 3;
@@ -206,6 +230,16 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
     put_lines(buffer, shown, &lines, state.page_top);
+    let copy_rows = copy_lines
+        .filter_map(|line| {
+            Some(CopyRow {
+                row: shown_row(shown, state.page_top, line)?,
+                text: facts.meter_command.clone(),
+                what: "the halter meter command",
+            })
+        })
+        .collect();
+    state.set_copy_rows(copy_rows);
     if let Some(foot) = foot {
         put(buffer, area, foot_row, &foot);
     }
@@ -288,6 +322,13 @@ fn put_lines(buffer: &mut Buffer, area: Rect, lines: &[Line], top: usize) {
     for (row, line) in (area.y..area.bottom()).zip(lines.iter().skip(top)) {
         buffer.set_line(0, row, line, area.width);
     }
+}
+
+/// The screen row that `put_lines` drew line `line` on, from `top`, or none when it is out of
+/// sight.
+fn shown_row(area: Rect, top: usize, line: usize) -> Option<u16> {
+    let below = u16::try_from(line.checked_sub(top)?).ok()?;
+    (below < area.height).then(|| area.y + below)
 }
 
 /// The header: Halter's mark and name, the folder and branch, and the model at the right.
@@ -773,7 +814,9 @@ mod tests {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
     use ratatui::style::Color;
 
     use super::*;
@@ -783,6 +826,7 @@ mod tests {
         call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
+    use crate::ui::state::ScreenAction;
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::sha256::sha256_hex;
     use serde_json::json;
@@ -1979,8 +2023,57 @@ mod tests {
         assert!(!end.contains("Session 0193f2a1"), "{end}");
         let rows: Vec<&str> = end.lines().collect();
         // The page's last line sits above an empty row and the status line.
-        assert!(rows[11].contains("halter meter 0193f2a1"), "{end}");
+        assert!(rows[9].contains("halter meter 0193f2a1"), "{end}");
+        assert!(rows[11].contains("click it or ⌃Y to copy it"), "{end}");
         assert_eq!(rows[12].trim(), "", "{end}");
+
+        // A click on the command, where the scrolled page drew it, copies it.
+        state.take_mouse(left_click(9));
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Copy(
+                "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned()
+            ))
+        );
+    }
+
+    fn left_click(row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 20,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_code_blocks_label_copies_its_code_wherever_it_scrolled() {
+        let mut state = State::new();
+        state.take_event(prompt_started(1, "00:00.000", "show me"));
+        state.take_event(reply(
+            3,
+            "00:02.000",
+            "Here:\n```sh\ncargo test\n```\nThat runs them.",
+            0,
+        ));
+        let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
+        let label = screen
+            .lines()
+            .position(|line| line.contains("sh") && line.trim_end().ends_with("copy"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        let label = u16::try_from(label).unwrap();
+
+        state.take_mouse(left_click(label + 1));
+        assert_eq!(state.screen_action, None);
+        state.take_mouse(left_click(label));
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Copy("cargo test".to_owned()))
+        );
+        assert_eq!(
+            state.note.as_deref(),
+            Some("sent the code block to the clipboard")
+        );
     }
 
     #[test]

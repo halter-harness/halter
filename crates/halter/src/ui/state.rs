@@ -12,7 +12,7 @@ use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::session::Event;
 use jiff::Timestamp;
 use ratatui::crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
@@ -167,6 +167,17 @@ pub(crate) enum ScreenAction {
     Bell,
 }
 
+/// A screen row that a click copies text from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopyRow {
+    /// The row on the screen.
+    pub(crate) row: u16,
+    /// The text the click copies.
+    pub(crate) text: String,
+    /// What the text is, as the note after the copy names it.
+    pub(crate) what: &'static str,
+}
+
 /// Whether the terminal's window has the user's attention, as a terminal that reports focus
 /// says. One that doesn't report it is taken to have it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -253,6 +264,8 @@ pub(crate) struct State {
     chosen: usize,
     // Where each item started among the lines at the last draw.
     item_starts: Vec<usize>,
+    // The screen rows a click copies from at the last draw, each with its text and what it is.
+    copy_rows: Vec<CopyRow>,
     // The item to keep at the top after the view changed while scrolled up.
     keep_at_top: Option<usize>,
     /// What the whole session had used at the end of its latest prompt.
@@ -331,6 +344,7 @@ impl State {
             page_fits: true,
             chosen: 0,
             item_starts: Vec::new(),
+            copy_rows: Vec::new(),
             keep_at_top: None,
             session_totals: None,
             instructions: None,
@@ -847,6 +861,10 @@ impl State {
 
     /// Takes in a mouse event: the wheel scrolls.
     pub(crate) fn take_mouse(&mut self, mouse: MouseEvent) {
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            self.click(mouse.row);
+            return;
+        }
         if self.page.is_some() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => {
@@ -887,6 +905,19 @@ impl State {
                 .partition_point(|start| *start <= top)
                 .saturating_sub(1)
         });
+    }
+
+    /// Takes in the screen rows a click copies from, as just drawn.
+    pub(crate) fn set_copy_rows(&mut self, copy_rows: Vec<CopyRow>) {
+        self.copy_rows = copy_rows;
+    }
+
+    /// A left click on a row the screen drew as copyable sends its text to the clipboard.
+    fn click(&mut self, row: u16) {
+        if let Some(copy) = self.copy_rows.iter().find(|copy| copy.row == row) {
+            self.note = Some(format!("sent {} to the clipboard", copy.what));
+            self.screen_action = Some(ScreenAction::Copy(copy.text.clone()));
+        }
     }
 
     /// Takes in where each item starts among the lines about to be drawn, before `set_view`.
@@ -2458,6 +2489,22 @@ mod tests {
         typed(&mut state, "/nothing");
         state.take_key(press(KeyCode::Tab));
         assert_eq!(state.text(), "/nothing");
+    }
+
+    #[test]
+    fn control_y_on_the_status_page_copies_the_meter_command_not_the_reply() {
+        let mut state = State::new();
+        typed(&mut state, "/status");
+        state.take_key(press(KeyCode::Enter));
+
+        state.take_key(control('y'));
+
+        assert_eq!(state.screen_action, Some(ScreenAction::CopyMeterCommand));
+        assert_eq!(state.page, Some(Page::Status));
+        assert_eq!(
+            state.note.as_deref(),
+            Some("sent the halter meter command to the clipboard")
+        );
     }
 
     #[test]

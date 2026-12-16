@@ -9,7 +9,7 @@
    │
    │  It avoids the recursion limit. graph maps each node to its neighbours.
    │
-   │   python
+   │   python                                                                            copy
    │   def dfs(graph, start):
    │       seen = set()
    │       stack = [start]
