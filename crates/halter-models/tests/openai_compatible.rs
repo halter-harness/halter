@@ -217,6 +217,7 @@ async fn the_reply_goes_back_unchanged_with_the_tool_results() {
                 call_id: "call_0_example".to_owned(),
                 output: "exit code 0".to_owned(),
                 is_error: false,
+                cleared: false,
             }],
         },
     ]);

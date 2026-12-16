@@ -88,6 +88,7 @@ fn result(call_id: &str, output: &str, is_error: bool) -> ToolResult {
         call_id: call_id.to_owned(),
         output: output.to_owned(),
         is_error,
+        cleared: false,
     }
 }
 
@@ -674,4 +675,92 @@ fn a_session_opened_with_a_message_puts_the_instructions_on_it() {
 
 fn first_prompt_of(lines: &[Line]) -> Vec<Line> {
     lines.iter().take(2).cloned().collect()
+}
+
+/// The fixture without its last line, a clear, so a test can add its own.
+fn before_the_clear() -> Vec<Line> {
+    let mut lines = fixture();
+    let last = lines.pop().expect("the fixture has lines");
+    assert!(matches!(last.entry, Entry::ContextCleared { .. }));
+    lines
+}
+
+fn cleared(through_seq: u64) -> Entry {
+    Entry::ContextCleared {
+        through_seq,
+        results: 1,
+        bytes: 10,
+    }
+}
+
+/// Each result in the request's messages, as call id and whether it was cleared.
+fn cleared_flags(lines: &[Line]) -> Vec<(String, bool)> {
+    build_request(lines)
+        .expect("the made-up record builds")
+        .messages
+        .into_iter()
+        .filter_map(|message| match message {
+            Message::ToolResults { results } => Some(results),
+            Message::User { .. } | Message::Assistant { .. } => None,
+        })
+        .flatten()
+        .map(|result| (result.call_id, result.cleared))
+        .collect()
+}
+
+#[test]
+fn results_up_to_the_clears_line_are_marked_cleared_and_later_ones_are_not() {
+    let mut lines = before_the_clear();
+    assert_eq!(
+        cleared_flags(&lines),
+        vec![("call_1".to_owned(), false), ("call_2".to_owned(), false)]
+    );
+
+    push(&mut lines, cleared(6));
+    assert_eq!(
+        cleared_flags(&lines),
+        vec![("call_1".to_owned(), true), ("call_2".to_owned(), false)]
+    );
+    // A later clear reaches further, and an earlier one never takes a result back.
+    push(&mut lines, cleared(11));
+    push(&mut lines, cleared(6));
+    assert_eq!(
+        cleared_flags(&lines),
+        vec![("call_1".to_owned(), true), ("call_2".to_owned(), true)]
+    );
+}
+
+// The hash of a request with nothing cleared must be the one it had before clearing existed,
+// which the replay of the fixture's recorded hashes checks; a cleared result changes it.
+#[test]
+fn a_cleared_result_changes_the_request_and_its_hash() {
+    let mut lines = before_the_clear();
+    let before = build_request(&lines).unwrap();
+    push(&mut lines, cleared(6));
+    let after = build_request(&lines).unwrap();
+
+    assert_ne!(request_sha256(&before), request_sha256(&after));
+    let Message::ToolResults { results } = &after.messages[2] else {
+        panic!("the third message holds call_1's result");
+    };
+    assert!(results[0].cleared);
+    assert_eq!(results[0].shown(), halter_core::model::CLEARED_LINE);
+    assert!(results[0].output.starts_with("exit code"));
+}
+
+#[test]
+fn a_clear_on_another_branch_clears_nothing() {
+    let mut lines = before_the_clear();
+    let last = lines.last().unwrap().seq;
+    push(&mut lines, cleared(6));
+    // A line whose parent is the line before the clear starts a branch that leaves it out.
+    let branch = Line {
+        seq: last + 2,
+        parent: Some(last),
+        ts: lines[0].ts,
+        entry: prompt(9, "a new branch"),
+    };
+    lines.push(branch);
+
+    assert!(cleared_flags(&lines).iter().all(|(_, cleared)| !cleared));
 }

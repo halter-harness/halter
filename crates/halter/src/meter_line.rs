@@ -63,7 +63,11 @@ pub(crate) fn totals_line(rows: &[MeterRow]) -> String {
 }
 
 fn cold_note(cold: ColdCache) -> String {
-    format!(" COLD ({} s after the call before)", cold.pause.as_secs())
+    if cold.after_clear {
+        " COLD (results cleared)".to_owned()
+    } else {
+        format!(" COLD ({} s after the call before)", cold.pause.as_secs())
+    }
 }
 
 /// A whole number with a comma between each group of three digits, such as `48,210`.
@@ -126,9 +130,25 @@ mod tests {
         cold.cache_read_share = Some(0.02);
         cold.cold = Some(ColdCache {
             pause: Duration::from_millis(423_900),
+            after_clear: false,
         });
         assert!(
             meter_line(&cold).contains("cache 2% COLD (423 s after the call before)  output"),
+            "{}",
+            meter_line(&cold)
+        );
+    }
+
+    #[test]
+    fn a_cold_call_after_a_clear_names_the_clear_rather_than_the_pause() {
+        let mut cold = row();
+        cold.cache_read_share = Some(0.02);
+        cold.cold = Some(ColdCache {
+            pause: Duration::from_millis(423_900),
+            after_clear: true,
+        });
+        assert!(
+            meter_line(&cold).contains("cache 2% COLD (results cleared)  output"),
             "{}",
             meter_line(&cold)
         );
@@ -162,6 +182,7 @@ mod tests {
         second.session_cost_usd = Some(0.5);
         second.cold = Some(ColdCache {
             pause: Duration::ZERO,
+            after_clear: false,
         });
         let mut no_tokens = row();
         no_tokens.usage = None;

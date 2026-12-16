@@ -81,6 +81,21 @@ impl Scratch {
         Scratch(path.canonicalize().unwrap())
     }
 
+    /// Switches clearing on in the profile, low enough that every turn after the second one
+    /// clears the result before the newest: the model server reports requests of 1,000 tokens.
+    #[cfg(feature = "crash-points")]
+    pub(crate) fn clear_old_output(&self) {
+        let path = self.0.join("profile.toml");
+        let profile = fs::read_to_string(&path).unwrap().replacen(
+            "[price_usd_per_million_tokens]",
+            "window_tokens = 100000\n[price_usd_per_million_tokens]",
+            1,
+        );
+        let context =
+            "[context]\nclear_at_tokens = 1000\nkeep_results = 1\nclear_at_least_tokens = 1\n";
+        fs::write(&path, format!("{profile}{context}")).unwrap();
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }

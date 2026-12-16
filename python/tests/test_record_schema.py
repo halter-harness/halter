@@ -39,9 +39,9 @@ def test_the_record_holds_every_kind_of_line():
 
 
 def test_a_line_with_an_unknown_end_reason_is_refused():
-    last = record_lines()[-1]
-    assert last["type"] == "prompt_ended"
-    assert not validator().is_valid({**last, "reason": "gave_up"})
+    ended = next(line for line in reversed(record_lines()) if line["type"] == "prompt_ended")
+    assert validator().is_valid(ended)
+    assert not validator().is_valid({**ended, "reason": "gave_up"})
 
 
 def test_a_line_without_its_time_is_refused():

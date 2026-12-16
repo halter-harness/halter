@@ -1,7 +1,7 @@
 //! Reads profile files the way a user writes them, good and bad.
 
 use halter_core::model::{Effort, Provider};
-use halter_core::profile::{Prices, Profile, ProfileError};
+use halter_core::profile::{ContextSettings, Prices, Profile, ProfileError};
 
 /// The example profile from the docs, with made-up names.
 const EXAMPLE: &str = r#"
@@ -315,6 +315,91 @@ fn a_window_is_part_of_the_hash_only_when_given() {
             .contains(r#""max_output_tokens":64000,"window_tokens":128000}"#)
     );
     assert_ne!(with_window.sha256(), profile.sha256());
+}
+
+/// The example with a window of 200,000 tokens and the `[context]` lines given.
+fn example_with_context(context_lines: &str) -> String {
+    let with_window = example_with(
+        "effort = \"high\"",
+        "effort = \"high\"\nwindow_tokens = 200000",
+    );
+    format!("{with_window}\n[context]\n{context_lines}\n")
+}
+
+#[test]
+fn an_empty_context_table_takes_its_numbers_from_the_window() {
+    let profile = read(&example_with_context("")).unwrap();
+    assert_eq!(
+        profile.context,
+        Some(ContextSettings {
+            clear_at_tokens: 160_000,
+            keep_results: 10,
+            clear_at_least_tokens: 20_000,
+        })
+    );
+    assert_eq!(read(EXAMPLE).unwrap().context, None);
+}
+
+#[test]
+fn numbers_the_context_table_gives_are_kept() {
+    let text = example_with_context(
+        "clear_at_tokens = 20000\nkeep_results = 2\nclear_at_least_tokens = 2000",
+    );
+    assert_eq!(
+        read(&text).unwrap().context,
+        Some(ContextSettings {
+            clear_at_tokens: 20_000,
+            keep_results: 2,
+            clear_at_least_tokens: 2_000,
+        })
+    );
+}
+
+#[test]
+fn a_context_table_is_refused_without_a_window_with_a_0_threshold_or_a_wrong_key() {
+    let no_window = format!("{EXAMPLE}\n[context]\nkeep_results = 2\n");
+    let error = read(&no_window).unwrap_err();
+    assert!(
+        matches!(error, ProfileError::ContextWithoutWindow),
+        "got {error}"
+    );
+    let error = read(&example_with_context("clear_at_tokens = 0")).unwrap_err();
+    assert!(
+        matches!(error, ProfileError::NoClearAtTokens),
+        "got {error}"
+    );
+    let error = read(&example_with_context("keep_result = 2")).unwrap_err();
+    assert!(matches!(error, ProfileError::UnknownKey(_)), "got {error}");
+}
+
+// Its API checks that earlier turns come back unchanged when thinking is sent back, so the
+// adapter cannot show the cleared line in place of old output.
+#[test]
+fn an_anthropic_profile_cannot_clear() {
+    let anthropic = example_with_context("")
+        .replace(
+            "provider = \"openai-compatible\"",
+            "provider = \"anthropic\"",
+        )
+        .replace("base_url = \"http://localhost:8080/v1\"\n", "");
+    let error = read(&anthropic).unwrap_err();
+    assert!(
+        matches!(error, ProfileError::ClearingNotSupported),
+        "got {error}"
+    );
+    assert!(read(&anthropic.replace("[context]\n", "")).is_ok());
+}
+
+// Like the window, the table stays out of the hash of a profile that does not have it, so the
+// fixed-order test above still holds.
+#[test]
+fn the_context_table_is_part_of_the_hash_only_when_given() {
+    let without = read(EXAMPLE).unwrap();
+    assert!(!serde_json::to_string(&without).unwrap().contains("context"));
+    let with = read(&example_with_context("")).unwrap();
+    assert!(serde_json::to_string(&with).unwrap().ends_with(
+        r#""context":{"clear_at_tokens":160000,"keep_results":10,"clear_at_least_tokens":20000}}"#
+    ));
 }
 
 #[test]

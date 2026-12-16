@@ -430,7 +430,11 @@ fn cache_spans(share: f64, cold: Option<ColdCache>, theme: &Theme) -> Vec<Span<'
                 Style::new().fg(theme.red),
             ),
             Span::styled(
-                format!(" after a {} pause", duration(cold.pause.as_secs())),
+                if cold.after_clear {
+                    " after a clear".to_owned()
+                } else {
+                    format!(" after a {} pause", duration(cold.pause.as_secs()))
+                },
                 faint,
             ),
         ],
@@ -695,8 +699,9 @@ mod tests {
         cold.cache_read_share = Some(0.02);
         cold.cold = Some(ColdCache {
             pause: Duration::from_secs(420),
+            after_clear: false,
         });
-        state.meter = Some(cold);
+        state.meter = Some(cold.clone());
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
         let last = text(&buffer)
             .lines()
@@ -710,6 +715,19 @@ mod tests {
         let cold_at = last.find("2% cold").expect("the cold share is shown");
         let column = u16::try_from(last[..cold_at].chars().count()).expect("the row is short");
         assert_eq!(colour_at(&buffer, column, 37).0, DARK.red);
+
+        cold.cold = Some(ColdCache {
+            pause: Duration::from_secs(420),
+            after_clear: true,
+        });
+        state.meter = Some(cold);
+        let buffer = drawn(&mut state, 100, 38, "00:51.000");
+        let last = text(&buffer)
+            .lines()
+            .last()
+            .expect("the screen has rows")
+            .to_owned();
+        assert!(last.contains("cache 2% cold after a clear"), "{last:?}");
     }
 
     #[test]

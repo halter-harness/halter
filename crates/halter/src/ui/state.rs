@@ -140,6 +140,7 @@ impl State {
             | Entry::UserMessage { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
+            | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. } => {}
         }
         let ends_a_call = matches!(
