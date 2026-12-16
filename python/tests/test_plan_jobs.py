@@ -190,7 +190,9 @@ def test_a_comparison_gets_one_job_per_benchmark_that_harbor_accepts(repository:
         "2027-01-02-shorter-prompt-beta-bench.json",
     ]
     for job in written:
-        config = JobConfig.model_validate(json.loads(job.path.read_text()))
+        document = json.loads(job.path.read_text())
+        assert document["schema_version"] == 2
+        config = JobConfig.model_validate(document)
         assert config.n_samples == 3
         assert config.n_concurrent_trials == 16
         assert config.environment.type is not None
@@ -368,6 +370,12 @@ def test_a_missing_plan_is_refused(repository: Repository):
         write_job_files(repository.experiment, repository.task_folders, repository.builds, None)
 
 
+def test_a_plan_that_is_not_toml_is_refused(repository: Repository):
+    repository.plan = "kind = "
+
+    assert "plan.toml: can't be read" in repository.refusal()
+
+
 def test_a_plan_naming_a_missing_split_is_refused(repository: Repository):
     repository.plan = repository.plan.replace("example-pool.json", "other-pool.json")
 
@@ -483,18 +491,37 @@ def test_a_reference_arm_runs_as_harbors_own_agent(repository: Repository):
     assert candidate["import_path"] == "halter_harness.harbor_agent:HalterCandidate"
 
 
-def test_two_different_reference_harnesses_are_both_run(repository: Repository):
+@pytest.mark.parametrize(
+    ("first", "second"), [("mini-swe-agent", "terminus-2"), ("terminus-2", "mini-swe-agent")]
+)
+def test_two_different_reference_harnesses_are_both_run(
+    repository: Repository, first: str, second: str
+):
     halter_arm = 'kind = "halter"\ncommit = "{}"\nprofile = "harbor/example-model.toml"\n'
     reference = REFERENCE.split("\n", 2)[2]
-    repository.plan = repository.plan.replace(halter_arm.format(BASELINE_COMMIT), reference)
     repository.plan = repository.plan.replace(
-        halter_arm.format(CANDIDATE_COMMIT), reference.replace("mini-swe-agent", "terminus-2")
+        halter_arm.format(BASELINE_COMMIT), reference.replace("mini-swe-agent", first)
+    )
+    repository.plan = repository.plan.replace(
+        halter_arm.format(CANDIDATE_COMMIT), reference.replace("mini-swe-agent", second)
     )
 
     repository.write()
 
     agents = repository.job("alpha-bench")["agents"]
-    assert [agent["name"] for agent in agents] == ["mini-swe-agent", "terminus-2"]
+    assert [agent["name"] for agent in agents] == [first, second]
+
+
+def test_a_reference_arm_may_name_the_plans_model_alone(repository: Repository):
+    repository.plan = repository.plan.replace(
+        f'[baseline]\nkind = "halter"\ncommit = "{BASELINE_COMMIT}"\n'
+        'profile = "harbor/example-model.toml"\n',
+        REFERENCE.replace("example-provider/example-model-1", "example-model-1"),
+    )
+
+    repository.write()
+
+    assert repository.job("alpha-bench")["agents"][0]["model_name"] == "example-model-1"
 
 
 def test_a_reference_harness_harbor_lacks_is_refused(repository: Repository):
@@ -520,11 +547,14 @@ def test_one_reference_harness_as_both_arms_is_refused_whatever_its_version(
     assert "the same reference harness" in repository.refusal()
 
 
-def test_a_reference_arm_on_another_model_is_refused(repository: Repository):
+@pytest.mark.parametrize(
+    "model", ["example-provider/example-model-10", "another-provider/another-model"]
+)
+def test_a_reference_arm_on_another_model_is_refused(repository: Repository, model: str):
     repository.plan = repository.plan.replace(
         f'[baseline]\nkind = "halter"\ncommit = "{BASELINE_COMMIT}"\n'
         'profile = "harbor/example-model.toml"\n',
-        REFERENCE.replace("example-provider/example-model-1", "example-provider/example-model-10"),
+        REFERENCE.replace("example-provider/example-model-1", model),
     )
 
     assert "is not the plan's 'example-model-1'" in repository.refusal()
@@ -572,8 +602,9 @@ def test_a_planned_task_harbor_cant_load_is_refused(repository: Repository):
     assert "Harbor can't load alpha/three" in refusal
 
 
-def test_a_version_1_plan_is_refused(repository: Repository):
-    repository.plan = repository.plan.replace("schema_version = 2", "schema_version = 1")
+@pytest.mark.parametrize("version", ["1", "3"])
+def test_a_plan_of_another_version_is_refused(repository: Repository, version: str):
+    repository.plan = repository.plan.replace("schema_version = 2", f"schema_version = {version}")
 
     assert "job files need a version 2 plan" in repository.refusal()
 
