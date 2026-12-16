@@ -3,6 +3,16 @@
 
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
+
+/// How long the clipboard program may take. One takes a few milliseconds; one that takes
+/// longer, such as one waiting on a display that is gone, is stopped so the screen goes on.
+const TOOL_WAIT: Duration = Duration::from_secs(2);
 
 /// The escape code that asks the terminal to put `text` on the system clipboard (OSC 52).
 ///
@@ -20,6 +30,8 @@ pub(crate) struct Clipboard {
     tool: Option<Vec<String>>,
     /// Whether the terminal is one known to ignore the copy code, as Apple's Terminal does.
     terminal_ignores_copy_code: bool,
+    /// How long the program may take before it is stopped and counted as having failed.
+    wait: Duration,
 }
 
 /// Where a copy got to.
@@ -54,19 +66,20 @@ impl Clipboard {
             tool: tool.map(|words| words.iter().map(|word| (*word).to_owned()).collect()),
             terminal_ignores_copy_code: variable("TERM_PROGRAM").as_deref()
                 == Some("Apple_Terminal"),
+            wait: TOOL_WAIT,
         }
     }
 
     /// Copies `text`: sends the copy code to the terminal on `out`, then hands the text to the
-    /// clipboard program, and waits for it to end. Says where the copy got to. Fails only when
-    /// the terminal can't be written to.
+    /// clipboard program, and waits for it to end, stopping it if it takes too long. Says where
+    /// the copy got to. Fails only when the terminal can't be written to.
     pub(crate) fn copy(&self, text: &str, out: &mut impl Write) -> io::Result<Copied> {
         out.write_all(copy_code(text).as_bytes())?;
         out.flush()?;
         if self
             .tool
             .as_deref()
-            .is_some_and(|tool| run_tool(tool, text))
+            .is_some_and(|tool| run_tool(tool, text, self.wait))
         {
             return Ok(Copied::ToTheClipboard);
         }
@@ -78,9 +91,10 @@ impl Clipboard {
     }
 }
 
-/// Runs the clipboard program `tool` with `text` as its input, and says whether it took it.
-/// A program that is missing, or fails, took nothing.
-fn run_tool(tool: &[String], text: &str) -> bool {
+/// Runs the clipboard program `tool` with `text` as its input, and says whether it took it
+/// within `wait`. A program that is missing, fails or takes longer took nothing, and one that
+/// takes longer is killed and waited for, so nothing is left running.
+fn run_tool(tool: &[String], text: &str, wait: Duration) -> bool {
     let Some((program, arguments)) = tool.split_first() else {
         return false;
     };
@@ -93,13 +107,29 @@ fn run_tool(tool: &[String], text: &str) -> bool {
     else {
         return false;
     };
-    // Writing ends when the input is dropped, so the program sees the end of its input.
-    let written = child
-        .stdin
-        .take()
-        .is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok());
-    let ended = child.wait().is_ok_and(|status| status.success());
-    written && ended
+    let pid = child.id();
+    let input = child.stdin.take();
+    let text = text.to_owned();
+    let (finished, outcome) = mpsc::channel();
+    // Writing and waiting happen on a thread of their own, as either can block on a program
+    // that stops reading, and this one keeps the time.
+    let waiter = thread::spawn(move || {
+        // Writing ends when the input is dropped, so the program sees the end of its input.
+        let written = input.is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok());
+        let ended = child.wait().is_ok_and(|status| status.success());
+        // The receiver is gone only once the time ran out, and then the answer is not needed.
+        let _ = finished.send(written && ended);
+    });
+    let answer = outcome.recv_timeout(wait).ok();
+    if answer.is_none()
+        && let Ok(pid) = i32::try_from(pid)
+    {
+        // A program that ended just now can't be signalled, and needs nothing more.
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    // The waiter ends once the program has, which a kill makes at once.
+    let joined = waiter.join().is_ok();
+    answer.unwrap_or(false) && joined
 }
 
 /// The standard base64 alphabet.
@@ -171,6 +201,7 @@ mod tests {
         let clipboard = Clipboard {
             tool: Some(owned(&["sh", "-c", &format!("cat > '{}'", file.display())])),
             terminal_ignores_copy_code: true,
+            wait: Duration::from_secs(60),
         };
         let mut out = Vec::new();
 
@@ -193,6 +224,7 @@ mod tests {
             let mut clipboard = Clipboard {
                 tool: program,
                 terminal_ignores_copy_code: false,
+                wait: Duration::from_secs(60),
             };
             assert_eq!(
                 clipboard.copy("x", &mut out).unwrap(),
@@ -201,6 +233,18 @@ mod tests {
             clipboard.terminal_ignores_copy_code = true;
             assert_eq!(clipboard.copy("x", &mut out).unwrap(), Copied::Nowhere);
         }
+    }
+
+    #[test]
+    fn a_program_that_takes_too_long_is_stopped_and_took_nothing() {
+        let clipboard = Clipboard {
+            tool: Some(owned(&["sh", "-c", "exec sleep 30"])),
+            terminal_ignores_copy_code: true,
+            wait: Duration::ZERO,
+        };
+        let mut out = Vec::new();
+
+        assert_eq!(clipboard.copy("x", &mut out).unwrap(), Copied::Nowhere);
     }
 
     #[test]

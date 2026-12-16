@@ -94,6 +94,13 @@ impl Written {
         });
     }
 
+    /// Waits until row `row` of the screen, counted from 1, shows `wanted`. Unlike the written
+    /// text, this holds when the screen library skipped cells that already showed the right
+    /// character and moved the cursor past them.
+    fn wait_for_row(&mut self, row: usize, wanted: &str) {
+        self.wait_for_seen(wanted, |seen| shown_row(seen, row).contains(wanted));
+    }
+
     /// Waits until halter has written `wanted` after the first `from` bytes.
     fn wait_for_after(&mut self, wanted: &str, from: usize) {
         self.wait_for_seen(wanted, |seen| {
@@ -135,6 +142,59 @@ impl Written {
             self
         })
     }
+}
+
+/// The text that `written` leaves on row `row` of the screen, counted from 1. Follows cursor
+/// moves, carriage returns, new lines and whole-screen clears, and skips every other escape
+/// code. Each character takes one cell, which holds for the narrow text the tests look for.
+fn shown_row(written: &[u8], row: usize) -> String {
+    let text = String::from_utf8_lossy(written);
+    let mut chars = text.chars().peekable();
+    let (mut at_row, mut at_column) = (1, 1);
+    let mut cells: Vec<char> = Vec::new();
+    while let Some(next) = chars.next() {
+        match next {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    let mut code = String::new();
+                    while let Some(part) = chars.next_if(|part| !part.is_ascii_alphabetic()) {
+                        code.push(part);
+                    }
+                    let end = chars.next();
+                    if end == Some('H') {
+                        let mut numbers = code.split(';').map(|n| n.parse().unwrap_or(1));
+                        at_row = numbers.next().unwrap_or(1);
+                        at_column = numbers.next().unwrap_or(1);
+                    } else if end == Some('J') && code == "2" {
+                        cells.clear();
+                    }
+                }
+                // Text codes end with BEL or with ESC and a backslash.
+                Some(']') => {
+                    while let Some(part) = chars.next() {
+                        if part == '\u{7}'
+                            || (part == '\u{1b}' && chars.next_if_eq(&'\\').is_some())
+                        {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => at_column = 1,
+            '\n' => at_row += 1,
+            shown => {
+                if at_row == row {
+                    if cells.len() < at_column {
+                        cells.resize(at_column, ' ');
+                    }
+                    cells[at_column - 1] = shown;
+                }
+                at_column += 1;
+            }
+        }
+    }
+    cells.into_iter().collect()
 }
 
 /// `halter` running on a pseudo-terminal of 100 by 38.
@@ -618,6 +678,30 @@ fn control_y_sends_the_latest_reply_to_the_clipboard() {
     halter
         .written
         .wait_for("\u{1b}]52;c;VGhlIGRhdGVzIGFyZSBmaXhlZC4=\u{7}");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_copy_on_a_terminal_that_ignores_it_says_nothing_was_copied() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with_env(
+        &scratch,
+        &["--profile", profile.to_str().unwrap()],
+        &[("TERM_PROGRAM", "Apple_Terminal")],
+    );
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    halter.press("\u{19}");
+    // The status line, at the bottom.
+    halter
+        .written
+        .wait_for_row(38, "nothing was copied: this terminal ignores copies");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
