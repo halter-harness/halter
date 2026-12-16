@@ -1,0 +1,238 @@
+"""Read a finished Harbor job folder into one plain record per trial.
+
+This is the only module that reads Harbor's own files for the eval tool. What it returns holds
+no Harbor type, so the rest of the tool depends on the records alone.
+"""
+
+import hashlib
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from harbor.models.job.lock import LOCK_FILENAME, JobLock, TrialLock
+from harbor.models.job.result import JobResult
+from harbor.models.trial.result import TrialResult
+from pydantic import ValidationError
+
+from halter_harness.error_classes import (
+    COUNTED_FOR_CLASS,
+    GRADER_CRASH,
+    GRADER_GAVE_NO_REWARD,
+    Counted,
+)
+
+RESULT_FILENAME = "result.json"
+
+# The name of the number a grader writes for pass or fail. DeepSWE's grader writes several
+# numbers, and this is the one that decides.
+REWARD_KEY = "reward"
+
+
+@dataclass(frozen=True)
+class Tokens:
+    """A trial's tokens as Harbor counted them."""
+
+    uncached_input: int
+    cached_input: int
+    output: int
+
+
+@dataclass(frozen=True)
+class Trial:
+    """One finished trial: a try of one task by one agent.
+
+    A graded try has a reward of 0 or 1 and no lost class. A lost try has no reward, and its
+    lost class says why. The exception class is whatever Harbor recorded, on either kind.
+    """
+
+    job_name: str
+    trial_name: str
+    task_name: str
+    task_digest: str
+    agent_name: str
+    agent_version: str
+    model_name: str | None
+    reward: Literal[0, 1] | None
+    lost_class: str | None
+    exception_class: str | None
+    harbor_tokens: Tokens | None
+    harbor_cost_usd: float | None
+    started_at: datetime
+    finished_at: datetime
+    minutes: float
+    result_sha256: str
+    agent_dir: Path
+
+
+@dataclass(frozen=True)
+class Job:
+    """A finished job: the hash that ties a result to it, and every trial it ran."""
+
+    name: str
+    lock_sha256: str
+    harbor_version: str | None
+    trials: tuple[Trial, ...]
+
+
+@dataclass(frozen=True)
+class JobRefused:
+    """A job folder that can't be counted yet, with every reason found."""
+
+    folder: Path
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """How one trial counts: its reward, or the class that lost it."""
+
+    reward: Literal[0, 1] | None
+    lost_class: str | None
+
+
+def read_job(folder: Path) -> Job | JobRefused:
+    """Read every trial of a finished job, or say why the job can't be counted.
+
+    A job is refused while any planned trial has no result or was cancelled, when a trial ended
+    with a class the eval tool's table does not list, and when a reward is anything but pass,
+    fail or a crashed grader's -1.
+    """
+    try:
+        lock = JobLock.model_validate_json((folder / LOCK_FILENAME).read_text())
+        job_result = JobResult.model_validate_json((folder / RESULT_FILENAME).read_text())
+    except (OSError, ValidationError) as error:
+        return JobRefused(folder, (f"not a Harbor job folder: {error}",))
+
+    reasons: list[str] = []
+    trials: list[Trial] = []
+    trial_count = 0
+    for trial_folder in _trial_folders(folder):
+        trial_count += 1
+        read = _read_trial(folder.name, trial_folder)
+        if isinstance(read, str):
+            reasons.append(read)
+        else:
+            trials.append(read)
+
+    # A run is never read early, so it can't be stopped because it is winning.
+    if job_result.finished_at is None:
+        reasons.append("the job has not finished")
+    if trial_count != len(lock.trials):
+        reasons.append(f"{len(lock.trials)} trials were planned and {trial_count} have a result")
+    if reasons:
+        return JobRefused(folder, tuple(reasons))
+    return Job(
+        name=folder.name,
+        lock_sha256=_sha256_of(folder / LOCK_FILENAME),
+        harbor_version=lock.harbor.version,
+        trials=tuple(sorted(trials, key=lambda trial: trial.trial_name)),
+    )
+
+
+def _trial_folders(job_folder: Path) -> Iterator[Path]:
+    """Every folder of the job that holds a trial's result file."""
+    for path in sorted(job_folder.iterdir()):
+        if path.is_dir() and (path / RESULT_FILENAME).is_file():
+            yield path
+
+
+def _read_trial(job_name: str, folder: Path) -> Trial | str:
+    """Read one trial folder into a record, or say why it can't be counted."""
+    result_path = folder / RESULT_FILENAME
+    try:
+        result = TrialResult.model_validate_json(result_path.read_text())
+        # The trial's lock holds the digest of the task's content as the trial ran it.
+        task_lock = TrialLock.model_validate_json((folder / LOCK_FILENAME).read_text()).task
+    except (OSError, ValidationError) as error:
+        return f"{folder.name}: not a Harbor trial folder: {error}"
+    if result.step_results:
+        return f"{folder.name}: a trial in several steps is not one this tool can count"
+    if result.started_at is None or result.finished_at is None:
+        return f"{folder.name}: the trial has no start or end time"
+    outcome = _outcome(result)
+    if isinstance(outcome, str):
+        return f"{folder.name}: {outcome}"
+    return Trial(
+        job_name=job_name,
+        trial_name=result.trial_name,
+        task_name=result.task_name,
+        task_digest=task_lock.digest,
+        agent_name=result.agent_info.name,
+        agent_version=result.agent_info.version,
+        model_name=result.agent_info.model_info.name if result.agent_info.model_info else None,
+        reward=outcome.reward,
+        lost_class=outcome.lost_class,
+        exception_class=_exception_class(result),
+        harbor_tokens=_tokens(result),
+        harbor_cost_usd=result.agent_result.cost_usd if result.agent_result else None,
+        started_at=result.started_at,
+        finished_at=result.finished_at,
+        minutes=(result.finished_at - result.started_at).total_seconds() / 60,
+        result_sha256=_sha256_of(result_path),
+        agent_dir=folder / "agent",
+    )
+
+
+def _exception_class(result: TrialResult) -> str | None:
+    """The class of the exception the trial ended with, if any."""
+    return result.exception_info.exception_type if result.exception_info else None
+
+
+def _outcome(result: TrialResult) -> _Outcome | str:
+    """How the trial counts, by the eval tool's table, or why it can't be counted."""
+    exception_class = _exception_class(result)
+    if exception_class is not None:
+        counted = COUNTED_FOR_CLASS.get(exception_class)
+        if counted is None:
+            return f"ended with {exception_class}, which the eval tool's table does not list"
+        if counted is Counted.UNFINISHED:
+            return f"ended with {exception_class}, so the job has not finished"
+        if counted is Counted.LOST:
+            return _Outcome(reward=None, lost_class=exception_class)
+        if not _rewards(result):
+            return _Outcome(reward=None, lost_class=GRADER_GAVE_NO_REWARD)
+    return _graded_outcome(result)
+
+
+def _rewards(result: TrialResult) -> dict[str, float | int]:
+    """Every number the grader wrote, empty when it wrote none."""
+    if result.verifier_result is None or result.verifier_result.rewards is None:
+        return {}
+    return result.verifier_result.rewards
+
+
+def _graded_outcome(result: TrialResult) -> _Outcome | str:
+    """Read the reward of a trial whose grade counts."""
+    rewards = _rewards(result)
+    if REWARD_KEY not in rewards:
+        return f"the grader wrote no number named {REWARD_KEY!r}"
+    reward = rewards[REWARD_KEY]
+    if reward == -1:
+        return _Outcome(reward=None, lost_class=GRADER_CRASH)
+    if reward == 0:
+        return _Outcome(reward=0, lost_class=None)
+    if reward == 1:
+        return _Outcome(reward=1, lost_class=None)
+    return f"reward {reward} is neither pass, fail nor a crashed grader's -1"
+
+
+def _tokens(result: TrialResult) -> Tokens | None:
+    """Harbor's token counts, which hold the cached tokens inside the input count."""
+    context = result.agent_result
+    if context is None:
+        return None
+    input_tokens, cached, output = (
+        context.n_input_tokens,
+        context.n_cache_tokens,
+        context.n_output_tokens,
+    )
+    if input_tokens is None or cached is None or output is None:
+        return None
+    return Tokens(uncached_input=input_tokens - cached, cached_input=cached, output=output)
+
+
+def _sha256_of(path: Path) -> str:
+    """The hex sha256 of a file's bytes."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
