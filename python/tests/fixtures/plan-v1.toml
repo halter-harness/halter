@@ -1,0 +1,27 @@
+# Made-up plan used only by the tests.
+schema_version = 1
+title = "Shorter system prompt"
+hypothesis = "Removing repeated tool advice from the prompt cuts cost without hurting the score."
+change = "System prompt drops its second paragraph."
+expected_effect_points = 0
+tries_per_task = 3
+cost_cap_usd = 50
+
+[baseline]
+git_ref = "main"
+
+[candidate]
+git_ref = "shorter-prompt"
+
+[model]
+id = "example-model-1"
+provider = "example-provider"
+
+[tasks]
+dataset = "example-bench"
+dataset_version = "1.0"
+split = "held-out"
+
+[pass_rule]
+confidence = 0.90
+rule = "Keep when the lower edge of the paired interval is above zero."

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/halter-harness/halter/experiments/schema/plan-v1.schema.json",
+  "title": "Experiment plan, version 1",
+  "description": "plan.toml: written by a person and merged by pull request before the run. It says what is being tested and what result counts as a pass.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "title", "hypothesis", "change", "baseline", "candidate", "model", "tasks", "tries_per_task", "pass_rule", "cost_cap_usd"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "hypothesis": { "type": "string", "minLength": 1, "description": "What we expect to happen, and why." },
+    "change": { "type": "string", "minLength": 1, "description": "The one thing that differs between baseline and candidate." },
+    "expected_effect_points": { "type": "number", "description": "Expected score change in percentage points, if there is a guess." },
+    "baseline": { "$ref": "#/$defs/harness_version" },
+    "candidate": { "$ref": "#/$defs/harness_version" },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "provider"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "The model id exactly as sent to the provider." },
+        "provider": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dataset", "dataset_version", "split"],
+      "properties": {
+        "dataset": { "type": "string", "minLength": 1 },
+        "dataset_version": { "type": "string", "minLength": 1 },
+        "split": { "enum": ["dev", "held-out"], "description": "dev for screening, held-out for the gate." }
+      }
+    },
+    "tries_per_task": { "type": "integer", "minimum": 1 },
+    "pass_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confidence", "rule"],
+      "properties": {
+        "confidence": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Two-sided level of the paired interval. The project default is 0.90." },
+        "rule": { "type": "string", "minLength": 1, "description": "The pass rule in words, for example: keep when the lower edge of the paired interval is above zero." }
+      }
+    },
+    "cost_cap_usd": { "type": "number", "exclusiveMinimum": 0 }
+  },
+  "$defs": {
+    "harness_version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["git_ref"],
+      "properties": {
+        "git_ref": { "type": "string", "minLength": 1, "description": "A commit, tag or branch of this repository." },
+        "profile": { "type": "string", "description": "The harness profile used, if not the default." }
+      }
+    }
+  }
+}

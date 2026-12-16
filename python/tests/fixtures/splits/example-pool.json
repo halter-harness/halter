@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "seed": 7,
+  "datasets": [
+    {
+      "benchmark": "example-bench",
+      "name": "example/example-bench",
+      "version": "1.0",
+      "content_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  ],
+  "tasks": [
+    {
+      "benchmark": "example-bench",
+      "name": "fix-the-parser",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "project": "parser",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "example-bench",
+      "name": "add-a-flag",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "project": "cli",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "example-bench",
+      "name": "tune-the-cache",
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "project": "cache",
+      "split": "removed",
+      "removed_because": "the reference solution failed on its second try",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "error": "VerifierTimeoutError"
+          }
+        ]
+      }
+    }
+  ]
+}

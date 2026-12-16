@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/halter-harness/halter/experiments/schema/split.schema.json",
+  "title": "Task split",
+  "description": "A file in experiments/splits/: written once by halter-split-tasks from the task checks, committed and never edited. It puts every task of a pool in the development split, the held-out split, or neither.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "seed", "datasets", "tasks"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "seed": { "type": "integer", "minimum": 0, "description": "The seed of the draw, so anyone can draw it again." },
+    "datasets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["benchmark", "name", "version", "content_digest"],
+        "properties": {
+          "benchmark": { "$ref": "#/$defs/benchmark" },
+          "name": { "type": "string", "minLength": 1, "description": "The dataset's name on Harbor Hub." },
+          "version": { "type": "string", "minLength": 1 },
+          "content_digest": { "$ref": "#/$defs/digest", "description": "Harbor's hash of the whole dataset as it was drawn." }
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Every task of every dataset. Within a benchmark, the drawn tasks come in the order of the draw, so a pilot can take the first few.",
+      "items": { "$ref": "#/$defs/task" }
+    }
+  },
+  "$defs": {
+    "benchmark": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$", "description": "A short name for the dataset, used in task rows and per-benchmark scores." },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["benchmark", "name", "digest", "project", "split", "checks"],
+      "properties": {
+        "benchmark": { "$ref": "#/$defs/benchmark" },
+        "name": { "type": "string", "minLength": 1 },
+        "digest": { "$ref": "#/$defs/digest", "description": "Harbor's digest of the task's content, so a trial of a changed task is refused." },
+        "project": { "type": "string", "minLength": 1, "description": "The project or family the task belongs to. All tasks of one project sit in the same split." },
+        "split": { "enum": ["dev", "held-out", "removed"] },
+        "removed_because": { "type": "string", "minLength": 1, "description": "Why a task that failed a check is in neither split." },
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nop", "oracle"],
+          "properties": {
+            "nop": { "$ref": "#/$defs/check_tries", "description": "Harbor's agent that does nothing. Each try must score 0." },
+            "oracle": { "$ref": "#/$defs/check_tries", "description": "Harbor's agent that runs the task's own solution. Each try must score 1." }
+          }
+        }
+      },
+      "if": { "properties": { "split": { "const": "removed" } } },
+      "then": { "required": ["removed_because"] },
+      "else": { "not": { "required": ["removed_because"] } }
+    },
+    "check_tries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "description": "One try of a check: the reward the grader wrote, or the Harbor error class the trial ended with.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reward"],
+            "properties": { "reward": { "type": "number" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["error"],
+            "properties": { "error": { "type": "string", "minLength": 1 } }
+          }
+        ]
+      }
+    }
+  }
+}

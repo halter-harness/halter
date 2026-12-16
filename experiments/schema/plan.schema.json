@@ -1,58 +1,129 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/halter-harness/halter/experiments/schema/plan.schema.json",
-  "title": "Experiment plan",
-  "description": "plan.toml: written by a person and merged by pull request before the run. It says what is being tested and what result counts as a pass.",
+  "title": "Experiment plan, version 2",
+  "description": "plan.toml: written by a person and merged by pull request before the run. A plan is either a comparison of two arms or a set of task checks.",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "title", "hypothesis", "change", "baseline", "candidate", "model", "tasks", "tries_per_task", "pass_rule", "cost_cap_usd"],
+  "required": ["schema_version", "kind"],
   "properties": {
-    "schema_version": { "const": 1 },
-    "title": { "type": "string", "minLength": 1 },
-    "hypothesis": { "type": "string", "minLength": 1, "description": "What we expect to happen, and why." },
-    "change": { "type": "string", "minLength": 1, "description": "The one thing that differs between baseline and candidate." },
-    "expected_effect_points": { "type": "number", "description": "Expected score change in percentage points, if there is a guess." },
-    "baseline": { "$ref": "#/$defs/harness_version" },
-    "candidate": { "$ref": "#/$defs/harness_version" },
-    "model": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["id", "provider"],
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "description": "The model id exactly as sent to the provider." },
-        "provider": { "type": "string", "minLength": 1 }
-      }
-    },
-    "tasks": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["dataset", "dataset_version", "split"],
-      "properties": {
-        "dataset": { "type": "string", "minLength": 1 },
-        "dataset_version": { "type": "string", "minLength": 1 },
-        "split": { "enum": ["dev", "held-out"], "description": "dev for screening, held-out for the gate." }
-      }
-    },
-    "tries_per_task": { "type": "integer", "minimum": 1 },
-    "pass_rule": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["confidence", "rule"],
-      "properties": {
-        "confidence": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Two-sided level of the paired interval. The project default is 0.90." },
-        "rule": { "type": "string", "minLength": 1, "description": "The pass rule in words, for example: keep when the lower edge of the paired interval is above zero." }
-      }
-    },
-    "cost_cap_usd": { "type": "number", "exclusiveMinimum": 0 }
+    "schema_version": { "const": 2 },
+    "kind": { "enum": ["comparison", "task-checks"] }
   },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "comparison" } }, "required": ["kind"] },
+      "then": { "$ref": "#/$defs/comparison" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "task-checks" } }, "required": ["kind"] },
+      "then": { "$ref": "#/$defs/task_checks" }
+    }
+  ],
   "$defs": {
-    "harness_version": {
+    "comparison": {
+      "description": "Two arms run on the same tasks in one Harbor job per benchmark, and a fixed rule decides whether the candidate is better.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["git_ref"],
+      "required": ["schema_version", "kind", "title", "hypothesis", "change", "claim", "baseline", "candidate", "model", "tasks", "tries_per_task", "sandbox", "cost_cap_usd", "trial_cost_cap_usd"],
       "properties": {
-        "git_ref": { "type": "string", "minLength": 1, "description": "A commit, tag or branch of this repository." },
-        "profile": { "type": "string", "description": "The harness profile used, if not the default." }
+        "schema_version": { "const": 2 },
+        "kind": { "const": "comparison" },
+        "title": { "type": "string", "minLength": 1 },
+        "hypothesis": { "type": "string", "minLength": 1, "description": "What we expect to happen, and why." },
+        "change": { "type": "string", "minLength": 1, "description": "The one thing that differs between baseline and candidate." },
+        "claim": {
+          "enum": ["score", "cost"],
+          "description": "What the change claims: a better score or a lower cost. Only that claim's keep rule can keep it."
+        },
+        "expected_effect_points": { "type": "number", "description": "Expected score change in percentage points, if there is a guess." },
+        "baseline": { "$ref": "#/$defs/arm" },
+        "candidate": { "$ref": "#/$defs/arm" },
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "provider", "snapshot"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1, "description": "The model id exactly as sent to the provider." },
+            "provider": { "type": "string", "minLength": 1 },
+            "snapshot": { "type": "string", "minLength": 1, "description": "The snapshot the provider's own page named behind the id on the day the plan was written, since an alias can move." }
+          }
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["split_file", "split"],
+          "properties": {
+            "split_file": { "type": "string", "pattern": "^splits/[a-z0-9][a-z0-9.-]*\\.json$", "description": "The split file, relative to the experiments folder." },
+            "split": { "enum": ["dev", "held-out"], "description": "dev for screens, the baseline against itself and reference comparisons. held-out for confirms." },
+            "tasks_per_benchmark": { "type": "integer", "minimum": 1, "description": "Only a pilot sets this: it runs the first tasks of each benchmark in the split file's order." }
+          },
+          "if": { "properties": { "split": { "const": "held-out" } } },
+          "then": { "not": { "required": ["tasks_per_benchmark"] } }
+        },
+        "tries_per_task": { "type": "integer", "minimum": 1 },
+        "sandbox": { "enum": ["daytona", "docker"], "description": "Where Harbor starts the trials' sandboxes." },
+        "cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most the whole run may spend on the model, in US dollars." },
+        "trial_cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most one trial may spend, given to Halter as its cost cap." }
+      }
+    },
+    "arm": {
+      "description": "A Halter build named by a full commit id and a profile, or another harness that Harbor ships an adapter for.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": { "kind": { "enum": ["halter", "reference"] } },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "halter" } }, "required": ["kind"] },
+          "then": {
+            "additionalProperties": false,
+            "required": ["kind", "commit", "profile"],
+            "properties": {
+              "kind": { "const": "halter" },
+              "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "A full commit id, since a branch name moves." },
+              "profile": { "type": "string", "minLength": 1, "description": "The profile file, relative to the repository's root." }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "reference" } }, "required": ["kind"] },
+          "then": {
+            "additionalProperties": false,
+            "required": ["kind", "agent", "version", "model"],
+            "properties": {
+              "kind": { "const": "reference" },
+              "agent": { "type": "string", "minLength": 1, "description": "The harness's name in Harbor, such as mini-swe-agent." },
+              "version": { "type": "string", "minLength": 1 },
+              "model": { "type": "string", "minLength": 1, "description": "The model as Harbor's -m takes it for that harness." }
+            }
+          }
+        }
+      ]
+    },
+    "task_checks": {
+      "description": "Harbor's do-nothing and reference-solution agents on every task of the named datasets. Its outcome is a split file, not a result.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "kind", "title", "hypothesis", "datasets", "tries_per_check", "sandbox"],
+      "properties": {
+        "schema_version": { "const": 2 },
+        "kind": { "const": "task-checks" },
+        "title": { "type": "string", "minLength": 1 },
+        "hypothesis": { "type": "string", "minLength": 1 },
+        "datasets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "description": "The dataset's name on Harbor Hub." },
+              "version": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "tries_per_check": { "type": "integer", "minimum": 2, "description": "Each check runs at least twice, so a verdict that changes between runs shows." },
+        "sandbox": { "enum": ["daytona", "docker"] }
       }
     }
   }

@@ -1,0 +1,11 @@
+# Made-up task-check plan used only by the tests.
+schema_version = 2
+kind = "task-checks"
+title = "Check the example pool's graders"
+hypothesis = "Every task's grader fails work left undone and passes the task's own solution."
+tries_per_check = 2
+sandbox = "docker"
+
+[[datasets]]
+name = "example/example-bench"
+version = "1.0"
