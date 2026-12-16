@@ -127,7 +127,8 @@ fn a_long_file_is_cut_at_the_last_line_end_within_the_limit() {
 #[test]
 fn a_file_of_exactly_the_limit_is_kept_whole() {
     let scratch = Scratch::new();
-    let whole = "x".repeat(MAX_INSTRUCTIONS_BYTES);
+    // A line end before the end, so a limit off by one would cut the last line.
+    let whole = format!("x\n{}", "y".repeat(MAX_INSTRUCTIONS_BYTES - 2));
     scratch.write(whole.as_bytes());
 
     let Some(ProjectInstructions::Read {
@@ -169,4 +170,26 @@ fn a_file_that_cannot_be_looked_at_is_reported() {
     let reason = reason(read(&not_a_folder));
 
     assert!(reason.starts_with("it could not be read: "), "{reason}");
+}
+
+#[test]
+fn a_long_file_with_a_bad_byte_and_no_line_end_is_not_used() {
+    let scratch = Scratch::new();
+    let mut whole = b"a\xff".to_vec();
+    whole.extend(std::iter::repeat_n(b'b', MAX_INSTRUCTIONS_BYTES));
+    scratch.write(&whole);
+
+    assert_eq!(reason(read(scratch.path())), "it is not UTF-8 text");
+}
+
+#[test]
+fn a_named_pipe_is_not_read() {
+    let scratch = Scratch::new();
+    let made = std::process::Command::new("mkfifo")
+        .arg(scratch.path().join("AGENTS.md"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    assert_eq!(reason(read(scratch.path())), "it is not a regular file");
 }

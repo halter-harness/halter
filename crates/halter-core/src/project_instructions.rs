@@ -1,8 +1,12 @@
 //! The project's own instructions, read once from AGENTS.md in the workspace root.
 
-use std::fs::{self, File};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+
+use nix::errno::Errno;
+use nix::fcntl::OFlag;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -74,21 +78,18 @@ impl ProjectInstructions {
 /// part is not UTF-8 is not used. A file past `MAX_INSTRUCTIONS_BYTES` is cut at the last line
 /// end before the limit.
 pub fn read(workspace: &Path) -> Option<ProjectInstructions> {
-    let path = workspace.join(INSTRUCTIONS_FILE);
     let not_used = |reason: String| Some(ProjectInstructions::NotUsed { reason });
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
+    let file = match open_without_following(&workspace.join(INSTRUCTIONS_FILE)) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) if error.raw_os_error() == Some(Errno::ELOOP as i32) => {
+            return not_used("it is a link, which could point at any file".to_owned());
+        }
         Err(error) => return not_used(format!("it could not be read: {error}")),
     };
-    if metadata.is_symlink() {
-        return not_used("it is a link, which could point at any file".to_owned());
-    }
-    if !metadata.is_file() {
-        return not_used("it is not a regular file".to_owned());
-    }
-    let (kept, total) = match read_start(&path) {
-        Ok(read) => read,
+    let (kept, total) = match read_start(file) {
+        Ok(Some(read)) => read,
+        Ok(None) => return not_used("it is not a regular file".to_owned()),
         Err(error) => return not_used(format!("it could not be read: {error}")),
     };
     let kept = cut_at_line_end(kept, total);
@@ -103,16 +104,29 @@ pub fn read(workspace: &Path) -> Option<ProjectInstructions> {
     }
 }
 
-/// The first bytes of the file, up to the limit, and the file's whole size.
-fn read_start(path: &Path) -> io::Result<(Vec<u8>, u64)> {
-    let file = File::open(path)?;
-    let size = file.metadata()?.len();
+/// Opens the file for reading, refusing a link at the last step of the path. The open does not
+/// wait, so a named pipe left in its place cannot hold up the session's start.
+fn open_without_following(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+        .open(path)
+}
+
+/// The first bytes of the file, up to the limit, and the file's whole size, or none when what
+/// was opened is not a regular file. The check is on the opened file itself, so the name cannot
+/// be swapped for something else between a check and the read.
+fn read_start(file: File) -> io::Result<Option<(Vec<u8>, u64)>> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
     let mut start = Vec::new();
     file.take(MAX_INSTRUCTIONS_BYTES as u64)
         .read_to_end(&mut start)?;
     // A file that grew after its size was taken is at least as long as what was read.
-    let total = size.max(start.len() as u64);
-    Ok((start, total))
+    let total = metadata.len().max(start.len() as u64);
+    Ok(Some((start, total)))
 }
 
 /// The bytes kept from the file's start: all of them when the file fits, else everything up to
@@ -125,9 +139,11 @@ fn cut_at_line_end(mut start: Vec<u8>, total: u64) -> Vec<u8> {
     start.truncate(MAX_INSTRUCTIONS_BYTES);
     let end = match start.iter().rposition(|&byte| byte == b'\n') {
         Some(newline) => newline + 1,
+        // Only a character the limit split is trimmed. Any other bad byte is kept, so the
+        // text is refused as not UTF-8.
         None => match std::str::from_utf8(&start) {
-            Ok(_) => start.len(),
-            Err(error) => error.valid_up_to(),
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Ok(_) | Err(_) => start.len(),
         },
     };
     start.truncate(end);
