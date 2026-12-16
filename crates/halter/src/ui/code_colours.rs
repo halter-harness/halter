@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use ratatui::style::Color;
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{self, ScopeSelectors, StyleModifier, ThemeItem, ThemeSettings};
+use syntect::highlighting::{self, ScopeSelectors, StyleModifier, ThemeItem};
 use syntect::parsing::SyntaxSet;
 
 use crate::ui::theme::Theme;
@@ -50,13 +50,54 @@ impl Role {
 /// One line of code as runs of one role each.
 pub(crate) type ColouredLine = Vec<(Role, String)>;
 
-/// The most code blocks kept coloured. The screen lays the whole conversation out on every
-/// draw, so colouring is kept rather than done again, and the oldest go when there are more.
-const KEPT_BLOCKS: usize = 256;
+/// The most code blocks kept coloured, far more than a session holds. The screen lays the
+/// whole conversation out on every draw, so each block is coloured once and kept.
+const KEPT_BLOCKS: usize = 4096;
 
 thread_local! {
     // The screen is drawn from one thread, so its kept colours live there.
-    static KEPT: RefCell<HashMap<u64, Rc<Vec<ColouredLine>>>> = RefCell::new(HashMap::new());
+    static KEPT: RefCell<Kept> = RefCell::new(Kept::new(KEPT_BLOCKS));
+}
+
+/// Coloured blocks by a hash of their language and text. Past its capacity the block used
+/// longest ago goes.
+struct Kept {
+    capacity: usize,
+    // Each block with the use count at its last use.
+    blocks: HashMap<u64, (Rc<Vec<ColouredLine>>, u64)>,
+    uses: u64,
+}
+
+impl Kept {
+    fn new(capacity: usize) -> Kept {
+        Kept {
+            capacity,
+            blocks: HashMap::new(),
+            uses: 0,
+        }
+    }
+
+    fn get(&mut self, key: u64) -> Option<Rc<Vec<ColouredLine>>> {
+        self.uses += 1;
+        let (block, last_use) = self.blocks.get_mut(&key)?;
+        *last_use = self.uses;
+        Some(Rc::clone(block))
+    }
+
+    fn insert(&mut self, key: u64, block: Rc<Vec<ColouredLine>>) {
+        if self.blocks.len() >= self.capacity {
+            let oldest = self
+                .blocks
+                .iter()
+                .min_by_key(|(_, (_, last_use))| *last_use)
+                .map(|(key, _)| *key);
+            if let Some(oldest) = oldest {
+                self.blocks.remove(&oldest);
+            }
+        }
+        self.uses += 1;
+        self.blocks.insert(key, (block, self.uses));
+    }
 }
 
 /// The lines of a code block in `language`, coloured, or none when the language is not one
@@ -67,7 +108,7 @@ pub(crate) fn coloured_lines(language: &str, lines: &[&str]) -> Option<Rc<Vec<Co
     let mut hasher = DefaultHasher::new();
     (language, lines).hash(&mut hasher);
     let key = hasher.finish();
-    if let Some(kept) = KEPT.with(|kept| kept.borrow().get(&key).cloned()) {
+    if let Some(kept) = KEPT.with(|kept| kept.borrow_mut().get(key)) {
         return Some(kept);
     }
     let roles = roles();
@@ -88,13 +129,7 @@ pub(crate) fn coloured_lines(language: &str, lines: &[&str]) -> Option<Rc<Vec<Co
         })
         .collect();
     let coloured = Rc::new(coloured);
-    KEPT.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if kept.len() >= KEPT_BLOCKS {
-            kept.clear();
-        }
-        kept.insert(key, Rc::clone(&coloured));
-    });
+    KEPT.with(|kept| kept.borrow_mut().insert(key, Rc::clone(&coloured)));
     Some(coloured)
 }
 
@@ -128,10 +163,6 @@ fn roles() -> &'static highlighting::Theme {
             },
         };
         highlighting::Theme {
-            settings: ThemeSettings {
-                foreground: Some(role_colour(Role::Plain)),
-                ..ThemeSettings::default()
-            },
             scopes: vec![
                 item("comment", Role::Comment),
                 item("string", Role::Text),
@@ -231,6 +262,24 @@ mod tests {
         assert!(coloured_lines("shell", &["ls -la"]).is_some());
         assert!(coloured_lines("no-such-language", &["x"]).is_none());
         assert!(coloured_lines("", &["x"]).is_none());
+    }
+
+    fn block(text: &str) -> Rc<Vec<ColouredLine>> {
+        Rc::new(vec![vec![(Role::Plain, text.to_owned())]])
+    }
+
+    #[test]
+    fn kept_blocks_past_the_capacity_drop_the_one_used_longest_ago() {
+        let mut kept = Kept::new(2);
+        kept.insert(1, block("one"));
+        kept.insert(2, block("two"));
+        assert!(kept.get(1).is_some());
+
+        kept.insert(3, block("three"));
+
+        assert!(kept.get(2).is_none());
+        assert!(kept.get(1).is_some());
+        assert!(kept.get(3).is_some());
     }
 
     #[test]

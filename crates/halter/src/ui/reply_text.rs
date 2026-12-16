@@ -32,7 +32,7 @@ pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> Vec<Row> {
     for line in text.split('\n') {
         if let Some(open) = &mut fence {
             if closes(line, open) {
-                rows.extend(code_block_rows(open, width, theme));
+                rows.extend(code_block_rows(open, Colours::ByLanguage, width, theme));
                 fence = None;
             } else {
                 open.lines.push(line);
@@ -46,21 +46,32 @@ pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> Vec<Row> {
         rows.extend(text_rows(line, width, theme));
     }
     if let Some(open) = &fence {
-        rows.extend(code_block_rows(open, width, theme));
+        rows.extend(code_block_rows(open, Colours::NotYet, width, theme));
     }
     rows
 }
 
+/// Whether a code block is coloured. One still streaming waits for its closing fence, so
+/// its growing text isn't coloured again on every draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Colours {
+    ByLanguage,
+    NotYet,
+}
+
 /// A code block on its fill: the language at the top, the code coloured by it where Halter
 /// knows it, and an empty row at the foot.
-fn code_block_rows(fence: &Fence, width: usize, theme: &Theme) -> Vec<Row> {
+fn code_block_rows(fence: &Fence, colours: Colours, width: usize, theme: &Theme) -> Vec<Row> {
     let label = Style::new().fg(theme.faint);
     let mut rows = vec![code_row(
         vec![(fence.language.to_owned(), label)],
         width,
         theme,
     )];
-    let coloured = coloured_lines(fence.language, &fence.lines);
+    let coloured = match colours {
+        Colours::ByLanguage => coloured_lines(fence.language, &fence.lines),
+        Colours::NotYet => None,
+    };
     for (index, line) in fence.lines.iter().enumerate() {
         let runs: Vec<(String, Style)> = match coloured.as_ref().and_then(|lines| lines.get(index))
         {
@@ -400,6 +411,22 @@ mod tests {
                 .flatten()
                 .all(|span| span.style.bg == Some(DARK.writing_fill))
         );
+    }
+
+    #[test]
+    fn code_still_streaming_is_coloured_once_its_fence_closes() {
+        let open = reply_rows("```python\ndef visit():", 40, &DARK);
+        assert_eq!(style_of(&open, "def visit():").fg, Some(DARK.text));
+
+        let closed = reply_rows("```python\ndef visit():\n```", 40, &DARK);
+        assert_eq!(style_of(&closed, "def").fg, Some(DARK.teal));
+    }
+
+    #[test]
+    fn a_character_wider_than_a_code_row_takes_a_row_of_its_own() {
+        let rows = reply_rows("```\n一\n```", 3, &DARK);
+
+        assert_eq!(text(&rows), ["", " 一", ""]);
     }
 
     #[test]
