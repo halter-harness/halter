@@ -11,6 +11,8 @@ mod foreground;
 mod git_branch;
 mod item_lines;
 mod key_names;
+mod layout;
+mod outline_lines;
 mod pager;
 #[cfg(test)]
 mod sample;

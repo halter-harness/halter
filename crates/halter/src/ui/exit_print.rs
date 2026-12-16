@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration};
+use crate::ui::layout::{Layout, Spacing};
 use crate::ui::state::{Activity, Item, State};
 use crate::ui::theme::Theme;
 
@@ -39,7 +40,13 @@ pub(crate) fn exit_print(
     width: usize,
     theme: &Theme,
 ) -> String {
-    let mut lines = conversation_lines(&state.items, Activity::Idle, now, width, theme);
+    // The conversation is printed as the screen showed it last, with room to read.
+    let layout = Layout {
+        view: state.view,
+        spacing: Spacing::Roomy,
+    };
+    let mut lines =
+        conversation_lines(&state.items, Activity::Idle, now, width, layout, theme).lines;
     lines.push(Line::default());
     lines.extend(summary_lines(state, session, theme));
     ansi_text(&lines, theme)
@@ -143,6 +150,7 @@ mod tests {
     use halter_core::event::EndReason;
 
     use super::*;
+    use crate::ui::layout::View;
     use crate::ui::theme::DARK;
 
     fn nothing_used() -> Totals {
@@ -242,8 +250,13 @@ mod tests {
             Activity::Idle,
             Timestamp::UNIX_EPOCH,
             100,
+            Layout {
+                view: View::Folded,
+                spacing: Spacing::Roomy,
+            },
             &DARK,
         )
+        .lines
         .iter()
         .map(|line| line.to_string().trim_end().to_owned())
         .collect();
@@ -274,5 +287,37 @@ mod tests {
         assert_eq!(grouped(1_234_567), "1,234,567");
         assert_eq!(counted(1, "turn"), "1 turn");
         assert_eq!(counted(1_000, "turn"), "1,000 turns");
+    }
+
+    #[test]
+    fn the_print_follows_the_view_the_screen_showed_last() {
+        let mut state = ended_session();
+        let session = Session {
+            id: "0193f2a1-0000-7000-8000-000000000000",
+            resume_command: "halter resume 0193f2a1 \"...\"",
+        };
+        let folded = without_escapes(&exit_print(
+            &state,
+            &session,
+            Timestamp::UNIX_EPOCH,
+            100,
+            &DARK,
+        ));
+
+        state.view = View::Outline;
+        let outline = without_escapes(&exit_print(
+            &state,
+            &session,
+            Timestamp::UNIX_EPOCH,
+            100,
+            &DARK,
+        ));
+
+        // The outline's band is one row, where the folded view pads it above and below.
+        assert!(
+            outline.lines().count() < folded.lines().count(),
+            "{outline}"
+        );
+        assert!(outline.contains("fix the failing date test"), "{outline}");
     }
 }

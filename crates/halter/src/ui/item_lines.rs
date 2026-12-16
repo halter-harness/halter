@@ -8,9 +8,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
+use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::outline_lines;
 use crate::ui::state::{Activity, Item, seconds_between};
 use crate::ui::step_lines::{
-    Run, command_lines, edit_lines, message_lines, not_run_lines, notice_lines,
+    Run, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
 };
 use crate::ui::theme::{Theme, marks};
 
@@ -26,101 +28,163 @@ const REPLY_WIDTH: usize = 88;
 /// Tabs are drawn as spaces up to the next multiple of this.
 const TAB_STOP: usize = 8;
 
-/// The conversation's lines, oldest first, for a window `width` columns wide. `now` times a
-/// model call that has sent nothing back yet.
+/// The conversation drawn as lines, with where each item starts among them.
+pub(crate) struct Conversation {
+    /// The lines, oldest first.
+    pub(crate) lines: Vec<Line<'static>>,
+    /// For each item, the index of its first line.
+    pub(crate) item_starts: Vec<usize>,
+}
+
+/// The conversation's lines, oldest first, for a window `width` columns wide, in the view and
+/// spacing given. `now` times a model call that has sent nothing back yet.
 pub(crate) fn conversation_lines(
     items: &[Item],
     activity: Activity,
     now: Timestamp,
     width: usize,
+    layout: Layout,
     theme: &Theme,
-) -> Vec<Line<'static>> {
+) -> Conversation {
     let mut lines = Vec::new();
+    let mut item_starts = Vec::with_capacity(items.len());
+    // The outline and compact spacing leave out the empty rail rows between steps.
+    let gap = layout.view != View::Outline && layout.spacing == Spacing::Roomy;
     for (index, item) in items.iter().enumerate() {
-        match item {
-            Item::Prompt { text } => {
-                if index > 0 {
-                    lines.push(Line::default());
-                }
-                lines.extend(band(text, width, theme));
+        if let Item::Prompt { .. } = item {
+            if index > 0 {
+                lines.push(Line::default());
             }
-            Item::Reply { text } => {
-                lines.push(rail_row(theme));
-                lines.extend(reply(text, width, theme));
-            }
-            Item::Command {
-                command,
-                started,
-                live,
-                end,
-                ..
-            } => {
-                lines.push(rail_row(theme));
-                let run = Run {
-                    started: *started,
-                    live,
-                    now,
-                };
-                lines.extend(command_lines(command, &run, end.as_ref(), width, theme));
-            }
-            Item::Edit {
-                path, diff, end, ..
-            } => {
-                lines.push(rail_row(theme));
-                lines.extend(edit_lines(path, diff.as_ref(), end.as_ref(), width, theme));
-            }
-            Item::NotRun {
-                name,
-                input,
-                reason,
-            } => {
-                lines.push(rail_row(theme));
-                lines.extend(not_run_lines(name, input, reason, width, theme));
-            }
-            Item::Notice { text } => {
-                lines.push(rail_row(theme));
-                lines.extend(notice_lines(text, width, theme));
-            }
-            Item::Message { text } => {
-                lines.push(rail_row(theme));
-                lines.extend(message_lines(text, width, theme));
-            }
-            Item::End {
-                end,
-                totals,
-                seconds,
-            } => {
-                lines.push(rail_row(theme));
-                lines.push(end_row(end, totals, *seconds, theme));
+        } else if gap {
+            lines.push(rail_row(theme));
+        }
+        item_starts.push(lines.len());
+        match layout.view {
+            View::Outline => lines.push(outline_line(item, now, width, theme)),
+            View::Folded | View::Full => {
+                lines.extend(item_lines(item, now, width, layout, theme));
             }
         }
     }
     if let Activity::Waiting(since) = activity {
-        lines.push(rail_row(theme));
+        if gap {
+            lines.push(rail_row(theme));
+        }
         lines.push(waiting_row(seconds_between(since, now), theme));
     }
-    lines
+    Conversation { lines, item_starts }
 }
 
-/// The user's prompt in its band: a bar, a fill and the words in bold, with an empty row of
-/// fill above and below them.
-fn band(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+/// The lines of one item in the folded or full view.
+fn item_lines(
+    item: &Item,
+    now: Timestamp,
+    width: usize,
+    layout: Layout,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    match item {
+        Item::Prompt { text } => band(text, width, layout.spacing, theme),
+        Item::Reply { text } => reply(text, width, theme),
+        Item::Command {
+            command,
+            started,
+            live,
+            end,
+            ..
+        } => {
+            let run = Run {
+                started: *started,
+                live,
+                now,
+            };
+            command_lines(command, &run, end.as_ref(), layout.view, width, theme)
+        }
+        Item::Edit {
+            path, diff, end, ..
+        } => edit_lines(path, diff.as_ref(), end.as_ref(), layout.view, width, theme),
+        Item::NotRun {
+            name,
+            input,
+            reason,
+        } => not_run_lines(name, input, reason, width, theme),
+        Item::Notice { text } => notice_lines(text, width, theme),
+        Item::Message { text } => message_lines(text, width, theme),
+        Item::End {
+            end,
+            totals,
+            seconds,
+        } => vec![end_row(end, totals, *seconds, theme)],
+    }
+}
+
+/// The one line of an item in the outline view.
+fn outline_line(item: &Item, now: Timestamp, width: usize, theme: &Theme) -> Line<'static> {
+    match item {
+        Item::Prompt { text } => {
+            let first = plain(text.trim())
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            band_row(cut(&first, band_words_width(width)), width, theme)
+        }
+        Item::Reply { text } => outline_lines::reply_line(text, width, theme),
+        Item::Command {
+            command,
+            started,
+            end,
+            ..
+        } => outline_lines::command_line(command, *started, end.as_ref(), now, width, theme),
+        Item::Edit {
+            path, diff, end, ..
+        } => outline_lines::edit_line(path, diff.as_ref(), end.as_ref(), width, theme),
+        Item::NotRun { name, input, .. } => {
+            outline_lines::note_line(marks::NOTICE, &format!("{name} {input}"), width, theme)
+        }
+        Item::Notice { text } => outline_lines::note_line(marks::NOTICE, text, width, theme),
+        Item::Message { text } => outline_lines::note_line(marks::MESSAGE, text, width, theme),
+        Item::End {
+            end,
+            totals,
+            seconds,
+        } => end_row(end, totals, *seconds, theme),
+    }
+}
+
+/// The columns a prompt's words can use inside its band.
+fn band_words_width(width: usize) -> usize {
+    width
+        .saturating_sub(2 * MARGIN)
+        .saturating_sub(3 + MARGIN)
+        .max(1)
+}
+
+/// One row of a prompt's band: the bar, the fill and the words in bold.
+fn band_row(words: String, width: usize, theme: &Theme) -> Line<'static> {
     let band_width = width.saturating_sub(2 * MARGIN);
-    let words_width = band_width.saturating_sub(3 + MARGIN).max(1);
     let fill = Style::new().bg(theme.band_fill);
-    let row = |words: String| {
-        let used = 3 + display_width(&words);
-        Line::from(vec![
-            Span::raw(" ".repeat(MARGIN)),
-            Span::styled(marks::BAR, fill.fg(theme.amber)),
-            Span::styled("  ", fill),
-            Span::styled(words, fill.fg(theme.text).add_modifier(Modifier::BOLD)),
-            Span::styled(" ".repeat(band_width.saturating_sub(used)), fill),
-        ])
-    };
-    let mut lines = vec![row(String::new())];
-    lines.extend(wrap(&plain(text), words_width).into_iter().map(row));
-    lines.push(row(String::new()));
+    let used = 3 + display_width(&words);
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::BAR, fill.fg(theme.amber)),
+        Span::styled("  ", fill),
+        Span::styled(words, fill.fg(theme.text).add_modifier(Modifier::BOLD)),
+        Span::styled(" ".repeat(band_width.saturating_sub(used)), fill),
+    ])
+}
+
+/// The user's prompt in its band, with an empty row of fill above and below the words when
+/// the spacing is roomy.
+fn band(text: &str, width: usize, spacing: Spacing, theme: &Theme) -> Vec<Line<'static>> {
+    let padding = usize::from(spacing.padding());
+    let mut lines = vec![band_row(String::new(), width, theme); padding];
+    lines.extend(
+        wrap(&plain(text), band_words_width(width))
+            .into_iter()
+            .map(|words| band_row(words, width, theme)),
+    );
+    lines.extend(vec![band_row(String::new(), width, theme); padding]);
     lines
 }
 

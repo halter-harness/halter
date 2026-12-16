@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain, wrap};
+use crate::ui::layout::View;
 use crate::ui::state::{StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
 
@@ -40,11 +41,12 @@ pub(crate) struct Run<'a> {
 }
 
 /// A shell command: the command, then its newest output and how long it has run, or its
-/// output folded and how it ended.
+/// output and how it ended. The full view shows all of the output, and the others fold it.
 pub(crate) fn command_lines(
     command: &str,
     run: &Run<'_>,
     end: Option<&StepEnd>,
+    view: View,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -58,8 +60,11 @@ pub(crate) fn command_lines(
         }
         Some(end) => {
             let body = command_output(&end.output);
-            let failed = !passed(end);
-            for row in folded(&body, failed) {
+            let rows = match view {
+                View::Full => body.iter().map(|line| Folded::Shown(line)).collect(),
+                View::Folded | View::Outline => folded(&body, !passed(end)),
+            };
+            for row in rows {
                 lines.push(output_row(row, width, theme));
             }
             lines.push(rail_spans(command_result(end, theme), theme));
@@ -68,11 +73,13 @@ pub(crate) fn command_lines(
     lines
 }
 
-/// A file edit: the path, the lines added and removed, and the diff, or why it failed.
+/// A file edit: the path, the lines added and removed, and the diff, or why it failed. The
+/// full view shows the whole diff, and the others fold a long one.
 pub(crate) fn edit_lines(
     path: &str,
     diff: Option<&EditDiff>,
     end: Option<&StepEnd>,
+    view: View,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -95,7 +102,7 @@ pub(crate) fn edit_lines(
     let mut lines = header(marks::EDIT, vec![title], theme);
     match (end, diff) {
         (None, _) => lines.push(running_row(0, theme)),
-        (Some(_), Some(diff)) => lines.extend(diff_lines(diff, width, theme)),
+        (Some(_), Some(diff)) => lines.extend(diff_lines(diff, view, width, theme)),
         (Some(end), None) => {
             let failure = plain(&end.output);
             let mut words = wrap(&failure, text_width(width).saturating_sub(2)).into_iter();
@@ -270,7 +277,7 @@ fn command_output(output: &str) -> Vec<String> {
 }
 
 /// Whether a command ran to its end and exited with status 0.
-fn passed(end: &StepEnd) -> bool {
+pub(crate) fn passed(end: &StepEnd) -> bool {
     end.status == ToolStatus::Completed && end.exit_code == Some(0)
 }
 
@@ -362,7 +369,7 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
 }
 
 /// A step's run time: tenths of a second under ten seconds, whole seconds and minutes above.
-fn run_time(milliseconds: u64) -> String {
+pub(crate) fn run_time(milliseconds: u64) -> String {
     if milliseconds < 10_000 {
         // Exact for any value under ten seconds, so the cast loses nothing.
         #[expect(clippy::cast_precision_loss, reason = "the value is under 10,000")]
@@ -373,8 +380,8 @@ fn run_time(milliseconds: u64) -> String {
     }
 }
 
-/// The diff's rows beside the rail, folded after the first thirty.
-fn diff_lines(diff: &EditDiff, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+/// The diff's rows beside the rail, folded after the first thirty unless the view is full.
+fn diff_lines(diff: &EditDiff, view: View, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let biggest = diff
         .rows
         .iter()
@@ -382,14 +389,18 @@ fn diff_lines(diff: &EditDiff, width: usize, theme: &Theme) -> Vec<Line<'static>
         .max()
         .unwrap_or(0);
     let number_width = biggest.to_string().len().max(NUMBER_WIDTH);
+    let shown = match view {
+        View::Full => diff.rows.len(),
+        View::Folded | View::Outline => DIFF_ROWS,
+    };
     let mut lines: Vec<Line<'static>> = diff
         .rows
         .iter()
-        .take(DIFF_ROWS)
+        .take(shown)
         .map(|row| diff_row(row, number_width, width, theme))
         .collect();
-    if diff.rows.len() > DIFF_ROWS {
-        lines.push(left_out_row(diff.rows.len() - DIFF_ROWS, theme));
+    if diff.rows.len() > shown {
+        lines.push(left_out_row(diff.rows.len() - shown, theme));
     }
     lines
 }
@@ -457,6 +468,47 @@ mod tests {
 
     fn lines(count: usize) -> Vec<String> {
         (1..=count).map(|number| format!("line {number}")).collect()
+    }
+
+    #[test]
+    fn the_full_view_shows_every_line_of_output_and_the_whole_diff() {
+        let output = format!("exit code 2\n{}", lines(40).join("\n"));
+        let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
+        let run = Run {
+            started: at,
+            live: "",
+            now: at,
+        };
+        let end = ended(ToolStatus::Completed, Some(2), &output);
+
+        let rows = shown_rows(&command_lines(
+            "make",
+            &run,
+            Some(&end),
+            View::Full,
+            100,
+            &crate::ui::theme::DARK,
+        ));
+
+        assert_eq!(rows.len(), 42, "the command, 40 lines and the result");
+        assert_eq!(rows[1], "   │  line 1");
+        assert!(rows.iter().all(|row| !row.contains("more line")));
+        let rows: Vec<DiffRow> = (1..=40)
+            .map(|number| DiffRow {
+                kind: RowKind::Added,
+                number: Some(number),
+                text: format!("line {number}"),
+            })
+            .collect();
+        let diff = EditDiff {
+            added: 40,
+            removed: 0,
+            rows,
+        };
+        let folded = diff_lines(&diff, View::Folded, 100, &crate::ui::theme::DARK);
+        let full = diff_lines(&diff, View::Full, 100, &crate::ui::theme::DARK);
+        assert_eq!(folded.len(), 31, "30 rows and the note of the rest");
+        assert_eq!(full.len(), 40);
     }
 
     #[test]
@@ -544,6 +596,7 @@ mod tests {
                 "make",
                 &run,
                 Some(end),
+                View::Folded,
                 100,
                 &crate::ui::theme::DARK,
             ))
