@@ -146,8 +146,19 @@ def test_a_resume_goes_on_the_next_step():
     assert resumed["calls_in_doubt"] == ["call_2"]
 
 
+def test_calls_after_a_prompts_last_reply_go_on_its_ending():
+    ending = trace()["extra"]["prompt_endings"][1]
+    assert [line["type"] for line in ending["calls_after_last_reply"]] == [
+        "model_call_failed",
+        "model_call_stopped",
+    ]
+
+
 def test_notes_no_step_took_stay_in_the_trace_in_record_order():
-    left = trace()["extra"]["after_last_step"]
+    lines = fixture_lines()
+    # Cut the record before prompt 2 ends, as a kill would.
+    cut = [line for line in lines if line["seq"] <= 19] + [lines[-1]]
+    left = trace_from_record(cut)["extra"]["after_last_step"]
     assert [line["type"] for line in left] == [
         "model_call_failed",
         "model_call_stopped",
@@ -170,10 +181,10 @@ def test_the_totals_equal_the_records_failed_calls_included():
 
 def test_the_trace_keeps_the_endings_profile_hash_and_limits():
     extra = trace()["extra"]
-    assert extra["prompt_endings"] == [
-        {"prompt": 1, "reason": "completed"},
-        {"prompt": 2, "reason": "cancelled"},
-    ]
+    assert extra["prompt_endings"][0] == {"prompt": 1, "reason": "completed"}
+    assert extra["prompt_endings"][1]["reason"] == "cancelled"
+    assert extra["halter"] == {"version": "0.1.0", "commit": "2" * 40, "dirty": False}
+    assert extra["mode"] == "headless"
     assert extra["profile_sha256"] == "3" * 64
     assert extra["limits"]["max_turns"] == 150
     assert trace()["session_id"] == "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
@@ -234,6 +245,7 @@ def test_an_anthropic_reply_gives_its_thinking_as_reasoning():
     "content",
     [
         {"provider": "openai-compatible", "message": {"reasoning_content": ""}},
+        {"provider": "openai-compatible", "message": {"reasoning_details": [{"data": "x"}]}},
         {"provider": "anthropic", "message": {"content": "plain text"}},
         {"provider": "anthropic", "message": None},
     ],
@@ -306,3 +318,104 @@ def test_cache_writes_count_in_the_prompt_tokens_of_a_step_and_of_the_totals():
     assert document["steps"][1]["metrics"]["prompt_tokens"] == 127
     assert document["steps"][1]["extra"]["cache_write_tokens"] == 7
     assert document["final_metrics"]["total_prompt_tokens"] == 127
+
+
+def ended(reason: str, **fields: Any) -> dict[str, Any]:
+    """A made-up prompt_ended line with no tokens."""
+    usage = {"input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0}
+    totals = {"turns": 0, "usage": usage, "cost_usd": 0}
+    return {
+        "seq": 70,
+        "ts": "2027-01-10T10:00:02.000Z",
+        "type": "prompt_ended",
+        "prompt": 1,
+        "reason": reason,
+        "prompt_totals": totals,
+        "session_totals": totals,
+        **fields,
+    }
+
+
+def test_a_model_error_ending_keeps_its_failure():
+    failure = {"kind": "server_error"}
+    document = trace_from_record([fixture_lines()[0], ended("model_error", failure=failure)])
+    assert document["extra"]["prompt_endings"] == [
+        {"prompt": 1, "reason": "model_error", "failure": failure}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("message", "reasoning"),
+    [
+        ({"reasoning": "Check the tests."}, "Check the tests."),
+        (
+            {
+                "reasoning_details": [
+                    {"type": "reasoning.summary", "summary": "Plan."},
+                    {"type": "reasoning.encrypted", "data": "made-up"},
+                    {"type": "reasoning.text", "text": "Look first."},
+                ]
+            },
+            "Plan.\n\nLook first.",
+        ),
+        ({"reasoning_content": "One.", "reasoning": "Two."}, "One.\n\nTwo."),
+    ],
+)
+def test_openai_compatible_reasoning_is_read_under_each_name(
+    message: dict[str, Any], reasoning: str
+):
+    content = {"provider": "openai-compatible", "message": message}
+    lines = [
+        fixture_lines()[0],
+        reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
+    ]
+    assert trace_from_record(lines)["steps"][1]["reasoning_content"] == reasoning
+
+
+def test_a_reply_keeps_its_backend_and_request_hash():
+    turn = {"seq": 2, "ts": "2027-01-10T10:00:00.000Z", "type": "turn_started", "turn": 1}
+    turn["request_sha256"] = "c" * 64
+    lines = [fixture_lines()[0], turn, reply(1, [], backend="example-backend-7")]
+    extra = trace_from_record(lines)["steps"][1]["extra"]
+    assert (extra["backend"], extra["request_sha256"]) == ("example-backend-7", "c" * 64)
+
+
+def test_a_result_keeps_the_name_of_its_saved_output_file():
+    block = {"type": "tool_call", "id": "call_1", "name": "shell", "input": {"command": "make"}}
+    finished = {
+        "seq": 60,
+        "ts": "2027-01-10T10:00:01.000Z",
+        "type": "tool_call_finished",
+        "call_id": "call_1",
+        "status": "completed",
+        "output": "made",
+        "exit_code": 0,
+        "duration_ms": 5,
+        "output_file": "outputs/call_1.txt",
+        "bytes_left_out": 2048,
+    }
+    lines = [fixture_lines()[0], reply(1, [block]), finished]
+    (result,) = trace_from_record(lines)["steps"][1]["observation"]["results"]
+    assert result["extra"]["output_file"] == "outputs/call_1.txt"
+    assert result["extra"]["bytes_left_out"] == 2048
+
+
+def test_the_project_instructions_note_reaches_the_trace():
+    lines = fixture_lines()
+    lines[0]["project_instructions"] = {"not_used": "no AGENTS.md in the workspace"}
+    assert trace_from_record(lines)["extra"]["project_instructions"] == {
+        "not_used": "no AGENTS.md in the workspace"
+    }
+
+
+def test_reading_drops_a_last_line_cut_inside_a_character(tmp_path: Path):
+    record = tmp_path / "record.jsonl"
+    record.write_bytes(RECORD.read_bytes() + '{"output":"caf\u00e9'.encode()[:-1])
+    assert read_record(record) == fixture_lines()
+
+
+def test_reading_refuses_a_line_that_is_not_an_object(tmp_path: Path):
+    record = tmp_path / "record.jsonl"
+    record.write_text(RECORD.read_text().splitlines()[0] + "\n[1, 2]\n{}\n")
+    with pytest.raises(RecordNotTraceable, match="line 2 is not a JSON object"):
+        read_record(record)

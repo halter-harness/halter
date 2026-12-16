@@ -46,14 +46,19 @@ def trace_from_record(lines: list[dict[str, Any]]) -> dict[str, Any]:
 def read_record(path: Path) -> list[dict[str, Any]]:
     """Read a record's lines, dropping a last line cut short by a kill."""
     lines: list[dict[str, Any]] = []
-    texts = path.read_text().splitlines()
+    # Each line is decoded on its own, since a kill can cut the last one inside a character.
+    texts = path.read_bytes().splitlines()
     for number, text in enumerate(texts, start=1):
         try:
-            lines.append(json.loads(text))
-        except json.JSONDecodeError:
+            line = json.loads(text.decode())
+        except (UnicodeDecodeError, json.JSONDecodeError):
             # Only the last line can be torn: Halter writes each line whole before the next.
-            if number != len(texts):
-                raise RecordNotTraceable(f"{path}: line {number} is not JSON") from None
+            if number == len(texts):
+                break
+            raise RecordNotTraceable(f"{path}: line {number} is not JSON") from None
+        if not isinstance(line, dict):
+            raise RecordNotTraceable(f"{path}: line {number} is not a JSON object")
+        lines.append(line)
     return lines
 
 
@@ -101,8 +106,7 @@ class _TraceBuilder:
         elif kind in ("model_call_failed", "model_call_stopped"):
             self.waiting_for_reply.append(_without_position(line))
         elif kind == "prompt_ended":
-            self.endings.append({"prompt": line["prompt"], "reason": line["reason"]})
-            self.totals = line["session_totals"]
+            self._add_ending(line)
         else:
             # context_cleared, session_resumed and any line a later Halter adds go on the next
             # step as they are.
@@ -130,6 +134,20 @@ class _TraceBuilder:
             final_metrics=_final_metrics(self.totals, len(self.steps)),
             extra=extra,
         )
+
+    def _add_ending(self, line: dict[str, Any]) -> None:
+        # A model call that failed or stopped after the prompt's last reply belongs to this
+        # prompt's ending, not to the first reply of the next prompt.
+        ending = {
+            key: value
+            for key, value in _without_position(line).items()
+            if key not in ("type", "ts", "prompt_totals", "session_totals")
+        }
+        if self.waiting_for_reply:
+            ending["calls_after_last_reply"] = self.waiting_for_reply
+            self.waiting_for_reply = []
+        self.endings.append(ending)
+        self.totals = line["session_totals"]
 
     def _add_user(self, line: dict[str, Any]) -> None:
         extra: dict[str, Any] = {"prompt": line["prompt"]}
@@ -290,8 +308,7 @@ def _reasoning(provider_content: dict[str, Any]) -> str | None:
     if not isinstance(message, dict):
         return None
     if provider_content["provider"] == "openai-compatible":
-        reasoning = message.get("reasoning_content")
-        return reasoning if isinstance(reasoning, str) and reasoning else None
+        return _openai_compatible_reasoning(message)
     content = message.get("content")
     if not isinstance(content, list):
         return None
@@ -301,3 +318,19 @@ def _reasoning(provider_content: dict[str, Any]) -> str | None:
         if isinstance(part, dict) and part.get("type") == "thinking" and part.get("thinking")
     ]
     return "\n\n".join(thinking) or None
+
+
+def _openai_compatible_reasoning(message: dict[str, Any]) -> str | None:
+    """Reasoning as OpenAI-compatible servers send it, under whichever name a server uses.
+
+    Servers name it `reasoning_content` or `reasoning`, or send `reasoning_details`, a list
+    whose text and summary entries are readable and whose encrypted entries are not.
+    """
+    pieces = [message.get("reasoning_content"), message.get("reasoning")]
+    details = message.get("reasoning_details")
+    if isinstance(details, list):
+        for detail in details:
+            if isinstance(detail, dict):
+                pieces.extend([detail.get("text"), detail.get("summary")])
+    readable = [piece for piece in pieces if isinstance(piece, str) and piece]
+    return "\n\n".join(readable) or None

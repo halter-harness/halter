@@ -283,10 +283,11 @@ class HalterAgent(BaseInstalledAgent):
         """
         try:
             trace = trace_from_record(read_record(record))
+            (self.logs_dir / TRACE_FILENAME).write_text(json.dumps(trace, indent=2) + "\n")
+        # A record from another Halter version can lack a field the exporter reads, which shows
+        # as a KeyError or TypeError. The trial's tokens and cost must still reach Harbor.
         except (OSError, RecordNotTraceable, KeyError, TypeError, ValidationError) as error:
             self.logger.warning("no trace for Halter's record %s: %s", record, error)
-            return
-        (self.logs_dir / TRACE_FILENAME).write_text(json.dumps(trace, indent=2) + "\n")
 
 
 class HalterBaseline(HalterAgent):

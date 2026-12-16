@@ -476,3 +476,16 @@ def test_a_record_that_makes_no_trace_still_gives_harbor_its_tokens(
     make_agent(setup_files).populate_context_post_run(context)
     assert not (setup_files["logs"] / "trajectory.json").exists()
     assert context.cost_usd == 0.25
+
+
+def test_a_trace_that_cant_be_written_still_gives_harbor_its_tokens(
+    setup_files: dict[str, Path],
+) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+    session.mkdir(parents=True)
+    shutil.copy(RECORD, session / "record.jsonl")
+    # A folder where the trace file would go makes the write fail.
+    (setup_files["logs"] / "trajectory.json").mkdir()
+    context = AgentContext()
+    make_agent(setup_files).populate_context_post_run(context)
+    assert context.cost_usd == 0.00269
