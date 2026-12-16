@@ -16,7 +16,7 @@ use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdat
 use tokio::sync::mpsc::Sender;
 
 use crate::ui::screen::{Facts, Look, draw};
-use crate::ui::state::{Action, Activity, State};
+use crate::ui::state::{Action, State};
 use crate::ui::terminal::Screen;
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -54,7 +54,7 @@ pub(crate) fn run_screen(
         }
         let now = clock.now();
         let since_frame = last_frame.map_or(Duration::MAX, |then| since(then, now));
-        let ticking = matches!(state.activity, Activity::Waiting(_)) && since_frame >= TICK;
+        let ticking = state.counting() && since_frame >= TICK;
         if (changed || ticking) && since_frame >= FRAME {
             execute!(screen.backend_mut(), BeginSynchronizedUpdate)?;
             screen.draw(|frame| draw(frame, &mut state, facts, look, now))?;

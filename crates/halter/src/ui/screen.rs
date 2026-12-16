@@ -2,6 +2,7 @@
 //! the status line.
 
 use halter_core::meter::{ColdCache, MeterRow};
+use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -95,7 +96,7 @@ pub(crate) fn draw(
     let lines = if state.has_prompts() {
         conversation_lines(&state.items, state.activity, now, width, theme)
     } else {
-        start_lines(facts, width, look)
+        start_lines(facts, state.instructions.as_ref(), width, look)
     };
     put_tail(buffer, conversation, &lines);
     draw_writing(frame, state, writing_top, writing_rows, look);
@@ -142,9 +143,27 @@ fn header(facts: &Facts, width: usize, theme: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
+/// What became of the project's AGENTS.md, in a few words for the start table.
+fn instructions_note(instructions: Option<&ProjectInstructions>) -> String {
+    match instructions {
+        None => String::new(),
+        Some(ProjectInstructions::Read { bytes_cut: 0, .. }) => format!("{INSTRUCTIONS_FILE} read"),
+        Some(ProjectInstructions::Read { .. }) => format!("{INSTRUCTIONS_FILE} read, end cut"),
+        Some(ProjectInstructions::NotUsed { reason }) => {
+            format!("{INSTRUCTIONS_FILE} not used: {}", shown(reason))
+        }
+    }
+}
+
 /// The start screen: Halter's name and version, the ruled table of model, project and
-/// session, and one line on what to do.
-fn start_lines(facts: &Facts, width: usize, look: &Look) -> Vec<Line<'static>> {
+/// session, and one line on what to do. The project's row says what became of its AGENTS.md
+/// once the session has looked.
+fn start_lines(
+    facts: &Facts,
+    instructions: Option<&ProjectInstructions>,
+    width: usize,
+    look: &Look,
+) -> Vec<Line<'static>> {
     let theme = &look.theme;
     let indent = || Span::raw(" ".repeat(TABLE_LEFT));
     let mut project = shown(&facts.folder);
@@ -169,7 +188,7 @@ fn start_lines(facts: &Facts, width: usize, look: &Look) -> Vec<Line<'static>> {
             theme,
         ),
         table.rule('┼', theme),
-        table.row("project", &project, "", theme),
+        table.row("project", &project, &instructions_note(instructions), theme),
         table.rule('┼', theme),
         table.row("session", &session, "new", theme),
         table.rule('┴', theme),
@@ -452,6 +471,7 @@ fn percent(share: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -462,9 +482,12 @@ mod tests {
     use super::*;
     use crate::ui::key_names::MAC;
     use crate::ui::sample::{
-        delta, prompt_ended, prompt_started, reply, session_started, turn_started,
+        call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
+        reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
     use crate::ui::theme::DARK;
+    use halter_core::sha256::sha256_hex;
+    use serde_json::json;
 
     fn facts() -> Facts {
         Facts {
@@ -511,7 +534,8 @@ mod tests {
     }
 
     /// Where the screen has fills, one character a cell: `b` for the prompt's band, `w` for the
-    /// writing area, `c` for the cursor and a space for none.
+    /// writing area, `r` and `a` for removed and added lines, `c` for the cursor and a space
+    /// for none.
     fn fills(buffer: &Buffer) -> String {
         let area = buffer.area;
         let mut rows = Vec::new();
@@ -520,6 +544,8 @@ mod tests {
                 .map(|x| match buffer[(x, y)].bg {
                     fill if fill == DARK.band_fill => 'b',
                     fill if fill == DARK.writing_fill => 'w',
+                    fill if fill == DARK.removed_fill => 'r',
+                    fill if fill == DARK.added_fill => 'a',
                     fill if fill == DARK.text => 'c',
                     fill if fill == DARK.background => ' ',
                     _ => '?',
@@ -915,5 +941,260 @@ mod tests {
         assert_eq!(share_cells(0.5), 4);
         assert_eq!(share_cells(1.0), 8);
         assert_eq!(share_cells(1.7), 8);
+    }
+
+    /// A folder of its own for one test, removed when the test ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let path =
+                std::env::temp_dir().join(format!("halter-screen-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(path.join("src")).expect("the temp folder is writable");
+            Folder(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    const TEST_COMMAND: &str = "python3 -m pytest tests/test_dates.py";
+
+    /// The made-up file the run edits, with the check on line 42.
+    fn dates_file(check: &str) -> String {
+        let mut text = "# A made-up file for the screen's tests.\n".to_owned();
+        text.push_str(&"\n".repeat(39));
+        text.push_str("def valid(day, month, year):\n");
+        text.push_str(check);
+        text.push_str("        return None\n    return (year, month, day)\n");
+        text
+    }
+
+    /// A run that tests, edits a file and tests again, up to its second command starting.
+    fn run_up_to_the_second_test(folder: &Folder) -> State {
+        let old_check = "    if day > 31:\n";
+        let new_check = "    if day > days_in(month, year):\n";
+        let before = dates_file(old_check);
+        let after = dates_file(new_check);
+        std::fs::write(folder.0.join("src/dates.py"), &after).expect("the file is writable");
+        let before_hash = sha256_hex(before.as_bytes());
+        let after_hash = sha256_hex(after.as_bytes());
+        let edit = json!({"path": "src/dates.py", "old_text": old_check, "new_text": new_check});
+
+        let mut state = State::new();
+        for event in [
+            session_started_in(&folder.0),
+            prompt_started(1, "00:00.000", "fix the failing date test"),
+            turn_started(2, "00:00.010"),
+            reply_with_calls(
+                3,
+                "00:01.000",
+                "I'll run the tests first to see what fails.",
+                &[("call-1", "shell", json!({"command": TEST_COMMAND}))],
+            ),
+            command_started(4, "00:01.010", "call-1", TEST_COMMAND),
+            call_finished(
+                5,
+                "00:01.810",
+                "call-1",
+                "completed",
+                "exit code 1\nF.....\nE   AssertionError: assert '2026-02-30' is None",
+                Some(1),
+                Some(800),
+            ),
+            turn_started(6, "00:01.820"),
+            reply_with_calls(
+                7,
+                "00:04.000",
+                "The check lets day 30 through in February. valid only compares the day with 31, \
+                 so I'll make it look up the real length of the month.",
+                &[("call-2", "edit", edit.clone())],
+            ),
+            edit_started(
+                8,
+                "00:04.010",
+                "call-2",
+                &edit,
+                (Some(&before_hash), &after_hash),
+            ),
+            call_finished(
+                9,
+                "00:04.013",
+                "call-2",
+                "completed",
+                "edited src/dates.py: replaced 1 line with 1 line",
+                None,
+                Some(3),
+            ),
+            turn_started(10, "00:04.020"),
+            reply_with_calls(
+                11,
+                "00:05.000",
+                "",
+                &[("call-3", "shell", json!({"command": TEST_COMMAND}))],
+            ),
+            command_started(12, "00:06.000", "call-3", TEST_COMMAND),
+        ] {
+            state.take_event(event);
+        }
+        state
+    }
+
+    #[test]
+    fn a_running_command_counts_seconds_on_a_dashed_rail_under_the_steps_before_it() {
+        let folder = Folder::new("running");
+        let mut state = run_up_to_the_second_test(&folder);
+        assert!(state.counting());
+        assert_fixture("run-running", &drawn(&mut state, 100, 38, "00:09.400"));
+    }
+
+    #[test]
+    fn a_finished_run_shows_each_command_its_result_and_the_edit_with_line_numbers() {
+        let folder = Folder::new("done");
+        let mut state = run_up_to_the_second_test(&folder);
+        for event in [
+            call_finished(
+                13,
+                "00:06.700",
+                "call-3",
+                "completed",
+                "exit code 0\n......",
+                Some(0),
+                Some(700),
+            ),
+            turn_started(14, "00:06.710"),
+            reply(
+                15,
+                "00:09.000",
+                "Fixed. valid now checks the day against the real length of the month, leap \
+                 years included. All 6 tests pass.",
+                3000,
+            ),
+            prompt_ended(16, "00:42.000"),
+        ] {
+            state.take_event(event);
+        }
+        assert!(!state.counting());
+        assert_fixture("run-done", &drawn(&mut state, 100, 46, "00:50.000"));
+    }
+
+    #[test]
+    fn a_failed_build_folds_to_its_last_lines_beside_a_notice_and_a_call_that_never_ran() {
+        let mut output = "exit code 101\n".to_owned();
+        for number in 1..=148 {
+            writeln!(output, "   Compiling crate-{number} v0.1.0").expect("a string takes text");
+        }
+        output.push_str(
+            "error[E0308]: mismatched types\n  --> src/lib.rs:88:12\n   |\n88 |     Some(days)\n   \
+             |     ^^^^^^^^^^ expected `u8`, found `Option<u8>`\n   |\n   = note: expected type \
+             `u8`\n              found enum `Option<u8>`\n\nerror: could not compile `dates` \
+             (lib) due to 1 previous error",
+        );
+        let mut state = State::new();
+        for event in [
+            session_started(),
+            prompt_started(1, "00:00.000", "build the release and run the whole suite"),
+            turn_started(2, "00:00.010"),
+            reply_with_calls(
+                3,
+                "00:01.000",
+                "",
+                &[(
+                    "call-1",
+                    "shell",
+                    json!({"command": "cargo build --release"}),
+                )],
+            ),
+            command_started(4, "00:01.010", "call-1", "cargo build --release"),
+            call_finished(
+                5,
+                "00:42.210",
+                "call-1",
+                "completed",
+                &output,
+                Some(101),
+                Some(41_200),
+            ),
+            turn_started(6, "00:42.220"),
+            line(
+                7,
+                "00:43.000",
+                "model_call_failed",
+                json!({
+                    "turn": 2, "attempt": 1,
+                    "failure": {"kind": "rate_limited", "retry_after_ms": null},
+                    "retry_in_ms": 4000, "usage": null, "cost_usd": null
+                }),
+            ),
+            reply_with_calls(
+                8,
+                "00:49.000",
+                "The build stops on a type mismatch at src/lib.rs line 88.",
+                &[("call-2", "read_file", json!({"path": "src/lib.rs"}))],
+            ),
+            call_finished(
+                9,
+                "00:49.001",
+                "call-2",
+                "rejected",
+                "there is no tool called read_file; the tools are shell and edit",
+                None,
+                None,
+            ),
+        ] {
+            state.take_event(event);
+        }
+        assert_fixture("run-failure", &drawn(&mut state, 100, 38, "00:50.000"));
+    }
+
+    #[test]
+    fn the_project_row_says_what_became_of_agents_md() {
+        assert_eq!(instructions_note(None), "");
+        let read = |bytes_cut| ProjectInstructions::Read {
+            text: "Run the tests.".to_owned(),
+            sha256: "0".repeat(64),
+            bytes_cut,
+        };
+        assert_eq!(instructions_note(Some(&read(0))), "AGENTS.md read");
+        assert_eq!(instructions_note(Some(&read(9))), "AGENTS.md read, end cut");
+        let refused = ProjectInstructions::NotUsed {
+            reason: "it is a link".to_owned(),
+        };
+        assert_eq!(
+            instructions_note(Some(&refused)),
+            "AGENTS.md not used: it is a link"
+        );
+    }
+
+    #[test]
+    fn a_notice_mark_is_amber_and_a_command_mark_teal() {
+        let mut state = State::new();
+        for event in [
+            session_started(),
+            prompt_started(1, "00:00.000", "fix the failing date test"),
+            command_started(2, "00:01.000", "call-1", "true"),
+            line(
+                3,
+                "00:02.000",
+                "model_call_stopped",
+                json!({"turn": 1, "attempt": 1, "usage": null, "cost_usd": null}),
+            ),
+        ] {
+            state.take_event(event);
+        }
+        let buffer = drawn(&mut state, 100, 38, "00:03.000");
+        let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
+        let row_of = |mark: &str| {
+            let index = rows
+                .iter()
+                .position(|row| row.starts_with(&format!("   {mark}  ")))
+                .expect("the mark is drawn");
+            u16::try_from(index).expect("the screen is small")
+        };
+        assert_eq!(colour_at(&buffer, 3, row_of("$")).0, DARK.teal);
+        assert_eq!(colour_at(&buffer, 3, row_of("!")).0, DARK.amber);
     }
 }

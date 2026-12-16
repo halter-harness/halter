@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::model::ModelFailure;
 
 /// The most attempts one model call gets.
-pub(crate) const MAX_ATTEMPTS: u32 = 5;
+pub const MAX_ATTEMPTS: u32 = 5;
 
 /// How long to wait before the next attempt, or none when the failure is not worth another.
 ///

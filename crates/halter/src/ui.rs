@@ -2,6 +2,7 @@
 //! takes prompts one after another, and gives the terminal back as it found it.
 
 mod driver;
+mod edit_diff;
 mod git_branch;
 mod item_lines;
 mod key_names;
@@ -9,6 +10,7 @@ mod key_names;
 mod sample;
 mod screen;
 mod state;
+mod step_lines;
 mod terminal;
 mod theme;
 

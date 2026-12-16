@@ -1,13 +1,20 @@
 //! What the terminal UI shows, built from the session's events and the keys pressed. It holds
 //! no terminal code, so tests drive it with events and keys alone.
 
-use halter_core::event::{EndReason, Entry, Line, Totals};
+use std::path::PathBuf;
+
+use halter_core::event::{EndReason, Entry, Line, ToolStatus, Totals};
 use halter_core::meter::{MeterRow, meter_rows};
-use halter_core::model::Block;
+use halter_core::model::{Block, ModelFailure};
+use halter_core::project_instructions::ProjectInstructions;
+use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::session::Event;
 use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui_textarea::TextArea;
+use serde_json::Value;
+
+use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 
 /// One thing on the screen's conversation, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +29,43 @@ pub(crate) enum Item {
         /// The reply's text so far.
         text: String,
     },
+    /// A shell command, running or ended.
+    Command {
+        /// The id of the tool call, which its end is matched by.
+        call_id: String,
+        /// The command as the model wrote it.
+        command: String,
+        /// When it started, for the counter while it runs.
+        started: Timestamp,
+        /// How it ended, or none while it runs.
+        end: Option<StepEnd>,
+    },
+    /// A file edit, running or ended.
+    Edit {
+        /// The id of the tool call, which its end is matched by.
+        call_id: String,
+        /// The file as the model named it.
+        path: String,
+        /// The lines it changed, once it has ended well.
+        diff: Option<EditDiff>,
+        /// How it ended, or none while it runs.
+        end: Option<StepEnd>,
+    },
+    /// A tool call that never ran: the model named no known tool or gave input that does not
+    /// fit, or the prompt ended before the call's turn came.
+    NotRun {
+        /// The tool the model named.
+        name: String,
+        /// The input as the model wrote it, on one line.
+        input: String,
+        /// Why it didn't run.
+        reason: String,
+    },
+    /// Something Halter itself has to say, such as a failed model call.
+    Notice {
+        /// What it says.
+        text: String,
+    },
     /// The end of a prompt.
     End {
         /// Why it ended.
@@ -31,6 +75,19 @@ pub(crate) enum Item {
         /// How long the prompt ran, from its first line to its last.
         seconds: u64,
     },
+}
+
+/// How a step ended.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StepEnd {
+    /// How the tool call ended.
+    pub(crate) status: ToolStatus,
+    /// The command's exit code, when it ran to its end.
+    pub(crate) exit_code: Option<i32>,
+    /// How long it ran, when that is known.
+    pub(crate) duration_ms: Option<u64>,
+    /// What the model was shown.
+    pub(crate) output: String,
 }
 
 /// What a key press asks the session to do.
@@ -67,12 +124,35 @@ pub(crate) struct State {
     pub(crate) meter: Option<MeterRow>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
+    /// What became of the project's AGENTS.md, once the session has started.
+    pub(crate) instructions: Option<ProjectInstructions>,
     // Whether the last item is a reply whose text is still streaming, with no reply line yet.
     streaming: bool,
     // Every recorded line, which the meter is worked out from.
     lines: Vec<Line>,
     // When the running prompt began, for its time at the end.
     prompt_started: Option<Timestamp>,
+    // The folder the session works in, which an edit's path is relative to.
+    workspace: PathBuf,
+    // The tool calls of the latest reply, by id, with their names and inputs.
+    calls: Vec<Call>,
+    // The edit that is running, which its diff is worked out from once it ends.
+    running_edit: Option<RunningEdit>,
+}
+
+/// A tool call as the model wrote it.
+struct Call {
+    id: String,
+    name: String,
+    input: String,
+}
+
+/// What an edit's diff is worked out from.
+struct RunningEdit {
+    old_text: String,
+    new_text: String,
+    before_sha256: Option<String>,
+    after_sha256: Option<String>,
 }
 
 impl State {
@@ -84,9 +164,13 @@ impl State {
             activity: Activity::Idle,
             meter: None,
             quit_armed: false,
+            instructions: None,
             streaming: false,
             lines: Vec::new(),
             prompt_started: None,
+            workspace: PathBuf::new(),
+            calls: Vec::new(),
+            running_edit: None,
         }
     }
 
@@ -107,6 +191,10 @@ impl State {
 
     fn take_line(&mut self, line: Line) {
         match &line.entry {
+            Entry::SessionStarted(manifest) => {
+                self.workspace = PathBuf::from(&manifest.workspace);
+                self.instructions.clone_from(&manifest.project_instructions);
+            }
             Entry::PromptStarted { text, .. } => {
                 self.prompt_started = Some(line.ts);
                 self.activity = Activity::Working;
@@ -120,11 +208,55 @@ impl State {
                 if !text.is_empty() {
                     self.items.push(Item::Reply { text });
                 }
+                self.calls = calls(blocks);
             }
-            // The text streamed during a call that failed or stopped belongs to no reply.
-            Entry::ModelCallFailed { .. } | Entry::ModelCallStopped { .. } => {
+            Entry::ModelCallFailed {
+                attempt,
+                failure,
+                retry_in_ms,
+                ..
+            } => {
                 self.drop_streamed_reply();
+                self.items.push(Item::Notice {
+                    text: failed_call_words(*attempt, failure, *retry_in_ms),
+                });
             }
+            Entry::ModelCallStopped { .. } => {
+                self.drop_streamed_reply();
+                self.items.push(Item::Notice {
+                    text: "The model call was stopped before its reply was whole.".to_owned(),
+                });
+            }
+            Entry::ToolCallStarted {
+                call_id,
+                name,
+                input,
+                before_sha256,
+                after_sha256,
+            } => self.start_step(
+                line.ts,
+                call_id,
+                name,
+                input,
+                before_sha256.as_deref(),
+                after_sha256.as_deref(),
+            ),
+            Entry::ToolCallFinished {
+                call_id,
+                status,
+                output,
+                exit_code,
+                duration_ms,
+                ..
+            } => self.end_step(
+                call_id,
+                StepEnd {
+                    status: *status,
+                    exit_code: *exit_code,
+                    duration_ms: *duration_ms,
+                    output: output.clone(),
+                },
+            ),
             Entry::PromptEnded {
                 end, prompt_totals, ..
             } => {
@@ -136,11 +268,7 @@ impl State {
                 });
                 self.activity = Activity::Idle;
             }
-            Entry::SessionStarted(_)
-            | Entry::UserMessage { .. }
-            | Entry::ToolCallStarted { .. }
-            | Entry::ToolCallFinished { .. }
-            | Entry::SessionResumed { .. } => {}
+            Entry::UserMessage { .. } | Entry::SessionResumed { .. } => {}
         }
         let ends_a_call = matches!(
             line.entry,
@@ -152,6 +280,93 @@ impl State {
         if ends_a_call {
             self.meter = meter_rows(&self.lines).pop();
         }
+    }
+
+    /// Adds a step for a tool call that is starting.
+    fn start_step(
+        &mut self,
+        at: Timestamp,
+        call_id: &str,
+        name: &str,
+        input: &Value,
+        before_sha256: Option<&str>,
+        after_sha256: Option<&str>,
+    ) {
+        let text = |field: &str| input[field].as_str().unwrap_or_default().to_owned();
+        let item = match name {
+            "edit" => {
+                self.running_edit = Some(RunningEdit {
+                    old_text: text("old_text"),
+                    new_text: text("new_text"),
+                    before_sha256: before_sha256.map(str::to_owned),
+                    after_sha256: after_sha256.map(str::to_owned),
+                });
+                Item::Edit {
+                    call_id: call_id.to_owned(),
+                    path: text("path"),
+                    diff: None,
+                    end: None,
+                }
+            }
+            _ => Item::Command {
+                call_id: call_id.to_owned(),
+                command: text("command"),
+                started: at,
+                end: None,
+            },
+        };
+        self.items.push(item);
+    }
+
+    /// Puts a tool call's end on its step, or adds a step for a call that never started.
+    fn end_step(&mut self, call_id: &str, ended: StepEnd) {
+        let running_edit = self.running_edit.take();
+        let step = self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Command {
+                call_id: id, end, ..
+            } if id == call_id => Some((end, None)),
+            Item::Edit {
+                call_id: id,
+                path,
+                diff,
+                end,
+            } if id == call_id => Some((end, Some((path.as_str(), diff)))),
+            _ => None,
+        });
+        let Some((end, edit)) = step else {
+            let call = self.calls.iter().find(|call| call.id == call_id);
+            self.items.push(Item::NotRun {
+                name: call.map_or_default(|call| call.name.clone()),
+                input: call.map_or_default(|call| call.input.clone()),
+                reason: ended.output,
+            });
+            return;
+        };
+        if let (Some((path, diff)), Some(change)) = (edit, running_edit)
+            && ended.status == ToolStatus::Completed
+            && let Some(after) = &change.after_sha256
+        {
+            let hashes = EditHashes {
+                before: change.before_sha256.as_deref(),
+                after,
+            };
+            *diff = Some(edit_diff(
+                &self.workspace.join(path),
+                &change.old_text,
+                &change.new_text,
+                &hashes,
+            ));
+        }
+        *end = Some(ended);
+    }
+
+    /// Whether something on screen counts seconds, so the screen redraws each second.
+    pub(crate) fn counting(&self) -> bool {
+        matches!(self.activity, Activity::Waiting(_))
+            || matches!(
+                self.items.last(),
+                Some(Item::Command { end: None, .. } | Item::Edit { end: None, .. })
+            )
     }
 
     /// Removes the reply that was streaming, if there is one. The reply line, if any, takes
@@ -244,6 +459,72 @@ fn reply_text(blocks: &[Block]) -> String {
     texts.join("\n\n").trim().to_owned()
 }
 
+/// The tool calls of a reply, with their inputs on one line.
+fn calls(blocks: &[Block]) -> Vec<Call> {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Text { .. } => None,
+            Block::ToolCall { id, name, input } => Some(Call {
+                id: id.clone(),
+                name: name.clone(),
+                input: input.to_string(),
+            }),
+            Block::MalformedToolCall {
+                id,
+                name,
+                arguments,
+                ..
+            } => Some(Call {
+                id: id.clone(),
+                name: name.clone(),
+                input: arguments.replace('\n', " "),
+            }),
+        })
+        .collect()
+}
+
+/// What a failed model call notice says: why, and what happens next.
+fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
+    let why = failure_words(failure);
+    match retry_in_ms {
+        Some(wait) => format!(
+            "The model call failed: {why}. Trying again in {} s, try {} of {MAX_ATTEMPTS}.",
+            wait.div_ceil(1000),
+            attempt + 1
+        ),
+        None => format!("The model call failed: {why}."),
+    }
+}
+
+/// Why a model call failed, in a few plain words.
+fn failure_words(failure: &ModelFailure) -> String {
+    match failure {
+        ModelFailure::RateLimited { .. } => "the provider is rate limiting".to_owned(),
+        ModelFailure::Overloaded => "the provider is overloaded".to_owned(),
+        ModelFailure::ServerError => "the provider had a server error".to_owned(),
+        ModelFailure::ConnectionLost => "the connection dropped".to_owned(),
+        ModelFailure::Stalled => "nothing arrived for too long".to_owned(),
+        ModelFailure::QuotaExhausted => {
+            "the account's credit or spending limit is used up".to_owned()
+        }
+        ModelFailure::AuthFailed => "the provider refused the API key".to_owned(),
+        ModelFailure::ModelNotFound { message } => {
+            format!("the server does not know the model or the path ({message})")
+        }
+        ModelFailure::ContextTooLong => "the request is longer than the model's window".to_owned(),
+        ModelFailure::CertificateRejected { .. } => {
+            "the server's certificate is not trusted".to_owned()
+        }
+        ModelFailure::BadRequest { message } => {
+            format!("the provider refused the request ({message})")
+        }
+        ModelFailure::BadReply { message } => {
+            format!("the reply could not be understood ({message})")
+        }
+    }
+}
+
 /// Whole seconds from `start` to `end`, or 0 when the clock went back.
 pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
     u64::try_from(end.duration_since(start).as_secs()).unwrap_or(0)
@@ -315,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn text_streamed_by_a_failed_call_is_dropped() {
+    fn text_streamed_by_a_failed_call_is_dropped_for_a_notice_of_the_failure() {
         let mut state = working();
         state.take_event(delta("half a repl"));
         state.take_event(line(
@@ -328,7 +609,14 @@ mod tests {
             }),
         ));
 
-        assert_eq!(state.items.len(), 1, "only the prompt is left");
+        assert_eq!(
+            state.items[1..],
+            [Item::Notice {
+                text: "The model call failed: the provider is overloaded. Trying again in 1 s, \
+                    try 2 of 5."
+                    .to_owned()
+            }]
+        );
     }
 
     #[test]
@@ -488,5 +776,93 @@ mod tests {
         release.kind = KeyEventKind::Release;
 
         assert_eq!(state.take_key(release), None);
+    }
+
+    #[test]
+    fn a_call_that_never_started_gets_its_own_step_after_one_that_ran() {
+        let mut state = working();
+        for event in [
+            crate::ui::sample::reply_with_calls(
+                3,
+                "00:01.000",
+                "",
+                &[
+                    ("call-1", "shell", serde_json::json!({"command": "true"})),
+                    ("call-2", "read_file", serde_json::json!({"path": "a.txt"})),
+                ],
+            ),
+            crate::ui::sample::command_started(4, "00:01.010", "call-1", "true"),
+            crate::ui::sample::call_finished(
+                5,
+                "00:01.020",
+                "call-1",
+                "completed",
+                "exit code 0\n(no output)",
+                Some(0),
+                Some(10),
+            ),
+            crate::ui::sample::call_finished(
+                6,
+                "00:01.030",
+                "call-2",
+                "rejected",
+                "there is no tool called read_file",
+                None,
+                None,
+            ),
+        ] {
+            state.take_event(event);
+        }
+
+        let Some(Item::Command { end: Some(end), .. }) = state.items.get(1) else {
+            panic!("the command is the second item: {:?}", state.items);
+        };
+        assert_eq!(end.exit_code, Some(0));
+        assert_eq!(
+            state.items.get(2),
+            Some(&Item::NotRun {
+                name: "read_file".to_owned(),
+                input: r#"{"path":"a.txt"}"#.to_owned(),
+                reason: "there is no tool called read_file".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_call_that_never_started_gets_its_own_step_after_an_edit() {
+        let mut state = working();
+        let edit = serde_json::json!({"path": "a.txt", "old_text": "a", "new_text": "b"});
+        for event in [
+            crate::ui::sample::edit_started(4, "00:01.010", "call-1", &edit, (Some("0"), "1")),
+            crate::ui::sample::call_finished(
+                5,
+                "00:01.020",
+                "call-1",
+                "completed",
+                "edited a.txt",
+                None,
+                Some(1),
+            ),
+            crate::ui::sample::call_finished(
+                6,
+                "00:01.030",
+                "call-2",
+                "not_run",
+                "the prompt ended first",
+                None,
+                None,
+            ),
+        ] {
+            state.take_event(event);
+        }
+
+        assert!(matches!(
+            state.items.get(1),
+            Some(Item::Edit { end: Some(end), .. }) if end.output == "edited a.txt"
+        ));
+        assert!(matches!(
+            state.items.get(2),
+            Some(Item::NotRun { reason, .. }) if reason == "the prompt ended first"
+        ));
     }
 }
