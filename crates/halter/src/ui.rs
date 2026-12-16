@@ -21,6 +21,7 @@ mod sample;
 mod screen;
 mod slash_command;
 mod state;
+mod status_page;
 mod step_lines;
 mod terminal;
 mod theme;
@@ -81,6 +82,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         folder: with_home_as_tilde(&workspace, home.as_deref()),
         branch: git_branch::branch(&workspace),
         session_id: session_id.clone(),
+        meter_command: meter_command(&session_id, session_dir.as_deref()),
         window_known: profile.model.window_tokens.is_some(),
         prices_known: profile.price_usd_per_million_tokens.is_some(),
     };
@@ -128,7 +130,17 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
 /// The command that gives the session its next prompt, with the sessions folder when it was
 /// not the default one.
 fn resume_command(session_id: &str, session_dir: Option<&Path>) -> String {
-    let mut command = format!("halter resume {session_id} \"...\"");
+    with_session_dir(format!("halter resume {session_id} \"...\""), session_dir)
+}
+
+/// The command that prints the session's meter, with the sessions folder when it was not the
+/// default one.
+fn meter_command(session_id: &str, session_dir: Option<&Path>) -> String {
+    with_session_dir(format!("halter meter {session_id}"), session_dir)
+}
+
+/// The command with `--session-dir` and the folder added, when there is one.
+fn with_session_dir(mut command: String, session_dir: Option<&Path>) -> String {
     if let Some(folder) = session_dir {
         command.push_str(" --session-dir ");
         command.push_str(&shell_word(&folder.display().to_string()));
@@ -311,6 +323,15 @@ mod tests {
         assert_eq!(
             resume_command("0193f2a1", Some(Path::new("runs-2.d/x"))),
             "halter resume 0193f2a1 \"...\" --session-dir runs-2.d/x"
+        );
+    }
+
+    #[test]
+    fn the_meter_command_names_a_sessions_folder_that_is_not_the_default() {
+        assert_eq!(meter_command("0193f2a1", None), "halter meter 0193f2a1");
+        assert_eq!(
+            meter_command("0193f2a1", Some(Path::new("/tmp/my sessions"))),
+            "halter meter 0193f2a1 --session-dir '/tmp/my sessions'"
         );
     }
 

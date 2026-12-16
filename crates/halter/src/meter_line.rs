@@ -71,7 +71,7 @@ fn cold_note(cold: ColdCache) -> String {
 }
 
 /// A whole number with a comma between each group of three digits, such as `48,210`.
-fn grouped(number: u64) -> String {
+pub(crate) fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {

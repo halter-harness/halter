@@ -21,8 +21,8 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::layout::{Spacing, View};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 
-/// The rows a page key scrolls the key list by.
-const KEY_LIST_PAGE: usize = 10;
+/// The rows a page key scrolls a page shown in place of the conversation by.
+const PAGE_ROWS: usize = 10;
 
 /// The most of a running command's output kept for the screen, which shows only its newest
 /// lines.
@@ -157,6 +157,15 @@ pub(crate) enum ScreenAction {
     Editor(String),
 }
 
+/// A page shown in place of the conversation and the writing area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Page {
+    /// Every key.
+    Keys,
+    /// The meter's row for every model call.
+    Status,
+}
+
 /// What the session is doing, as far as the screen needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -202,13 +211,13 @@ pub(crate) struct State {
     pub(crate) view: View,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
-    /// Whether the key list is shown in place of the conversation.
-    pub(crate) key_list_open: bool,
-    /// The first line of the key list shown, for a window too short to show all of it. The
-    /// screen keeps it within the list as it draws.
-    pub(crate) key_list_top: usize,
-    /// Whether the whole key list fitted at the last draw.
-    pub(crate) key_list_fits: bool,
+    /// The page shown in place of the conversation and the writing area, if any.
+    pub(crate) page: Option<Page>,
+    /// The first line of the page shown, for a window too short to show all of it. The screen
+    /// keeps it within the page as it draws.
+    pub(crate) page_top: usize,
+    /// Whether the whole page fitted at the last draw.
+    pub(crate) page_fits: bool,
     // The row of the command list that Enter picks.
     chosen: usize,
     // Where each item started among the lines at the last draw.
@@ -281,9 +290,9 @@ impl State {
             last_view: ConversationView::default(),
             view: View::default(),
             spacing: None,
-            key_list_open: false,
-            key_list_top: 0,
-            key_list_fits: true,
+            page: None,
+            page_top: 0,
+            page_fits: true,
             chosen: 0,
             item_starts: Vec::new(),
             keep_at_top: None,
@@ -582,7 +591,7 @@ impl State {
             return None;
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.key_list_open && !self.key_in_key_list(key.code, control) {
+        if self.page.is_some() && !self.key_in_page(key.code, control) {
             return None;
         }
         let quit_armed = std::mem::take(&mut self.quit_armed);
@@ -610,7 +619,7 @@ impl State {
                 None
             }
             KeyCode::Char('?') if text.is_empty() => {
-                self.open_key_list();
+                self.open_page(Page::Keys);
                 None
             }
             KeyCode::Esc => self.escape(stop_armed),
@@ -654,11 +663,11 @@ impl State {
                 None
             }
             KeyCode::PageUp => {
-                self.scroll_up(self.page());
+                self.scroll_up(self.scroll_page());
                 None
             }
             KeyCode::PageDown => {
-                self.scroll_down(self.page());
+                self.scroll_down(self.scroll_page());
                 None
             }
             // End goes back to the newest line when scrolled up, and else to the end of the
@@ -680,33 +689,33 @@ impl State {
         }
     }
 
-    /// Takes a key while the key list is shown: Esc, Enter, q and ? close it, the arrows and
-    /// the page keys scroll it, Ctrl+C and Ctrl+D close it and then do what they always do,
-    /// and other keys do nothing. Says whether the key goes on to the usual handling.
-    fn key_in_key_list(&mut self, code: KeyCode, control: bool) -> bool {
+    /// Takes a key while a page is shown: Esc, Enter, q and ? close it, the arrows and the
+    /// page keys scroll it, Ctrl+C and Ctrl+D close it and then do what they always do, and
+    /// other keys do nothing. Says whether the key goes on to the usual handling.
+    fn key_in_page(&mut self, code: KeyCode, control: bool) -> bool {
         match code {
             KeyCode::Char('c' | 'd') if control => {
-                self.key_list_open = false;
+                self.page = None;
                 return true;
             }
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => {
-                self.key_list_open = false;
+                self.page = None;
             }
-            KeyCode::Up => self.key_list_top = self.key_list_top.saturating_sub(1),
-            KeyCode::Down => self.key_list_top += 1,
+            KeyCode::Up => self.page_top = self.page_top.saturating_sub(1),
+            KeyCode::Down => self.page_top += 1,
             KeyCode::PageUp => {
-                self.key_list_top = self.key_list_top.saturating_sub(KEY_LIST_PAGE);
+                self.page_top = self.page_top.saturating_sub(PAGE_ROWS);
             }
-            KeyCode::PageDown => self.key_list_top += KEY_LIST_PAGE,
+            KeyCode::PageDown => self.page_top += PAGE_ROWS,
             _ => {}
         }
         false
     }
 
-    /// Shows the key list from its top.
-    fn open_key_list(&mut self) {
-        self.key_list_open = true;
-        self.key_list_top = 0;
+    /// Shows a page from its top.
+    fn open_page(&mut self, page: Page) {
+        self.page = Some(page);
+        self.page_top = 0;
     }
 
     /// The command list's chosen row, kept within the rows it has now.
@@ -753,7 +762,8 @@ impl State {
         match command {
             SlashCommand::View(view) => self.change_view(view),
             SlashCommand::Spacing(spacing) => self.spacing = Some(spacing),
-            SlashCommand::Help => self.open_key_list(),
+            SlashCommand::Help => self.open_page(Page::Keys),
+            SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Quit => return Some(Action::Quit),
         }
         None
@@ -768,12 +778,12 @@ impl State {
 
     /// Takes in a mouse event: the wheel scrolls.
     pub(crate) fn take_mouse(&mut self, mouse: MouseEvent) {
-        if self.key_list_open {
+        if self.page.is_some() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => {
-                    self.key_list_top = self.key_list_top.saturating_sub(WHEEL_ROWS);
+                    self.page_top = self.page_top.saturating_sub(WHEEL_ROWS);
                 }
-                MouseEventKind::ScrollDown => self.key_list_top += WHEEL_ROWS,
+                MouseEventKind::ScrollDown => self.page_top += WHEEL_ROWS,
                 _ => {}
             }
             return;
@@ -786,7 +796,7 @@ impl State {
     }
 
     /// A page of scrolling: the rows shown, less two so the reader keeps their place.
-    fn page(&self) -> usize {
+    fn scroll_page(&self) -> usize {
         self.last_view.rows.saturating_sub(2).max(1)
     }
 
@@ -1041,11 +1051,22 @@ impl State {
         );
     }
 
+    /// The meter's row for every model call so far.
+    pub(crate) fn meter_rows(&self) -> Vec<MeterRow> {
+        meter_rows(&self.lines)
+    }
+
     /// Whether the session has started a prompt yet.
     pub(crate) fn has_prompts(&self) -> bool {
+        self.prompt_count() > 0
+    }
+
+    /// How many prompts the session has started.
+    pub(crate) fn prompt_count(&self) -> usize {
         self.items
             .iter()
-            .any(|item| matches!(item, Item::Prompt { .. }))
+            .filter(|item| matches!(item, Item::Prompt { .. }))
+            .count()
     }
 }
 
@@ -2243,16 +2264,30 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 4);
+        assert_eq!(choices.len(), 5);
         assert_eq!(chosen, 0);
 
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::Down));
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
 
-        assert!(state.key_list_open);
+        assert_eq!(state.page, Some(Page::Keys));
         assert!(state.writing.is_empty());
         assert!(state.sent.is_empty(), "a command is not sent to Halter");
+    }
+
+    #[test]
+    fn slash_status_shows_the_status_page_and_esc_closes_it() {
+        let mut state = State::new();
+        typed(&mut state, "/status");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(state.page, Some(Page::Status));
+        assert!(state.writing.is_empty());
+
+        state.take_key(press(KeyCode::Esc));
+
+        assert_eq!(state.page, None);
     }
 
     #[test]
@@ -2264,7 +2299,7 @@ mod tests {
         for _ in 0..6 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 3);
+        assert_eq!(state.command_list().1, 4);
 
         typed(&mut state, "v");
 
@@ -2364,13 +2399,13 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "why");
         typed(&mut state, "?");
-        assert!(!state.key_list_open);
+        assert_eq!(state.page, None);
         assert_eq!(state.text(), "why?");
 
         state.take_key(control('c'));
         typed(&mut state, "?");
 
-        assert!(state.key_list_open);
+        assert_eq!(state.page, Some(Page::Keys));
         assert!(state.writing.is_empty());
     }
 
@@ -2379,12 +2414,12 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "?");
         typed(&mut state, "abc");
-        assert!(state.key_list_open);
+        assert_eq!(state.page, Some(Page::Keys));
         assert!(state.writing.is_empty());
 
         state.take_key(press(KeyCode::Esc));
 
-        assert!(!state.key_list_open);
+        assert_eq!(state.page, None);
     }
 
     #[test]
@@ -2393,7 +2428,7 @@ mod tests {
         typed(&mut state, "?");
 
         assert_eq!(state.take_key(control('c')), Some(Action::Cancel));
-        assert!(!state.key_list_open);
+        assert_eq!(state.page, None);
     }
 
     #[test]
@@ -2414,29 +2449,29 @@ mod tests {
         typed(&mut state, "?");
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::PageDown));
-        assert_eq!(state.key_list_top, 11);
+        assert_eq!(state.page_top, 11);
         state.take_mouse(MouseEvent {
             kind: MouseEventKind::ScrollUp,
             column: 0,
             row: 0,
             modifiers: KeyModifiers::NONE,
         });
-        assert_eq!(state.key_list_top, 11 - WHEEL_ROWS);
+        assert_eq!(state.page_top, 11 - WHEEL_ROWS);
         state.take_key(press(KeyCode::Up));
-        assert_eq!(state.key_list_top, 10 - WHEEL_ROWS);
+        assert_eq!(state.page_top, 10 - WHEEL_ROWS);
         state.take_key(press(KeyCode::PageUp));
-        assert_eq!(state.key_list_top, 0);
+        assert_eq!(state.page_top, 0);
         state.take_mouse(MouseEvent {
             kind: MouseEventKind::ScrollDown,
             column: 0,
             row: 0,
             modifiers: KeyModifiers::NONE,
         });
-        assert_eq!(state.key_list_top, WHEEL_ROWS);
+        assert_eq!(state.page_top, WHEEL_ROWS);
 
         state.take_key(press(KeyCode::Esc));
         typed(&mut state, "?");
 
-        assert_eq!(state.key_list_top, 0);
+        assert_eq!(state.page_top, 0);
     }
 }

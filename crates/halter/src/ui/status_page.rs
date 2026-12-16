@@ -1,0 +1,440 @@
+//! The page /status shows in place of the conversation: the meter's row for every model call
+//! in the session, their totals, and whether the cache held.
+
+use halter_core::meter::{CallOutcome, MeterRow};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::meter_line::grouped;
+use crate::ui::item_lines::{MARGIN, TEXT_START, dollars, wrap};
+use crate::ui::screen::{percent, window_percent};
+use crate::ui::theme::{Theme, marks};
+
+/// The table's columns after the turn's number: each heading and the columns it takes, its
+/// gap included. The numbers sit at the right of their columns.
+const COLUMNS: [(&str, usize); 5] = [
+    ("request", 12),
+    ("from cache", 13),
+    ("output", 11),
+    ("cost", 12),
+    ("context", 12),
+];
+
+/// The columns the turn's number takes.
+const TURN_WIDTH: usize = 4;
+
+/// What the session is, for the page's first line and its last.
+pub(crate) struct Session<'a> {
+    /// The session's id.
+    pub(crate) id: &'a str,
+    /// How many prompts the session has had.
+    pub(crate) prompts: usize,
+    /// The command that prints the same table for this session.
+    pub(crate) meter_command: &'a str,
+}
+
+/// The status page for a window `width` columns wide. Columns that don't fit are left out
+/// from the right, so every number shown is whole.
+pub(crate) fn status_page_lines(
+    session: &Session,
+    rows: &[MeterRow],
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let numbers = turn_numbers(rows);
+    let turns = numbers.last().copied().unwrap_or(0);
+    let id8: String = session.id.chars().take(8).collect();
+    let room = width.saturating_sub(TEXT_START + MARGIN + TURN_WIDTH);
+    let shown = COLUMNS
+        .iter()
+        .scan(0, |used, (_, columns)| {
+            *used += columns;
+            Some(*used)
+        })
+        .take_while(|used| *used <= room)
+        .count();
+    let faint = Style::new().fg(theme.faint);
+    let mut lines = vec![
+        indented(vec![Span::styled(
+            format!(
+                "Session {id8} · {} · {}",
+                counted(session.prompts, "prompt"),
+                counted(turns, "turn")
+            ),
+            Style::new().add_modifier(Modifier::BOLD),
+        )]),
+        Line::default(),
+    ];
+    let headings: Vec<(String, Style)> = COLUMNS
+        .iter()
+        .map(|(heading, _)| ((*heading).to_owned(), faint))
+        .collect();
+    lines.push(table_row(&("turn".to_owned(), faint), &headings, shown));
+    lines.push(Line::default());
+    for (index, (row, number)) in rows.iter().zip(&numbers).enumerate() {
+        let cache_read_before = rows[..index]
+            .iter()
+            .any(|earlier| earlier.cache_read_share.is_some_and(|share| share > 0.0));
+        let cells = cells(row, cache_read_before, theme);
+        lines.push(table_row(
+            &(number.to_string(), Style::new().fg(theme.quiet)),
+            &cells,
+            shown,
+        ));
+    }
+    if !rows.is_empty() {
+        lines.push(Line::default());
+        lines.push(table_row(
+            &("all".to_owned(), Style::new().fg(theme.quiet)),
+            &totals(rows, theme),
+            shown,
+        ));
+    }
+    lines.push(Line::default());
+    lines.push(Line::default());
+    lines.extend(cache_note(rows, width, theme));
+    lines.push(Line::default());
+    lines.push(Line::default());
+    let words = width.saturating_sub(TEXT_START + MARGIN).max(1);
+    for text in wrap("The same table for any finished session:", words) {
+        lines.push(indented(vec![Span::styled(text, faint)]));
+    }
+    for text in wrap(session.meter_command, words) {
+        lines.push(indented(vec![Span::styled(
+            text,
+            Style::new().fg(theme.text),
+        )]));
+    }
+    lines
+}
+
+/// Each row's turn, counted from 1 across the whole session. A call retried after a failed
+/// or stopped one shares its turn's number, and a call after a reply always starts a turn.
+fn turn_numbers(rows: &[MeterRow]) -> Vec<usize> {
+    let mut numbers = Vec::with_capacity(rows.len());
+    let mut last: Option<&MeterRow> = None;
+    let mut number = 0;
+    for row in rows {
+        let retry = last.is_some_and(|last| {
+            last.outcome != CallOutcome::Reply && (last.prompt, last.turn) == (row.prompt, row.turn)
+        });
+        if !retry {
+            number += 1;
+        }
+        numbers.push(number);
+        last = Some(row);
+    }
+    numbers
+}
+
+/// A row's cells, in the order of `COLUMNS`. What the record doesn't have stays empty.
+fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String, Style)> {
+    let quiet = Style::new().fg(theme.quiet);
+    let empty = || (String::new(), quiet);
+    let from_cache = match (row.usage, row.cache_read_share, row.outcome) {
+        (Some(_), Some(share), _) => match row.cold {
+            Some(_) => (
+                format!("{} cold", percent(share)),
+                Style::new().fg(theme.red),
+            ),
+            None if share <= 0.0 && !cache_read_before => ("none yet".to_owned(), quiet),
+            None => (percent(share), Style::new().fg(theme.green)),
+        },
+        (Some(_), None, _) | (None, _, CallOutcome::Reply) => empty(),
+        (None, _, CallOutcome::Failed) => ("failed".to_owned(), Style::new().fg(theme.red)),
+        (None, _, CallOutcome::Stopped) => ("stopped".to_owned(), quiet),
+    };
+    vec![
+        row.request_tokens
+            .map_or_else(empty, |tokens| (grouped(tokens), quiet)),
+        from_cache,
+        row.usage
+            .map_or_else(empty, |usage| (grouped(usage.output_tokens), quiet)),
+        row.cost_usd
+            .map_or_else(empty, |cost| (dollars(cost), quiet)),
+        row.window_share
+            .map_or_else(empty, |share| (window_percent(share), quiet)),
+    ]
+}
+
+/// The totals row: every call's request and output added up, and the session's cost.
+fn totals(rows: &[MeterRow], theme: &Theme) -> Vec<(String, Style)> {
+    let style = Style::new().fg(theme.text);
+    // The counts come from a provider, so wild ones saturate rather than panic.
+    let request = rows
+        .iter()
+        .filter_map(|row| row.request_tokens)
+        .fold(0, u64::saturating_add);
+    let output = rows
+        .iter()
+        .filter_map(|row| row.usage.map(|usage| usage.output_tokens))
+        .fold(0, u64::saturating_add);
+    let cost = rows
+        .last()
+        .and_then(|row| row.session_cost_usd)
+        .map_or_else(String::new, dollars);
+    vec![
+        (grouped(request), style),
+        (String::new(), style),
+        (grouped(output), style),
+        (cost, style),
+        (String::new(), style),
+    ]
+}
+
+/// Whether the cache held over the session, with a mark in the colour that says so.
+fn cache_note(rows: &[MeterRow], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let cold = rows.iter().filter(|row| row.cold.is_some()).count();
+    let read = rows
+        .iter()
+        .any(|row| row.cache_read_share.is_some_and(|share| share > 0.0));
+    let (colour, text) = if rows.is_empty() {
+        (theme.faint, "No model call yet.".to_owned())
+    } else if cold > 0 {
+        (
+            theme.red,
+            format!(
+                "{} went cold, reading far less from the cache than the call before.",
+                counted(cold, "call")
+            ),
+        )
+    } else if read {
+        (
+            theme.green,
+            "The cache is warm. No call went cold in this session.".to_owned(),
+        )
+    } else {
+        (
+            theme.faint,
+            "No call has read from the cache yet.".to_owned(),
+        )
+    };
+    let words = width.saturating_sub(TEXT_START + 2 + MARGIN).max(1);
+    wrap(&text, words)
+        .into_iter()
+        .enumerate()
+        .map(|(index, piece)| {
+            let mark = if index == 0 { marks::REPLY } else { " " };
+            indented(vec![
+                Span::styled(mark, Style::new().fg(colour)),
+                Span::raw(" "),
+                Span::styled(piece, Style::new().fg(theme.text)),
+            ])
+        })
+        .collect()
+}
+
+/// A table row: the turn's cell, then the first `shown` of `cells`, each at the right of its
+/// column.
+fn table_row(turn: &(String, Style), cells: &[(String, Style)], shown: usize) -> Line<'static> {
+    let mut spans = vec![Span::styled(right_aligned(&turn.0, TURN_WIDTH), turn.1)];
+    for ((text, style), (_, columns)) in cells.iter().zip(COLUMNS).take(shown) {
+        spans.push(Span::styled(right_aligned(text, columns), *style));
+    }
+    indented(spans)
+}
+
+fn right_aligned(text: &str, columns: usize) -> String {
+    format!("{text:>columns$}")
+}
+
+fn indented(spans: Vec<Span<'static>>) -> Line<'static> {
+    let mut line = vec![Span::raw(" ".repeat(TEXT_START))];
+    line.extend(spans);
+    Line::from(line)
+}
+
+/// A count with its noun, such as `1 prompt` or `3 turns`.
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use halter_core::meter::ColdCache;
+    use halter_core::model::Usage;
+
+    use super::*;
+    use crate::ui::theme::DARK;
+
+    const SESSION: Session = Session {
+        id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+        prompts: 2,
+        meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+    };
+
+    fn row(prompt: u32, turn: u32, request: u32, cache_read: u32) -> MeterRow {
+        let share = f64::from(cache_read) / f64::from(request);
+        MeterRow {
+            seq: 0,
+            prompt,
+            turn,
+            outcome: CallOutcome::Reply,
+            usage: Some(Usage {
+                input_tokens: u64::from(request - cache_read),
+                cache_read_tokens: u64::from(cache_read),
+                cache_write_tokens: 0,
+                output_tokens: 150,
+            }),
+            request_tokens: Some(u64::from(request)),
+            cache_read_share: Some(share),
+            cost_usd: Some(0.0004),
+            session_cost_usd: Some(0.0004 * f64::from(turn)),
+            window_share: Some(f64::from(request) / 1_000_000.0),
+            cold: None,
+        }
+    }
+
+    fn failed(prompt: u32, turn: u32) -> MeterRow {
+        MeterRow {
+            outcome: CallOutcome::Failed,
+            usage: None,
+            request_tokens: None,
+            cache_read_share: None,
+            cost_usd: None,
+            session_cost_usd: None,
+            window_share: None,
+            ..row(prompt, turn, 1, 0)
+        }
+    }
+
+    fn text(lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| line.to_string().trim_end().to_owned())
+            .collect()
+    }
+
+    fn style_of(lines: &[Line], piece: &str) -> Style {
+        lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content.trim() == piece)
+            .unwrap_or_else(|| panic!("{piece:?} is on the page"))
+            .style
+    }
+
+    fn session_rows() -> Vec<MeterRow> {
+        let mut cold = row(2, 1, 12_000, 1_560);
+        cold.cold = Some(ColdCache {
+            pause: Duration::from_secs(400),
+            after_clear: false,
+        });
+        vec![
+            row(1, 1, 2_140, 0),
+            failed(1, 2),
+            row(1, 2, 2_611, 2_140),
+            cold,
+        ]
+    }
+
+    #[test]
+    fn each_call_is_a_row_numbered_by_its_turn_across_the_session() {
+        let lines = status_page_lines(&SESSION, &session_rows(), 100, &DARK);
+
+        assert_eq!(
+            text(&lines)[..11],
+            [
+                "      Session 0193f2a1 · 2 prompts · 3 turns",
+                "",
+                "      turn     request   from cache     output        cost     context",
+                "",
+                "         1       2,140     none yet        150     $0.0004        0.2%",
+                "         2                   failed",
+                "         2       2,611          82%        150     $0.0004        0.3%",
+                "         3      12,000     13% cold        150     $0.0004          1%",
+                "",
+                "       all      16,751                     450     $0.0004",
+                "",
+            ]
+        );
+        assert_eq!(style_of(&lines, "13% cold").fg, Some(DARK.red));
+        assert_eq!(style_of(&lines, "failed").fg, Some(DARK.red));
+        assert_eq!(style_of(&lines, "82%").fg, Some(DARK.green));
+    }
+
+    #[test]
+    fn a_cache_that_read_nothing_after_an_earlier_read_shows_none_as_a_share() {
+        let lines = status_page_lines(
+            &SESSION,
+            &[row(1, 1, 2_000, 1_000), row(1, 2, 2_000, 0)],
+            100,
+            &DARK,
+        );
+
+        assert!(text(&lines)[5].contains(" 0% "), "{:?}", text(&lines));
+    }
+
+    #[test]
+    fn a_call_after_a_reply_starts_a_turn_even_with_the_same_numbers() {
+        let rows = [row(1, 1, 2_000, 0), row(1, 1, 2_100, 2_000)];
+
+        assert_eq!(turn_numbers(&rows), [1, 2]);
+        assert_eq!(turn_numbers(&[failed(1, 1), row(1, 1, 2_000, 0)]), [1, 1]);
+        assert_eq!(turn_numbers(&[failed(1, 1), row(1, 2, 2_000, 0)]), [1, 2]);
+    }
+
+    #[test]
+    fn a_narrow_window_leaves_out_whole_columns_from_the_right() {
+        let lines = status_page_lines(&SESSION, &session_rows(), 60, &DARK);
+
+        assert_eq!(
+            text(&lines)[2],
+            "      turn     request   from cache     output"
+        );
+        assert!(text(&lines).iter().all(|line| line.chars().count() <= 60));
+    }
+
+    #[test]
+    fn the_note_says_how_many_calls_went_cold() {
+        let lines = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK));
+        assert!(
+            lines.contains(
+                &"      ● 1 call went cold, reading far less from the cache than the call before."
+                    .to_owned()
+            )
+        );
+
+        let warm = status_page_lines(&SESSION, &session_rows()[..3], 100, &DARK);
+        assert!(
+            text(&warm).contains(
+                &"      ● The cache is warm. No call went cold in this session.".to_owned()
+            )
+        );
+        assert_eq!(style_of(&warm, "●").fg, Some(DARK.green));
+
+        let never = text(&status_page_lines(
+            &SESSION,
+            &session_rows()[..1],
+            100,
+            &DARK,
+        ));
+        assert!(never.contains(&"      ● No call has read from the cache yet.".to_owned()));
+
+        let none = text(&status_page_lines(&SESSION, &[], 100, &DARK));
+        assert!(none.contains(&"      ● No model call yet.".to_owned()));
+        assert!(
+            !none.iter().any(|line| line.trim_start().starts_with("all")),
+            "{none:?}"
+        );
+    }
+
+    #[test]
+    fn the_page_ends_with_the_command_that_prints_the_same_table() {
+        let lines = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK));
+
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [
+                "      The same table for any finished session:",
+                "      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+            ]
+        );
+    }
+}

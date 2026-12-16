@@ -19,7 +19,8 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::slash_command::Choice;
-use crate::ui::state::{Activity, ConversationView, State};
+use crate::ui::state::{Activity, ConversationView, Page, State};
+use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, marks};
 
@@ -55,6 +56,8 @@ pub(crate) struct Facts {
     pub(crate) branch: Option<String>,
     /// The session's id.
     pub(crate) session_id: String,
+    /// The command that prints the session's meter, such as `halter meter <id>`.
+    pub(crate) meter_command: String,
     /// Whether the profile names the model's window, so the context share can be shown.
     pub(crate) window_known: bool,
     /// Whether the profile has prices, so the session's cost can be shown.
@@ -92,8 +95,8 @@ pub(crate) fn draw(
     }
     let width = usize::from(area.width);
     put(buffer, area, 1, &header(facts, width, theme));
-    if state.key_list_open {
-        draw_key_list(frame, state, facts, look);
+    if let Some(page) = state.page {
+        draw_page(frame, page, state, facts, look);
         return;
     }
     let spacing = state
@@ -138,33 +141,56 @@ pub(crate) fn draw(
     put(frame.buffer_mut(), area, area.height - 1, &status);
 }
 
-/// The key list in place of the conversation and the writing area, with how the list reads
-/// on the other kind of keyboard at its foot.
-fn draw_key_list(frame: &mut Frame, state: &mut State, facts: &Facts, look: &Look) {
+/// A page in place of the conversation and the writing area, scrolled where it is too long
+/// for the window. The key list has how it reads on the other kind of keyboard at its foot.
+fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, look: &Look) {
     let area = frame.area();
     let width = usize::from(area.width);
     let buffer = frame.buffer_mut();
-    let lines = key_list_lines(width, &look.keys, &look.theme);
-    let foot = area.height - 3;
-    let list = Rect::new(
+    let (lines, foot) = match page {
+        Page::Keys => {
+            let elsewhere = cut(
+                look.keys.elsewhere,
+                width.saturating_sub(TEXT_START + MARGIN),
+            );
+            let elsewhere = Line::from(vec![
+                Span::raw(" ".repeat(TEXT_START)),
+                Span::styled(elsewhere, Style::new().fg(look.theme.faint)),
+            ]);
+            (
+                key_list_lines(width, &look.keys, &look.theme),
+                Some(elsewhere),
+            )
+        }
+        Page::Status => {
+            let session = status_page::Session {
+                id: &facts.session_id,
+                prompts: state.prompt_count(),
+                meter_command: &facts.meter_command,
+            };
+            let rows = state.meter_rows();
+            (status_page_lines(&session, &rows, width, &look.theme), None)
+        }
+    };
+    let foot_row = area.height - 3;
+    let bottom = if foot.is_some() {
+        foot_row
+    } else {
+        area.height - 1
+    };
+    let shown = Rect::new(
         0,
         HEADER_ROWS + 1,
         area.width,
-        foot.saturating_sub(HEADER_ROWS + 2),
+        bottom.saturating_sub(HEADER_ROWS + 2),
     );
-    let rows = usize::from(list.height);
-    state.key_list_top = state.key_list_top.min(lines.len().saturating_sub(rows));
-    state.key_list_fits = lines.len() <= rows;
-    put_lines(buffer, list, &lines, state.key_list_top);
-    let elsewhere = cut(
-        look.keys.elsewhere,
-        width.saturating_sub(TEXT_START + MARGIN),
-    );
-    let elsewhere = Line::from(vec![
-        Span::raw(" ".repeat(TEXT_START)),
-        Span::styled(elsewhere, Style::new().fg(look.theme.faint)),
-    ]);
-    put(buffer, area, foot, &elsewhere);
+    let rows = usize::from(shown.height);
+    state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
+    state.page_fits = lines.len() <= rows;
+    put_lines(buffer, shown, &lines, state.page_top);
+    if let Some(foot) = foot {
+        put(buffer, area, foot_row, &foot);
+    }
     let status = status_line(state, facts, width, look);
     put(buffer, area, area.height - 1, &status);
 }
@@ -544,9 +570,9 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         format!("{} again to stop{stays}", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
-    } else if state.key_list_open && !state.key_list_fits {
+    } else if state.page.is_some() && !state.page_fits {
         format!("{} closes · ↑ ↓ {} scroll", keys.escape, keys.page)
-    } else if state.key_list_open {
+    } else if state.page.is_some() {
         format!("{} closes", keys.escape)
     } else if !state.command_list().0.is_empty() {
         format!("↑ ↓ choose · {} run · {} close", keys.send, keys.escape)
@@ -696,7 +722,7 @@ fn share_halves(share: f64) -> usize {
 /// The share of the window as a percentage. Below what rounds to 1% it shows tenths, so a session that
 /// uses a little of a large window still shows it moving, and a share too small for a tenth
 /// says so rather than read as none.
-fn window_percent(share: f64) -> String {
+pub(crate) fn window_percent(share: f64) -> String {
     if share <= 0.0 || share >= 0.0095 {
         percent(share)
     } else if share < 0.001 {
@@ -707,7 +733,7 @@ fn window_percent(share: f64) -> String {
 }
 
 /// A share as a whole percentage, such as `96%`.
-fn percent(share: f64) -> String {
+pub(crate) fn percent(share: f64) -> String {
     format!("{:.0}%", share * 100.0)
 }
 
@@ -740,6 +766,7 @@ mod tests {
             folder: "~/code/dates".to_owned(),
             branch: Some("main".to_owned()),
             session_id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
+            meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             window_known: true,
             prices_known: true,
         }
@@ -1782,6 +1809,37 @@ mod tests {
         typed(&mut state, "?");
 
         assert_fixture("key-list", &drawn(&mut state, 100, 38, "00:50.000"));
+    }
+
+    #[test]
+    fn slash_status_shows_every_call_in_place_of_the_conversation() {
+        let mut state = finished();
+        state.take_event(prompt_started(5, "01:00.000", "and the leap years?"));
+        state.take_event(turn_started(6, "01:00.010"));
+        state.take_event(reply(7, "01:03.000", "They pass too.", 3100));
+        state.take_event(prompt_ended(8, "01:04.000"));
+        typed(&mut state, "/status");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+
+        assert_fixture("status-page", &drawn(&mut state, 100, 30, "01:10.000"));
+    }
+
+    #[test]
+    fn a_short_window_scrolls_the_status_page() {
+        let mut state = finished();
+        typed(&mut state, "/status");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        let top = text(&drawn(&mut state, 80, 14, "00:50.000"));
+        assert!(top.contains("Session 0193f2a1"), "{top}");
+        assert!(top.contains("esc closes · ↑ ↓ fn↑ fn↓ scroll"), "{top}");
+
+        for _ in 0..5 {
+            state.take_key(KeyEvent::from(KeyCode::PageDown));
+        }
+
+        let end = text(&drawn(&mut state, 80, 14, "00:50.000"));
+        assert!(!end.contains("Session 0193f2a1"), "{end}");
+        assert!(end.contains("halter meter 0193f2a1"), "{end}");
     }
 
     #[test]

@@ -11,6 +11,8 @@ pub(crate) enum SlashCommand {
     Spacing(Spacing),
     /// Shows the key list.
     Help,
+    /// Shows the meter's row for every model call.
+    Status,
     /// Leaves Halter.
     Quit,
 }
@@ -36,7 +38,7 @@ pub(crate) enum Then {
 }
 
 /// The commands, in the order the list shows them.
-const COMMANDS: [Choice; 4] = [
+const COMMANDS: [Choice; 5] = [
     Choice {
         label: "/view",
         about: "how much of each step to show: outline, folded or full",
@@ -46,6 +48,11 @@ const COMMANDS: [Choice; 4] = [
         label: "/spacing",
         about: "roomy or compact",
         then: Then::Fill("/spacing "),
+    },
+    Choice {
+        label: "/status",
+        about: "tokens, cache and cost for every turn",
+        then: Then::Run(SlashCommand::Status),
     },
     Choice {
         label: "/help",
@@ -177,12 +184,16 @@ mod tests {
 
     #[test]
     fn a_slash_alone_lists_every_command() {
-        assert_eq!(labels("/"), ["/view", "/spacing", "/help", "/quit"]);
+        assert_eq!(
+            labels("/"),
+            ["/view", "/spacing", "/status", "/help", "/quit"]
+        );
     }
 
     #[test]
     fn the_list_keeps_the_commands_that_start_with_what_is_typed() {
-        assert_eq!(labels("/s"), ["/spacing"]);
+        assert_eq!(labels("/s"), ["/spacing", "/status"]);
+        assert_eq!(labels("/sp"), ["/spacing"]);
         assert_eq!(labels("/x"), Vec::<&str>::new());
     }
 
@@ -214,6 +225,7 @@ mod tests {
             Ok(SlashCommand::Spacing(Spacing::Compact))
         );
         assert_eq!(parse("/help"), Ok(SlashCommand::Help));
+        assert_eq!(parse("/status"), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit"), Ok(SlashCommand::Quit));
     }
 
