@@ -7,8 +7,8 @@ use halter_core::record::read_lines;
 
 use crate::MeterArgs;
 use crate::exit::Outcome;
+use crate::halter_home::sessions_dir;
 use crate::meter_line::{meter_line, totals_line};
-use crate::sessions_dir::sessions_dir;
 
 /// Reads the session's record without locking it, so it works on a running session too, and
 /// prints its meter to standard output.

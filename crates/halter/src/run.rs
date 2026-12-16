@@ -10,8 +10,8 @@ use uuid::Uuid;
 use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::exit::Outcome;
+use crate::halter_home::sessions_dir;
 use crate::prompt_text::read_prompt;
-use crate::sessions_dir::sessions_dir;
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -28,7 +28,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let setup = SessionSetup {
         profile,
         workspace: args.workspace,
-        limits: args.common.limits(),
+        limits: args.common.caps.limits(),
         sessions_dir: sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?,
         halter: build_info(),
         // A version 7 id starts with the time, so session folders list in the order they began.
@@ -44,7 +44,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
 
 /// Reads the profile and applies the flags that replace its values. The session checks the
 /// result again before it starts.
-fn profile(
+pub(crate) fn profile(
     path: &Path,
     model: Option<String>,
     base_url: Option<String>,

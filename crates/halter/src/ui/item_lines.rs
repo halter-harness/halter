@@ -1,0 +1,293 @@
+//! Turns the conversation's items into styled lines for a given width. Every line holds plain
+//! text only: control characters are escaped and tabs are spaces, so nothing a model or a
+//! command printed can move the cursor or redraw the screen.
+
+use halter_core::event::{EndReason, Totals};
+use jiff::Timestamp;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::text_log::shown;
+use crate::ui::state::{Activity, Item, seconds_between};
+use crate::ui::theme::{Theme, marks};
+
+/// Empty columns on the left and the right of everything.
+pub(crate) const MARGIN: usize = 3;
+
+/// Where text starts: after the margin, the mark and two spaces.
+pub(crate) const TEXT_START: usize = MARGIN + 3;
+
+/// The widest a reply's lines get, however wide the window is, so they stay easy to read.
+const REPLY_WIDTH: usize = 88;
+
+/// Tabs are drawn as spaces up to the next multiple of this.
+const TAB_STOP: usize = 8;
+
+/// The conversation's lines, oldest first, for a window `width` columns wide. `now` times a
+/// model call that has sent nothing back yet.
+pub(crate) fn conversation_lines(
+    items: &[Item],
+    activity: Activity,
+    now: Timestamp,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            Item::Prompt { text } => {
+                if index > 0 {
+                    lines.push(Line::default());
+                }
+                lines.extend(band(text, width, theme));
+            }
+            Item::Reply { text } => {
+                lines.push(rail_row(theme));
+                lines.extend(reply(text, width, theme));
+            }
+            Item::End {
+                end,
+                totals,
+                seconds,
+            } => {
+                lines.push(rail_row(theme));
+                lines.push(end_row(end, totals, *seconds, theme));
+            }
+        }
+    }
+    if let Activity::Waiting(since) = activity {
+        lines.push(rail_row(theme));
+        lines.push(waiting_row(seconds_between(since, now), theme));
+    }
+    lines
+}
+
+/// The user's prompt in its band: a bar, a fill and the words in bold, with an empty row of
+/// fill above and below them.
+fn band(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let band_width = width.saturating_sub(2 * MARGIN);
+    let words_width = band_width.saturating_sub(3 + MARGIN).max(1);
+    let fill = Style::new().bg(theme.band_fill);
+    let row = |words: String| {
+        let used = 3 + display_width(&words);
+        Line::from(vec![
+            Span::raw(" ".repeat(MARGIN)),
+            Span::styled(marks::BAR, fill.fg(theme.amber)),
+            Span::styled("  ", fill),
+            Span::styled(words, fill.fg(theme.text).add_modifier(Modifier::BOLD)),
+            Span::styled(" ".repeat(band_width.saturating_sub(used)), fill),
+        ])
+    };
+    let mut lines = vec![row(String::new())];
+    lines.extend(wrap(&plain(text), words_width).into_iter().map(row));
+    lines.push(row(String::new()));
+    lines
+}
+
+/// Halter's reply: its mark on the first line and the rail beside the rest.
+fn reply(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let reply_width = width
+        .saturating_sub(TEXT_START + MARGIN)
+        .clamp(1, REPLY_WIDTH);
+    wrap(&plain(text), reply_width)
+        .into_iter()
+        .enumerate()
+        .map(|(index, words)| {
+            let mark = if index == 0 {
+                Span::styled(marks::REPLY, Style::new().fg(theme.teal))
+            } else {
+                Span::styled(marks::RAIL, Style::new().fg(theme.rail))
+            };
+            Line::from(vec![
+                Span::raw(" ".repeat(MARGIN)),
+                mark,
+                Span::raw("  "),
+                Span::styled(words, Style::new().fg(theme.text)),
+            ])
+        })
+        .collect()
+}
+
+/// An empty row with the rail through it, which keeps one prompt's steps together.
+fn rail_row(theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::RAIL, Style::new().fg(theme.rail)),
+    ])
+}
+
+/// The rail's end: why the prompt ended and what it used.
+fn end_row(end: &EndReason, totals: &Totals, seconds: u64, theme: &Theme) -> Line<'static> {
+    let mut facts = vec![end_words(end), turns(totals.turns), duration(seconds)];
+    if let Some(cost) = totals.cost_usd {
+        facts.push(dollars(cost));
+    }
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::END, Style::new().fg(theme.rail)),
+        Span::raw(" "),
+        Span::styled(facts.join(" · "), Style::new().fg(theme.faint)),
+    ])
+}
+
+/// The end of the rail while the model has sent nothing back yet, with a counter of seconds.
+fn waiting_row(seconds: u64, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::RAIL_RUNNING, Style::new().fg(theme.teal)),
+        Span::raw("  "),
+        Span::styled("waiting for the model", Style::new().fg(theme.teal)),
+        Span::styled(
+            format!(" · {}", duration(seconds)),
+            Style::new().fg(theme.faint),
+        ),
+    ])
+}
+
+/// Why a prompt ended, in a few plain words.
+fn end_words(end: &EndReason) -> String {
+    match end {
+        EndReason::Completed => "done".to_owned(),
+        EndReason::TurnCap => "stopped at the turn cap".to_owned(),
+        EndReason::TimeCap => "stopped at the time cap".to_owned(),
+        EndReason::CostCap => "stopped at the cost cap".to_owned(),
+        EndReason::CostUnknown => "stopped: a reply's cost was not reported".to_owned(),
+        EndReason::Cancelled => "stopped".to_owned(),
+        EndReason::Refused => "the model declined".to_owned(),
+        EndReason::OutputLimit => "the reply was cut off at its length limit".to_owned(),
+        EndReason::ContextFull => "the context window is full".to_owned(),
+        EndReason::ModelError { .. } => "the model call failed".to_owned(),
+    }
+}
+
+fn turns(count: u32) -> String {
+    if count == 1 {
+        "1 turn".to_owned()
+    } else {
+        format!("{count} turns")
+    }
+}
+
+/// A count of seconds as the screen writes it, such as `42 s` or `3 min 5 s`.
+pub(crate) fn duration(seconds: u64) -> String {
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => format!("{seconds} s"),
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, seconds) => format!("{minutes} min {seconds} s"),
+    }
+}
+
+/// A cost in US dollars to four decimals, such as `$0.0041`.
+pub(crate) fn dollars(cost: f64) -> String {
+    format!("${cost:.4}")
+}
+
+/// Text made safe to draw: control characters escaped as the plain log does, and tabs turned
+/// into spaces, since the drawing library gives a tab no width.
+fn plain(text: &str) -> String {
+    shown(text)
+        .split('\n')
+        .map(spaces_for_tabs)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn spaces_for_tabs(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut column = 0;
+    for character in line.chars() {
+        if character == '\t' {
+            let spaces = TAB_STOP - column % TAB_STOP;
+            out.push_str(&" ".repeat(spaces));
+            column += spaces;
+        } else {
+            out.push(character);
+            column += display_width(&character.to_string());
+        }
+    }
+    out
+}
+
+/// Breaks text into lines no wider than `width` columns, at spaces where it can, keeping the
+/// text's own line breaks.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let gap = usize::from(!line.is_empty());
+            if display_width(&line) + gap + display_width(word) <= width {
+                if gap == 1 {
+                    line.push(' ');
+                }
+                line.push_str(word);
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            // Every piece but the last fills a line. The last one starts the next line, which
+            // later words may join.
+            let mut pieces = pieces(word, width);
+            line = pieces.pop().unwrap_or_default();
+            lines.extend(pieces);
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// A word too long for a line, cut into pieces of at most `width` columns.
+fn pieces(word: &str, width: usize) -> Vec<String> {
+    let mut pieces = vec![String::new()];
+    for character in word.chars() {
+        let piece = pieces.last_mut().expect("pieces always holds one piece");
+        if display_width(piece) + display_width(&character.to_string()) > width {
+            pieces.push(character.to_string());
+        } else {
+            piece.push(character);
+        }
+    }
+    pieces
+}
+
+/// How many columns text takes on screen.
+pub(crate) fn display_width(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_wraps_at_spaces_and_keeps_its_own_breaks() {
+        assert_eq!(wrap("one two three\nfour", 7), ["one two", "three", "four"]);
+    }
+
+    #[test]
+    fn a_word_longer_than_a_line_is_cut() {
+        assert_eq!(wrap("abcdefghij k", 4), ["abcd", "efgh", "ij k"]);
+    }
+
+    #[test]
+    fn wide_characters_that_leave_a_column_free_are_all_kept() {
+        assert_eq!(wrap("一二三四五六", 5), ["一二", "三四", "五六"]);
+        assert_eq!(wrap("a一二 b", 4), ["a一", "二 b"]);
+    }
+
+    #[test]
+    fn tabs_become_spaces_to_the_next_stop_and_escapes_are_shown() {
+        assert_eq!(plain("a\tb\n\tc"), "a       b\n        c");
+        assert_eq!(plain("a\tb\tc"), "a       b       c");
+        assert_eq!(plain("\u{1b}[2Jgone"), "\\u{1b}[2Jgone");
+    }
+
+    #[test]
+    fn durations_and_costs_read_as_the_screen_writes_them() {
+        assert_eq!(duration(42), "42 s");
+        assert_eq!(duration(120), "2 min");
+        assert_eq!(duration(185), "3 min 5 s");
+        assert_eq!(dollars(0.004_12), "$0.0041");
+    }
+}

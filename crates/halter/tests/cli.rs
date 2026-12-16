@@ -31,11 +31,11 @@ fn version_flag_names_the_version_commit_and_dirty_flag() {
 }
 
 #[test]
-fn no_arguments_print_usage_and_exit_with_status_2() {
+fn no_command_without_a_terminal_points_to_halter_run_and_exits_with_status_2() {
     let output = halter(&[]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        stderr(&output).contains("Usage: halter <COMMAND>"),
+        stderr(&output).contains("for scripts, use halter run"),
         "got {:?}",
         stderr(&output)
     );

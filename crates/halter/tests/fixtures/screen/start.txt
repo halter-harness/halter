@@ -1,0 +1,77 @@
+
+   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+
+
+      Halter 0.2.0
+
+      ─────────────┬─────────────────────────┬─────────────────────────────────
+       model       │ deepseek-flash          │ from ~/.halter/profile.toml
+      ─────────────┼─────────────────────────┼─────────────────────────────────
+       project     │ ~/code/dates · main     │
+      ─────────────┼─────────────────────────┼─────────────────────────────────
+       session     │ 0193f2a1                │ new
+      ─────────────┴─────────────────────────┴─────────────────────────────────
+
+
+      Say what you want done and press return.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ┃
+   ┃    Say what you want done
+   ┃
+
+   return send · ⌃J new line · ⌃D quit                              context ━━━━━━━━ 0%   $0.0000
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+

@@ -1,0 +1,919 @@
+//! Lays out one frame: the header, the conversation or the start table, the writing area and
+//! the status line.
+
+use halter_core::meter::{ColdCache, MeterRow};
+use jiff::Timestamp;
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui_textarea::WrapMode;
+
+use crate::text_log::shown;
+use crate::ui::item_lines::{
+    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration,
+};
+use crate::ui::key_names::KeyNames;
+use crate::ui::state::{Activity, State};
+use crate::ui::theme::{Theme, marks};
+
+/// The smallest window the screen can be used in. A smaller one shows only a request for a
+/// bigger window.
+const SMALLEST: (u16, u16) = (40, 12);
+
+/// The rows above the conversation: an empty row, the header and an empty row.
+const HEADER_ROWS: u16 = 3;
+
+/// The start table's columns: where its rules start, where its two dividers sit, and the
+/// furthest its rules reach.
+const TABLE_LEFT: usize = 6;
+const FIRST_DIVIDER: usize = 19;
+const SECOND_DIVIDER: usize = 45;
+const TABLE_RIGHT: usize = 78;
+
+/// The cells of the context bar in the status line.
+const METER_CELLS: u8 = 8;
+
+/// What the screen says about the session before its first prompt, and in its header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Facts {
+    /// Halter's version.
+    pub(crate) version: String,
+    /// The model's id.
+    pub(crate) model: String,
+    /// Where the profile came from, such as `~/.halter/profile.toml`.
+    pub(crate) profile: String,
+    /// The workspace, with the home folder written as `~`.
+    pub(crate) folder: String,
+    /// The workspace's git branch, if it is in a repository.
+    pub(crate) branch: Option<String>,
+    /// The session's id.
+    pub(crate) session_id: String,
+    /// Whether the profile names the model's window, so the context share can be shown.
+    pub(crate) window_known: bool,
+    /// Whether the profile has prices, so the session's cost can be shown.
+    pub(crate) prices_known: bool,
+}
+
+/// How the screen looks: its colours and its names for keys.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Look {
+    /// The colours.
+    pub(crate) theme: Theme,
+    /// The names of keys, as the keyboard labels them.
+    pub(crate) keys: KeyNames,
+}
+
+/// Draws the whole screen. `now` times a model call that has sent nothing back yet.
+pub(crate) fn draw(
+    frame: &mut Frame,
+    state: &mut State,
+    facts: &Facts,
+    look: &Look,
+    now: Timestamp,
+) {
+    let area = frame.area();
+    let theme = &look.theme;
+    let buffer = frame.buffer_mut();
+    buffer.set_style(area, Style::new().bg(theme.background).fg(theme.text));
+    if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
+        let line = Line::styled(
+            "Make the window bigger to use Halter.",
+            Style::new().fg(theme.quiet),
+        );
+        buffer.set_line(0, 0, &line, area.width);
+        return;
+    }
+    let width = usize::from(area.width);
+    put(buffer, area, 1, &header(facts, width, theme));
+    let writing_rows = writing_rows(state, area);
+    // The writing area sits above an empty row and the status line.
+    let writing_top = area.height - 2 - writing_rows;
+    // An empty row always parts the conversation from the writing area.
+    let conversation = Rect::new(0, HEADER_ROWS, area.width, writing_top - 1 - HEADER_ROWS);
+    let lines = if state.has_prompts() {
+        conversation_lines(&state.items, state.activity, now, width, theme)
+    } else {
+        start_lines(facts, width, look)
+    };
+    put_tail(buffer, conversation, &lines);
+    draw_writing(frame, state, writing_top, writing_rows, look);
+    let status = status_line(state, facts, width, look);
+    put(frame.buffer_mut(), area, area.height - 1, &status);
+}
+
+/// Writes one line at a row, clipped to the window.
+fn put(buffer: &mut Buffer, area: Rect, row: u16, line: &Line) {
+    buffer.set_line(0, row, line, area.width);
+}
+
+/// Writes the last lines that fit into `area`, so the newest line stays in sight.
+fn put_tail(buffer: &mut Buffer, area: Rect, lines: &[Line]) {
+    let shown = lines.len().saturating_sub(usize::from(area.height));
+    for (row, line) in (area.y..).zip(&lines[shown..]) {
+        buffer.set_line(0, row, line, area.width);
+    }
+}
+
+/// The header: Halter's mark and name, the folder and branch, and the model at the right.
+fn header(facts: &Facts, width: usize, theme: &Theme) -> Line<'static> {
+    let quiet = Style::new().fg(theme.quiet);
+    let mut spans = vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::HALTER, Style::new().fg(theme.amber)),
+        Span::raw(" "),
+        Span::styled("halter", Style::new().add_modifier(Modifier::BOLD)),
+        Span::raw("   "),
+        Span::styled(shown(&facts.folder), quiet),
+    ];
+    if let Some(branch) = &facts.branch {
+        spans.push(Span::styled(" · ", Style::new().fg(theme.faint)));
+        spans.push(Span::styled(shown(branch), quiet));
+    }
+    let model = shown(&facts.model);
+    let used: usize = spans.iter().map(Span::width).sum();
+    let room = width.saturating_sub(used + MARGIN);
+    // The model goes when the window is too narrow for it and a gap of two.
+    if display_width(&model) + 2 <= room {
+        spans.push(Span::raw(" ".repeat(room - display_width(&model))));
+        spans.push(Span::styled(model, quiet));
+    }
+    Line::from(spans)
+}
+
+/// The start screen: Halter's name and version, the ruled table of model, project and
+/// session, and one line on what to do.
+fn start_lines(facts: &Facts, width: usize, look: &Look) -> Vec<Line<'static>> {
+    let theme = &look.theme;
+    let indent = || Span::raw(" ".repeat(TABLE_LEFT));
+    let mut project = shown(&facts.folder);
+    if let Some(branch) = &facts.branch {
+        project = format!("{project} · {}", shown(branch));
+    }
+    let session: String = facts.session_id.chars().take(8).collect();
+    let table = Table::fitting(width);
+    let mut lines = vec![
+        Line::default(),
+        Line::from(vec![
+            indent(),
+            Span::styled("Halter", Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {}", facts.version), Style::new().fg(theme.faint)),
+        ]),
+        Line::default(),
+        table.rule('┬', theme),
+        table.row(
+            "model",
+            &shown(&facts.model),
+            &format!("from {}", shown(&facts.profile)),
+            theme,
+        ),
+        table.rule('┼', theme),
+        table.row("project", &project, "", theme),
+        table.rule('┼', theme),
+        table.row("session", &session, "new", theme),
+        table.rule('┴', theme),
+        Line::default(),
+        Line::default(),
+    ];
+    lines.push(Line::from(vec![
+        indent(),
+        Span::raw(format!(
+            "Say what you want done and press {}.",
+            look.keys.send
+        )),
+    ]));
+    lines
+}
+
+/// The start table's shape for a window: open at the sides, with a column of notes when the
+/// window has room for it.
+struct Table {
+    right: usize,
+    notes: bool,
+}
+
+impl Table {
+    fn fitting(width: usize) -> Table {
+        let right = TABLE_RIGHT.min(width.saturating_sub(MARGIN + 1));
+        Table {
+            right,
+            notes: right > SECOND_DIVIDER + 2,
+        }
+    }
+
+    /// A rule across the table, with `junction` where it meets each divider.
+    fn rule(&self, junction: char, theme: &Theme) -> Line<'static> {
+        let rule: String = (TABLE_LEFT..=self.right)
+            .map(|column| {
+                if column == FIRST_DIVIDER || (self.notes && column == SECOND_DIVIDER) {
+                    junction
+                } else {
+                    '─'
+                }
+            })
+            .collect();
+        Line::from(vec![
+            Span::raw(" ".repeat(TABLE_LEFT)),
+            Span::styled(rule, Style::new().fg(theme.rail)),
+        ])
+    }
+
+    /// One row: a label, a value and a note, each one cell in from its divider.
+    fn row(&self, label: &str, value: &str, note: &str, theme: &Theme) -> Line<'static> {
+        let rail = Style::new().fg(theme.rail);
+        let faint = Style::new().fg(theme.faint);
+        let value_end = if self.notes {
+            SECOND_DIVIDER
+        } else {
+            self.right + 1
+        };
+        let mut spans = vec![
+            Span::raw(" ".repeat(TABLE_LEFT + 1)),
+            Span::styled(cell(label, FIRST_DIVIDER - TABLE_LEFT - 1), faint),
+            Span::styled(marks::RAIL, rail),
+            Span::raw(" "),
+            Span::raw(cell(value, value_end - FIRST_DIVIDER - 2)),
+        ];
+        if self.notes {
+            spans.push(Span::styled(marks::RAIL, rail));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(
+                cell(note, self.right - SECOND_DIVIDER - 1),
+                faint,
+            ));
+        }
+        Line::from(spans)
+    }
+}
+
+/// Text cut or padded to exactly `width` columns, keeping a column free at its end.
+fn cell(text: &str, width: usize) -> String {
+    let room = width.saturating_sub(1);
+    let mut out = String::new();
+    for character in text.chars() {
+        if display_width(&out) + display_width(&character.to_string()) > room {
+            break;
+        }
+        out.push(character);
+    }
+    let pad = width.saturating_sub(display_width(&out));
+    out + &" ".repeat(pad)
+}
+
+/// How many rows the writing area takes: what is written plus an empty row above and below,
+/// up to a third of the window.
+fn writing_rows(state: &State, area: Rect) -> u16 {
+    let text_width = writing_text_width(usize::from(area.width)).max(1);
+    let wrapped: usize = state
+        .writing
+        .lines()
+        .iter()
+        .map(|line| display_width(line).div_ceil(text_width).max(1))
+        .sum();
+    let most = usize::from(area.height / 3).saturating_sub(2).max(1);
+    u16::try_from(wrapped.clamp(1, most)).unwrap_or(1) + 2
+}
+
+/// The columns the writing area's text can use: from where text starts to a column before the
+/// right margin.
+fn writing_text_width(width: usize) -> usize {
+    width.saturating_sub(TEXT_START + MARGIN + 1)
+}
+
+/// The writing area: a quiet panel with a bar on its left whose colour says whose turn it is.
+fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, look: &Look) {
+    let theme = &look.theme;
+    let area = frame.area();
+    let fill = Style::new().bg(theme.writing_fill);
+    let bar = match state.activity {
+        Activity::Idle => theme.green,
+        Activity::Waiting(_) | Activity::Working => theme.amber,
+    };
+    let panel = Rect::new(
+        u16::try_from(MARGIN).unwrap_or(0),
+        top,
+        area.width
+            .saturating_sub(u16::try_from(2 * MARGIN).unwrap_or(0)),
+        rows,
+    );
+    let buffer = frame.buffer_mut();
+    buffer.set_style(panel, fill);
+    for row in top..top + rows {
+        buffer.set_string(panel.x, row, marks::BAR, fill.fg(bar));
+    }
+    let text = Rect::new(
+        u16::try_from(TEXT_START).unwrap_or(0),
+        top + 1,
+        u16::try_from(writing_text_width(usize::from(area.width))).unwrap_or(0),
+        rows - 2,
+    );
+    let cursor = Style::new().bg(theme.text).fg(theme.background);
+    if state.writing.is_empty() {
+        // The cursor sits where text will start, and the placeholder waits one space after it.
+        buffer.set_string(text.x, text.y, " ", cursor);
+        let words = Line::styled(format!(" {}", placeholder(state)), fill.fg(theme.faint));
+        buffer.set_line(text.x + 1, text.y, &words, text.width.saturating_sub(1));
+        return;
+    }
+    let writing = &mut state.writing;
+    writing.set_style(fill.fg(theme.text));
+    writing.set_cursor_line_style(Style::new());
+    writing.set_cursor_style(cursor);
+    writing.set_wrap_mode(WrapMode::WordOrGlyph);
+    frame.render_widget(&*writing, text);
+}
+
+/// What an empty writing area says Enter will do.
+fn placeholder(state: &State) -> &'static str {
+    match (state.activity, state.has_prompts()) {
+        (Activity::Idle, false) => "Say what you want done",
+        (Activity::Idle, true) => "Say what you want done next",
+        (Activity::Waiting(_) | Activity::Working, _) => {
+            "Halter is working. You can write the next prompt now."
+        }
+    }
+}
+
+/// The status line: key hints on the left, and the meter on the right.
+fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
+    let theme = &look.theme;
+    let keys = &look.keys;
+    let hints = if state.quit_armed {
+        format!("{} again to quit", keys.stop)
+    } else {
+        match state.activity {
+            Activity::Idle => format!(
+                "{} send · {} new line · {} quit",
+                keys.send, keys.new_line, keys.quit
+            ),
+            Activity::Waiting(_) | Activity::Working => format!("{} stop", keys.stop),
+        }
+    };
+    let hints = Span::styled(hints, Style::new().fg(theme.faint));
+    let meter = meter_spans(state.meter.as_ref(), facts, theme);
+    let meter_width: usize = meter.iter().map(Span::width).sum();
+    // When both don't fit with a gap of two, the meter stays, since it shows what nothing
+    // else does, and the hints are behind a key anyway.
+    let mut spans = vec![Span::raw(" ".repeat(MARGIN))];
+    if MARGIN + hints.width() + 2 + meter_width + MARGIN <= width {
+        spans.push(hints);
+    } else if MARGIN + meter_width + MARGIN > width {
+        spans.push(hints);
+        return Line::from(spans);
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    spans.push(Span::raw(" ".repeat(width - MARGIN - used - meter_width)));
+    spans.extend(meter);
+    Line::from(spans)
+}
+
+/// The meter: the share of the window in use as a bar and a number, the cache share of the
+/// latest call, and the session's cost. A part that is not known is left out. Before the first
+/// call, the share and the cost show as nothing used yet.
+fn meter_spans(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Span<'static>> {
+    let faint = Style::new().fg(theme.faint);
+    let quiet = Style::new().fg(theme.quiet);
+    let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
+    let window_share = match row {
+        Some(row) => row.window_share,
+        None if facts.window_known => Some(0.0),
+        None => None,
+    };
+    if let Some(share) = window_share {
+        // At least one cell is lit, so the bar reads as a bar from the start.
+        let lit = share_cells(share).max(1);
+        parts.push(vec![
+            Span::styled("context ", faint),
+            Span::styled(marks::METER.repeat(lit), Style::new().fg(theme.teal)),
+            Span::styled(
+                marks::METER.repeat(usize::from(METER_CELLS) - lit),
+                Style::new().fg(theme.rail),
+            ),
+            Span::styled(format!(" {}", percent(share)), quiet),
+        ]);
+    }
+    if let Some(share) = row.and_then(|row| row.cache_read_share) {
+        parts.push(cache_spans(share, row.and_then(|row| row.cold), theme));
+    }
+    let cost = match row {
+        Some(row) => row.session_cost_usd,
+        None if facts.prices_known => Some(0.0),
+        None => None,
+    };
+    if let Some(cost) = cost {
+        parts.push(vec![Span::styled(dollars(cost), quiet)]);
+    }
+    let mut spans = Vec::new();
+    for (index, part) in parts.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw("   "));
+        }
+        spans.extend(part);
+    }
+    spans
+}
+
+/// The cache share of the latest call: green when it held, red with the reason when it went
+/// cold.
+fn cache_spans(share: f64, cold: Option<ColdCache>, theme: &Theme) -> Vec<Span<'static>> {
+    let faint = Style::new().fg(theme.faint);
+    match cold {
+        None => vec![
+            Span::styled("cache ", faint),
+            Span::styled(percent(share), Style::new().fg(theme.green)),
+        ],
+        Some(cold) => vec![
+            Span::styled("cache ", faint),
+            Span::styled(
+                format!("{} cold", percent(share)),
+                Style::new().fg(theme.red),
+            ),
+            Span::styled(
+                format!(" after a {} pause", duration(cold.pause.as_secs())),
+                faint,
+            ),
+        ],
+    }
+}
+
+/// How many of the bar's cells a share lights, to the nearest cell.
+fn share_cells(share: f64) -> usize {
+    let lit = share * f64::from(METER_CELLS);
+    (1..=METER_CELLS)
+        .filter(|cell| f64::from(*cell) - 0.5 <= lit)
+        .count()
+}
+
+/// A share as a whole percentage, such as `96%`.
+fn percent(share: f64) -> String {
+    format!("{:.0}%", share * 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
+
+    use super::*;
+    use crate::ui::key_names::MAC;
+    use crate::ui::sample::{
+        delta, prompt_ended, prompt_started, reply, session_started, turn_started,
+    };
+    use crate::ui::theme::DARK;
+
+    fn facts() -> Facts {
+        Facts {
+            version: "0.2.0".to_owned(),
+            model: "deepseek-flash".to_owned(),
+            profile: "~/.halter/profile.toml".to_owned(),
+            folder: "~/code/dates".to_owned(),
+            branch: Some("main".to_owned()),
+            session_id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
+            window_known: true,
+            prices_known: true,
+        }
+    }
+
+    const LOOK: Look = Look {
+        theme: DARK,
+        keys: MAC,
+    };
+
+    fn at(time: &str) -> Timestamp {
+        format!("2027-01-10T09:{time}Z")
+            .parse()
+            .expect("the time is valid")
+    }
+
+    fn drawn(state: &mut State, width: u16, height: u16, now: &str) -> Buffer {
+        let mut terminal =
+            Terminal::new(TestBackend::new(width, height)).expect("a test backend never fails");
+        terminal
+            .draw(|frame| draw(frame, state, &facts(), &LOOK, at(now)))
+            .expect("a test backend never fails");
+        terminal.backend().buffer().clone()
+    }
+
+    /// The screen's text, one row a line, with the spaces at each row's end dropped.
+    fn text(buffer: &Buffer) -> String {
+        let area = buffer.area;
+        let mut rows = Vec::new();
+        for y in 0..area.height {
+            let row: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
+            rows.push(row.trim_end().to_owned());
+        }
+        rows.join("\n") + "\n"
+    }
+
+    /// Where the screen has fills, one character a cell: `b` for the prompt's band, `w` for the
+    /// writing area, `c` for the cursor and a space for none.
+    fn fills(buffer: &Buffer) -> String {
+        let area = buffer.area;
+        let mut rows = Vec::new();
+        for y in 0..area.height {
+            let row: String = (0..area.width)
+                .map(|x| match buffer[(x, y)].bg {
+                    fill if fill == DARK.band_fill => 'b',
+                    fill if fill == DARK.writing_fill => 'w',
+                    fill if fill == DARK.text => 'c',
+                    fill if fill == DARK.background => ' ',
+                    _ => '?',
+                })
+                .collect();
+            rows.push(row.trim_end().to_owned());
+        }
+        rows.join("\n") + "\n"
+    }
+
+    /// Compares the screen's text with a fixture, or rewrites the fixture when `HALTER_BLESS` is
+    /// set.
+    fn assert_fixture(name: &str, buffer: &Buffer) {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/screen")
+            .join(format!("{name}.txt"));
+        let got = format!("{}--- fills\n{}", text(buffer), fills(buffer));
+        if std::env::var_os("HALTER_BLESS").is_some() {
+            std::fs::create_dir_all(path.parent().expect("the path has a folder"))
+                .expect("the fixtures folder is writable");
+            std::fs::write(&path, &got).expect("the fixture is writable");
+            return;
+        }
+        let want = std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("{} is missing; HALTER_BLESS=1 writes it", path.display()));
+        assert_eq!(got, want, "the screen differs from {}", path.display());
+    }
+
+    fn colour_at(buffer: &Buffer, x: u16, y: u16) -> (Color, Color) {
+        let cell = &buffer[(x, y)];
+        (cell.fg, cell.bg)
+    }
+
+    /// A session with one finished prompt.
+    fn finished() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "fix the failing date test"));
+        state.take_event(turn_started(2, "00:00.010"));
+        state.take_event(reply(
+            3,
+            "00:04.000",
+            "The check let day 30 through in February. valid only compared the day with 31, so \
+             it now looks up the real length of the month, and the test passes.",
+            3000,
+        ));
+        state.take_event(prompt_ended(4, "00:42.000"));
+        state
+    }
+
+    /// A session whose model call has sent nothing back for three seconds.
+    fn waiting() -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "fix the failing date test"));
+        state.take_event(turn_started(2, "00:00.500"));
+        state
+    }
+
+    /// The row of the writing area's first text row, found by its bar from the bottom.
+    fn writing_rows(buffer: &Buffer) -> Vec<u16> {
+        let height = buffer.area.height;
+        (0..height - 2)
+            .filter(|y| {
+                buffer[(3, *y)].symbol() == marks::BAR && buffer[(3, *y)].bg == DARK.writing_fill
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_start_screen_shows_the_table_and_what_to_do() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let buffer = drawn(&mut state, 100, 38, "00:00.000");
+        assert_fixture("start", &buffer);
+        // The bar is green: it is the user's turn.
+        assert_eq!(colour_at(&buffer, 3, 34), (DARK.green, DARK.writing_fill));
+    }
+
+    #[test]
+    fn the_start_table_drops_its_notes_in_a_narrow_window() {
+        let mut state = State::new();
+        assert_fixture("start-60", &drawn(&mut state, 60, 38, "00:00.000"));
+        let narrow = text(&drawn(&mut state, 44, 20, "00:00.000"));
+        assert!(!narrow.contains("from ~/"), "{narrow}");
+        assert!(narrow.contains("deepseek-flash"), "{narrow}");
+    }
+
+    #[test]
+    fn a_finished_prompt_shows_its_band_its_reply_and_its_end() {
+        let mut state = finished();
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        assert_fixture("finished", &buffer);
+        assert_eq!(colour_at(&buffer, 3, 4), (DARK.amber, DARK.band_fill));
+        assert_eq!(colour_at(&buffer, 3, 7).0, DARK.teal, "the reply's mark");
+    }
+
+    #[test]
+    fn a_finished_prompt_wraps_to_a_narrow_window() {
+        let mut state = finished();
+        assert_fixture("finished-60", &drawn(&mut state, 60, 38, "00:50.000"));
+    }
+
+    #[test]
+    fn a_waiting_call_counts_seconds_and_the_bar_turns_amber() {
+        let mut state = waiting();
+        let buffer = drawn(&mut state, 100, 38, "00:03.900");
+        assert_fixture("waiting", &buffer);
+        assert!(text(&buffer).contains("waiting for the model · 3 s"));
+        let row = writing_rows(&buffer)[0];
+        assert_eq!(colour_at(&buffer, 3, row).0, DARK.amber);
+    }
+
+    #[test]
+    fn a_streaming_reply_is_drawn_as_it_comes() {
+        let mut state = waiting();
+        state.take_event(delta("I'll run the tests"));
+        let screen = text(&drawn(&mut state, 100, 38, "00:01.000"));
+        assert!(screen.contains("●  I'll run the tests"), "{screen}");
+        assert!(!screen.contains("waiting for the model"), "{screen}");
+    }
+
+    #[test]
+    fn escape_codes_and_tabs_from_a_reply_come_out_harmless() {
+        let mut state = waiting();
+        state.take_event(delta("\u{1b}[2J\u{1b}]0;title\u{7}\tdone"));
+        let buffer = drawn(&mut state, 100, 38, "00:01.000");
+        let screen = text(&buffer);
+
+        assert!(!screen.contains('\u{1b}') && !screen.contains('\t') && !screen.contains('\u{7}'));
+        assert!(
+            screen.contains("\\u{1b}[2J\\u{1b}]0;title\\u{7}"),
+            "{screen}"
+        );
+        // The escaped text takes 28 columns, so the tab runs to column 32.
+        assert!(screen.contains("title\\u{7}    done"), "{screen}");
+    }
+
+    #[test]
+    fn the_writing_area_grows_with_its_text_up_to_a_third_of_the_window() {
+        let mut state = finished();
+        assert_eq!(
+            writing_rows(&drawn(&mut state, 100, 38, "00:50.000")).len(),
+            3
+        );
+        state.take_paste("one\ntwo\nthree");
+        assert_eq!(
+            writing_rows(&drawn(&mut state, 100, 38, "00:50.000")).len(),
+            5
+        );
+        state.take_paste(&"more\n".repeat(30));
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        let rows = writing_rows(&buffer);
+        assert_eq!(rows.len(), 12, "a third of 38 rows");
+        // An empty row parts the conversation from the writing area.
+        let above: String = (0..100)
+            .map(|x| buffer[(x, rows[0] - 1)].symbol())
+            .collect();
+        assert_eq!(above.trim(), "");
+    }
+
+    #[test]
+    fn the_status_line_shows_the_meter_and_a_cold_cache_in_red() {
+        let mut state = finished();
+        let status = text(&drawn(&mut state, 100, 38, "00:50.000"));
+        let last = status.lines().last().expect("the screen has rows");
+        assert!(
+            last.ends_with("context ━━━━━━━━ 2%   cache 96%   $0.0041"),
+            "{last:?}"
+        );
+
+        let mut cold = state.meter.clone().expect("the reply gave a row");
+        cold.cache_read_share = Some(0.02);
+        cold.cold = Some(ColdCache {
+            pause: Duration::from_secs(420),
+        });
+        state.meter = Some(cold);
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        let last = text(&buffer)
+            .lines()
+            .last()
+            .expect("the screen has rows")
+            .to_owned();
+        assert!(
+            last.contains("cache 2% cold after a 7 min pause"),
+            "{last:?}"
+        );
+        let cold_at = last.find("2% cold").expect("the cold share is shown");
+        let column = u16::try_from(last[..cold_at].chars().count()).expect("the row is short");
+        assert_eq!(colour_at(&buffer, column, 37).0, DARK.red);
+    }
+
+    #[test]
+    fn the_status_line_leaves_out_what_the_profile_cannot_tell() {
+        let mut state = State::new();
+        let mut terminal = Terminal::new(TestBackend::new(100, 38)).expect("never fails");
+        let mut unknown = facts();
+        unknown.window_known = false;
+        unknown.prices_known = false;
+        terminal
+            .draw(|frame| draw(frame, &mut state, &unknown, &LOOK, at("00:00.000")))
+            .expect("never fails");
+        let last = text(terminal.backend().buffer())
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(!last.contains("context") && !last.contains('$'), "{last:?}");
+    }
+
+    #[test]
+    fn a_window_too_small_to_use_says_so() {
+        let mut state = finished();
+        let screen = text(&drawn(&mut state, 39, 20, "00:50.000"));
+        assert_eq!(
+            screen.lines().next(),
+            Some("Make the window bigger to use Halter.")
+        );
+        assert_eq!(screen.trim_end().lines().count(), 1);
+    }
+
+    #[test]
+    fn the_status_line_says_what_the_keys_do_now() {
+        let mut state = finished();
+        let idle = text(&drawn(&mut state, 100, 38, "00:50.000"));
+        assert!(
+            idle.lines()
+                .last()
+                .unwrap_or_default()
+                .starts_with("   return send · ⌃J new line · ⌃D quit")
+        );
+        state.quit_armed = true;
+        let armed = text(&drawn(&mut state, 100, 38, "00:50.000"));
+        assert!(
+            armed
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .starts_with("   ⌃C again to quit")
+        );
+        let mut busy = waiting();
+        let working = text(&drawn(&mut busy, 100, 38, "00:01.000"));
+        assert!(
+            working
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .starts_with("   ⌃C stop  ")
+        );
+        assert!(working.contains("Halter is working. You can write the next prompt now."));
+    }
+
+    #[test]
+    fn a_second_prompt_starts_a_new_rope_after_an_empty_row() {
+        let mut state = finished();
+        state.take_event(prompt_started(
+            5,
+            "01:00.000",
+            "now make leap years work too: 29 February is a real day in 2028 but not in 2027, \
+             and the check should say why when it refuses a date",
+        ));
+        let buffer = drawn(&mut state, 100, 38, "01:00.500");
+        assert_fixture("second-prompt", &buffer);
+    }
+
+    #[test]
+    fn the_smallest_usable_window_draws_the_whole_screen() {
+        let mut state = finished();
+        let screen = text(&drawn(&mut state, 40, 12, "00:50.000"));
+        assert!(screen.contains("◆ halter"), "{screen}");
+        for (width, height) in [(39, 12), (40, 11)] {
+            let small = text(&drawn(&mut state, width, height, "00:50.000"));
+            assert!(
+                small.starts_with("Make the window bigger"),
+                "{width} by {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_start_table_keeps_its_notes_while_two_columns_of_them_fit() {
+        assert!(Table::fitting(52).notes, "a note column of 5");
+        assert!(!Table::fitting(51).notes);
+        assert_eq!(Table::fitting(200).right, TABLE_RIGHT);
+        assert_eq!(Table::fitting(60).right, 56);
+    }
+
+    #[test]
+    fn the_header_drops_the_model_when_it_does_not_fit_with_a_gap_of_two() {
+        let left = "   ◆ halter   ~/code/dates · main";
+        let fits = display_width(left) + 2 + display_width("deepseek-flash") + MARGIN;
+        let width_of = |line: &Line| line.spans.iter().map(Span::width).sum::<usize>();
+        let wide = header(&facts(), fits, &DARK);
+        assert_eq!(width_of(&wide), fits - MARGIN);
+        assert!(wide.to_string().ends_with("  deepseek-flash"));
+        let narrow = header(&facts(), fits - 1, &DARK);
+        assert_eq!(narrow.to_string(), left);
+    }
+
+    #[test]
+    fn a_long_conversation_shows_its_newest_lines_above_an_empty_row() {
+        let mut state = waiting();
+        let long: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+        state.take_event(delta(&long.join("\n")));
+        let buffer = drawn(&mut state, 100, 38, "00:01.000");
+        let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
+        let first_writing_row = usize::from(writing_rows(&buffer)[0]);
+
+        assert_eq!(
+            rows[first_writing_row - 1],
+            "",
+            "the row above the writing area"
+        );
+        assert_eq!(rows[first_writing_row - 2], "   │  line 60");
+        assert_eq!(
+            rows[3],
+            format!("   │  line {}", 60 - (first_writing_row - 2 - 3))
+        );
+    }
+
+    #[test]
+    fn the_writing_area_wraps_its_text_at_the_right_margin_less_one() {
+        let mut state = finished();
+        state.take_paste(&"x".repeat(90));
+        assert_eq!(
+            writing_rows(&drawn(&mut state, 100, 38, "00:50.000")).len(),
+            3
+        );
+        state.take_paste("x");
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        assert_eq!(writing_rows(&buffer).len(), 4);
+        let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
+        let top = usize::from(writing_rows(&buffer)[0]);
+        assert_eq!(rows[top + 1], format!("   ┃  {}", "x".repeat(90)));
+        assert_eq!(rows[top + 2], "   ┃  x");
+    }
+
+    #[test]
+    fn text_past_a_full_writing_area_stays_off_its_padding_rows() {
+        let mut state = finished();
+        let lines: Vec<String> = (1..=30).map(|n| format!("draft {n}")).collect();
+        state.take_paste(&lines.join("\n"));
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
+        let panel = writing_rows(&buffer);
+
+        assert_eq!(rows[usize::from(panel[0])], "   ┃");
+        assert_eq!(
+            rows[usize::from(*panel.last().expect("the panel has rows"))],
+            "   ┃"
+        );
+        assert_eq!(rows[usize::from(panel[panel.len() - 2])], "   ┃  draft 30");
+    }
+
+    #[test]
+    fn a_long_value_in_a_table_without_notes_is_cut_a_column_before_the_edge() {
+        let mut long = facts();
+        long.model = "a-model-with-a-very-long-name-indeed".to_owned();
+        let table = Table::fitting(44);
+        let row = table.row("model", &long.model, "", &DARK).to_string();
+
+        assert_eq!(row, "       model       │ a-model-with-a-very ");
+        assert_eq!(display_width(&row), table.right + 1);
+    }
+
+    #[test]
+    fn the_status_line_keeps_the_meter_and_drops_the_hints_when_both_do_not_fit() {
+        let state = finished();
+        let hints = "   return send · ⌃J new line · ⌃D quit";
+        let meter = "context ━━━━━━━━ 2%   cache 96%   $0.0041";
+        let both = display_width(hints) + 2 + display_width(meter) + MARGIN;
+        let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+
+        assert_eq!(line(both), format!("{hints}  {meter}"));
+        assert_eq!(line(both - 1).trim_start(), meter);
+        assert_eq!(display_width(&line(both - 1)), both - 1 - MARGIN);
+        let alone = MARGIN + display_width(meter) + MARGIN;
+        assert_eq!(line(alone).trim_start(), meter);
+        assert_eq!(line(alone - 1), hints);
+    }
+
+    #[test]
+    fn the_meter_starts_with_its_first_part() {
+        let spans = meter_spans(None, &facts(), &DARK);
+        assert_eq!(spans[0].content, "context ");
+    }
+
+    #[test]
+    fn a_share_lights_the_nearest_count_of_cells() {
+        assert_eq!(share_cells(0.0), 0);
+        assert_eq!(share_cells(0.06), 0);
+        assert_eq!(share_cells(0.07), 1);
+        assert_eq!(share_cells(0.5), 4);
+        assert_eq!(share_cells(1.0), 8);
+        assert_eq!(share_cells(1.7), 8);
+    }
+}
