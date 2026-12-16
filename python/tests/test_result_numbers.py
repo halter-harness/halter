@@ -12,6 +12,7 @@ from made_up_runs import same_build_run
 
 from halter_harness.decision import Claim, Split
 from halter_harness.paired_tasks import Arm
+from halter_harness.relabelling import relabelled_keeps
 from halter_harness.result_numbers import Relabelling, Settings, result_numbers
 from halter_harness.student_t import t_percentile
 
@@ -306,15 +307,16 @@ def test_an_arm_that_solved_nothing_has_no_cost_per_solve() -> None:
 
 def test_relabelling_is_reported_only_when_asked_for() -> None:
     run = same_build_run(random.Random(3), 30, 3)
-    rows = rewards_rows([([int(r) for r in b], [int(r) for r in c]) for b, c in run])
+    pairs = [([int(r) for r in b], [int(r) for r in c]) for b, c in run]
+    rows = rewards_rows(pairs)
     assert "relabelling" not in result_numbers(rows, settings())
     report = result_numbers(rows, settings(relabelling=Relabelling(seed=5, deals=200)))
     assert report["relabelling"]["seed"] == 5
     assert report["relabelling"]["deals"] == 200
-    assert 0 <= report["relabelling"]["kept_percent"] <= 20
-    assert report["relabelling"]["kept_percent"] * 2 == int(
-        report["relabelling"]["kept_percent"] * 2
-    )
+    kept = relabelled_keeps(pairs, 200, 5, 90)
+    # An odd count of 200 shows the share is not rounded to a whole percent.
+    assert kept % 2 == 1
+    assert report["relabelling"]["kept_percent"] == kept / 2
 
 
 def test_the_same_rows_and_settings_give_the_same_numbers_and_they_fit_in_json() -> None:
