@@ -1,9 +1,13 @@
 # Prompt changelog
 
-Every fixed text the model sees, with its size and hash, newest entry first. A change to any of
-them changes what the model does, so each change gets an entry that says what changed and why.
-A test checks that the top entry matches the texts in the code, so a change with no entry fails
-the check.
+The system prompt, the tool specs and the line that stands in for the middle of a long output,
+with their sizes and hashes, newest entry first. A change to any of them changes what the model
+does, so each change gets a new entry that says what changed and why. Old entries are never
+edited: they record what earlier sessions sent. A test checks that the top entry matches the
+texts in the code, so a changed text fails the check until the changelog has its row.
+
+The wording of tool results, such as the exit code headline and the edit tool's errors, is not
+listed here yet.
 
 Bytes and hashes are exact. Tokens depend on the model, so they are filled in for each model a
 live check measured.

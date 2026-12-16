@@ -25,10 +25,10 @@ mod tests {
     use crate::tool::shell::LEFT_OUT_LINE;
     use crate::tool::tool_specs;
 
-    /// The changelog of every fixed text the model sees, newest entry first.
+    /// The changelog of the prompt, the tool specs and the left-out line, newest entry first.
     const CHANGELOG: &str = include_str!("prompt/CHANGELOG.md");
 
-    /// Every fixed text the model sees, by the name the changelog gives it, as bytes.
+    /// The fixed texts the changelog tracks, by the name it gives each, as bytes.
     fn fixed_texts() -> Vec<(&'static str, Vec<u8>)> {
         vec![
             ("System prompt", TEXT.as_bytes().to_vec()),
@@ -66,10 +66,10 @@ mod tests {
         (heading, rows)
     }
 
-    // A wording change that the changelog does not record would make experiments compare
-    // prompts nobody can tell apart, so the top entry has to match the code.
+    // A change to a tracked text that the changelog does not record would make experiments
+    // compare prompts nobody can tell apart, so the top entry has to match the code.
     #[test]
-    fn the_changelog_top_entry_matches_every_fixed_text() {
+    fn the_changelog_top_entry_matches_the_tracked_texts() {
         let (heading, rows) = top_entry();
         assert!(
             heading.ends_with(&format!("system prompt version {VERSION}")),
