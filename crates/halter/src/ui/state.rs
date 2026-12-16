@@ -16,6 +16,10 @@ use serde_json::Value;
 
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 
+/// The most of a running command's output kept for the screen, which shows only its newest
+/// lines.
+const LIVE_BYTES: usize = 4096;
+
 /// One thing on the screen's conversation, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Item {
@@ -33,10 +37,14 @@ pub(crate) enum Item {
     Command {
         /// The id of the tool call, which its end is matched by.
         call_id: String,
+        /// The `seq` of its started line, which its live output is matched by.
+        seq: u64,
         /// The command as the model wrote it.
         command: String,
         /// When it started, for the counter while it runs.
         started: Timestamp,
+        /// The newest output while it runs, up to a few kilobytes.
+        live: String,
         /// How it ended, or none while it runs.
         end: Option<StepEnd>,
     },
@@ -189,6 +197,7 @@ impl State {
                 }
                 self.streaming = true;
             }
+            Event::ToolOutput { call_seq, text, .. } => self.take_output(call_seq, &text),
         }
     }
 
@@ -236,14 +245,10 @@ impl State {
                 input,
                 before_sha256,
                 after_sha256,
-            } => self.start_step(
-                line.ts,
-                call_id,
-                name,
-                input,
-                before_sha256.as_deref(),
-                after_sha256.as_deref(),
-            ),
+            } => {
+                let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
+                self.start_step(line.seq, line.ts, call_id, name, input, hashes);
+            }
             Entry::ToolCallFinished {
                 call_id,
                 status,
@@ -271,6 +276,9 @@ impl State {
                 });
                 self.activity = Activity::Idle;
             }
+            Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
+                text: cleared_words(*results, self.meter.as_ref()),
+            }),
             Entry::UserMessage { .. } | Entry::SessionResumed { .. } => {}
         }
         let ends_a_call = matches!(
@@ -288,12 +296,12 @@ impl State {
     /// Adds a step for a tool call that is starting.
     fn start_step(
         &mut self,
+        seq: u64,
         at: Timestamp,
         call_id: &str,
         name: &str,
         input: &Value,
-        before_sha256: Option<&str>,
-        after_sha256: Option<&str>,
+        (before_sha256, after_sha256): (Option<&str>, Option<&str>),
     ) {
         let text = |field: &str| input[field].as_str().unwrap_or_default().to_owned();
         let item = match name {
@@ -313,8 +321,10 @@ impl State {
             }
             _ => Item::Command {
                 call_id: call_id.to_owned(),
+                seq,
                 command: text("command"),
                 started: at,
+                live: String::new(),
                 end: None,
             },
         };
@@ -360,6 +370,29 @@ impl State {
             ));
         }
         *end = Some(ended);
+    }
+
+    /// Adds a piece of a running command's output to its step, keeping only the newest part.
+    fn take_output(&mut self, call_seq: u64, text: &str) {
+        let running = self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Command {
+                seq,
+                live,
+                end: None,
+                ..
+            } if *seq == call_seq => Some(live),
+            _ => None,
+        });
+        if let Some(live) = running {
+            live.push_str(text);
+            if live.len() > LIVE_BYTES {
+                let mut start = live.len() - LIVE_BYTES;
+                while !live.is_char_boundary(start) {
+                    start += 1;
+                }
+                live.drain(..start);
+            }
+        }
     }
 
     /// Adds the step for a call that ended without starting: an edit refused before it
@@ -510,6 +543,17 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
             }),
         })
         .collect()
+}
+
+/// What a clear of old results says: how many, and how full the context was before it.
+fn cleared_words(results: u32, meter: Option<&MeterRow>) -> String {
+    let noun = if results == 1 { "result" } else { "results" };
+    let full = meter
+        .and_then(|row| row.window_share)
+        .map_or_else(String::new, |share| {
+            format!(" The context was {:.0}% full.", share * 100.0)
+        });
+    format!("Cleared {results} old tool {noun} to make room.{full}")
 }
 
 /// What a failed model call notice says: why, and what happens next.
@@ -963,5 +1007,84 @@ mod tests {
         assert!(
             matches!(state.items.last(), Some(Item::NotRun { name, .. }) if name == "read_file")
         );
+    }
+
+    fn output(call_seq: u64, text: &str) -> Event {
+        Event::ToolOutput {
+            call_seq,
+            text: text.to_owned(),
+            bytes_skipped: 0,
+        }
+    }
+
+    fn live_of(state: &State) -> Vec<&str> {
+        state
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Command { live, .. } => Some(live.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn live_output_goes_to_its_running_command_and_keeps_only_the_newest_part() {
+        let mut state = working();
+        state.take_event(crate::ui::sample::command_started(
+            3,
+            "00:01.000",
+            "call-1",
+            "make",
+        ));
+        state.take_event(output(3, "one\n"));
+        state.take_event(output(9, "for another call\n"));
+        assert_eq!(live_of(&state), ["one\n"]);
+
+        state.take_event(output(3, &"é".repeat(LIVE_BYTES)));
+        let live = live_of(&state)[0];
+        assert!(live.len() <= LIVE_BYTES, "{}", live.len());
+        assert!(live.ends_with('é') && !live.contains("one"));
+
+        state.take_event(crate::ui::sample::call_finished(
+            4,
+            "00:02.000",
+            "call-1",
+            "completed",
+            "exit code 0\nok",
+            Some(0),
+            Some(1000),
+        ));
+        let before = live_of(&state)[0].len();
+        state.take_event(output(3, "late"));
+        assert_eq!(
+            live_of(&state)[0].len(),
+            before,
+            "an ended command takes no more"
+        );
+    }
+
+    #[test]
+    fn a_clear_says_how_many_results_and_how_full_the_context_was() {
+        assert_eq!(
+            cleared_words(1, None),
+            "Cleared 1 old tool result to make room."
+        );
+        let mut state = working();
+        state.take_event(reply(3, "00:01.000", "Done.", 3000));
+        assert_eq!(
+            cleared_words(212, state.meter.as_ref()),
+            "Cleared 212 old tool results to make room. The context was 2% full."
+        );
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "context_cleared",
+            serde_json::json!({"through_seq": 3, "results": 2, "bytes": 900}),
+        ));
+        assert!(matches!(
+            state.items.last(),
+            Some(Item::Notice { text }) if text.starts_with("Cleared 2 old tool results")
+        ));
     }
 }

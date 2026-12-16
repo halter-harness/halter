@@ -26,18 +26,36 @@ const DIFF_ROWS: usize = 30;
 /// The narrowest a diff's line numbers are, so short files line up with the mock's layout.
 const NUMBER_WIDTH: usize = 4;
 
-/// A shell command: the command, its output folded, and how it ended or how long it has run.
+/// Output lines shown while a command runs: its newest ones.
+const LIVE_LINES: usize = 5;
+
+/// What the screen knows of a command while it runs.
+pub(crate) struct Run<'a> {
+    /// When it started.
+    pub(crate) started: Timestamp,
+    /// Its newest output.
+    pub(crate) live: &'a str,
+    /// The time now, for its counter.
+    pub(crate) now: Timestamp,
+}
+
+/// A shell command: the command, then its newest output and how long it has run, or its
+/// output folded and how it ended.
 pub(crate) fn command_lines(
     command: &str,
-    started: Timestamp,
+    run: &Run<'_>,
     end: Option<&StepEnd>,
-    now: Timestamp,
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let mut lines = header(marks::COMMAND, command_spans(command, width), theme);
     match end {
-        None => lines.push(running_row(seconds_between(started, now), theme)),
+        None => {
+            for text in newest_lines(run.live) {
+                lines.push(live_row(&text, width, theme));
+            }
+            lines.push(running_row(seconds_between(run.started, run.now), theme));
+        }
         Some(end) => {
             let body = command_output(&end.output);
             let failed = !passed(end);
@@ -187,6 +205,30 @@ fn rail_spans(spans: Vec<Span<'static>>, theme: &Theme) -> Line<'static> {
     ];
     row.extend(spans);
     Line::from(row)
+}
+
+/// The last few lines of a running command's output. A line still being written counts.
+fn newest_lines(live: &str) -> Vec<String> {
+    let text = plain(live);
+    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    if lines == [""] {
+        return Vec::new();
+    }
+    let skip = lines.len().saturating_sub(LIVE_LINES);
+    lines[skip..]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect()
+}
+
+/// A line of output beside the dashed rail of a step that still runs.
+fn live_row(text: &str, width: usize, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::RAIL_RUNNING, Style::new().fg(theme.teal)),
+        Span::raw("  "),
+        Span::styled(cut(text, text_width(width)), Style::new().fg(theme.quiet)),
+    ])
 }
 
 /// The row under a step that still runs: a dashed rail and a counter of seconds.
@@ -479,11 +521,15 @@ mod tests {
         let output = format!("exit code 0\n{}", lines(20).join("\n"));
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
         let rows = |end: &StepEnd| {
+            let run = Run {
+                started: at,
+                live: "",
+                now: at,
+            };
             shown_rows(&command_lines(
                 "make",
-                at,
+                &run,
                 Some(end),
-                at,
                 100,
                 &crate::ui::theme::DARK,
             ))
@@ -506,6 +552,17 @@ mod tests {
         assert_eq!(
             timed_out.last().unwrap(),
             "   │  ✗ timed out after 30 s and was stopped · 0.8 s"
+        );
+    }
+
+    #[test]
+    fn a_running_command_shows_its_newest_five_lines_and_a_line_still_being_written() {
+        assert_eq!(newest_lines(""), Vec::<String>::new());
+        assert_eq!(newest_lines("a\nb\n"), ["a", "b"]);
+        let seven = format!("{}\npart", lines(6).join("\n"));
+        assert_eq!(
+            newest_lines(&seven),
+            ["line 3", "line 4", "line 5", "line 6", "part"]
         );
     }
 }

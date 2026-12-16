@@ -22,6 +22,7 @@ pub(crate) fn system_prompt() -> PromptCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CLEARED_LINE;
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
@@ -78,6 +79,7 @@ mod tests {
                 "Note for cut project instructions",
                 INSTRUCTIONS_CUT_NOTE.as_bytes().to_vec(),
             ),
+            ("Line for cleared output", CLEARED_LINE.as_bytes().to_vec()),
         ]
     }
 

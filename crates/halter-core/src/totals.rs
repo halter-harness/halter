@@ -68,6 +68,7 @@ pub(crate) fn prompt_and_session_totals(
             | Entry::TurnStarted { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
+            | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
         }

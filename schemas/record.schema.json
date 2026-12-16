@@ -385,6 +385,40 @@
       ]
     },
     {
+      "description": "Old tool output was cleared to keep the requests inside the model's window. From here\non, the output of every result up to `through_seq` is replaced in each request by a line\nthat says it was cleared. The calls stay in the history.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "How many bytes of output those results held.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "results": {
+          "description": "How many results this line clears that were not cleared before.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "through_seq": {
+          "description": "The `seq` of the newest `tool_call_finished` line whose output is cleared.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "context_cleared"
+        }
+      },
+      "required": [
+        "type",
+        "through_seq",
+        "results",
+        "bytes"
+      ]
+    },
+    {
       "description": "A new process took over the record.",
       "type": "object",
       "properties": {
@@ -699,6 +733,35 @@
         "version",
         "commit",
         "dirty"
+      ]
+    },
+    "ContextSettings": {
+      "description": "When old tool output is cleared to keep a request inside the model's window.\n\nA clear makes the next request miss the provider's cache from the first cleared result on,\nso clears come late and in big batches.",
+      "type": "object",
+      "properties": {
+        "clear_at_least_tokens": {
+          "description": "A batch that would free fewer tokens than this is not cleared, since it would not be\nworth the cache miss.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "clear_at_tokens": {
+          "description": "Old output is cleared only once a request is estimated to hold this many tokens.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "keep_results": {
+          "description": "How many of the newest tool results are never cleared.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "clear_at_tokens",
+        "keep_results",
+        "clear_at_least_tokens"
       ]
     },
     "Effort": {
@@ -1125,6 +1188,10 @@
       "description": "A profile as a session applied it, after any command-line flags replaced its values.",
       "type": "object",
       "properties": {
+        "context": {
+          "description": "When old tool output is cleared, or none to clear nothing.",
+          "$ref": "#/$defs/ContextSettings"
+        },
         "model": {
           "description": "The model and how to reach it.",
           "$ref": "#/$defs/ModelSettings"

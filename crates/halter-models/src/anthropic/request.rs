@@ -91,7 +91,7 @@ fn tool_result(result: &ToolResult) -> Value {
     json!({
         "type": "tool_result",
         "tool_use_id": result.call_id,
-        "content": result.output,
+        "content": result.shown(),
         "is_error": result.is_error,
     })
 }
@@ -118,7 +118,7 @@ fn assistant_from_blocks(blocks: &[Block]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::turn_requests::turn_requests;
+    use crate::turn_requests::{turn_requests, with_clears_of};
     use halter_core::model::ProviderContent;
 
     /// Each content block of a body's messages with its role, as the bytes the API reads. Two
@@ -144,20 +144,25 @@ mod tests {
     // every later turn pay for the whole history again.
     #[test]
     fn each_turns_body_starts_with_everything_the_turn_before_sent() {
-        let bodies: Vec<Value> = turn_requests()
-            .iter()
-            .map(|request| body("claude-example-1", request))
-            .collect();
-        assert_eq!(bodies.len(), 7);
-
-        for pair in bodies.windows(2) {
-            let (before, after) = (&pair[0], &pair[1]);
+        let requests = turn_requests();
+        assert_eq!(requests.len(), 9);
+        let mut clears = 0;
+        for pair in requests.windows(2) {
+            // Across a clear the body changes once, at the first cleared result, so the earlier
+            // body is compared with its results cleared the same way.
+            let marked = with_clears_of(&pair[0], &pair[1]);
+            clears += usize::from(marked != pair[0]);
+            let (before, after) = (
+                &body("claude-example-1", &marked),
+                &body("claude-example-1", &pair[1]),
+            );
             assert_eq!(before["system"].to_string(), after["system"].to_string());
             assert_eq!(before["tools"].to_string(), after["tools"].to_string());
             let (earlier, later) = (blocks_in_order(before), blocks_in_order(after));
             assert!(later.len() > earlier.len());
             assert_eq!(earlier[..], later[..earlier.len()]);
         }
+        assert_eq!(clears, 2, "the made-up session clears twice");
     }
 
     fn request(messages: Vec<Message>) -> ModelRequest {
@@ -284,11 +289,13 @@ mod tests {
                     call_id: "call_1".to_owned(),
                     output: "exit code 0".to_owned(),
                     is_error: false,
+                    cleared: false,
                 },
                 ToolResult {
                     call_id: "call_2".to_owned(),
                     output: "not run".to_owned(),
                     is_error: true,
+                    cleared: false,
                 },
             ],
         };

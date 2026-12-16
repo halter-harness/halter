@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
 use crate::ui::state::{Activity, Item, seconds_between};
-use crate::ui::step_lines::{command_lines, edit_lines, not_run_lines, notice_lines};
+use crate::ui::step_lines::{Run, command_lines, edit_lines, not_run_lines, notice_lines};
 use crate::ui::theme::{Theme, marks};
 
 /// Empty columns on the left and the right of everything.
@@ -49,18 +49,17 @@ pub(crate) fn conversation_lines(
             Item::Command {
                 command,
                 started,
+                live,
                 end,
                 ..
             } => {
                 lines.push(rail_row(theme));
-                lines.extend(command_lines(
-                    command,
-                    *started,
-                    end.as_ref(),
+                let run = Run {
+                    started: *started,
+                    live,
                     now,
-                    width,
-                    theme,
-                ));
+                };
+                lines.extend(command_lines(command, &run, end.as_ref(), width, theme));
             }
             Item::Edit {
                 path, diff, end, ..

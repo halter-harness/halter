@@ -202,15 +202,43 @@ pub enum Message {
     },
 }
 
-/// What one tool call gave back, as the model will read it.
+/// The line the model is shown in place of a result's output once it was cleared.
+pub const CLEARED_LINE: &str =
+    "[Old tool output cleared to save context. Run the command again if you need it.]";
+
+/// What one tool call gave back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolResult {
     /// The id of the tool call this answers.
     pub call_id: String,
-    /// The text the model is shown.
+    /// The output as the record holds it.
     pub output: String,
     /// Whether the call failed, so the provider can mark the result as an error.
     pub is_error: bool,
+    /// Whether the output was cleared to save context, so the model is shown `CLEARED_LINE`.
+    // Left out of the JSON when false, so a request with nothing cleared keeps the hash it had
+    // before clearing existed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub cleared: bool,
+}
+
+impl ToolResult {
+    /// The text the model is shown for this result: the output, or `CLEARED_LINE` once cleared.
+    pub fn shown(&self) -> &str {
+        if self.cleared {
+            CLEARED_LINE
+        } else {
+            &self.output
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A model's whole reply to one call.

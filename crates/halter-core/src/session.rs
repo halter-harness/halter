@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::event::{EndReason, Entry, Line, ToolStatus};
@@ -20,12 +21,13 @@ use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode};
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
-use crate::profile::{Prices, Profile};
+use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
+use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
@@ -36,6 +38,10 @@ const EVENT_BUFFER: usize = 64;
 
 /// How many commands wait for the loop before a sender waits.
 const COMMAND_BUFFER: usize = 8;
+
+/// How many pieces of a running command's output wait for the session to pass them on before
+/// more are dropped. The session takes them between its other steps, so a few are enough.
+const LIVE_OUTPUT_ROOM: usize = 16;
 
 /// Everything a new session needs besides its prompt and its model.
 #[derive(Debug, Clone)]
@@ -74,6 +80,20 @@ pub enum Event {
         attempt: u32,
         /// The new text.
         text: String,
+    },
+    /// Output from a running command as it arrives, for watching only.
+    ///
+    /// It is never recorded: the call's `tool_call_finished` line holds what the model reads. A
+    /// piece never ends part way through a character. When the client falls behind, pieces are
+    /// dropped rather than holding the command up, and the next piece that arrives says how
+    /// many bytes were skipped.
+    ToolOutput {
+        /// The `seq` of the call's `tool_call_started` line.
+        call_seq: u64,
+        /// The output that arrived.
+        text: String,
+        /// How many bytes of output were dropped just before this piece.
+        bytes_skipped: u64,
     },
 }
 
@@ -514,10 +534,39 @@ impl Log {
     }
 }
 
+/// Passes a piece of a running command's output to the client if it has room now and no
+/// event is queued ahead of it, so a line never reaches the client after output that came
+/// later. Otherwise the piece is dropped, and `dropped` counts it into the next piece that gets
+/// through.
+fn pass_live(
+    events: &Sender<Event>,
+    unsent: &VecDeque<Event>,
+    call_seq: u64,
+    piece: Piece,
+    dropped: &mut Dropped,
+) {
+    let piece = dropped.counted_into(piece);
+    if !unsent.is_empty() {
+        dropped.add(&piece);
+        return;
+    }
+    let event = Event::ToolOutput {
+        call_seq,
+        text: piece.text.clone(),
+        bytes_skipped: piece.bytes_skipped,
+    };
+    match events.try_send(event) {
+        Ok(()) => dropped.clear(),
+        Err(_) => dropped.add(&piece),
+    }
+}
+
 /// How one model call ended, retries included.
 enum CallOutcome {
     Reply(ModelReply),
     Ended(EndReason),
+    /// The provider refused the request as too long, and clearing old output can shorten it.
+    TooLong,
 }
 
 /// One attempt at a model call: how it ended, and the token counts it reported before then.
@@ -659,17 +708,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
     /// reason the prompt ends, or none when the model is waiting for the tools' results.
     async fn run_turn(&mut self, turn: u32) -> Result<Option<EndReason>, SessionError> {
-        // Messages that came between steps go into this request rather than the next one.
-        self.write_messages().await?;
-        let request = build_request(&self.log.lines)?;
-        self.write(Entry::TurnStarted {
-            turn,
-            request_sha256: request_sha256(&request),
-        })
-        .await?;
-        let reply = match self.call_with_retries(&request, turn).await? {
-            CallOutcome::Reply(reply) => reply,
-            CallOutcome::Ended(reason) => return Ok(Some(reason)),
+        let reply = loop {
+            // Messages that came between steps go into this request rather than the next one.
+            self.write_messages().await?;
+            self.clear_if_due().await?;
+            let request = build_request(&self.log.lines)?;
+            self.write(Entry::TurnStarted {
+                turn,
+                request_sha256: request_sha256(&request),
+            })
+            .await?;
+            match self.call_with_retries(&request, turn).await? {
+                CallOutcome::Reply(reply) => break reply,
+                CallOutcome::Ended(reason) => return Ok(Some(reason)),
+                // The next pass clears a batch and sends the shorter request.
+                CallOutcome::TooLong => {}
+            }
         };
         let calls = calls(&reply.blocks);
         let cut_short = match reply.stop {
@@ -703,6 +757,32 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             return Ok(Some(EndReason::Completed));
         }
         self.run_calls(calls).await
+    }
+
+    /// Writes a `context_cleared` line when the profile clears old output and a batch is due.
+    async fn clear_if_due(&mut self) -> Result<(), SessionError> {
+        let Some((settings, window)) = self.clearing() else {
+            return Ok(());
+        };
+        let Some(batch) = batch_before_turn(&self.log.lines, &settings, window) else {
+            return Ok(());
+        };
+        self.write(Entry::ContextCleared {
+            through_seq: batch.through_seq,
+            results: batch.results,
+            bytes: batch.bytes,
+        })
+        .await
+    }
+
+    /// The profile's clearing settings and window, from line 0, when it clears old output.
+    fn clearing(&self) -> Option<(ContextSettings, u64)> {
+        let Some(Entry::SessionStarted(manifest)) = self.log.lines.first().map(|line| &line.entry)
+        else {
+            return None;
+        };
+        let profile = &manifest.profile;
+        Some((profile.context?, profile.model.window_tokens?))
     }
 
     /// Runs a reply's calls one at a time, in order. Once one ends the prompt, the rest are
@@ -809,8 +889,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .last()
             .expect("the call's tool_call_started line was just written")
             .seq;
-        let running = self.shell.run(command, seq, limit, &self.clock, cancel);
+        let (live, mut pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
+        let running = self
+            .shell
+            .run(command, seq, limit, &self.clock, cancel, live);
         tokio::pin!(running);
+        let mut dropped = Dropped::default();
         let run = loop {
             tokio::select! {
                 biased;
@@ -828,8 +912,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     }
                 },
                 () = self.log.send_one() => {}
+                // Last, so output that never pauses can't hold up a cancel or queued lines.
+                Some(piece) = pieces.recv() => pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped),
             }
         };
+        // The last pieces were sent as the command ended, before its result line is written.
+        while let Ok(piece) = pieces.try_recv() {
+            pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped);
+        }
         if stop.is_none() && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
         }
@@ -912,6 +1002,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             };
             let spread = spread_permille(&self.id, self.prompt, turn, attempt);
             let time_left = self.limits.time_left(self.prompt_time());
+            let clear_first = failure == ModelFailure::ContextTooLong
+                && can_clear_after_too_long(&self.log.lines);
             let (wait, ends) = match retry_wait(&failure, attempt, spread) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
@@ -920,6 +1012,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 },
                 // A wait that would outlast the prompt's time is not started.
                 Some(_) => (None, Some(EndReason::TimeCap)),
+                // Tried again at once, as a new request with less in it.
+                None if clear_first => match self.cap_after(usage.as_ref()) {
+                    Some(cap) => (None, Some(cap)),
+                    None => (Some(Duration::ZERO), None),
+                },
                 None => (None, Some(end_after(&failure))),
             };
             self.write(Entry::ModelCallFailed {
@@ -933,6 +1030,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .await?;
             if let Some(reason) = ends {
                 return Ok(CallOutcome::Ended(reason));
+            }
+            if clear_first {
+                return Ok(CallOutcome::TooLong);
             }
             if let Some(wait) = wait {
                 let waited = self.clock.sleep(wait);
@@ -1251,4 +1351,46 @@ fn end_name(end: &EndReason) -> String {
     let value = serde_json::to_value(end)
         .expect("an end reason holds no map, so it always converts to JSON");
     value["reason"].as_str().unwrap_or("unknown").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(text: &str) -> Piece {
+        Piece {
+            text: text.to_owned(),
+            bytes_skipped: 0,
+            bytes: text.len() as u64,
+        }
+    }
+
+    #[test]
+    fn output_waits_behind_a_queued_line_and_is_counted_as_skipped() {
+        let (events, mut client) = mpsc::channel(8);
+        let mut unsent = VecDeque::new();
+        unsent.push_back(Event::MessageDelta {
+            turn: 1,
+            attempt: 1,
+            text: "queued".to_owned(),
+        });
+        let mut dropped = Dropped::default();
+
+        pass_live(&events, &unsent, 7, piece("held"), &mut dropped);
+        assert!(
+            client.try_recv().is_err(),
+            "output went ahead of a queued line"
+        );
+
+        unsent.clear();
+        pass_live(&events, &unsent, 7, piece("next"), &mut dropped);
+        let passed = client.try_recv().expect("the piece found room");
+        assert!(
+            matches!(
+                &passed,
+                Event::ToolOutput { call_seq: 7, text, bytes_skipped: 4 } if text == "next"
+            ),
+            "{passed:?}"
+        );
+    }
 }

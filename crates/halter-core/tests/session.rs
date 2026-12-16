@@ -18,7 +18,7 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
 };
-use halter_core::profile::Profile;
+use halter_core::profile::{ContextSettings, Profile};
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use nix::sys::signal::{Signal, killpg};
@@ -182,6 +182,31 @@ impl Running {
         }
     }
 
+    /// Starts the session with clearing switched on, a window of 20,000 tokens and `settings`.
+    fn start_clearing<M>(
+        scratch: &Scratch,
+        clock: &ManualClock,
+        settings: ContextSettings,
+        model: M,
+    ) -> Self
+    where
+        M: ModelClient + Send + Sync + 'static,
+    {
+        let mut setup = setup(scratch, limits(), clock);
+        setup.profile.model.window_tokens = Some(20_000);
+        setup.profile.context = Some(settings);
+        let handle = start(
+            setup,
+            "make the failing test in tests/test_dates.py pass".to_owned(),
+            model,
+        )
+        .expect("the session starts");
+        Running {
+            handle,
+            events: Vec::new(),
+        }
+    }
+
     /// Reads events until a recorded line matches, and returns it.
     #[track_caller]
     fn line_where<'a>(
@@ -220,7 +245,7 @@ impl Running {
                 .iter()
                 .filter_map(|event| match event {
                     Event::Recorded(line) => Some(line.clone()),
-                    Event::MessageDelta { .. } => None,
+                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => None,
                 })
                 .collect();
             Ended {
@@ -1869,4 +1894,256 @@ async fn a_long_output_is_saved_under_its_record_number_whatever_the_call_id() {
     let saved = fs::read_to_string(session.join(&saved_as)).unwrap();
     assert_eq!(saved.lines().count(), 20_000);
     assert!(!scratch.0.join("escape").exists());
+}
+
+/// Runs a session that clears with `settings`, and returns how it ended and the requests sent.
+async fn run_clearing(
+    settings: ContextSettings,
+    script: Vec<Result<ModelReply, ModelFailure>>,
+) -> (Ended, ScriptedModel) {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(script);
+    let ended = Running::start_clearing(&scratch, &clock(), settings, model.clone())
+        .end()
+        .await;
+    (ended, model)
+}
+
+/// Each `context_cleared` line's `through_seq`, and the call id of the result it names.
+fn clears(ended: &Ended) -> Vec<(u64, String)> {
+    ended
+        .lines
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::ContextCleared { through_seq, .. } => Some(through_seq),
+            _ => None,
+        })
+        .map(|through| {
+            let named = ended
+                .lines
+                .iter()
+                .find(|line| line.seq == through)
+                .expect("the clear names a line of the record");
+            let Entry::ToolCallFinished { call_id, .. } = &named.entry else {
+                panic!("the clear names a result");
+            };
+            (through, call_id.clone())
+        })
+        .collect()
+}
+
+/// Whether each result in a request was cleared, by call id.
+fn cleared_in(request: &ModelRequest) -> Vec<(String, bool)> {
+    request
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::ToolResults { results } => Some(results),
+            _ => None,
+        })
+        .flatten()
+        .map(|result| (result.call_id.clone(), result.cleared))
+        .collect()
+}
+
+// Each scripted reply reports a request of 3,300 tokens and 100 of output, past 3,000.
+#[tokio::test]
+async fn past_the_threshold_old_results_are_cleared_before_the_turn_and_the_newest_kept() {
+    let settings = ContextSettings {
+        clear_at_tokens: 3_000,
+        keep_results: 1,
+        clear_at_least_tokens: 0,
+    };
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "echo one")]),
+        reply(StopReason::ToolUse, vec![shell("call_2", "echo two")]),
+        reply(StopReason::ToolUse, vec![shell("call_3", "echo three")]),
+        done("done"),
+    ];
+    let (ended, model) = run_clearing(settings, script).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    let calls: Vec<String> = clears(&ended).into_iter().map(|(_, call)| call).collect();
+    assert_eq!(calls, ["call_1", "call_2"]);
+    let requests = model.requests();
+    assert_eq!(cleared_in(&requests[1]), [("call_1".to_owned(), false)]);
+    assert_eq!(
+        cleared_in(&requests[2]),
+        [("call_1".to_owned(), true), ("call_2".to_owned(), false)]
+    );
+    assert_eq!(
+        cleared_in(&requests[3]),
+        [
+            ("call_1".to_owned(), true),
+            ("call_2".to_owned(), true),
+            ("call_3".to_owned(), false)
+        ]
+    );
+    // Each clear comes right before the turn whose request it changes.
+    for (through, _) in clears(&ended) {
+        let at = ended
+            .lines
+            .iter()
+            .position(|line| matches!(line.entry, Entry::ContextCleared { through_seq, .. } if through_seq == through))
+            .unwrap();
+        assert!(matches!(
+            ended.lines[at + 1].entry,
+            Entry::TurnStarted { .. }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_profile_without_a_context_table_clears_nothing() {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "echo one")]),
+        reply(StopReason::ToolUse, vec![shell("call_2", "echo two")]),
+        done("done"),
+    ];
+    let (ended, _scratch) = run(script, limits()).await;
+
+    assert_eq!(clears(&ended), Vec::<(u64, String)>::new());
+}
+
+/// Clears only when the provider refuses a request, and keeps the newest result.
+const ONLY_WHEN_REFUSED: ContextSettings = ContextSettings {
+    clear_at_tokens: 1_000_000,
+    keep_results: 1,
+    clear_at_least_tokens: 1_000_000,
+};
+
+#[tokio::test]
+async fn a_request_refused_as_too_long_clears_a_batch_and_is_tried_once_more() {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "echo one")]),
+        reply(StopReason::ToolUse, vec![shell("call_2", "echo two")]),
+        Err(ModelFailure::ContextTooLong),
+        done("done"),
+    ];
+    let (ended, model) = run_clearing(ONLY_WHEN_REFUSED, script).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(
+        ended.failures(),
+        [(1, ModelFailure::ContextTooLong, Some(0))]
+    );
+    let calls: Vec<String> = clears(&ended).into_iter().map(|(_, call)| call).collect();
+    assert_eq!(calls, ["call_1"]);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        cleared_in(&requests[3]),
+        [("call_1".to_owned(), true), ("call_2".to_owned(), false)]
+    );
+}
+
+#[tokio::test]
+async fn a_second_refusal_after_the_clear_ends_the_prompt_as_context_full() {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "echo one")]),
+        reply(StopReason::ToolUse, vec![shell("call_2", "echo two")]),
+        Err(ModelFailure::ContextTooLong),
+        Err(ModelFailure::ContextTooLong),
+    ];
+    let (ended, model) = run_clearing(ONLY_WHEN_REFUSED, script).await;
+
+    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(
+        ended.failures(),
+        [
+            (1, ModelFailure::ContextTooLong, Some(0)),
+            (1, ModelFailure::ContextTooLong, None)
+        ]
+    );
+    assert_eq!(clears(&ended).len(), 1);
+    assert_eq!(model.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn a_refusal_with_nothing_left_to_clear_ends_the_prompt_as_context_full() {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "echo one")]),
+        Err(ModelFailure::ContextTooLong),
+    ];
+    let (ended, model) = run_clearing(ONLY_WHEN_REFUSED, script).await;
+
+    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(ended.failures(), [(1, ModelFailure::ContextTooLong, None)]);
+    assert_eq!(clears(&ended), Vec::<(u64, String)>::new());
+    assert_eq!(model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
+    let script = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", "echo one; echo two >&2")],
+        ),
+        done("done"),
+    ];
+    let (ended, _scratch) = run(script, limits()).await;
+
+    let started = ended
+        .lines
+        .iter()
+        .find(|line| matches!(line.entry, Entry::ToolCallStarted { .. }))
+        .expect("the call started")
+        .seq;
+    let mut watched = String::new();
+    let mut finished_seen = false;
+    for event in &ended.events {
+        match event {
+            Event::ToolOutput {
+                call_seq,
+                text,
+                bytes_skipped,
+            } => {
+                assert!(!finished_seen, "output came after the call's result");
+                assert_eq!(*call_seq, started);
+                assert_eq!(*bytes_skipped, 0);
+                watched.push_str(text);
+            }
+            Event::Recorded(line) => {
+                finished_seen |= matches!(line.entry, Entry::ToolCallFinished { .. });
+            }
+            Event::MessageDelta { .. } => {}
+        }
+    }
+    assert_eq!(watched, "one\ntwo\n");
+}
+
+#[tokio::test]
+async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_still_stops_it() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", "echo first; exec sleep 30")],
+        ),
+        done("never sent"),
+    ]);
+    let mut running = Running::start(&scratch, limits(), &clock(), model);
+
+    let watched = within_3_seconds(async {
+        loop {
+            let event = running.handle.events.recv().await.expect("events come");
+            match event {
+                Event::ToolOutput { text, .. } => break text,
+                Event::Recorded(line) => assert!(
+                    !matches!(line.entry, Entry::ToolCallFinished { .. }),
+                    "the command ended before its output was passed on"
+                ),
+                Event::MessageDelta { .. } => {}
+            }
+        }
+    })
+    .await;
+    assert_eq!(watched, "first\n");
+
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+    assert_eq!(ended.end, EndReason::Cancelled);
+    let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
+    assert_eq!(statuses, [ToolStatus::Cancelled]);
 }

@@ -1,5 +1,7 @@
 //! The crash test: the dates session is aborted just before and just after each line of its
 //! record in turn, then resumed. Built only with the `crash-points` feature.
+//!
+//! Its profile clears old tool output, so the record holds clears to stop at too.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -66,9 +68,19 @@ fn results(lines: &[Line]) -> BTreeMap<String, Vec<ToolStatus>> {
 fn uninterrupted() -> Vec<Line> {
     let server = ModelServer::start_by_turn(by_turn(), 4);
     let scratch = Scratch::new(&server.base_url);
+    scratch.clear_old_output();
     let run = output(scratch.run(TASK, &[]));
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
-    scratch.lines()
+    let lines = scratch.lines();
+    let clears = lines
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::ContextCleared { .. }))
+        .count();
+    assert_eq!(
+        clears, 2,
+        "the session clears before its third and fourth turns"
+    );
+    lines
 }
 
 /// The points where a shell command had started and its result was not yet written.
@@ -108,6 +120,7 @@ fn a_resume_stopped_again_at_any_line_resumes_to_the_same_end_and_repeats_nothin
         let point = format!("{first} then after:{seq}");
         let server = ModelServer::start_by_turn(by_turn(), 8);
         let scratch = Scratch::new(&server.base_url);
+        scratch.clear_old_output();
         let mut run = scratch.run(TASK, &[]);
         run.env("HALTER_CRASH_AT", &first);
         assert_eq!(
@@ -154,6 +167,7 @@ fn stop_and_resume_at_each_line(side: &str) {
     for point in (1..=last).map(|seq| format!("{side}:{seq}")) {
         let server = ModelServer::start_by_turn(by_turn(), 8);
         let scratch = Scratch::new(&server.base_url);
+        scratch.clear_old_output();
         let mut run = scratch.run(TASK, &[]);
         run.env("HALTER_CRASH_AT", &point);
         let crashed = output(run);
