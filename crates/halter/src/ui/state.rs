@@ -644,7 +644,7 @@ impl State {
                 None
             }
             KeyCode::Enter if typed_command && !new_line => self.run_typed(&text, &choices),
-            KeyCode::Tab if !choices.is_empty() => self.complete(&text, &choices),
+            KeyCode::Tab if typed_command => self.complete(&text, &choices),
             KeyCode::Up if !choices.is_empty() => {
                 self.chosen = self.chosen(&choices).saturating_sub(1);
                 None
@@ -772,11 +772,13 @@ impl State {
     }
 
     /// Tab on a command: writes out the chosen row of the list, so the next Tab or Enter
-    /// takes it from there.
+    /// takes it from there. With no row listed, nothing changes.
     fn complete(&mut self, text: &str, choices: &[Choice]) -> Option<Action> {
-        let choice = choices[self.chosen(choices)];
-        self.set_text(&slash_command::completed(text, &choice));
-        self.chosen = 0;
+        // A command with nothing to offer stays as it is, rather than taking Tab as spaces.
+        if let Some(choice) = choices.get(self.chosen(choices)) {
+            self.set_text(&slash_command::completed(text, choice));
+            self.chosen = 0;
+        }
         None
     }
 
@@ -2449,7 +2451,7 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/nothing");
         state.take_key(press(KeyCode::Tab));
-        assert!(state.text().starts_with("/nothing"));
+        assert_eq!(state.text(), "/nothing");
     }
 
     #[test]
