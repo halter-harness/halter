@@ -62,6 +62,9 @@ pub struct ColdCache {
     /// The time from the start of the previous request to the start of this one. A provider
     /// drops a cache entry some time after its last use, so a long pause can explain a cold call.
     pub pause: Duration,
+    /// Whether old tool output was cleared since the previous request. A clear changes the
+    /// request from its first cleared result on, so the cache cannot match past it.
+    pub after_clear: bool,
 }
 
 /// The previous request the cache check compares a call with.
@@ -88,6 +91,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     let mut call_started = lines.first().map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
     let mut previous: Option<Previous> = None;
     let mut cache_seen = false;
+    let mut cleared_since_previous = false;
     let mut session_cost_usd = has_prices.then_some(0.0);
     for line in lines {
         let (turn, outcome, usage, cost_usd) = match &line.entry {
@@ -97,6 +101,10 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
             }
             Entry::TurnStarted { .. } => {
                 call_started = line.ts;
+                continue;
+            }
+            Entry::ContextCleared { .. } => {
+                cleared_since_previous = true;
                 continue;
             }
             Entry::AssistantMessage {
@@ -129,7 +137,9 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         let cold = usage
             .as_ref()
             .zip(previous.filter(|_| cache_seen))
-            .and_then(|(usage, previous)| cold_cache(usage, previous, call_started));
+            .and_then(|(usage, previous)| {
+                cold_cache(usage, previous, call_started, cleared_since_previous)
+            });
         rows.push(MeterRow {
             seq: line.seq,
             prompt,
@@ -144,6 +154,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
             cold,
         });
         if let Some(usage) = usage {
+            cleared_since_previous = false;
             cache_seen |= usage.cache_read_tokens > 0;
             previous = Some(Previous {
                 request_tokens: tokens_in_request(&usage),
@@ -202,12 +213,17 @@ fn cache_read_share(usage: &Usage) -> Option<f64> {
 ///
 /// Providers cache in blocks and report the split their own way, so an exact match would flag
 /// healthy calls. Half leaves room for that and still catches a cache that broke.
-fn cold_cache(usage: &Usage, previous: Previous, started: Timestamp) -> Option<ColdCache> {
+fn cold_cache(
+    usage: &Usage,
+    previous: Previous,
+    started: Timestamp,
+    after_clear: bool,
+) -> Option<ColdCache> {
     let is_cold = previous.request_tokens >= COLD_CHECK_MIN_TOKENS
         && usage.cache_read_tokens.saturating_mul(2) < previous.request_tokens;
     // A clock stepped back between the two calls counts as no pause.
     let pause = Duration::try_from(started.duration_since(previous.started)).unwrap_or_default();
-    is_cold.then_some(ColdCache { pause })
+    is_cold.then_some(ColdCache { pause, after_clear })
 }
 
 fn share(part: u64, whole: u64) -> f64 {

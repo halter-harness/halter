@@ -111,6 +111,7 @@ async fn converse<M: ModelClient>(model: &M) -> Result<(), ModelFailure> {
                 call_id: id.clone(),
                 output: LISTING.to_owned(),
                 is_error: false,
+                cleared: false,
             }),
             Block::Text { .. } => None,
         })

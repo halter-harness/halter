@@ -162,6 +162,17 @@ pub enum Entry {
         #[schemars(with = "String")]
         output_file: Option<String>,
     },
+    /// Old tool output was cleared to keep the requests inside the model's window. From here
+    /// on, the output of every result up to `through_seq` is replaced in each request by a line
+    /// that says it was cleared. The calls stay in the history.
+    ContextCleared {
+        /// The `seq` of the newest `tool_call_finished` line whose output is cleared.
+        through_seq: u64,
+        /// How many results this line clears that were not cleared before.
+        results: u32,
+        /// How many bytes of output those results held.
+        bytes: u64,
+    },
     /// A new process took over the record.
     SessionResumed {
         /// The build that took over.

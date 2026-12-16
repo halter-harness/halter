@@ -63,6 +63,10 @@ pub enum ContextError {
 /// - Results are paired with calls only within the reply they follow, so a call id that a
 ///   provider reuses in a later reply cannot pick up an earlier result.
 /// - A result is marked as an error unless its status is `completed`.
+/// - A result whose line is at or before the `through_seq` of a `context_cleared` line on the
+///   chain is marked as cleared, so the adapters show the cleared line in place of its output.
+///   A clear changes the request once, at its first cleared result, and each later request
+///   only adds to the end again.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let chain = chain(lines)?;
     let Some((first, rest)) = chain.split_first() else {
@@ -76,6 +80,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
             .project_instructions
             .as_ref()
             .and_then(ProjectInstructions::block),
+        cleared_through: cleared_through(rest),
         ..Messages::default()
     };
     for line in rest {
@@ -106,8 +111,21 @@ fn request(manifest: &Manifest, messages: Vec<Message>) -> ModelRequest {
     }
 }
 
+/// The newest line whose output a `context_cleared` line on the chain clears, if any.
+fn cleared_through(chain: &[&Line]) -> Option<u64> {
+    chain
+        .iter()
+        .filter_map(|line| {
+            let Entry::ContextCleared { through_seq, .. } = line.entry else {
+                return None;
+            };
+            Some(through_seq)
+        })
+        .max()
+}
+
 /// The lines from line 0 to the last line, following each line's parent.
-fn chain(lines: &[Line]) -> Result<Vec<&Line>, ContextError> {
+pub(crate) fn chain(lines: &[Line]) -> Result<Vec<&Line>, ContextError> {
     let mut chain = Vec::new();
     let mut next = lines.last();
     while let Some(line) = next {
@@ -141,6 +159,8 @@ struct Messages {
     waiting: Vec<String>,
     /// The project instructions' block, until it goes at the top of the first user message.
     instructions: Option<String>,
+    /// The newest result line whose output is cleared.
+    cleared_through: Option<u64>,
 }
 
 struct OpenCall {
@@ -201,6 +221,7 @@ impl Messages {
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
             | Entry::ToolCallStarted { .. }
+            | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
         }
@@ -227,6 +248,7 @@ impl Messages {
             call_id: call_id.to_owned(),
             output: output.to_owned(),
             is_error: status != ToolStatus::Completed,
+            cleared: self.cleared_through.is_some_and(|through| seq <= through),
         });
         if self.open.iter().all(|call| call.result.is_some()) {
             self.close_reply()?;

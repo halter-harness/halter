@@ -74,7 +74,7 @@ fn add_user(written: &mut Vec<Value>, text: &str) {
 /// One tool message. The format has no flag for a failed call, so the output text alone tells
 /// the model that the call failed.
 fn tool_result(result: &ToolResult) -> Value {
-    json!({"role": "tool", "tool_call_id": result.call_id, "content": result.output})
+    json!({"role": "tool", "tool_call_id": result.call_id, "content": result.shown()})
 }
 
 /// An assistant message rebuilt from the plain blocks, for a reply that another provider wrote.
@@ -111,7 +111,7 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::turn_requests::turn_requests;
+    use crate::turn_requests::{turn_requests, with_clears_of};
     use halter_core::model::{Effort, ProviderContent};
 
     /// The bytes a value is sent as. Two values can be equal and still be sent as different
@@ -147,20 +147,25 @@ mod tests {
     // every later turn pay for the whole history again.
     #[test]
     fn each_turns_body_starts_with_everything_the_turn_before_sent() {
-        let bodies: Vec<Value> = turn_requests()
-            .iter()
-            .map(|request| body("example-flash", request))
-            .collect();
-        assert_eq!(bodies.len(), 7);
-
-        for pair in bodies.windows(2) {
-            let (before, after) = (&pair[0], &pair[1]);
+        let requests = turn_requests();
+        assert_eq!(requests.len(), 9);
+        let mut clears = 0;
+        for pair in requests.windows(2) {
+            // Across a clear the body changes once, at the first cleared result, so the earlier
+            // body is compared with its results cleared the same way.
+            let marked = with_clears_of(&pair[0], &pair[1]);
+            clears += usize::from(marked != pair[0]);
+            let (before, after) = (
+                &body("example-flash", &marked),
+                &body("example-flash", &pair[1]),
+            );
             assert_eq!(before["tools"].to_string(), after["tools"].to_string());
             let earlier = before["messages"].as_array().expect("a body has messages");
             let later = after["messages"].as_array().expect("a body has messages");
             assert!(later.len() > earlier.len() || later != earlier);
             assert!(starts_with(later, earlier), "{before}\n{after}");
         }
+        assert_eq!(clears, 2, "the made-up session clears twice");
     }
 
     fn ask(text: &str) -> Message {
@@ -217,11 +222,13 @@ mod tests {
                     call_id: "call_a".to_owned(),
                     output: "ok".to_owned(),
                     is_error: false,
+                    cleared: false,
                 },
                 ToolResult {
                     call_id: "call_b".to_owned(),
                     output: "exit status 1".to_owned(),
                     is_error: true,
+                    cleared: false,
                 },
             ],
         }]);
@@ -232,6 +239,22 @@ mod tests {
                 {"role": "tool", "tool_call_id": "call_a", "content": "ok"},
                 {"role": "tool", "tool_call_id": "call_b", "content": "exit status 1"},
             ])
+        );
+    }
+
+    #[test]
+    fn a_cleared_result_is_sent_as_the_cleared_line() {
+        let asked = request(vec![Message::ToolResults {
+            results: vec![ToolResult {
+                call_id: "call_a".to_owned(),
+                output: "a long old output".to_owned(),
+                is_error: false,
+                cleared: true,
+            }],
+        }]);
+        assert_eq!(
+            body("m", &asked)["messages"][1],
+            json!({"role": "tool", "tool_call_id": "call_a", "content": halter_core::model::CLEARED_LINE})
         );
     }
 
@@ -294,6 +317,7 @@ mod tests {
                     call_id: "call_a".to_owned(),
                     output: "ok".to_owned(),
                     is_error: false,
+                    cleared: false,
                 }],
             },
             ask("Now commit."),

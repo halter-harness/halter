@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::clearing::{batch_after_too_long, batch_before_turn};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::event::{EndReason, Entry, Line, ToolStatus};
@@ -20,7 +21,7 @@ use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode};
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
-use crate::profile::{Prices, Profile};
+use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
@@ -518,6 +519,8 @@ impl Log {
 enum CallOutcome {
     Reply(ModelReply),
     Ended(EndReason),
+    /// The provider refused the request as too long, and clearing old output can shorten it.
+    TooLong,
 }
 
 /// One attempt at a model call: how it ended, and the token counts it reported before then.
@@ -659,17 +662,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
     /// reason the prompt ends, or none when the model is waiting for the tools' results.
     async fn run_turn(&mut self, turn: u32) -> Result<Option<EndReason>, SessionError> {
-        // Messages that came between steps go into this request rather than the next one.
-        self.write_messages().await?;
-        let request = build_request(&self.log.lines)?;
-        self.write(Entry::TurnStarted {
-            turn,
-            request_sha256: request_sha256(&request),
-        })
-        .await?;
-        let reply = match self.call_with_retries(&request, turn).await? {
-            CallOutcome::Reply(reply) => reply,
-            CallOutcome::Ended(reason) => return Ok(Some(reason)),
+        let reply = loop {
+            // Messages that came between steps go into this request rather than the next one.
+            self.write_messages().await?;
+            self.clear_if_due().await?;
+            let request = build_request(&self.log.lines)?;
+            self.write(Entry::TurnStarted {
+                turn,
+                request_sha256: request_sha256(&request),
+            })
+            .await?;
+            match self.call_with_retries(&request, turn).await? {
+                CallOutcome::Reply(reply) => break reply,
+                CallOutcome::Ended(reason) => return Ok(Some(reason)),
+                // The next pass clears a batch and sends the shorter request.
+                CallOutcome::TooLong => {}
+            }
         };
         let calls = calls(&reply.blocks);
         let cut_short = match reply.stop {
@@ -703,6 +711,40 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             return Ok(Some(EndReason::Completed));
         }
         self.run_calls(calls).await
+    }
+
+    /// Writes a `context_cleared` line when the profile clears old output and a batch is due.
+    async fn clear_if_due(&mut self) -> Result<(), SessionError> {
+        let Some((settings, window)) = self.clearing() else {
+            return Ok(());
+        };
+        let Some(batch) = batch_before_turn(&self.log.lines, &settings, window) else {
+            return Ok(());
+        };
+        self.write(Entry::ContextCleared {
+            through_seq: batch.through_seq,
+            results: batch.results,
+            bytes: batch.bytes,
+        })
+        .await
+    }
+
+    /// The profile's clearing settings and window, from line 0, when it clears old output.
+    fn clearing(&self) -> Option<(ContextSettings, u64)> {
+        let Some(Entry::SessionStarted(manifest)) = self.log.lines.first().map(|line| &line.entry)
+        else {
+            return None;
+        };
+        let profile = &manifest.profile;
+        Some((profile.context?, profile.model.window_tokens?))
+    }
+
+    /// Whether a request refused as too long can be tried again once a batch is cleared.
+    fn can_clear_for_too_long(&self, failure: &ModelFailure) -> bool {
+        *failure == ModelFailure::ContextTooLong
+            && self.clearing().is_some_and(|(settings, _)| {
+                batch_after_too_long(&self.log.lines, &settings).is_some()
+            })
     }
 
     /// Runs a reply's calls one at a time, in order. Once one ends the prompt, the rest are
@@ -912,6 +954,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             };
             let spread = spread_permille(&self.id, self.prompt, turn, attempt);
             let time_left = self.limits.time_left(self.prompt_time());
+            let clear_first = self.can_clear_for_too_long(&failure);
             let (wait, ends) = match retry_wait(&failure, attempt, spread) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
@@ -920,6 +963,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 },
                 // A wait that would outlast the prompt's time is not started.
                 Some(_) => (None, Some(EndReason::TimeCap)),
+                // Tried again at once, as a new request with less in it.
+                None if clear_first => match self.cap_after(usage.as_ref()) {
+                    Some(cap) => (None, Some(cap)),
+                    None => (Some(Duration::ZERO), None),
+                },
                 None => (None, Some(end_after(&failure))),
             };
             self.write(Entry::ModelCallFailed {
@@ -933,6 +981,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .await?;
             if let Some(reason) = ends {
                 return Ok(CallOutcome::Ended(reason));
+            }
+            if clear_first {
+                return Ok(CallOutcome::TooLong);
             }
             if let Some(wait) = wait {
                 let waited = self.clock.sleep(wait);

@@ -194,13 +194,16 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     // A process that took over and stopped again leaves only its `session_resumed` line, which
     // changes nothing about where the session is. A user's message can sit anywhere in a
     // prompt, even between a call and its result, and moves the loop on only where a prompt
-    // would end, so it is set aside here.
+    // would end, so it is set aside here. So is a clear: it changes what the next request
+    // holds, not which step comes next.
     let lines: Vec<Line> = lines
         .iter()
         .filter(|line| {
             !matches!(
                 line.entry,
-                Entry::SessionResumed { .. } | Entry::UserMessage { .. }
+                Entry::SessionResumed { .. }
+                    | Entry::UserMessage { .. }
+                    | Entry::ContextCleared { .. }
             )
         })
         .cloned()
@@ -298,10 +301,16 @@ fn step_in_prompt(prompt: u32, lines: &[Line], message_unseen: bool) -> Result<S
 /// process, and the caps are checked again before the call.
 fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line]) -> Step {
     let last_attempt = turn_lines.iter().rev().find_map(|line| match &line.entry {
+        // A failure the loop said it would try again, such as a request too long for the
+        // window that a clear makes shorter, is tried again whatever its kind.
+        Entry::ModelCallFailed {
+            retry_in_ms: Some(_),
+            ..
+        }
+        | Entry::ModelCallStopped { .. } => Some(None),
         Entry::ModelCallFailed {
             failure, attempt, ..
         } => Some(Some((failure, *attempt))),
-        Entry::ModelCallStopped { .. } => Some(None),
         Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }
         | Entry::UserMessage { .. }
@@ -309,6 +318,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line]) -> Step {
         | Entry::AssistantMessage { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
+        | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
         | Entry::PromptEnded { .. } => None,
     });
@@ -622,6 +632,61 @@ mod tests {
             step(vec![prompt(2), turn(1), result("x"), turn(2), retrying]),
             Step::CallModel { prompt: 2, turn: 2 }
         ));
+    }
+
+    // The loop clears a batch before it tries again, and a resume carries on from either side
+    // of that clear.
+    #[test]
+    fn a_refusal_as_too_long_that_the_loop_would_try_again_is_tried_again() {
+        let refused = || failed(ModelFailure::ContextTooLong, Some(0));
+        let cleared = Entry::ContextCleared {
+            through_seq: 3,
+            results: 1,
+            bytes: 10,
+        };
+        for record in [
+            vec![prompt(1), turn(1), refused()],
+            vec![prompt(1), turn(1), refused(), cleared],
+        ] {
+            assert!(matches!(
+                step(record),
+                Step::CallModel { prompt: 1, turn: 1 }
+            ));
+        }
+        assert!(matches!(
+            step(vec![
+                prompt(1),
+                turn(1),
+                failed(ModelFailure::ContextTooLong, None)
+            ]),
+            Step::EndPrompt {
+                end: EndReason::ContextFull,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_clear_after_the_last_result_is_passed_over() {
+        let cleared = Entry::ContextCleared {
+            through_seq: 4,
+            results: 1,
+            bytes: 10,
+        };
+        let answered = || {
+            vec![
+                prompt(1),
+                turn(1),
+                reply(StopReason::ToolUse, &["a"]),
+                result("a"),
+            ]
+        };
+        let mut with_clear = answered();
+        with_clear.push(cleared);
+        assert_eq!(
+            format!("{:?}", step(with_clear)),
+            format!("{:?}", step(answered()))
+        );
     }
 
     #[test]

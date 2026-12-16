@@ -13,6 +13,17 @@ const PROFILE_FORMAT: u32 = 1;
 /// The most tokens one reply may hold when the profile names no limit.
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 64_000;
 
+/// The share of the window, in percent, a request reaches before old output is cleared, when
+/// the `[context]` table does not say.
+const DEFAULT_CLEAR_AT_PERCENT: i64 = 80;
+
+/// The newest results kept when the `[context]` table does not say.
+const DEFAULT_KEEP_RESULTS: u32 = 10;
+
+/// The smallest batch worth clearing, in percent of the window, when the `[context]` table
+/// does not say.
+const DEFAULT_CLEAR_AT_LEAST_PERCENT: i64 = 10;
+
 /// The longest run between two `_` that an environment variable's name may hold. Real names
 /// are made of short words, such as `EXAMPLE_API_KEY`, and a key is one long run.
 const LONGEST_NAME_PART: usize = 20;
@@ -26,6 +37,27 @@ pub struct Profile {
     pub model: ModelSettings,
     /// What the model costs. Without prices the session cannot work out a cost or keep a cost cap.
     pub price_usd_per_million_tokens: Option<Prices>,
+    /// When old tool output is cleared, or none to clear nothing.
+    // Left out of the JSON when absent, so a profile without it keeps the hash it had before
+    // the table existed, and the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ContextSettings")]
+    pub context: Option<ContextSettings>,
+}
+
+/// When old tool output is cleared to keep a request inside the model's window.
+///
+/// A clear makes the next request miss the provider's cache from the first cleared result on,
+/// so clears come late and in big batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextSettings {
+    /// Old output is cleared only once a request is estimated to hold this many tokens.
+    pub clear_at_tokens: u64,
+    /// How many of the newest tool results are never cleared.
+    pub keep_results: u32,
+    /// A batch that would free fewer tokens than this is not cleared, since it would not be
+    /// worth the cache miss.
+    pub clear_at_least_tokens: u64,
 }
 
 /// The model a profile names and how to reach it.
@@ -110,6 +142,17 @@ pub enum ProfileError {
     /// The context window is 0.
     #[error("window_tokens must be more than 0")]
     NoWindowTokens,
+    /// A `[context]` table without the window it is worked out from.
+    #[error("a profile with a [context] table must give window_tokens in [model]")]
+    ContextWithoutWindow,
+    /// A `[context]` table whose threshold is 0.
+    #[error("clear_at_tokens must be more than 0")]
+    NoClearAtTokens,
+    /// A `[context]` table in a profile whose adapter cannot clear old output.
+    #[error(
+        "the anthropic adapter cannot clear old tool output, so its profile cannot have a [context] table"
+    )]
+    ClearingNotSupported,
     /// A price is negative or not a number.
     #[error("the {0} price must be a number, 0 or more")]
     BadPrice(&'static str),
@@ -118,8 +161,10 @@ pub enum ProfileError {
 impl Profile {
     /// Reads a profile file and checks it.
     ///
-    /// A missing `max_output_tokens` becomes 64,000. Any key the format does not have is
-    /// refused, so a misspelt setting cannot quietly fall back to a default.
+    /// A missing `max_output_tokens` becomes 64,000. A `[context]` table fills what it leaves
+    /// out from the window: `clear_at_tokens` 80% of it, `keep_results` 10 and
+    /// `clear_at_least_tokens` 10%. Any key the format does not have is refused, so a misspelt
+    /// setting cannot quietly fall back to a default.
     pub fn from_toml(text: &str) -> Result<Profile, ProfileError> {
         let mut table: toml::Table = text
             .parse()
@@ -138,6 +183,7 @@ impl Profile {
                 .entry("max_output_tokens")
                 .or_insert(toml::Value::Integer(DEFAULT_MAX_OUTPUT_TOKENS.into()));
         }
+        fill_context_defaults(&mut table)?;
         let given = serde_json::to_value(&table)
             .map_err(|error| ProfileError::Unreadable(error.to_string()))?;
         let table = toml::Value::Table(table);
@@ -188,6 +234,19 @@ impl Profile {
         if model.window_tokens == Some(0) {
             return Err(ProfileError::NoWindowTokens);
         }
+        if let Some(context) = &self.context {
+            if model.window_tokens.is_none() {
+                return Err(ProfileError::ContextWithoutWindow);
+            }
+            if context.clear_at_tokens == 0 {
+                return Err(ProfileError::NoClearAtTokens);
+            }
+            // The Anthropic API checks that earlier turns come back unchanged when thinking is
+            // sent back, so its adapter cannot replace old output in the history.
+            if model.provider == Provider::Anthropic {
+                return Err(ProfileError::ClearingNotSupported);
+            }
+        }
         self.price_usd_per_million_tokens
             .map_or(Ok(()), Prices::check)
     }
@@ -221,6 +280,36 @@ impl Prices {
             None => Ok(()),
         }
     }
+}
+
+/// Fills the values a `[context]` table leaves out from the window in `[model]`. A window that
+/// is not a whole number is left for the type check to refuse.
+fn fill_context_defaults(table: &mut toml::Table) -> Result<(), ProfileError> {
+    let window = table
+        .get("model")
+        .and_then(|model| model.get("window_tokens"));
+    let Some(toml::Value::Table(context)) = table.get("context") else {
+        return Ok(());
+    };
+    let Some(window) = window else {
+        return Err(ProfileError::ContextWithoutWindow);
+    };
+    let Some(window) = window.as_integer() else {
+        return Ok(());
+    };
+    let mut context = context.clone();
+    let share = |percent: i64| toml::Value::Integer(window.saturating_mul(percent) / 100);
+    context
+        .entry("clear_at_tokens")
+        .or_insert_with(|| share(DEFAULT_CLEAR_AT_PERCENT));
+    context
+        .entry("keep_results")
+        .or_insert(toml::Value::Integer(DEFAULT_KEEP_RESULTS.into()));
+    context
+        .entry("clear_at_least_tokens")
+        .or_insert_with(|| share(DEFAULT_CLEAR_AT_LEAST_PERCENT));
+    table.insert("context".to_owned(), toml::Value::Table(context));
+    Ok(())
 }
 
 /// Describes a TOML syntax error by its line and toml's own message, without the line's text.

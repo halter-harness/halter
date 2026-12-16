@@ -1,0 +1,224 @@
+//! The clearing rule: when old tool output is cleared from the requests, and which.
+//!
+//! It is worked out from the record before each turn and keeps no state, so a resumed session
+//! decides the same as the process that stopped.
+
+use crate::context::chain;
+use crate::event::{Entry, Line};
+use crate::model::{ModelFailure, Usage};
+use crate::profile::ContextSettings;
+
+/// The bytes Halter counts as one token when it estimates, since it carries no tokenizer.
+const BYTES_PER_TOKEN: u64 = 4;
+
+/// Old results to clear, as a `context_cleared` line records them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Batch {
+    /// The `seq` of the newest result line to clear.
+    pub through_seq: u64,
+    /// How many results the batch clears.
+    pub results: u32,
+    /// How many bytes of output they hold.
+    pub bytes: u64,
+}
+
+/// The batch to clear before the next turn, if one is due.
+///
+/// A batch is due when the next request is estimated at `clear_at_tokens` or more and the batch
+/// would free at least `clear_at_least_tokens`. The minimum is dropped when the estimate is past
+/// the whole window, and right after a request the provider refused as too long, which the loop
+/// said it would try again. A batch holds every result not cleared yet but the newest
+/// `keep_results`, so once it is written the next turn finds nothing to clear.
+///
+/// The estimate is the size the provider reported for the last call that reported one, its
+/// reply's output included, plus a token for every 4 bytes of text the record gained since,
+/// less any output cleared since. With no reported size at all, every byte from line 0 on is
+/// counted, the system prompt and the tool specs included.
+pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64) -> Option<Batch> {
+    let chain = chain(lines).ok()?;
+    let batch = batch(&chain, settings)?;
+    if retry_promised(&chain) {
+        return Some(batch);
+    }
+    let estimate = estimated_tokens(&chain);
+    let worth_it =
+        estimate > window || batch.bytes / BYTES_PER_TOKEN >= settings.clear_at_least_tokens;
+    (estimate >= settings.clear_at_tokens && worth_it).then_some(batch)
+}
+
+/// The batch that would let a request the provider refused as too long be tried again, or none
+/// when nothing is left to clear or this turn was already tried again after such a refusal.
+///
+/// `lines` end before the line of the failure in hand.
+pub fn batch_after_too_long(lines: &[Line], settings: &ContextSettings) -> Option<Batch> {
+    let chain = chain(lines).ok()?;
+    let tried_again = since_last_reply(&chain).any(|line| {
+        matches!(
+            line.entry,
+            Entry::ModelCallFailed {
+                failure: ModelFailure::ContextTooLong,
+                retry_in_ms: Some(_),
+                ..
+            }
+        )
+    });
+    if tried_again {
+        return None;
+    }
+    batch(&chain, settings)
+}
+
+/// Every result not cleared yet but the newest `keep_results`, or none when that is nothing.
+fn batch(chain: &[&Line], settings: &ContextSettings) -> Option<Batch> {
+    let cleared_through = chain
+        .iter()
+        .filter_map(|line| {
+            let Entry::ContextCleared { through_seq, .. } = line.entry else {
+                return None;
+            };
+            Some(through_seq)
+        })
+        .max();
+    let open: Vec<(u64, u64)> = chain
+        .iter()
+        .filter(|line| cleared_through.is_none_or(|through| line.seq > through))
+        .filter_map(|line| {
+            let Entry::ToolCallFinished { output, .. } = &line.entry else {
+                return None;
+            };
+            Some((line.seq, byte_count(output)))
+        })
+        .collect();
+    let keep = usize::try_from(settings.keep_results).unwrap_or(usize::MAX);
+    let to_clear = &open[..open.len().saturating_sub(keep)];
+    let (through_seq, _) = *to_clear.last()?;
+    Some(Batch {
+        through_seq,
+        results: u32::try_from(to_clear.len()).unwrap_or(u32::MAX),
+        bytes: to_clear.iter().map(|(_, bytes)| bytes).sum(),
+    })
+}
+
+/// Whether the last model call failed as too long for the window and the loop said it would try
+/// again, with no clear written since.
+fn retry_promised(chain: &[&Line]) -> bool {
+    for line in chain.iter().rev() {
+        match &line.entry {
+            Entry::ModelCallFailed {
+                failure,
+                retry_in_ms,
+                ..
+            } => return *failure == ModelFailure::ContextTooLong && retry_in_ms.is_some(),
+            Entry::ContextCleared { .. }
+            | Entry::AssistantMessage { .. }
+            | Entry::ModelCallStopped { .. }
+            | Entry::PromptStarted { .. } => return false,
+            Entry::SessionStarted(_)
+            | Entry::UserMessage { .. }
+            | Entry::TurnStarted { .. }
+            | Entry::ToolCallStarted { .. }
+            | Entry::ToolCallFinished { .. }
+            | Entry::SessionResumed { .. }
+            | Entry::PromptEnded { .. } => {}
+        }
+    }
+    false
+}
+
+/// The lines after the last reply, or after line 0 when there is none yet.
+fn since_last_reply<'a>(chain: &'a [&'a Line]) -> impl Iterator<Item = &'a &'a Line> {
+    let start = chain
+        .iter()
+        .rposition(|line| matches!(line.entry, Entry::AssistantMessage { .. }))
+        .map_or(1, |at| at + 1);
+    chain.iter().skip(start)
+}
+
+/// The next request's size in tokens, estimated as `batch_before_turn` says.
+fn estimated_tokens(chain: &[&Line]) -> u64 {
+    let reported = chain
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, line)| reported_tokens(line).map(|tokens| (at, tokens)));
+    let (start, base) = reported.map_or((0, 0), |(at, tokens)| (at + 1, tokens));
+    let mut added = 0_u64;
+    let mut cleared = 0_u64;
+    for line in &chain[start..] {
+        match &line.entry {
+            Entry::ContextCleared { bytes, .. } => cleared = cleared.saturating_add(*bytes),
+            entry => added = added.saturating_add(text_bytes(entry)),
+        }
+    }
+    base.saturating_add(added / BYTES_PER_TOKEN)
+        .saturating_sub(cleared / BYTES_PER_TOKEN)
+}
+
+/// The tokens a call's request held and its reply added, when the provider reported them.
+fn reported_tokens(line: &Line) -> Option<u64> {
+    let (usage, output) = match &line.entry {
+        Entry::AssistantMessage {
+            usage: Some(usage), ..
+        } => (usage, usage.output_tokens),
+        // A failed or stopped call's reply is not sent again, so only its request counts.
+        Entry::ModelCallFailed {
+            usage: Some(usage), ..
+        }
+        | Entry::ModelCallStopped {
+            usage: Some(usage), ..
+        } => (usage, 0),
+        Entry::AssistantMessage { usage: None, .. }
+        | Entry::ModelCallFailed { usage: None, .. }
+        | Entry::ModelCallStopped { usage: None, .. }
+        | Entry::SessionStarted(_)
+        | Entry::PromptStarted { .. }
+        | Entry::UserMessage { .. }
+        | Entry::TurnStarted { .. }
+        | Entry::ToolCallStarted { .. }
+        | Entry::ToolCallFinished { .. }
+        | Entry::ContextCleared { .. }
+        | Entry::SessionResumed { .. }
+        | Entry::PromptEnded { .. } => return None,
+    };
+    let request = request_tokens(usage);
+    // A call cut off before the provider counted the request reports no input, and says
+    // nothing about the request's size.
+    (request > 0).then(|| request.saturating_add(output))
+}
+
+fn request_tokens(usage: &Usage) -> u64 {
+    usage
+        .input_tokens
+        .saturating_add(usage.cache_read_tokens)
+        .saturating_add(usage.cache_write_tokens)
+}
+
+/// The bytes of text a line adds to the next request.
+fn text_bytes(entry: &Entry) -> u64 {
+    match entry {
+        Entry::SessionStarted(manifest) => {
+            let tools = serde_json::to_string(&manifest.tools).map_or(0, |json| json.len());
+            byte_count(&manifest.prompt.text).saturating_add(widen(tools))
+        }
+        Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } => byte_count(text),
+        Entry::AssistantMessage { blocks, .. } => {
+            serde_json::to_string(blocks).map_or(0, |json| widen(json.len()))
+        }
+        Entry::ToolCallFinished { output, .. } => byte_count(output),
+        Entry::TurnStarted { .. }
+        | Entry::ModelCallFailed { .. }
+        | Entry::ModelCallStopped { .. }
+        | Entry::ToolCallStarted { .. }
+        | Entry::ContextCleared { .. }
+        | Entry::SessionResumed { .. }
+        | Entry::PromptEnded { .. } => 0,
+    }
+}
+
+fn byte_count(text: &str) -> u64 {
+    widen(text.len())
+}
+
+fn widen(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}

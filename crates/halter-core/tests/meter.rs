@@ -222,7 +222,40 @@ fn a_cold_call_shows_the_pause_since_the_previous_request_started() {
 
     let rows = record.rows();
     assert_eq!(rows[0].cold, None);
-    assert_eq!(rows[1].cold, Some(ColdCache { pause: 7 * MINUTE }));
+    assert_eq!(
+        rows[1].cold,
+        Some(ColdCache {
+            pause: 7 * MINUTE,
+            after_clear: false,
+        })
+    );
+}
+
+#[test]
+fn a_cold_call_after_a_clear_is_named_for_it_and_the_call_after_is_not() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
+    record.push(Entry::ContextCleared {
+        through_seq: 1,
+        results: 1,
+        bytes: 4_000,
+    });
+    record.wait(4 * SECOND);
+    record.turn(2);
+    record.reply(2, Some(usage(6_000, 1_000, 0, 50)), None);
+    record.turn(3);
+    record.reply(3, Some(usage(100, 1_000, 0, 50)), None);
+
+    let rows = record.rows();
+    assert_eq!(
+        rows[1].cold,
+        Some(ColdCache {
+            pause: 4 * SECOND,
+            after_clear: true,
+        })
+    );
+    assert_eq!(rows[2].cold.map(|cold| cold.after_clear), Some(false));
 }
 
 #[test]
@@ -282,7 +315,8 @@ fn a_failed_attempt_with_no_tokens_is_passed_over_as_the_previous_request() {
     assert_eq!(
         rows[2].cold,
         Some(ColdCache {
-            pause: MINUTE + 3 * SECOND
+            pause: MINUTE + 3 * SECOND,
+            after_clear: false,
         })
     );
 }

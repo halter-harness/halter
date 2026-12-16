@@ -49,6 +49,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             }
             text
         }
+        Entry::ContextCleared { results, bytes, .. } => {
+            format!("old tool output cleared: {results} results, {bytes} bytes\n")
+        }
         Entry::SessionResumed {
             bytes_cut,
             calls_in_doubt,
@@ -217,6 +220,24 @@ mod tests {
         assert_eq!(
             render(&line).as_deref(),
             Some("model call stopped on attempt 2\n")
+        );
+    }
+
+    #[test]
+    fn a_clear_says_how_many_results_and_bytes() {
+        let line = Line {
+            seq: 9,
+            parent: Some(8),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry: Entry::ContextCleared {
+                through_seq: 7,
+                results: 3,
+                bytes: 12_288,
+            },
+        };
+        assert_eq!(
+            render(&line).as_deref(),
+            Some("old tool output cleared: 3 results, 12288 bytes\n")
         );
     }
 
