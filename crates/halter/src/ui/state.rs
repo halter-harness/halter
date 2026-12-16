@@ -811,6 +811,12 @@ mod tests {
         });
         assert_eq!(state.scrolled_to, Some(62));
         assert_eq!(state.top_line(), 62);
+        // At 38 rows the newest page starts at line 62, where the view already was.
+        state.set_view(ConversationView {
+            lines: 100,
+            rows: 38,
+        });
+        assert_eq!(state.scrolled_to, None);
         state.set_view(ConversationView {
             lines: 100,
             rows: 45,
