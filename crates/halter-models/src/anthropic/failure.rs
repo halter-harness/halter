@@ -198,8 +198,9 @@ mod tests {
             ),
             (
                 409,
-                ModelFailure::BadRequest {
-                    message: "HTTP status 409: ".to_owned(),
+                ModelFailure::UnexpectedStatus {
+                    status: 409,
+                    message: String::new(),
                 },
             ),
         ] {

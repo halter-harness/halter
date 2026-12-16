@@ -44,7 +44,8 @@ pub(crate) fn retry_wait(
         | ModelFailure::ModelNotFound { .. }
         | ModelFailure::ContextTooLong
         | ModelFailure::CertificateRejected { .. }
-        | ModelFailure::BadRequest { .. } => None,
+        | ModelFailure::BadRequest { .. }
+        | ModelFailure::UnexpectedStatus { .. } => None,
     }
 }
 
@@ -110,6 +111,21 @@ mod tests {
             message: "no finish_reason".to_owned(),
         };
         assert_eq!(waits(&failure), [Some(1_000), None, None, None, None]);
+    }
+
+    #[test]
+    fn an_unexpected_status_or_a_bad_request_is_not_tried_again() {
+        for failure in [
+            ModelFailure::UnexpectedStatus {
+                status: 409,
+                message: "made-up conflict".to_owned(),
+            },
+            ModelFailure::BadRequest {
+                message: "made-up refusal".to_owned(),
+            },
+        ] {
+            assert_eq!(waits(&failure), [None, None, None, None, None]);
+        }
     }
 
     #[test]

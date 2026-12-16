@@ -152,6 +152,14 @@ pub enum ModelFailure {
         /// What the provider said.
         message: String,
     },
+    /// The server answered with an HTTP status that names none of the other failures, such as
+    /// a redirect or a conflict, so it says nothing about the request Halter built.
+    UnexpectedStatus {
+        /// The HTTP status.
+        status: u16,
+        /// What the server said.
+        message: String,
+    },
     /// The reply could not be understood.
     BadReply {
         /// What was wrong with it.
