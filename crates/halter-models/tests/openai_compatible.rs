@@ -423,7 +423,9 @@ async fn a_server_that_sends_no_headers_is_stalled() {
     let server = ScriptedServer::start(vec![Reply::silence()]).await;
     let asked = request(vec![ask("hi")]);
 
-    let (called, paused_at) = tokio::join!(call(&server, &asked), server.pause_time_once_quiet());
+    let (called, paused_at) = server
+        .call_pausing_time_once_quiet(call(&server, &asked))
+        .await;
 
     assert_eq!(called.unwrap_err(), ModelFailure::Stalled);
     // The limit started just before the clock paused, and timers fire on a whole millisecond,

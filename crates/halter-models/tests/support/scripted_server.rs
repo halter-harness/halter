@@ -127,17 +127,26 @@ impl ScriptedServer {
         self.requests.lock().unwrap().clone()
     }
 
-    /// Waits until a reply has gone quiet, then pauses the test's clock and returns the time
-    /// it paused at. From then on the clock jumps straight to the next timer whenever the
-    /// runtime is idle, so a stall limit of minutes passes at once.
+    /// Runs `call`, pausing the test's clock once a reply has gone quiet, and returns what the
+    /// call gave with the time the clock paused at. From then on the clock jumps straight to the
+    /// next timer whenever the runtime is idle, so a stall limit of minutes passes at once.
     ///
     /// The clock must run while the connection opens: a paused clock jumps whenever no socket
     /// is ready at that instant, and on macOS a loopback connection is not always ready yet,
-    /// so the client's connect limit would fire first.
-    pub(crate) async fn pause_time_once_quiet(&self) -> Instant {
-        self.quiet.notified().await;
+    /// so the client's connect limit would fire first. A call that ends before the server goes
+    /// quiet fails the test rather than leaving it waiting.
+    pub(crate) async fn call_pausing_time_once_quiet<T>(
+        &self,
+        call: impl Future<Output = T>,
+    ) -> (T, Instant) {
+        let mut call = std::pin::pin!(call);
+        tokio::select! {
+            _ = call.as_mut() => panic!("the call ended before the server went quiet"),
+            () = self.quiet.notified() => {}
+        }
         tokio::time::pause();
-        Instant::now()
+        let paused_at = Instant::now();
+        (call.await, paused_at)
     }
 }
 

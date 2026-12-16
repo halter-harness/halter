@@ -133,6 +133,7 @@ mod tests {
         assert_eq!(error.status, 429);
         assert_eq!(error.retry_after_ms, Some(5000));
         assert_eq!(error.body, Value::Null);
+        assert_eq!(error.text, "");
         assert_eq!(started.elapsed(), Duration::from_secs(300));
     }
 
