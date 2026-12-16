@@ -11,6 +11,7 @@ use crate::meter_line::grouped;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, dollars, wrap};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::screen::{percent, window_percent};
+use crate::ui::short_id::short_id;
 use crate::ui::theme::{Theme, marks};
 
 /// The table's columns after the turn's number: each heading and the columns it takes, its
@@ -53,7 +54,7 @@ pub(crate) fn status_page_lines(
 ) -> (Vec<Line<'static>>, Range<usize>) {
     let numbers = turn_numbers(rows);
     let turns = numbers.last().copied().unwrap_or(0);
-    let id8: String = session.id.chars().take(8).collect();
+    let shown_id = short_id(session.id);
     let room = width.saturating_sub(TEXT_START + MARGIN + TURN_WIDTH);
     let shown = COLUMNS
         .iter()
@@ -67,7 +68,7 @@ pub(crate) fn status_page_lines(
     let mut lines = vec![
         indented(vec![Span::styled(
             format!(
-                "Session {id8} · {} · {}",
+                "Session {shown_id} · {} · {}",
                 counted(session.prompts, "prompt"),
                 counted(turns, "turn")
             ),
@@ -390,7 +391,7 @@ mod tests {
         assert_eq!(
             text(&lines)[..11],
             [
-                "      Session 0193f2a1 · 2 prompts · 3 turns",
+                "      Session 6b7c8d90 · 2 prompts · 3 turns",
                 "",
                 "      turn     request   from cache     output        cost     context",
                 "",

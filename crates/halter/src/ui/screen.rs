@@ -22,6 +22,7 @@ use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::selection::{ScreenText, Spot};
+use crate::ui::short_id::short_id;
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
 use crate::ui::status_page::{self, status_page_lines};
@@ -413,7 +414,7 @@ fn start_lines(
     if let Some(branch) = &facts.branch {
         project = format!("{project} · {}", shown(branch));
     }
-    let session: String = facts.session_id.chars().take(8).collect();
+    let session = short_id(&facts.session_id);
     let table = Table::fitting(width);
     let mut lines = vec![
         Line::default(),
@@ -2276,7 +2277,7 @@ mod tests {
         typed(&mut state, "/status");
         state.take_key(KeyEvent::from(KeyCode::Enter));
         let top = text(&drawn(&mut state, 80, 14, "00:50.000"));
-        assert!(top.contains("Session 0193f2a1"), "{top}");
+        assert!(top.contains("Session 6b7c8d90"), "{top}");
         assert!(top.contains("esc closes · ↑ ↓ fn↑ fn↓ scroll"), "{top}");
 
         for _ in 0..5 {
@@ -2284,7 +2285,7 @@ mod tests {
         }
 
         let end = text(&drawn(&mut state, 80, 14, "00:50.000"));
-        assert!(!end.contains("Session 0193f2a1"), "{end}");
+        assert!(!end.contains("Session 6b7c8d90"), "{end}");
         let rows: Vec<&str> = end.lines().collect();
         // The page's last line sits above an empty row and the status line.
         assert!(rows[9].contains("halter meter 0193f2a1"), "{end}");

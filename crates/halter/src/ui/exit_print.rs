@@ -12,11 +12,9 @@ use ratatui::text::{Line, Span};
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration};
 use crate::ui::layout::{Layout, Spacing};
+use crate::ui::short_id::short_id;
 use crate::ui::state::{Activity, Item, State};
 use crate::ui::theme::Theme;
-
-/// The characters of a session id the summary shows, enough to tell sessions apart by eye.
-const SHORT_ID: usize = 8;
 
 /// What the exit print needs to know about the session beyond what the screen showed.
 pub(crate) struct Session<'a> {
@@ -75,7 +73,7 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
             | Item::Message { .. } => 0,
         })
         .sum();
-    let short_id: String = session.id.chars().take(SHORT_ID).collect();
+    let shown_id = short_id(session.id);
     // Every prompt ends with its totals, a cancelled one too, so none means nothing was used.
     let totals = state.session_totals.unwrap_or(Totals {
         turns: 0,
@@ -86,7 +84,7 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
         Line::from(vec![
             indent(),
             Span::raw(format!(
-                "Session {short_id} · {} · {} · {}",
+                "Session {shown_id} · {} · {} · {}",
                 counted(prompts as u64, "prompt"),
                 counted(u64::from(totals.turns), "turn"),
                 duration(seconds),
@@ -214,8 +212,8 @@ mod tests {
         let print = exit_print(
             &ended_session(),
             &Session {
-                id: "0193f2a1-7c4e-7000-8000-000000000000",
-                resume_command: "halter resume 0193f2a1-7c4e-7000-8000-000000000000 \"...\"",
+                id: "0193f2a1-7c4e-7000-8000-00005e551017",
+                resume_command: "halter resume 0193f2a1-7c4e-7000-8000-00005e551017 \"...\"",
             },
             Timestamp::UNIX_EPOCH,
             100,
@@ -227,9 +225,9 @@ mod tests {
         assert_eq!(
             last,
             [
-                "   Carry on with  halter resume 0193f2a1-7c4e-7000-8000-000000000000 \"...\"",
+                "   Carry on with  halter resume 0193f2a1-7c4e-7000-8000-00005e551017 \"...\"",
                 "   48,210 tokens in, 95% from the cache · 1,204 out · $0.0041",
-                "   Session 0193f2a1 · 2 prompts · 6 turns · 2 min 2 s",
+                "   Session 5e551017 · 2 prompts · 6 turns · 2 min 2 s",
             ]
         );
         assert!(print.ends_with('\n'));
@@ -309,7 +307,7 @@ mod tests {
     fn the_print_follows_the_view_the_screen_showed_last() {
         let mut state = ended_session();
         let session = Session {
-            id: "0193f2a1-0000-7000-8000-000000000000",
+            id: "0193f2a1-0000-7000-8000-00005e551017",
             resume_command: "halter resume 0193f2a1 \"...\"",
         };
         let folded = without_escapes(&exit_print(

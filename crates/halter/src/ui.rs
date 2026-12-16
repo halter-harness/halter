@@ -24,6 +24,7 @@ mod sample;
 mod screen;
 mod selection;
 mod settings;
+mod short_id;
 mod slash_command;
 mod state;
 mod status_page;
