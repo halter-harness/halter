@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Child, Output, Stdio};
+use std::thread;
 
 use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish};
@@ -60,6 +61,14 @@ impl Written {
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.seen).into_owned()
     }
+
+    /// Reads on a thread of its own until the test's end mark arrives.
+    fn read_to_the_end(mut self) -> thread::JoinHandle<Written> {
+        thread::spawn(move || {
+            self.wait_for(END_MARK);
+            self
+        })
+    }
 }
 
 /// `halter` running on a pseudo-terminal of 100 by 38.
@@ -114,19 +123,26 @@ impl OnTerminal {
         self.keyboard.write_all(keys.as_bytes()).unwrap();
     }
 
-    fn signal(&self, signal: Signal) {
-        kill(Pid::from_raw(self.child.id().cast_signed()), signal).unwrap();
-    }
-
-    /// Waits for halter to end, checks the terminal is back in its normal mode, and returns
-    /// how halter ended with everything it wrote.
-    fn end(self) -> (Output, String) {
+    /// Does `last`, which ends halter, and waits for halter to end while what it writes is
+    /// read. Then checks the terminal is back in its normal mode, and returns how halter ended
+    /// with everything it wrote.
+    ///
+    /// A terminal holds only a few kilobytes that nobody has read, 4 KiB on Linux and less on
+    /// macOS, and a full one makes halter's writes wait. So the reading starts before `last`.
+    fn end_with(self, last: Last) -> (Output, String) {
         let OnTerminal {
             child,
             terminal,
-            keyboard,
-            mut written,
+            mut keyboard,
+            written,
         } = self;
+        let reader = written.read_to_the_end();
+        match last {
+            Last::Signal(signal) => {
+                kill(Pid::from_raw(child.id().cast_signed()), signal).unwrap();
+            }
+            Last::Keys(keys) => keyboard.write_all(keys.as_bytes()).unwrap(),
+        }
         let ended = finish(child);
         let settings = tcgetattr(&terminal).unwrap();
         assert!(
@@ -138,10 +154,17 @@ impl OnTerminal {
         // Halter has gone, so everything it wrote is on its way already, and a mark written
         // from the terminal's own end arrives after all of it.
         File::from(terminal).write_all(END_MARK.as_bytes()).unwrap();
-        written.wait_for(END_MARK);
+        let written = reader.join().expect("the reader saw the end mark");
         drop(keyboard);
         (ended, written.text().replace(END_MARK, ""))
     }
+}
+
+/// What ends halter in a test.
+#[derive(Clone, Copy)]
+enum Last {
+    Signal(Signal),
+    Keys(&'static str),
 }
 
 /// Checks that the last thing halter did to the screen was to leave the alternate screen and
@@ -178,8 +201,7 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
     halter.written.wait_until("the prompt's end", || {
         scratch.record().contains("prompt_ended")
     });
-    halter.press("\u{4}");
-    let (ended, written) = halter.end();
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_terminal_given_back(&written);
@@ -205,8 +227,7 @@ fn a_terminate_signal_gives_the_terminal_back() {
     let mut halter = OnTerminal::start(&scratch);
 
     halter.written.wait_for("Say what you want done");
-    halter.signal(Signal::SIGTERM);
-    let (ended, written) = halter.end();
+    let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_terminal_given_back(&written);
@@ -223,8 +244,7 @@ fn a_hang_up_gives_the_terminal_back() {
     let mut halter = OnTerminal::start(&scratch);
 
     halter.written.wait_for("Say what you want done");
-    halter.signal(Signal::SIGHUP);
-    let (ended, written) = halter.end();
+    let (ended, written) = halter.end_with(Last::Signal(Signal::SIGHUP));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_terminal_given_back(&written);
