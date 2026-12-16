@@ -27,6 +27,7 @@ use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
+use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
@@ -37,6 +38,10 @@ const EVENT_BUFFER: usize = 64;
 
 /// How many commands wait for the loop before a sender waits.
 const COMMAND_BUFFER: usize = 8;
+
+/// How many pieces of a running command's output wait for the session to pass them on before
+/// more are dropped. The session takes them between its other steps, so a few are enough.
+const LIVE_OUTPUT_ROOM: usize = 16;
 
 /// Everything a new session needs besides its prompt and its model.
 #[derive(Debug, Clone)]
@@ -75,6 +80,20 @@ pub enum Event {
         attempt: u32,
         /// The new text.
         text: String,
+    },
+    /// Output from a running command as it arrives, for watching only.
+    ///
+    /// It is never recorded: the call's `tool_call_finished` line holds what the model reads. A
+    /// piece never ends part way through a character. When the client falls behind, pieces are
+    /// dropped rather than holding the command up, and the next piece that arrives says how
+    /// many bytes were skipped.
+    ToolOutput {
+        /// The `seq` of the call's `tool_call_started` line.
+        call_seq: u64,
+        /// The output that arrived.
+        text: String,
+        /// How many bytes of output were dropped just before this piece.
+        bytes_skipped: u64,
     },
 }
 
@@ -515,6 +534,33 @@ impl Log {
     }
 }
 
+/// Passes a piece of a running command's output to the client if it has room now and no
+/// event is queued ahead of it, so a line never reaches the client after output that came
+/// later. Otherwise the piece is dropped, and `dropped` counts it into the next piece that gets
+/// through.
+fn pass_live(
+    events: &Sender<Event>,
+    unsent: &VecDeque<Event>,
+    call_seq: u64,
+    piece: Piece,
+    dropped: &mut Dropped,
+) {
+    let piece = dropped.counted_into(piece);
+    if !unsent.is_empty() {
+        dropped.add(&piece);
+        return;
+    }
+    let event = Event::ToolOutput {
+        call_seq,
+        text: piece.text.clone(),
+        bytes_skipped: piece.bytes_skipped,
+    };
+    match events.try_send(event) {
+        Ok(()) => dropped.clear(),
+        Err(_) => dropped.add(&piece),
+    }
+}
+
 /// How one model call ended, retries included.
 enum CallOutcome {
     Reply(ModelReply),
@@ -843,8 +889,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .last()
             .expect("the call's tool_call_started line was just written")
             .seq;
-        let running = self.shell.run(command, seq, limit, &self.clock, cancel);
+        let (live, mut pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
+        let running = self
+            .shell
+            .run(command, seq, limit, &self.clock, cancel, live);
         tokio::pin!(running);
+        let mut dropped = Dropped::default();
         let run = loop {
             tokio::select! {
                 biased;
@@ -862,8 +912,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     }
                 },
                 () = self.log.send_one() => {}
+                // Last, so output that never pauses can't hold up a cancel or queued lines.
+                Some(piece) = pieces.recv() => pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped),
             }
         };
+        // The last pieces were sent as the command ended, before its result line is written.
+        while let Ok(piece) = pieces.try_recv() {
+            pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped);
+        }
         if stop.is_none() && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
         }
@@ -1295,4 +1351,46 @@ fn end_name(end: &EndReason) -> String {
     let value = serde_json::to_value(end)
         .expect("an end reason holds no map, so it always converts to JSON");
     value["reason"].as_str().unwrap_or("unknown").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(text: &str) -> Piece {
+        Piece {
+            text: text.to_owned(),
+            bytes_skipped: 0,
+            bytes: text.len() as u64,
+        }
+    }
+
+    #[test]
+    fn output_waits_behind_a_queued_line_and_is_counted_as_skipped() {
+        let (events, mut client) = mpsc::channel(8);
+        let mut unsent = VecDeque::new();
+        unsent.push_back(Event::MessageDelta {
+            turn: 1,
+            attempt: 1,
+            text: "queued".to_owned(),
+        });
+        let mut dropped = Dropped::default();
+
+        pass_live(&events, &unsent, 7, piece("held"), &mut dropped);
+        assert!(
+            client.try_recv().is_err(),
+            "output went ahead of a queued line"
+        );
+
+        unsent.clear();
+        pass_live(&events, &unsent, 7, piece("next"), &mut dropped);
+        let passed = client.try_recv().expect("the piece found room");
+        assert!(
+            matches!(
+                &passed,
+                Event::ToolOutput { call_seq: 7, text, bytes_skipped: 4 } if text == "next"
+            ),
+            "{passed:?}"
+        );
+    }
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::event::ToolStatus;
+use halter_core::tool::live_output::{LiveOutput, Piece};
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 
@@ -75,8 +76,14 @@ async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
         .expect("the command should finish within 3 seconds")
 }
 
+/// A live output nobody watches.
+fn unwatched() -> LiveOutput {
+    LiveOutput::channel(1).0
+}
+
 async fn run_to_end(command: &str, workspace: &Path) -> ShellRun {
-    within_3_seconds(shell(workspace).run(command, SEQ, LIMIT, &clock(), pending())).await
+    within_3_seconds(shell(workspace).run(command, SEQ, LIMIT, &clock(), pending(), unwatched()))
+        .await
 }
 
 /// A named pipe that a command writes to, so a test can tell when the command got somewhere.
@@ -148,7 +155,7 @@ async fn run_letting_time_pass_in(
     };
     let command = ready.ready_at(&template);
     let clock = clock();
-    let run = shell.run(&command, SEQ, limit, &clock, pending());
+    let run = shell.run(&command, SEQ, limit, &clock, pending(), unwatched());
     let pass_time = async {
         ready.closed().await;
         for &wait in waits {
@@ -216,6 +223,7 @@ async fn the_command_starts_in_the_workspace_without_hidden_variables() {
         LIMIT,
         &clock(),
         pending(),
+        unwatched(),
     ))
     .await;
 
@@ -239,7 +247,7 @@ fn saved(workspace: &Path, seq: u64) -> PathBuf {
 }
 
 async fn run_in(shell: &mut Shell, command: &str, seq: u64) -> ShellRun {
-    within_3_seconds(shell.run(command, seq, LIMIT, &clock(), pending())).await
+    within_3_seconds(shell.run(command, seq, LIMIT, &clock(), pending(), unwatched())).await
 }
 
 #[tokio::test]
@@ -540,6 +548,7 @@ async fn a_cancel_stops_the_command() {
         LIMIT,
         &clock(),
         ready.closed(),
+        unwatched(),
     ))
     .await;
 
@@ -599,7 +608,7 @@ async fn dropping_the_call_stops_the_command() {
     let clock = clock();
     let mut shell = shell(scratch.path());
 
-    let mut run = Box::pin(shell.run(&command, SEQ, LIMIT, &clock, pending()));
+    let mut run = Box::pin(shell.run(&command, SEQ, LIMIT, &clock, pending(), unwatched()));
     within_3_seconds(async {
         tokio::select! {
             _ = &mut run => panic!("the command should still be running"),
@@ -612,4 +621,67 @@ async fn dropping_the_call_stops_the_command() {
     tokio::time::timeout(Duration::from_secs(1), all_ended)
         .await
         .expect("the command should be killed at once");
+}
+
+/// Runs `command` with a live output that has room for every piece, and returns the run and
+/// the pieces, all taken once the run returned.
+async fn run_watched(command: &str, workspace: &Path) -> (ShellRun, Vec<Piece>) {
+    let (live, mut pieces) = LiveOutput::channel(1024);
+    let run =
+        within_3_seconds(shell(workspace).run(command, SEQ, LIMIT, &clock(), pending(), live))
+            .await;
+    let mut taken = Vec::new();
+    while let Ok(piece) = pieces.try_recv() {
+        taken.push(piece);
+    }
+    (run, taken)
+}
+
+#[tokio::test]
+async fn every_byte_of_output_reaches_the_live_output_in_order_before_the_run_returns() {
+    let scratch = Scratch::new();
+
+    let (run, pieces) = run_watched(
+        "echo out; echo err >&2; printf 'no newline'",
+        scratch.path(),
+    )
+    .await;
+
+    let text: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
+    assert_eq!(text, "out\nerr\nno newline");
+    assert!(pieces.iter().all(|piece| piece.bytes_skipped == 0));
+    assert_eq!(run.output, "exit code 0\nout\nerr\nno newline");
+}
+
+#[tokio::test]
+async fn a_live_output_nobody_takes_from_does_not_hold_the_command_up() {
+    let scratch = Scratch::new();
+    let (live, _pieces) = LiveOutput::channel(1);
+
+    let run = within_3_seconds(shell(scratch.path()).run(
+        "head -c 1048576 /dev/zero | tr '\\0' x; echo; echo done",
+        SEQ,
+        LIMIT,
+        &clock(),
+        pending(),
+        live,
+    ))
+    .await;
+
+    assert_eq!(run.ending, Ending::Exited(0));
+    assert!(
+        run.output.ends_with("\ndone\n"),
+        "{}",
+        &run.output[run.output.len() - 40..]
+    );
+}
+
+#[tokio::test]
+async fn a_character_cut_short_when_the_command_ends_still_reaches_the_live_output() {
+    let scratch = Scratch::new();
+
+    let (_run, pieces) = run_watched("printf 'a\\342\\230'", scratch.path()).await;
+
+    let text: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
+    assert_eq!(text, "a\u{fffd}");
 }

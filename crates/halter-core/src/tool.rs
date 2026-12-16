@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub mod edit;
+pub mod live_output;
 pub mod output_file;
 pub mod shell;
 

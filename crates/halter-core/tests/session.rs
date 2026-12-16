@@ -245,7 +245,7 @@ impl Running {
                 .iter()
                 .filter_map(|event| match event {
                     Event::Recorded(line) => Some(line.clone()),
-                    Event::MessageDelta { .. } => None,
+                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => None,
                 })
                 .collect();
             Ended {
@@ -2071,4 +2071,79 @@ async fn a_refusal_with_nothing_left_to_clear_ends_the_prompt_as_context_full() 
     assert_eq!(ended.failures(), [(1, ModelFailure::ContextTooLong, None)]);
     assert_eq!(clears(&ended), Vec::<(u64, String)>::new());
     assert_eq!(model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
+    let script = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", "echo one; echo two >&2")],
+        ),
+        done("done"),
+    ];
+    let (ended, _scratch) = run(script, limits()).await;
+
+    let started = ended
+        .lines
+        .iter()
+        .find(|line| matches!(line.entry, Entry::ToolCallStarted { .. }))
+        .expect("the call started")
+        .seq;
+    let mut watched = String::new();
+    let mut finished_seen = false;
+    for event in &ended.events {
+        match event {
+            Event::ToolOutput {
+                call_seq,
+                text,
+                bytes_skipped,
+            } => {
+                assert!(!finished_seen, "output came after the call's result");
+                assert_eq!(*call_seq, started);
+                assert_eq!(*bytes_skipped, 0);
+                watched.push_str(text);
+            }
+            Event::Recorded(line) => {
+                finished_seen |= matches!(line.entry, Entry::ToolCallFinished { .. });
+            }
+            Event::MessageDelta { .. } => {}
+        }
+    }
+    assert_eq!(watched, "one\ntwo\n");
+}
+
+#[tokio::test]
+async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_still_stops_it() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", "echo first; exec sleep 30")],
+        ),
+        done("never sent"),
+    ]);
+    let mut running = Running::start(&scratch, limits(), &clock(), model);
+
+    let watched = within_3_seconds(async {
+        loop {
+            let event = running.handle.events.recv().await.expect("events come");
+            match event {
+                Event::ToolOutput { text, .. } => break text,
+                Event::Recorded(line) => assert!(
+                    !matches!(line.entry, Entry::ToolCallFinished { .. }),
+                    "the command ended before its output was passed on"
+                ),
+                Event::MessageDelta { .. } => {}
+            }
+        }
+    })
+    .await;
+    assert_eq!(watched, "first\n");
+
+    running.handle.commands.send(Command::Cancel).await.unwrap();
+    let ended = running.end().await;
+    assert_eq!(ended.end, EndReason::Cancelled);
+    let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
+    assert_eq!(statuses, [ToolStatus::Cancelled]);
 }
