@@ -1,10 +1,14 @@
 //! Takes the terminal over for the screen, and gives it back the same way on every way out.
 
+use std::fs::{File, OpenOptions};
 use std::io::{self, Stdout, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic;
 use std::time::Duration;
 
+use nix::fcntl::OFlag;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
@@ -15,7 +19,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use ratatui::crossterm::{cursor, execute};
+use ratatui::crossterm::{Command, cursor, execute};
 
 use crate::ui::background::{self, Shade};
 
@@ -108,6 +112,63 @@ pub(crate) fn give_back() {
     let _ = execute!(out, cursor::Show);
     let _ = out.flush();
     let _ = disable_raw_mode();
+}
+
+/// Puts the terminal back as far as it can without waiting on it, then writes Halter's
+/// `last_line`, for leaving at once.
+///
+/// A terminal that has stopped reading holds the screen's own writes, and anything written
+/// behind them through standard output would wait for ever. So this turns raw mode off, which
+/// is a setting and not output, and writes through a handle of its own that never waits more
+/// than a moment. What a full terminal cannot take is dropped.
+pub(crate) fn give_back_at_once(last_line: &str) {
+    let _ = disable_raw_mode();
+    let flags = OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
+    let Ok(mut terminal) = OpenOptions::new()
+        .write(true)
+        .custom_flags(flags.bits())
+        .open("/dev/tty")
+    else {
+        return;
+    };
+    // The screen's last write may have stopped inside an escape code, and CAN ends it, so the
+    // codes after it are read as written.
+    let mut bytes = String::from("\u{18}");
+    // Writing into a string cannot fail.
+    let _ = DisableMouseCapture.write_ansi(&mut bytes);
+    let _ = DisableBracketedPaste.write_ansi(&mut bytes);
+    let _ = DisableFocusChange.write_ansi(&mut bytes);
+    let _ = PopKeyboardEnhancementFlags.write_ansi(&mut bytes);
+    let _ = LeaveAlternateScreen.write_ansi(&mut bytes);
+    let _ = cursor::Show.write_ansi(&mut bytes);
+    bytes.push_str("halter: ");
+    bytes.push_str(last_line);
+    bytes.push('\n');
+    write_without_waiting(&mut terminal, bytes.as_bytes());
+}
+
+/// How long a write to a full terminal waits for room before the rest is dropped.
+const ROOM_WAIT_MILLISECONDS: u8 = 100;
+
+/// Writes `bytes` to `terminal`, waiting a moment at most each time it is full.
+fn write_without_waiting(terminal: &mut File, mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        match terminal.write(bytes) {
+            Ok(0) => return,
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let mut room = [PollFd::new(terminal.as_fd(), PollFlags::POLLOUT)];
+                if !matches!(
+                    poll(&mut room, PollTimeout::from(ROOM_WAIT_MILLISECONDS)),
+                    Ok(1..)
+                ) {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 /// Makes a panic put the terminal back before the panic's own message is printed, so the

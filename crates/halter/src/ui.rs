@@ -39,15 +39,17 @@ use std::thread;
 use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
+use halter_core::session::{
+    Command, Event, OpenSessionHandle, SessionError, SessionSetup, open as open_session,
+};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
-use crate::exit::Outcome;
+use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::run::profile;
-use crate::signals::{Request, Signals, exit_at_once};
+use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
@@ -112,33 +114,52 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         .enable_all()
         .build()
         .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
+    let resume_command = resume_command(&session_id, session_dir.as_deref());
+    let print = move |state: &State| print_conversation(state, &session_id, &resume_command);
     let outcome = runtime.block_on(async move {
         let signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
         let handle = open_session(setup, model).map_err(Outcome::from)?;
-        Ok::<_, Outcome>(run_both(handle, signals, facts, mouse).await)
+        Ok::<_, Outcome>(run_both(handle, signals, facts, mouse, print).await)
     });
     runtime.shutdown_background();
-    let state = match outcome? {
-        Ok(state) => state,
-        Err(outcome) => return Ok(outcome),
-    };
+    match outcome? {
+        Ok(state) if state.has_prompts() => Ok(Outcome::Shown("session closed".to_owned())),
+        Ok(_) => Ok(Outcome::Shown("session closed with no prompt".to_owned())),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+/// Prints the conversation into the normal terminal, with the session's totals and the command
+/// that carries it on, once the screen has closed.
+fn print_conversation(state: &State, session_id: &str, resume_command: &str) {
     if !state.has_prompts() {
-        return Ok(Outcome::Shown("session closed with no prompt".to_owned()));
+        return;
     }
     let width = ratatui::crossterm::terminal::size()
         .map_or(PRINT_WIDTH, |(columns, _)| usize::from(columns));
-    let resume_command = resume_command(&session_id, session_dir.as_deref());
     let session = exit_print::Session {
-        id: &session_id,
-        resume_command: &resume_command,
+        id: session_id,
+        resume_command,
     };
-    let print =
-        exit_print::exit_print(&state, &session, SystemClock.now(), width, &state.colours());
+    let print = exit_print::exit_print(state, &session, SystemClock.now(), width, &state.colours());
     let mut out = std::io::stdout().lock();
     // A terminal that has gone since the screen closed cannot show the conversation, and the
     // record still holds all of it.
     let _ = out.write_all(print.as_bytes()).and_then(|()| out.flush());
-    Ok(Outcome::Shown("session closed".to_owned()))
+}
+
+/// Leaves at once on a second signal: stops a pager or an editor that has the terminal, puts
+/// the terminal back without waiting on it, and exits with the status of a cancel.
+fn exit_at_once_from_the_screen(open_program: &foreground::OpenProgram, editor_file: &Path) -> ! {
+    open_program.stop();
+    // A terminal handed to the pager or the editor is not this process's to put back until it
+    // is taken again, and one that was never handed cannot be taken.
+    let _ = foreground::take_the_terminal_back(std::io::stdin().as_fd());
+    // An editor open on the user's text is gone now, and so is the screen's thread that would
+    // remove its file. Most often there is no file.
+    let _ = std::fs::remove_file(editor_file);
+    terminal::give_back_at_once(STOPPED_AT_ONCE);
+    std::process::exit(CANCELLED.into());
 }
 
 /// The command that gives the session its next prompt, with the sessions folder when it was
@@ -209,14 +230,44 @@ fn user_command(variables: &[&str], default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// Waits for the session and the screen's thread to end, then gives the terminal back and
+/// hands what the screen showed last to `print`. The waiting for the terminal happens off the
+/// async thread, so a signal can still be heard meanwhile.
+async fn close(
+    handle: OpenSessionHandle,
+    screen_thread: thread::JoinHandle<std::io::Result<State>>,
+    print: impl FnOnce(&State) + Send + 'static,
+) -> (
+    Result<(), SessionError>,
+    thread::Result<std::io::Result<State>>,
+) {
+    let finished = handle.finish().await;
+    let screen = tokio::task::spawn_blocking(move || {
+        let screen = screen_thread.join();
+        terminal::give_back();
+        if let Ok(Ok(state)) = &screen {
+            print(state);
+        }
+        screen
+    })
+    .await
+    .unwrap_or_else(|_| Err(Box::new("the closing thread panicked")));
+    (finished, screen)
+}
+
 /// Runs the screen on a thread of its own and the session on this one, until the session has
-/// ended, and returns what the screen showed last. Each signal closes the session; a second
-/// one exits at once.
+/// ended, then gives the terminal back and hands what the screen showed last to `print`.
+/// Returns that state.
+///
+/// Each signal closes the session; a second one exits at once. Once the session has closed,
+/// any signal exits at once, since giving the terminal back and printing wait on a terminal
+/// that may have stopped reading.
 async fn run_both(
     mut handle: OpenSessionHandle,
     mut signals: Signals,
     facts: Facts,
     mouse: Mouse,
+    print: impl FnOnce(&State) + Send + 'static,
 ) -> Result<State, Outcome> {
     let variable = |name| std::env::var(name).ok();
     let colour_support = ColourSupport::from_environment(
@@ -301,24 +352,15 @@ async fn run_both(
                     open_program.stop();
                     let _ = handle.commands.send(Command::Close).await;
                 }
-                Request::ExitAtOnce => {
-                    open_program.stop();
-                    // A terminal handed to the pager or the editor is not this process's to put
-                    // back until it is taken again, and one that was never handed cannot be taken.
-                    let _ = foreground::take_the_terminal_back(std::io::stdin().as_fd());
-                    // An editor open on the user's text is gone now, and so is the screen's
-                    // thread that would remove its file. Most often there is no file.
-                    let _ = std::fs::remove_file(&editor_file);
-                    terminal::give_back();
-                    exit_at_once();
-                }
+                Request::ExitAtOnce => exit_at_once_from_the_screen(&open_program, &editor_file),
             },
         }
     }
     drop(events);
-    let finished = handle.finish().await;
-    let screen = screen_thread.join();
-    terminal::give_back();
+    let (finished, screen) = tokio::select! {
+        closed = close(handle, screen_thread, print) => closed,
+        _ = signals.next() => exit_at_once_from_the_screen(&open_program, &editor_file),
+    };
     match (finished, screen) {
         (Err(error), _) => Err(error.into()),
         (Ok(()), Err(_)) => Err(Outcome::Bug("the screen's thread panicked".to_owned())),
