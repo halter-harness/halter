@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from halter_harness.check_experiments import check_experiments
+from halter_harness.check_experiments import check_experiments, load_validators, schema_errors
+from halter_harness.paired_tasks import Arm
+from halter_harness.result_numbers import result_numbers
+from halter_harness.result_settings import result_settings
 
 REPO_EXPERIMENTS = Path(__file__).parents[2] / "experiments"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -32,7 +35,34 @@ def experiments(tmp_path: Path) -> Path:
     result["plan_sha256"] = sha256_of(folder / "plan.toml")
     result["split"]["sha256"] = sha256_of(tmp_path / SPLIT)
     (folder / "result.json").write_text(json.dumps(result))
+    recount(tmp_path)
     return tmp_path
+
+
+def recount(experiments: Path) -> None:
+    """Work the result's seed and numbers out again from its plan hash and rows."""
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    manifests = {arm: result["arms"][arm.value]["manifest"] for arm in Arm}
+    settings = result_settings(
+        result["plan_sha256"], result["claim"], result["split"]["split"], manifests
+    )
+    numbers = result_numbers(result["task_rows"], settings)
+    for arm in Arm:
+        written = result["arms"][arm.value]
+        card = numbers["arms"][arm.value]
+        card["cost"]["recorded_usd"] = written["cost"]["recorded_usd"]
+        numbers["arms"][arm.value] = {"manifest": written["manifest"], **card}
+    result.pop("relabelling", None)
+    result.update(numbers)
+    result["tool"]["bootstrap_seed"] = settings.bootstrap_seed
+    path.write_text(json.dumps(result))
+
+
+def schema_problems(experiments: Path) -> list[str]:
+    """The result schema's errors alone, for rules about a result's shape."""
+    result = json.loads((experiments / NAME / "result.json").read_text())
+    return schema_errors(load_validators(experiments / "schema").result, result, "result.json")
 
 
 def problems_of(experiments: Path) -> str:
@@ -250,6 +280,7 @@ def test_lost_try_passes(experiments: Path):
     del lost_try["reward"]
     lost_try["lost_class"] = "ApiRateLimitError"
     path.write_text(json.dumps(result))
+    recount(experiments)
     assert check_experiments(experiments) == []
 
 
@@ -325,6 +356,7 @@ def test_matching_reference_arm_passes_and_another_version_is_reported(experimen
         "model": "example/example-model-1",
     }
     edit_result(experiments, ["arms", "baseline", "manifest"], reference)
+    recount(experiments)
     assert check_experiments(experiments) == []
     edit_result(experiments, ["arms", "baseline", "manifest"], {**reference, "version": "2.2.0"})
     assert "baseline differs from the plan in version" in problems_of(experiments)
@@ -357,20 +389,20 @@ def test_decision_whose_rule_cannot_give_its_outcome_is_reported(
         ("not-proven", "no-rule"),
     ],
 )
-def test_decision_with_its_own_rule_passes(experiments: Path, outcome: str, decided_by: str):
+def test_decision_with_its_own_rule_fits_the_schema(
+    experiments: Path, outcome: str, decided_by: str
+):
     decision = {"outcome": outcome, "decided_by": decided_by, "worth_a_confirm": False}
     edit_result(experiments, ["decision"], decision)
-    assert check_experiments(experiments) == []
+    assert schema_problems(experiments) == []
 
 
 def test_keep_needs_a_score_claim(experiments: Path):
     decision = {"outcome": "keep", "decided_by": "score-rule", "worth_a_confirm": True}
     edit_result(experiments, ["decision"], decision)
-    assert "claim" in problems_of(experiments)
-    edit_plan(experiments, 'claim = "cost"', 'claim = "score"')
-    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    assert "claim" in "\n".join(schema_problems(experiments))
     edit_result(experiments, ["claim"], "score")
-    assert check_experiments(experiments) == []
+    assert schema_problems(experiments) == []
 
 
 def test_held_out_result_with_a_screen_answer_is_reported(experiments: Path):
@@ -378,8 +410,11 @@ def test_held_out_result_with_a_screen_answer_is_reported(experiments: Path):
     edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
     edit_result(experiments, ["split", "split"], "held-out")
     edit_split(experiments, 0, split="held-out")
+    edit_split(experiments, 3, split="held-out")
+    edit_split(experiments, 1, split="removed", removed_because="a made-up reason")
     assert "worth_a_confirm" in problems_of(experiments)
-    edit_result(experiments, ["decision"], {"outcome": "not-proven", "decided_by": "no-rule"})
+    recount(experiments)
+    assert "worth_a_confirm" not in json.loads((experiments / NAME / "result.json").read_text())
     assert check_experiments(experiments) == []
 
 
@@ -436,3 +471,164 @@ def test_held_out_task_row_of_a_development_task_is_reported(experiments: Path):
     assert "task_rows/0: example-bench/fix-the-parser is not in held-out" in problems_of(
         experiments
     )
+
+
+def test_a_held_out_result_must_hold_every_held_out_task(experiments: Path):
+    edit_plan(experiments, 'split = "dev"', 'split = "held-out"')
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    edit_result(experiments, ["split", "split"], "held-out")
+    edit_split(experiments, 0, split="held-out")
+    edit_split(experiments, 3, split="held-out")
+    recount(experiments)
+    problems = problems_of(experiments)
+    assert "has no row for example-bench/add-a-flag in the baseline" in problems
+    assert "has no row for example-bench/add-a-flag in the candidate" in problems
+
+
+def test_a_result_must_hold_both_arms_of_each_planned_task(experiments: Path):
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    del result["task_rows"][3]
+    path.write_text(json.dumps(result))
+    problems = problems_of(experiments)
+    assert "has no row for example-bench/write-the-docs in the candidate" in problems
+    assert "has no row for example-bench/write-the-docs in the baseline" not in problems
+    del result["task_rows"][2]
+    path.write_text(json.dumps(result))
+    problems = problems_of(experiments)
+    assert "has no row for example-bench/write-the-docs in the baseline" in problems
+    assert "leaves out" not in problems
+
+
+@pytest.mark.parametrize(("change", "left"), [(-1, 2), (1, 4)])
+def test_a_row_with_a_try_cut_out_or_added_is_reported(
+    experiments: Path, change: int, left: int
+) -> None:
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    row = result["task_rows"][0]
+    if change < 0:
+        del row["tries"][0]
+    else:
+        row["tries"].append(row["tries"][0])
+    path.write_text(json.dumps(result))
+    assert (
+        f"result.json: {row['benchmark']}/{row['task']} has {left} tries in the {row['arm']}, "
+        "the plan 3"
+    ) in problems_of(experiments)
+
+
+def test_a_row_given_twice_is_reported(experiments: Path):
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    row = result["task_rows"][0]
+    result["task_rows"].append(row)
+    path.write_text(json.dumps(result))
+    assert (
+        f"result.json: holds 2 rows for {row['benchmark']}/{row['task']} in the {row['arm']}, "
+        "not one"
+    ) in problems_of(experiments)
+
+
+def test_a_result_may_not_hold_a_task_its_count_per_benchmark_leaves_out(experiments: Path):
+    edit_plan(experiments, 'split = "dev"', 'split = "dev"\ntasks_per_benchmark = 1')
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    problems = problems_of(experiments)
+    assert (
+        "holds example-bench/write-the-docs, which the plan's count per benchmark leaves out"
+        in (problems)
+    )
+    assert "fix-the-parser, which" not in problems
+
+
+@pytest.mark.parametrize(
+    ("field_path", "value", "named"),
+    [
+        (["paired_difference", "estimate"], 1.0, "paired_difference/estimate"),
+        (["paired_difference", "per_benchmark"], [], "paired_difference/per_benchmark"),
+        (
+            ["decision"],
+            {"outcome": "vetoed", "decided_by": "lost-tries-veto", "worth_a_confirm": False},
+            "decision/outcome",
+        ),
+        (["arms", "baseline", "cost", "total_usd"], 99.0, "arms/baseline/cost/total_usd"),
+        (["arms", "candidate", "solved_once_percent"], 0, "arms/candidate/solved_once_percent"),
+        (["tasks_nobody_solved"], [{"benchmark": "example-bench", "task": "x"}], "tasks_nobody"),
+        (["relabelling"], {"seed": 1, "deals": 2, "kept_percent": 0.0}, "relabelling"),
+    ],
+)
+def test_a_number_its_rows_do_not_give_is_reported(
+    experiments: Path, field_path: list[str | int], value: object, named: str
+):
+    edit_result(experiments, field_path, value)
+    assert f"{named}" in problems_of(experiments)
+    assert "differs from what its task rows give" in problems_of(experiments)
+
+
+def test_a_missing_number_is_reported(experiments: Path):
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    del result["arms"]["baseline"]["false_done_percent"]
+    path.write_text(json.dumps(result))
+    assert "arms/baseline/false_done_percent differs from what its task rows give" in (
+        problems_of(experiments)
+    )
+
+
+def test_a_number_within_one_part_in_a_billion_passes(experiments: Path):
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    estimate = result["paired_difference"]["estimate"]
+    edit_result(experiments, ["paired_difference", "estimate"], estimate * (1 + 1e-10))
+    assert check_experiments(experiments) == []
+    edit_result(experiments, ["paired_difference", "estimate"], estimate * (1 + 1e-8))
+    assert "paired_difference/estimate" in problems_of(experiments)
+
+
+def test_a_true_is_never_a_one(experiments: Path):
+    count = json.loads((experiments / NAME / "result.json").read_text())["arms"]["baseline"][
+        "graded_tries"
+    ]
+    edit_result(experiments, ["arms", "baseline", "graded_tries"], float(count))
+    assert check_experiments(experiments) == []
+    edit_result(experiments, ["decision", "worth_a_confirm"], 1)
+    assert "decision/worth_a_confirm" in problems_of(experiments)
+
+
+def test_what_the_rows_cannot_give_is_not_recomputed(experiments: Path):
+    edit_result(experiments, ["arms", "baseline", "cost", "recorded_usd"], 12.5)
+    edit_result(experiments, ["arms", "baseline", "manifest", "models"], ["another-model"])
+    assert check_experiments(experiments) == []
+
+
+def test_a_seed_other_than_the_plan_hashs_is_reported(experiments: Path):
+    seed = json.loads((experiments / NAME / "result.json").read_text())["tool"]["bootstrap_seed"]
+    for other in (seed - 1, seed + 1):
+        edit_result(experiments, ["tool", "bootstrap_seed"], other)
+        assert "tool/bootstrap_seed is not the one the plan's hash gives" in problems_of(
+            experiments
+        )
+    edit_result(experiments, ["tool", "bootstrap_seed"], seed)
+    for draws in (9_999, 10_001):
+        edit_result(experiments, ["tool", "bootstrap_draws"], draws)
+        assert "tool/bootstrap_draws is not 10000" in problems_of(experiments)
+
+
+def test_the_same_build_in_both_arms_needs_its_relabelling_check(experiments: Path):
+    edit_plan(experiments, "5555555555555555555555555555555555555555", "2" * 40)
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    edit_result(experiments, ["arms", "candidate", "manifest", "commit"], "2" * 40)
+    assert "relabelling differs from what its task rows give" in problems_of(experiments)
+    recount(experiments)
+    assert check_experiments(experiments) == []
+
+
+def test_rows_too_few_to_count_are_reported(experiments: Path):
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    for row in result["task_rows"][2:]:
+        for one_try in row["tries"]:
+            one_try.pop("reward", None)
+            one_try["lost_class"] = "ApiRateLimitError"
+    path.write_text(json.dumps(result))
+    assert "its task rows can't be counted: " in problems_of(experiments)

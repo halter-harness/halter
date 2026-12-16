@@ -129,10 +129,11 @@ def test_a_second_run_never_writes_over_the_result(tmp_path: Path, capsys: Any) 
     assert (experiment / "result.json").read_bytes() == first
 
 
-def test_a_plan_that_differs_from_main_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tries", ["1", "3"])
+def test_a_plan_that_differs_from_main_is_refused(tmp_path: Path, tries: str) -> None:
     experiment = make_repo(tmp_path)
     plan = experiment / "plan.toml"
-    plan.write_text(plan.read_text().replace("tries_per_task = 2", "tries_per_task = 1"))
+    plan.write_text(plan.read_text().replace("tries_per_task = 2", f"tries_per_task = {tries}"))
     assert "differs from the copy on origin/main" in refused(experiment, write_jobs(tmp_path, {}))
     assert not (experiment / "result.json").exists()
 
@@ -467,6 +468,9 @@ def test_another_harness_at_another_version_or_model_is_refused(tmp_path: Path) 
     )
     found = refused(experiment, reference_jobs(tmp_path, version="0.2.0"))
     assert "candidate: a1__candidate-0 ran version 0.2.0 of the agent" in found
+    (tmp_path / "older").mkdir()
+    found = refused(experiment, reference_jobs(tmp_path / "older", version="0.0.9"))
+    assert "candidate: a1__candidate-0 ran version 0.0.9 of the agent" in found
     assert "candidate: a1__candidate-0 ran model example-model-1" in found
 
 

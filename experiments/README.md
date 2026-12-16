@@ -9,7 +9,7 @@ Name the folder with the date the plan was written and a short name, for example
 | File | Written by | When | Holds |
 |---|---|---|---|
 | `plan.toml` | A person | Merged by pull request before the run | The hypothesis, the one thing changed, whether it claims a better score or a lower cost, baseline and candidate, model, split file and split, tries per task, sandbox and cost caps |
-| `result.json` | The Python eval tool, never by hand | After the run | The plan's hash, Harbor job ids, the harness manifest, counts, scores, the paired difference with its interval, cost, the decision and trace links |
+| `result.json` | `halter-result`, never by hand | After the run | The plan's and split file's hashes, the Harbor jobs, each arm's manifest and card, the paired difference with both intervals, cost, lost tries, the decision and every try |
 | `notes.md` | A person | After the run | What happened, the hiccups and what we learned |
 
 The plan merges before the run, so GitHub's merge time shows it came first. `result.json` stores the plan's sha256, and CI fails if `plan.toml` changes after a result exists. To change a plan after that, add a dated line to `notes.md` saying what changed and why.
@@ -24,6 +24,33 @@ The plan merges before the run, so GitHub's merge time shows it came first. `res
 cd python && uv run halter-check-experiments ../experiments
 ```
 
-## The pass rule
+## The two splits
 
-The project default: run baseline and candidate side by side on the same model and the same held-out tasks, and keep the change when the lower edge of the 90% paired interval over tasks is above zero. Anything else is "not proven". A plan may set a stricter rule, never a looser one without saying why in its hypothesis.
+A split file divides a task pool into a development split and a held-out split, drawn once with a recorded seed. The tasks of one project, or of one family of near-copies, always land in the same split, so a lesson learned on one can't reach a held-out twin. A task whose grader fails its own solution, or passes work left undone, is removed with its reason.
+
+Changes are screened on the development split as often as needed. A held-out run is a confirm: it runs every held-out task, never a sample, and only a `keep` there lets a change merge. A plan may limit the tasks per benchmark only on the development split, for a pilot.
+
+## The three commands
+
+| Command | Reads | Writes |
+|---|---|---|
+| `halter-split-tasks` | The task checks' job folders, the datasets and the family map | A new split file in `splits/`, never over an old one |
+| `halter-plan-jobs` | A merged plan and its split file | Harbor job files in `job-files/`, which git ignores, and the commands that run them |
+| `halter-result` | The experiment's folder and its finished job folders | The experiment's `result.json`, never over an old one |
+
+`halter-result` refuses to count until every check passes. The plan, its split file and its profiles must be the copies on `origin/main`, so fetch first. Every trial must be a planned task with the split file's digest, run by one of the two arms, with the planned number of tries. A Halter trial's session record must name the plan's commit, a clean build and the plan's profile. A run is void when more than 1 in 20 of an arm's planned tries were lost, and then nothing is written.
+
+## The decision rules
+
+Each task gives one number per arm: its solved tries over its graded tries. A task with no graded try in an arm leaves both arms. The estimate is the mean over tasks of the candidate's rate minus the baseline's, in percentage points, with every task weighing the same.
+
+The rules run in this order, and the result names the one that decided:
+
+1. `vetoed` when the candidate's share of lost tries is at least 2 points above the baseline's and the 90% paired interval of the per-task difference in lost share lies above zero.
+2. For a plan that claims a better score, `keep` when the lower edges of both the 90% paired t interval and the 90% bootstrap interval over projects are above zero.
+3. For a plan that claims a lower cost, `keep-for-cost` when the 90% bootstrap interval of the difference in cost per solve lies below zero and the score estimate is no more than 2 points down.
+4. `not-proven` otherwise.
+
+On the development split the result also says whether the change is worth a confirm: yes unless it was vetoed or its estimate points the wrong way.
+
+Every random draw comes from a seed taken from the plan's hash, so it was fixed before the run. CI works every number of a result out again from its task rows and fails when any differs by more than one part in a billion.

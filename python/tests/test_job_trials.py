@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from made_up_experiment import made_up_trial, split_document, write_jobs
 from test_job_folder import write_job
 
@@ -53,10 +54,13 @@ def test_a_trial_of_a_task_outside_the_plan_is_refused(tmp_path: Path) -> None:
     )
 
 
-def test_a_trial_with_another_digest_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("planned_digit", ["0", "f"])
+def test_a_trial_with_another_digest_is_refused(tmp_path: Path, planned_digit: str) -> None:
     jobs = read(write_jobs(tmp_path, {}, with_records=False))
     tasks = tuple(
-        PlannedTask(t.benchmark, t.name, "sha256:" + "f" * 64, t.project) if t.name == "b2" else t
+        PlannedTask(t.benchmark, t.name, "sha256:" + planned_digit * 64, t.project)
+        if t.name == "b2"
+        else t
         for t in TASKS
     )
     found = problems_of(jobs, tasks)
