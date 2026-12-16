@@ -281,6 +281,43 @@ fn a_reply_limit_of_0_is_refused() {
 }
 
 #[test]
+fn the_window_is_read_when_given_and_none_when_not() {
+    assert_eq!(read(EXAMPLE).unwrap().model.window_tokens, None);
+    let given = example_with(
+        "effort = \"high\"",
+        "effort = \"high\"\nwindow_tokens = 128000",
+    );
+    assert_eq!(read(&given).unwrap().model.window_tokens, Some(128_000));
+}
+
+#[test]
+fn a_window_of_0_is_refused() {
+    let text = example_with("effort = \"high\"", "effort = \"high\"\nwindow_tokens = 0");
+    let error = read(&text).unwrap_err();
+    assert!(matches!(error, ProfileError::NoWindowTokens), "got {error}");
+}
+
+// A profile without a window must keep the hash it had before the field existed, or every
+// earlier run would stop matching its own settings. The fixed-order test above pins that hash.
+#[test]
+fn a_window_is_part_of_the_hash_only_when_given() {
+    let profile = read(EXAMPLE).unwrap();
+    assert!(
+        !serde_json::to_string(&profile)
+            .unwrap()
+            .contains("window_tokens")
+    );
+    let mut with_window = profile.clone();
+    with_window.model.window_tokens = Some(128_000);
+    assert!(
+        serde_json::to_string(&with_window)
+            .unwrap()
+            .contains(r#""max_output_tokens":64000,"window_tokens":128000}"#)
+    );
+    assert_ne!(with_window.sha256(), profile.sha256());
+}
+
+#[test]
 fn a_price_that_is_negative_or_not_a_number_is_refused_by_name() {
     for (line, replacement, which) in [
         ("input = 0.50", "input = -0.50", "input"),
