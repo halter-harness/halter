@@ -27,7 +27,7 @@ use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
-use crate::tool::live_output::{LiveOutput, Piece};
+use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
@@ -517,22 +517,22 @@ impl Log {
     }
 
     /// Passes a piece of a running command's output to the client if it has room now and no
-    /// event is queued ahead of it. Otherwise the piece is dropped. Returns the bytes dropped
-    /// since the last piece that got through, which `skipped` held before this one.
-    fn pass_live(&mut self, call_seq: u64, piece: Piece, skipped: u64) -> u64 {
-        let bytes_skipped = skipped + piece.bytes_skipped;
-        let dropped = bytes_skipped + piece.text.len() as u64;
+    /// event is queued ahead of it. Otherwise the piece is dropped, and `dropped` counts it
+    /// into the next piece that gets through.
+    fn pass_live(&mut self, call_seq: u64, piece: Piece, dropped: &mut Dropped) {
+        let piece = dropped.counted_into(piece);
         if !self.unsent.is_empty() {
-            return dropped;
+            dropped.add(&piece);
+            return;
         }
         let event = Event::ToolOutput {
             call_seq,
-            text: piece.text,
-            bytes_skipped,
+            text: piece.text.clone(),
+            bytes_skipped: piece.bytes_skipped,
         };
         match self.events.try_send(event) {
-            Ok(()) => 0,
-            Err(_) => dropped,
+            Ok(()) => dropped.clear(),
+            Err(_) => dropped.add(&piece),
         }
     }
 
@@ -887,12 +887,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .shell
             .run(command, seq, limit, &self.clock, cancel, live);
         tokio::pin!(running);
-        let mut skipped = 0;
+        let mut dropped = Dropped::default();
         let run = loop {
             tokio::select! {
                 biased;
                 run = &mut running => break run,
-                Some(piece) = pieces.recv() => skipped = self.log.pass_live(seq, piece, skipped),
+                Some(piece) = pieces.recv() => self.log.pass_live(seq, piece, &mut dropped),
                 arrival = self.inbox.next() => match arrival {
                     Arrival::Cancel => {
                         if let Some(stop) = stop.take() {
@@ -910,7 +910,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         // The last pieces were sent as the command ended, before its result line is written.
         while let Ok(piece) = pieces.try_recv() {
-            skipped = self.log.pass_live(seq, piece, skipped);
+            self.log.pass_live(seq, piece, &mut dropped);
         }
         if stop.is_none() && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;

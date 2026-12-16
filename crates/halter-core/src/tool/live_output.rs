@@ -77,6 +77,31 @@ impl LiveOutput {
     }
 }
 
+/// The bytes of pieces dropped on the way from the session to its client since the last piece
+/// that got through.
+#[derive(Debug, Default)]
+pub(crate) struct Dropped(u64);
+
+impl Dropped {
+    /// `piece` with the bytes dropped before it counted in.
+    pub(crate) fn counted_into(&self, piece: Piece) -> Piece {
+        Piece {
+            bytes_skipped: self.0 + piece.bytes_skipped,
+            ..piece
+        }
+    }
+
+    /// Counts `piece`, as `counted_into` gave it, as dropped too.
+    pub(crate) fn add(&mut self, piece: &Piece) {
+        self.0 = piece.bytes_skipped + piece.text.len() as u64;
+    }
+
+    /// Starts counting again after a piece got through.
+    pub(crate) fn clear(&mut self) {
+        self.0 = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +166,19 @@ mod tests {
         live.finish();
 
         assert_eq!(taken(&mut receiver), []);
+    }
+
+    #[test]
+    fn bytes_dropped_on_the_way_to_the_client_are_counted_into_the_next_piece() {
+        let mut dropped = Dropped::default();
+        let first = dropped.counted_into(piece("abc", 2));
+        assert_eq!(first, piece("abc", 2));
+        dropped.add(&first);
+        let second = dropped.counted_into(piece("de", 4));
+        assert_eq!(second, piece("de", 9));
+        dropped.add(&second);
+        assert_eq!(dropped.counted_into(piece("f", 0)), piece("f", 11));
+        dropped.clear();
+        assert_eq!(dropped.counted_into(piece("g", 1)), piece("g", 1));
     }
 }
