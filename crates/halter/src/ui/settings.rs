@@ -1,0 +1,219 @@
+//! The look the user chose, kept in `ui.toml` in Halter's home folder so the next session
+//! opens the same way.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
+use toml::{Table, Value};
+
+use crate::ui::layout::{Spacing, View};
+
+/// One setting the user chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setting {
+    /// The view from /view.
+    View(View),
+    /// The spacing from /spacing.
+    Spacing(Spacing),
+}
+
+/// The settings kept from earlier sessions. One that is missing is left to the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Settings {
+    /// The view to open in.
+    pub(crate) view: Option<View>,
+    /// The spacing to use whatever the window's size.
+    pub(crate) spacing: Option<Spacing>,
+}
+
+/// The settings in the file at `path`. A file that doesn't exist holds none. A file that can't
+/// be read, or a value Halter doesn't know, gives none for what it spoils and says why, so a
+/// bad file never stops Halter opening.
+pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
+    let table = match read_table(path) {
+        Ok(table) => table,
+        Err(problem) => return (Settings::default(), Some(problem)),
+    };
+    let mut problems = Vec::new();
+    let mut known = |key: &str, names: &[&str]| -> Option<usize> {
+        let value = table.get(key)?;
+        let index = value
+            .as_str()
+            .and_then(|name| names.iter().position(|known| *known == name));
+        if index.is_none() {
+            problems.push(format!(
+                "{key} = {value} is not one of {}",
+                names.join(", ")
+            ));
+        }
+        index
+    };
+    let view = known("view", &VIEW_NAMES).map(|index| VIEWS[index]);
+    let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
+    let problem = (!problems.is_empty())
+        .then(|| format!("{} is not used: {}", path.display(), problems.join(" · ")));
+    (Settings { view, spacing }, problem)
+}
+
+/// Keeps `setting` in the file at `path`, with the rest of the file as it was, and creates
+/// the file and its folder when they don't exist. The file is replaced whole, so a crash part
+/// way leaves the old one.
+pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
+    let mut table = read_table(path)?;
+    let (key, name) = match setting {
+        Setting::View(view) => ("view", view.name()),
+        Setting::Spacing(spacing) => ("spacing", spacing_name(spacing)),
+    };
+    table.insert(key.to_owned(), Value::String(name.to_owned()));
+    write_whole(path, &table.to_string())
+        .map_err(|error| format!("cannot save {}: {error}", path.display()))
+}
+
+const VIEWS: [View; 3] = [View::Outline, View::Folded, View::Full];
+const VIEW_NAMES: [&str; 3] = ["outline", "folded", "full"];
+const SPACINGS: [Spacing; 2] = [Spacing::Roomy, Spacing::Compact];
+const SPACING_NAMES: [&str; 2] = ["roomy", "compact"];
+
+fn spacing_name(spacing: Spacing) -> &'static str {
+    match spacing {
+        Spacing::Roomy => SPACING_NAMES[0],
+        Spacing::Compact => SPACING_NAMES[1],
+    }
+}
+
+/// The file's table, or an empty one when there is no file.
+fn read_table(path: &Path) -> Result<Table, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Table::new()),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    text.parse::<Table>()
+        .map_err(|error| format!("{} is not TOML: {}", path.display(), error.message()))
+}
+
+/// Writes `text` to a file beside `path` and renames it over `path`.
+fn write_whole(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    let mut file = fs::File::create(&beside)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&beside, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of its own for one test, removed when the test ends.
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn folder(name: &str) -> Folder {
+        let path =
+            std::env::temp_dir().join(format!("halter-settings-{}-{name}", std::process::id()));
+        fs::remove_dir_all(&path).ok();
+        fs::create_dir_all(&path).unwrap();
+        Folder(path)
+    }
+
+    #[test]
+    fn no_file_holds_no_settings_and_says_nothing() {
+        let folder = folder("none");
+
+        assert_eq!(
+            read(&folder.path().join("ui.toml")),
+            (Settings::default(), None)
+        );
+    }
+
+    #[test]
+    fn a_remembered_view_and_spacing_come_back() {
+        let folder = folder("back");
+        let path = folder.path().join("home").join("ui.toml");
+
+        remember(&path, Setting::View(View::Outline)).unwrap();
+        remember(&path, Setting::Spacing(Spacing::Compact)).unwrap();
+        remember(&path, Setting::View(View::Full)).unwrap();
+
+        assert_eq!(
+            read(&path),
+            (
+                Settings {
+                    view: Some(View::Full),
+                    spacing: Some(Spacing::Compact),
+                },
+                None
+            )
+        );
+        assert!(!folder.path().join("home").join("ui.toml.new").exists());
+    }
+
+    #[test]
+    fn remembering_keeps_what_else_the_file_holds() {
+        let folder = folder("keeps");
+        let path = folder.path().join("ui.toml");
+        fs::write(&path, "theme = \"light\"\nview = \"full\"\n").unwrap();
+
+        remember(&path, Setting::Spacing(Spacing::Roomy)).unwrap();
+
+        let table: Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(table["theme"].as_str(), Some("light"));
+        assert_eq!(table["view"].as_str(), Some("full"));
+        assert_eq!(table["spacing"].as_str(), Some("roomy"));
+    }
+
+    #[test]
+    fn a_value_halter_does_not_know_is_left_out_and_named() {
+        let folder = folder("unknown");
+        let path = folder.path().join("ui.toml");
+        fs::write(&path, "view = \"sideways\"\nspacing = \"compact\"\n").unwrap();
+
+        let (settings, problem) = read(&path);
+
+        assert_eq!(
+            settings,
+            Settings {
+                view: None,
+                spacing: Some(Spacing::Compact),
+            }
+        );
+        let problem = problem.unwrap();
+        assert!(
+            problem.contains("view = \"sideways\" is not one of outline, folded, full"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_gives_no_settings_and_says_so() {
+        let folder = folder("broken");
+        let path = folder.path().join("ui.toml");
+        fs::write(&path, "view = \n").unwrap();
+
+        let (settings, problem) = read(&path);
+
+        assert_eq!(settings, Settings::default());
+        assert!(problem.unwrap().contains("is not TOML"));
+        assert!(
+            remember(&path, Setting::View(View::Full)).is_err(),
+            "a broken file is not written over"
+        );
+    }
+}

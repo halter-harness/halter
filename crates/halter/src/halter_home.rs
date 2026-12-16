@@ -23,6 +23,11 @@ pub(crate) fn profile_path(flag: Option<PathBuf>) -> Result<PathBuf, String> {
     }
 }
 
+/// Where the terminal UI keeps the look the user chose: `ui.toml` in Halter's home folder.
+pub(crate) fn ui_settings_path() -> Result<PathBuf, String> {
+    Ok(halter_home()?.join("ui.toml"))
+}
+
 /// Halter's home folder, from the environment.
 fn halter_home() -> Result<PathBuf, String> {
     choose(std::env::var_os("HALTER_HOME"), std::env::var_os("HOME"))

@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::layout::{Spacing, View};
+use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 
 /// The rows a page key scrolls a page shown in place of the conversation by.
@@ -155,6 +156,8 @@ pub(crate) enum ScreenAction {
     Redraw,
     /// Open this text in the user's editor, and give it back with `take_edited`.
     Editor(String),
+    /// Keep this setting for the next session.
+    Remember(Setting),
 }
 
 /// A page shown in place of the conversation and the writing area.
@@ -760,8 +763,14 @@ impl State {
     /// Does what a command asks.
     fn run_command(&mut self, command: SlashCommand) -> Option<Action> {
         match command {
-            SlashCommand::View(view) => self.change_view(view),
-            SlashCommand::Spacing(spacing) => self.spacing = Some(spacing),
+            SlashCommand::View(view) => {
+                self.change_view(view);
+                self.screen_action = Some(ScreenAction::Remember(Setting::View(view)));
+            }
+            SlashCommand::Spacing(spacing) => {
+                self.spacing = Some(spacing);
+                self.screen_action = Some(ScreenAction::Remember(Setting::Spacing(spacing)));
+            }
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Quit => return Some(Action::Quit),
@@ -1054,6 +1063,13 @@ impl State {
     /// The meter's row for every model call so far.
     pub(crate) fn meter_rows(&self) -> Vec<MeterRow> {
         meter_rows(&self.lines)
+    }
+
+    /// Opens with the settings kept from earlier sessions, and says what was wrong with them.
+    pub(crate) fn use_settings(&mut self, settings: Settings, problem: Option<String>) {
+        self.view = settings.view.unwrap_or_default();
+        self.spacing = settings.spacing;
+        self.note = problem;
     }
 
     /// Whether the session has started a prompt yet.
@@ -2275,6 +2291,53 @@ mod tests {
         assert_eq!(state.page, Some(Page::Keys));
         assert!(state.writing.is_empty());
         assert!(state.sent.is_empty(), "a command is not sent to Halter");
+    }
+
+    #[test]
+    fn a_view_or_spacing_from_a_command_is_kept_for_the_next_session() {
+        let mut state = State::new();
+        typed(&mut state, "/view outline");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(state.view, View::Outline);
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::View(View::Outline)))
+        );
+
+        typed(&mut state, "/spacing compact");
+        state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(state.spacing, Some(Spacing::Compact));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::Spacing(Spacing::Compact)))
+        );
+    }
+
+    #[test]
+    fn the_next_view_key_is_not_kept() {
+        let mut state = State::new();
+        state.take_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+
+        assert_eq!(state.view, View::Full);
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn kept_settings_open_the_session_and_a_problem_with_them_is_noted() {
+        let mut state = State::new();
+
+        state.use_settings(
+            Settings {
+                view: Some(View::Full),
+                spacing: Some(Spacing::Compact),
+            },
+            Some("ui.toml is not TOML".to_owned()),
+        );
+
+        assert_eq!(state.view, View::Full);
+        assert_eq!(state.spacing, Some(Spacing::Compact));
+        assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
     }
 
     #[test]
