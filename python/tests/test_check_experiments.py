@@ -495,6 +495,36 @@ def test_a_result_must_hold_both_arms_of_each_planned_task(experiments: Path):
     assert "has no row for example-bench/write-the-docs in the baseline" not in problems
 
 
+@pytest.mark.parametrize(("change", "left"), [(-1, 2), (1, 4)])
+def test_a_row_with_a_try_cut_out_or_added_is_reported(
+    experiments: Path, change: int, left: int
+) -> None:
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    row = result["task_rows"][0]
+    if change < 0:
+        del row["tries"][0]
+    else:
+        row["tries"].append(row["tries"][0])
+    path.write_text(json.dumps(result))
+    assert (
+        f"result.json: {row['benchmark']}/{row['task']} has {left} tries in the {row['arm']}, "
+        "the plan 3"
+    ) in problems_of(experiments)
+
+
+def test_a_row_given_twice_is_reported(experiments: Path):
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    row = result["task_rows"][0]
+    result["task_rows"].append(row)
+    path.write_text(json.dumps(result))
+    assert (
+        f"result.json: holds 2 rows for {row['benchmark']}/{row['task']} in the {row['arm']}, "
+        "not one"
+    ) in problems_of(experiments)
+
+
 def test_a_result_may_not_hold_a_task_its_count_per_benchmark_leaves_out(experiments: Path):
     edit_plan(experiments, 'split = "dev"', 'split = "dev"\ntasks_per_benchmark = 1')
     edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))

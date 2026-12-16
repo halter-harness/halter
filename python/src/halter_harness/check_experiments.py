@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,20 +112,37 @@ def split_problems(
         planned = planned_tasks(
             split_document, split["split"], plan["tasks"].get("tasks_per_benchmark")
         )
-        problems += planned_task_problems(result["task_rows"], planned, label)
+        problems += planned_task_problems(
+            result["task_rows"], planned, plan["tries_per_task"], label
+        )
     return problems
 
 
 def planned_task_problems(
-    task_rows: list[dict[str, Any]], planned: Sequence[PlannedTask], label: str
+    task_rows: list[dict[str, Any]],
+    planned: Sequence[PlannedTask],
+    tries_per_task: int,
+    label: str,
 ) -> list[str]:
-    """Name each planned task and arm with no row, and each split task the plan did not run.
+    """Name each planned task and arm without one row of the planned tries, and each extra task.
 
-    A result that leaves out a task it planned could hide a task the candidate failed.
+    A result that leaves out a task it planned, or some tries of one, could hide a failure.
     """
-    rows = {(row["benchmark"], row["task"], row["arm"]) for row in task_rows}
-    names = {(task.benchmark, task.name) for task in planned}
+    counts = Counter((row["benchmark"], row["task"], row["arm"]) for row in task_rows)
+    rows = set(counts)
     problems = [
+        f"{label}: holds {count} rows for {benchmark}/{task} in the {arm}, not one"
+        for (benchmark, task, arm), count in sorted(counts.items())
+        if count != 1
+    ]
+    problems += [
+        f"{label}: {row['benchmark']}/{row['task']} has {len(row['tries'])} tries in the "
+        f"{row['arm']}, the plan {tries_per_task}"
+        for row in task_rows
+        if len(row["tries"]) != tries_per_task
+    ]
+    names = {(task.benchmark, task.name) for task in planned}
+    problems += [
         f"{label}: has no row for {task.benchmark}/{task.name} in the {arm}"
         for task in planned
         for arm in ("baseline", "candidate")
