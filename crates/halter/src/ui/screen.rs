@@ -1219,9 +1219,25 @@ mod tests {
     }
 
     #[test]
+    fn three_waiting_messages_are_all_listed() {
+        let mut state = waiting();
+        for message in ["one", "two", "three"] {
+            for character in message.chars() {
+                state.take_key(KeyEvent::from(KeyCode::Char(character)));
+            }
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+        }
+
+        let drawn_text = text(&drawn(&mut state, 100, 38, "00:01.000"));
+
+        assert!(drawn_text.contains("↳  three "), "{drawn_text}");
+        assert!(!drawn_text.contains("more"), "{drawn_text}");
+    }
+
+    #[test]
     fn many_waiting_messages_end_in_a_count() {
         let mut state = waiting();
-        for message in ["one", "two", "three", "four"] {
+        for message in ["one", "two", "three", "four", "five"] {
             for character in message.chars() {
                 state.take_key(KeyEvent::from(KeyCode::Char(character)));
             }
@@ -1231,7 +1247,7 @@ mod tests {
         let drawn_text = text(&drawn(&mut state, 100, 38, "00:01.000"));
 
         assert!(drawn_text.contains("↳  two "), "{drawn_text}");
-        assert!(drawn_text.contains("↳  and 2 more"), "{drawn_text}");
+        assert!(drawn_text.contains("↳  and 3 more"), "{drawn_text}");
         assert!(!drawn_text.contains("↳  three"), "{drawn_text}");
         assert!(drawn_text.contains("Add another message"), "{drawn_text}");
         let buffer = drawn(&mut state, 100, 38, "00:01.000");

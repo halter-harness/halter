@@ -1223,6 +1223,30 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_message_is_matched_by_its_text() {
+        let mut state = working();
+        for message in ["first", "second"] {
+            typed(&mut state, message);
+            state.take_key(press(KeyCode::Enter));
+        }
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "second"}),
+        ));
+
+        state.take_event(turn_started(4, "00:03.000"));
+
+        let left: Vec<&str> = state
+            .waiting
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(left, ["first"]);
+    }
+
+    #[test]
     fn a_message_not_yet_recorded_is_not_placed_by_the_next_call() {
         let mut state = working();
         typed(&mut state, "and the linter");
