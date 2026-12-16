@@ -18,6 +18,7 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::ui::background::Shade;
+use crate::ui::clipboard::Copied;
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
@@ -216,6 +217,10 @@ pub(crate) enum Activity {
     /// A prompt runs, and text is coming back or a step runs.
     Working,
 }
+
+/// The note when a copy reached no clipboard.
+const NOT_COPIED: &str =
+    "nothing was copied: this terminal ignores copies from programs. Hold fn and drag to select";
 
 /// Everything the screen draws.
 #[expect(
@@ -1164,6 +1169,15 @@ impl State {
         self.chosen = 0;
         self.writing.move_cursor(CursorMove::Bottom);
         self.writing.move_cursor(CursorMove::End);
+    }
+
+    /// Takes where a copy got to. One that reached no clipboard says so in place of the note
+    /// that said it was sent.
+    pub(crate) fn take_copied(&mut self, copied: Copied) {
+        match copied {
+            Copied::ToTheClipboard | Copied::ToTheTerminal => {}
+            Copied::Nowhere => self.note = Some(NOT_COPIED.to_owned()),
+        }
     }
 
     /// Takes back the text the user's editor left, in place of what was written.
@@ -2937,5 +2951,22 @@ mod tests {
         typed(&mut state, "?");
 
         assert_eq!(state.page_top, 0);
+    }
+
+    #[test]
+    fn a_copy_that_reached_no_clipboard_says_so() {
+        let mut state = State::new();
+        for copied in [Copied::ToTheClipboard, Copied::ToTheTerminal] {
+            state.note = Some("sent the latest reply to the clipboard".to_owned());
+            state.take_copied(copied);
+            assert_eq!(
+                state.note.as_deref(),
+                Some("sent the latest reply to the clipboard")
+            );
+        }
+
+        state.take_copied(Copied::Nowhere);
+
+        assert_eq!(state.note.as_deref(), Some(NOT_COPIED));
     }
 }
