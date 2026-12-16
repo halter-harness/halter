@@ -19,6 +19,7 @@ const OVERLOADED_MID_STREAM: &str = include_str!("fixtures/anthropic/overloaded_
 const CUT_OFF: &str = include_str!("fixtures/anthropic/cut_off.sse");
 const REFUSAL: &str = include_str!("fixtures/anthropic/refusal.sse");
 const CUT_OFF_MID_TEXT: &str = include_str!("fixtures/anthropic/cut_off_mid_text.sse");
+const TEXT_AFTER_ONE_CLEAR: &str = include_str!("fixtures/anthropic/text_after_one_clear.sse");
 
 const KEY: &str = "sk-made-up-key-for-tests";
 
@@ -73,6 +74,8 @@ async fn the_request_carries_the_key_the_version_and_the_body() {
     assert_eq!(sent.header("x-api-key"), Some(KEY));
     assert_eq!(sent.header("anthropic-version"), Some("2026-10-21"));
     assert_eq!(sent.header("content-type"), Some("application/json"));
+    assert_eq!(sent.header("anthropic-beta"), None);
+    assert_eq!(sent.body.get("context_management"), None);
     assert_eq!(sent.body["model"], "claude-example-1");
     assert_eq!(sent.body["stream"], true);
     assert_eq!(sent.body["output_config"], json!({"effort": "high"}));
@@ -365,4 +368,78 @@ fn a_base_url_with_a_password_is_refused() {
 fn a_key_that_cannot_go_in_a_header_is_refused() {
     let refused = AnthropicModel::new("claude-example-1", None, "line\nbreak");
     assert_eq!(refused.unwrap_err(), SetupError::InvalidApiKey);
+}
+
+/// A request after a clear: two commands ran, and the record cleared the first one's output.
+fn after_one_clear() -> ModelRequest {
+    let call = |id: &str| Block::ToolCall {
+        id: id.to_owned(),
+        name: "shell".to_owned(),
+        input: json!({"command": "make test"}),
+    };
+    let result = |id: &str, cleared: bool| ToolResult {
+        call_id: id.to_owned(),
+        output: format!("output of {id}"),
+        is_error: false,
+        cleared,
+    };
+    let reply = |id: &str| Message::Assistant {
+        blocks: vec![call(id)],
+        provider_content: halter_core::model::ProviderContent {
+            provider: Provider::Anthropic,
+            message: json!({"role": "assistant", "content": [
+                {"type": "tool_use", "id": id, "name": "shell", "input": {"command": "make test"}},
+            ]}),
+        },
+    };
+    request(vec![
+        ask("Run the tests twice."),
+        reply("toolu_01First"),
+        Message::ToolResults {
+            results: vec![result("toolu_01First", true)],
+        },
+        reply("toolu_01Second"),
+        Message::ToolResults {
+            results: vec![result("toolu_01Second", false)],
+        },
+    ])
+}
+
+#[tokio::test]
+async fn a_request_after_a_clear_asks_the_server_to_clear_with_the_beta_header() {
+    let server = ScriptedServer::start(vec![Reply::stream(TEXT_AFTER_ONE_CLEAR)]).await;
+
+    let reply = call(&server, &after_one_clear()).await.unwrap();
+
+    assert_eq!(reply.stop, StopReason::EndTurn);
+    let sent = &server.requests()[0];
+    assert_eq!(
+        sent.header("anthropic-beta"),
+        Some("context-management-2025-06-27")
+    );
+    assert_eq!(
+        sent.body["context_management"]["edits"][0]["keep"],
+        json!({"type": "tool_uses", "value": 1})
+    );
+    // The history goes as it was, so the thinking sent back still matches it.
+    assert_eq!(
+        sent.body["messages"][2]["content"][0]["content"],
+        "output of toolu_01First"
+    );
+}
+
+// Carrying on would mean the model saw a context the record does not describe.
+#[tokio::test]
+async fn a_reply_that_cleared_a_different_number_of_results_is_a_bad_reply() {
+    let server = ScriptedServer::start(vec![Reply::stream(TEXT)]).await;
+
+    let failure = call(&server, &after_one_clear()).await.unwrap_err();
+
+    assert_eq!(
+        failure,
+        ModelFailure::BadReply {
+            message: "the server cleared 0 old tool results where the record has 1 cleared"
+                .to_owned()
+        }
+    );
 }

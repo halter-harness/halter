@@ -372,22 +372,17 @@ fn a_context_table_is_refused_without_a_window_with_a_0_threshold_or_a_wrong_key
     assert!(matches!(error, ProfileError::UnknownKey(_)), "got {error}");
 }
 
-// Its API checks that earlier turns come back unchanged when thinking is sent back, so the
-// adapter cannot show the cleared line in place of old output.
 #[test]
-fn an_anthropic_profile_cannot_clear() {
+fn an_anthropic_profile_can_clear() {
     let anthropic = example_with_context("")
         .replace(
             "provider = \"openai-compatible\"",
             "provider = \"anthropic\"",
         )
         .replace("base_url = \"http://localhost:8080/v1\"\n", "");
-    let error = read(&anthropic).unwrap_err();
-    assert!(
-        matches!(error, ProfileError::ClearingNotSupported),
-        "got {error}"
-    );
-    assert!(read(&anthropic.replace("[context]\n", "")).is_ok());
+    let profile = read(&anthropic).unwrap();
+    assert_eq!(profile.model.provider, Provider::Anthropic);
+    assert!(profile.context.is_some());
 }
 
 // Like the window, the table stays out of the hash of a profile that does not have it, so the

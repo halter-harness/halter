@@ -19,10 +19,12 @@ use crate::tool_call_ids::check_tool_calls;
 /// Reads events until the message ends, and returns the whole reply.
 ///
 /// A stream that ends before its `message_stop` event was cut off, so its reply is a lost
-/// connection, however much of it arrived.
+/// connection, however much of it arrived. A reply whose server cleared a number of old tool
+/// results other than `cleared` is a bad reply that says so.
 pub(super) async fn read<S, B>(
     events: &mut EventStream<S>,
     deltas: &DeltaSink,
+    cleared: u64,
 ) -> Result<ModelReply, ModelFailure>
 where
     S: Stream<Item = Result<B, ModelFailure>> + Unpin,
@@ -31,7 +33,7 @@ where
     let mut reply = ReplyBuilder::default();
     while let Some(event) = events.next_event().await? {
         if reply.apply(&event, deltas)? == Progress::Finished {
-            return reply.finish();
+            return reply.finish(cleared);
         }
     }
     Err(ModelFailure::ConnectionLost)
@@ -52,6 +54,8 @@ struct ReplyBuilder {
     tool_inputs: BTreeMap<usize, String>,
     stop_reason: Option<String>,
     usage: Usage,
+    /// How many old tool results the server said it cleared from the request.
+    cleared: u64,
 }
 
 impl ReplyBuilder {
@@ -69,6 +73,9 @@ impl ReplyBuilder {
                 self.stop_reason = data["delta"]["stop_reason"].as_str().map(str::to_owned);
                 read_usage(&mut self.usage, &data["usage"]);
                 deltas.report_usage(self.usage);
+                if let Some(edits) = data.get("context_management") {
+                    self.cleared = cleared_tool_uses(edits);
+                }
             }
             "message_stop" => return Ok(Progress::Finished),
             "error" => return Err(failure::from_error(None, &data, None)),
@@ -127,11 +134,17 @@ impl ReplyBuilder {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<ModelReply, ModelFailure> {
+    fn finish(mut self, cleared: u64) -> Result<ModelReply, ModelFailure> {
         let model = self
             .model
             .take()
             .ok_or_else(|| bad_reply("the stream had no message_start event".to_owned()))?;
+        if self.cleared != cleared {
+            return Err(bad_reply(format!(
+                "the server cleared {} old tool results where the record has {cleared} cleared",
+                self.cleared
+            )));
+        }
         let stop = stop_reason(self.stop_reason.as_deref())?;
         let mut blocks = Vec::new();
         for (index, block) in self.content.iter_mut().enumerate() {
@@ -161,6 +174,18 @@ impl ReplyBuilder {
             },
         })
     }
+}
+
+/// How many tool results the server's applied edits cleared, 0 when it reported none.
+fn cleared_tool_uses(context_management: &Value) -> u64 {
+    context_management["applied_edits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|edit| edit["type"] == "clear_tool_uses_20250919")
+        .filter_map(|edit| edit["cleared_tool_uses"].as_u64())
+        // Saturating, so counts too large to add up are a mismatch rather than a panic.
+        .fold(0, u64::saturating_add)
 }
 
 /// The tool call in a `tool_use` block, with its input text parsed. The block's own input is
@@ -289,7 +314,7 @@ mod tests {
         ] {
             let reply = apply_all(&[start(), stop(reason)])
                 .unwrap()
-                .finish()
+                .finish(0)
                 .unwrap();
             assert_eq!(reply.stop, stop_as, "{reason}");
         }
@@ -300,7 +325,7 @@ mod tests {
         for reason in ["pause_turn", "stop_sequence"] {
             let failure = apply_all(&[start(), stop(reason)])
                 .unwrap()
-                .finish()
+                .finish(0)
                 .unwrap_err();
             assert_eq!(
                 failure,
@@ -313,14 +338,14 @@ mod tests {
 
     #[test]
     fn a_reply_with_no_stop_reason_or_no_start_is_a_bad_reply() {
-        let failure = apply_all(&[start()]).unwrap().finish().unwrap_err();
+        let failure = apply_all(&[start()]).unwrap().finish(0).unwrap_err();
         assert_eq!(
             failure,
             bad_reply("the reply gave no stop reason".to_owned())
         );
         let failure = apply_all(&[stop("end_turn")])
             .unwrap()
-            .finish()
+            .finish(0)
             .unwrap_err();
         assert_eq!(
             failure,
@@ -396,7 +421,7 @@ mod tests {
             stop("end_turn"),
         ])
         .unwrap();
-        assert_eq!(reply.finish().unwrap().stop, StopReason::EndTurn);
+        assert_eq!(reply.finish(0).unwrap().stop, StopReason::EndTurn);
     }
 
     #[test]
@@ -407,7 +432,7 @@ mod tests {
             stop("tool_use"),
         ])
         .unwrap()
-        .finish()
+        .finish(0)
         .unwrap();
         assert_eq!(
             reply.blocks,
@@ -428,7 +453,7 @@ mod tests {
             json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 40, "input_tokens": 11}}),
         ])
         .unwrap()
-        .finish()
+        .finish(0)
         .unwrap();
         assert_eq!(
             reply.usage,
@@ -454,12 +479,42 @@ mod tests {
             json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {}}),
         ])
         .unwrap()
-        .finish();
+        .finish(0);
         assert_eq!(
             reply.err(),
             Some(bad_reply(
                 "two tool calls share the id \"toolu_same\"".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn the_cleared_count_adds_up_the_tool_result_edits_and_ignores_the_rest() {
+        let cleared = json!({"applied_edits": [
+            {"type": "clear_thinking_20251015", "cleared_thinking_turns": 4},
+            {"type": "clear_tool_uses_20250919", "cleared_tool_uses": 2},
+            {"type": "clear_tool_uses_20250919", "cleared_tool_uses": 3},
+        ]});
+        assert_eq!(cleared_tool_uses(&cleared), 5);
+        assert_eq!(cleared_tool_uses(&json!({})), 0);
+        let too_many = json!({"applied_edits": [
+            {"type": "clear_tool_uses_20250919", "cleared_tool_uses": u64::MAX},
+            {"type": "clear_tool_uses_20250919", "cleared_tool_uses": 1},
+        ]});
+        assert_eq!(cleared_tool_uses(&too_many), u64::MAX);
+    }
+
+    #[test]
+    fn a_later_delta_without_edits_keeps_the_cleared_count() {
+        let reply = apply_all(&[
+            start(),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {},
+            "context_management": {"applied_edits": [
+                {"type": "clear_tool_uses_20250919", "cleared_tool_uses": 2},
+            ]}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}}),
+        ])
+        .unwrap();
+        assert_eq!(reply.finish(2).unwrap().stop, StopReason::EndTurn);
     }
 }
