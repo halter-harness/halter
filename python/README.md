@@ -5,5 +5,6 @@ The Python side of [Halter](https://github.com/halter-harness/halter): the Harbo
 It holds:
 
 - `harbor_agent.py`: `HalterAgent`, which Harbor runs as `-a halter_harness.harbor_agent:HalterAgent`. The job files in `harbor/` show its settings. `HalterBaseline` and `HalterCandidate` are the same adapter under the names of a comparison's two arms.
+- `atif_trace.py`: turns a session record into an ATIF trace, which the adapter saves as `trajectory.json` in each trial's agent folder for Harbor's viewer and Phoenix.
 - `draw_tasks.py`: `halter-draw-tasks <tasks folder> <seed>`, which prints a dataset's tasks without a GPU in a fixed random order.
 - `check_experiments.py`: `halter-check-experiments`, which CI runs on `experiments/`.

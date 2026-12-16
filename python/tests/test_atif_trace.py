@@ -1,0 +1,285 @@
+"""Tests for the ATIF trace made from a session record, on the core fixture and made-up lines."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from harbor.models.trajectories import Trajectory
+
+from halter_harness.atif_trace import RecordNotTraceable, read_record, trace_from_record
+
+RECORD = Path(__file__).resolve().parents[2] / "crates/halter-core/tests/fixtures/record.jsonl"
+
+
+def fixture_lines() -> list[dict[str, Any]]:
+    return read_record(RECORD)
+
+
+def trace() -> dict[str, Any]:
+    return trace_from_record(fixture_lines())
+
+
+def steps_by_source(source: str) -> list[dict[str, Any]]:
+    return [step for step in trace()["steps"] if step["source"] == source]
+
+
+def reply(turn: int, blocks: list[dict[str, Any]], **fields: Any) -> dict[str, Any]:
+    """A made-up assistant_message line."""
+    line: dict[str, Any] = {
+        "seq": 50 + turn,
+        "ts": "2027-01-10T10:00:00.000Z",
+        "type": "assistant_message",
+        "turn": turn,
+        "stop": "end_turn",
+        "blocks": blocks,
+        "usage": None,
+        "cost_usd": None,
+        "model": "example-model-1",
+        "provider_content": {"provider": "openai-compatible", "message": {"role": "assistant"}},
+    }
+    line.update(fields)
+    return line
+
+
+def test_the_trace_is_atif_1_7_that_harbors_model_accepts():
+    document = trace()
+    assert document["schema_version"] == "ATIF-v1.7"
+    Trajectory.model_validate(document)
+
+
+def test_the_agent_names_halter_its_commit_the_model_and_the_tools():
+    agent = trace()["agent"]
+    assert agent["name"] == "halter"
+    assert agent["version"] == "0.1.0+" + "2" * 40
+    assert agent["model_name"] == "example-model-1"
+    assert [tool["function"]["name"] for tool in agent["tool_definitions"]] == ["shell", "edit"]
+    assert agent["tool_definitions"][1]["function"]["parameters"]["required"] == [
+        "path",
+        "old_text",
+        "new_text",
+    ]
+
+
+def test_a_dirty_build_says_so_in_its_version():
+    lines = fixture_lines()
+    lines[0]["halter"]["dirty"] = True
+    assert trace_from_record(lines)["agent"]["version"].endswith("-dirty")
+
+
+def test_the_first_step_is_the_system_prompt():
+    first = trace()["steps"][0]
+    assert (first["source"], first["message"]) == (
+        "system",
+        "You are Halter, a coding agent working in a terminal.",
+    )
+    assert first["extra"] == {"prompt_version": 1, "prompt_sha256": "4" * 64}
+
+
+def test_steps_follow_the_record_numbered_from_one():
+    document = trace()
+    assert [step["step_id"] for step in document["steps"]] == list(range(1, 8))
+    assert [step["source"] for step in document["steps"]] == [
+        "system",
+        "user",
+        "agent",
+        "agent",
+        "agent",
+        "user",
+        "user",
+    ]
+
+
+def test_a_prompt_and_a_message_mid_run_are_user_steps():
+    users = steps_by_source("user")
+    assert [step["message"] for step in users] == [
+        "make the failing test in tests/test_dates.py pass",
+        "now add a test for a leap year",
+        "and one for the last day of February",
+    ]
+    assert [step["extra"].get("sent_mid_run") for step in users] == [None, None, True]
+
+
+def test_a_reply_carries_its_text_reasoning_calls_tokens_and_cost():
+    second = steps_by_source("agent")[1]
+    assert second["message"] == "The test compares a timedelta with a number."
+    assert second["reasoning_content"] == "days_between should return whole days."
+    assert second["tool_calls"][0]["function_name"] == "edit"
+    assert second["metrics"]["prompt_tokens"] == 600 + 2400
+    assert second["metrics"]["cached_tokens"] == 2400
+    assert second["extra"]["stop"] == "tool_use"
+    assert second["extra"]["turn"] == 2
+
+
+def test_a_result_sits_on_the_step_that_made_the_call():
+    first = steps_by_source("agent")[0]
+    (result,) = first["observation"]["results"]
+    assert result["source_call_id"] == "call_1"
+    assert result["content"].startswith("exit code 1\nFAIL: test_days_between")
+    assert result["extra"] == {
+        "status": "completed",
+        "exit_code": 1,
+        "duration_ms": 840,
+        "bytes_left_out": 0,
+    }
+
+
+def test_a_result_after_a_resume_still_finds_its_call_and_keeps_the_file_hashes():
+    edit = steps_by_source("agent")[1]
+    (result,) = edit["observation"]["results"]
+    assert result["source_call_id"] == "call_2"
+    assert result["extra"]["before_sha256"] == "a" * 64
+    assert result["extra"]["after_sha256"] == "b" * 64
+
+
+def test_a_failed_model_call_goes_on_the_next_reply():
+    first = steps_by_source("agent")[0]
+    (failed,) = first["extra"]["calls_before_this_reply"]
+    assert (failed["type"], failed["failure"]) == ("model_call_failed", {"kind": "overloaded"})
+    assert "seq" not in failed and "parent" not in failed
+
+
+def test_a_resume_goes_on_the_next_step():
+    third = steps_by_source("agent")[2]
+    (resumed,) = third["extra"]["before_this_step"]
+    assert resumed["type"] == "session_resumed"
+    assert resumed["calls_in_doubt"] == ["call_2"]
+
+
+def test_notes_no_step_took_stay_in_the_trace_in_record_order():
+    left = trace()["extra"]["after_last_step"]
+    assert [line["type"] for line in left] == [
+        "model_call_failed",
+        "model_call_stopped",
+        "context_cleared",
+    ]
+
+
+def test_the_totals_equal_the_records_failed_calls_included():
+    final = trace()["final_metrics"]
+    # The fixture's last prompt_ended: 3,800 fresh, 5,400 cached, 260 out, $0.00269.
+    assert final == {
+        "total_prompt_tokens": 9200,
+        "total_completion_tokens": 260,
+        "total_cached_tokens": 5400,
+        "total_cost_usd": 0.00269,
+        "total_steps": 7,
+        "extra": {"turns": 3, "cache_write_tokens": 0},
+    }
+
+
+def test_the_trace_keeps_the_endings_profile_hash_and_limits():
+    extra = trace()["extra"]
+    assert extra["prompt_endings"] == [
+        {"prompt": 1, "reason": "completed"},
+        {"prompt": 2, "reason": "cancelled"},
+    ]
+    assert extra["profile_sha256"] == "3" * 64
+    assert extra["limits"]["max_turns"] == 150
+    assert trace()["session_id"] == "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+
+
+def test_a_record_that_stops_before_any_prompt_ends_has_only_a_step_count():
+    document = trace_from_record(fixture_lines()[:4])
+    assert document["final_metrics"] == {"total_steps": 2}
+    assert document["extra"]["prompt_endings"] == []
+
+
+def test_the_trace_holds_no_key_or_key_variable_value():
+    text = json.dumps(trace())
+    assert "EXAMPLE_API_KEY" not in text
+
+
+def test_a_call_whose_input_was_not_json_keeps_its_text():
+    block = {
+        "type": "malformed_tool_call",
+        "id": "call_9",
+        "name": "shell",
+        "arguments": '{"command": "ls',
+        "error": "EOF while parsing a string",
+    }
+    lines = [fixture_lines()[0], reply(1, [block])]
+    (call,) = trace_from_record(lines)["steps"][1]["tool_calls"]
+    assert call["arguments"] == {}
+    assert call["extra"] == {
+        "arguments_text": '{"command": "ls',
+        "not_json_because": "EOF while parsing a string",
+    }
+
+
+def test_a_tool_input_that_is_not_an_object_is_kept_under_input():
+    block = {"type": "tool_call", "id": "call_9", "name": "shell", "input": "ls"}
+    lines = [fixture_lines()[0], reply(1, [block])]
+    assert trace_from_record(lines)["steps"][1]["tool_calls"][0]["arguments"] == {"input": "ls"}
+
+
+def test_an_anthropic_reply_gives_its_thinking_as_reasoning():
+    message = {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "First look.", "signature": "made-up"},
+            {"type": "text", "text": "Done."},
+            {"type": "thinking", "thinking": "Then check."},
+        ],
+    }
+    content = {"provider": "anthropic", "message": message}
+    lines = [
+        fixture_lines()[0],
+        reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
+    ]
+    assert trace_from_record(lines)["steps"][1]["reasoning_content"] == "First look.\n\nThen check."
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"provider": "openai-compatible", "message": {"reasoning_content": ""}},
+        {"provider": "anthropic", "message": {"content": "plain text"}},
+        {"provider": "anthropic", "message": None},
+    ],
+)
+def test_a_reply_without_reasoning_has_none(content: dict[str, Any]):
+    lines = [
+        fixture_lines()[0],
+        reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
+    ]
+    assert "reasoning_content" not in trace_from_record(lines)["steps"][1]
+
+
+def test_a_stopped_call_with_a_cost_but_no_usage_keeps_the_cost():
+    lines = [fixture_lines()[0], reply(1, [{"type": "text", "text": "Hi."}], cost_usd=0.5)]
+    assert trace_from_record(lines)["steps"][1]["metrics"] == {"cost_usd": 0.5}
+
+
+def test_a_result_for_a_call_no_reply_made_is_refused():
+    finished = {
+        "seq": 3,
+        "ts": "2027-01-10T10:00:00.000Z",
+        "type": "tool_call_finished",
+        "call_id": "call_404",
+        "status": "completed",
+        "output": "",
+        "bytes_left_out": 0,
+    }
+    with pytest.raises(RecordNotTraceable, match="unknown call call_404"):
+        trace_from_record([fixture_lines()[0], finished])
+
+
+@pytest.mark.parametrize("lines", [[], [{"type": "prompt_started"}]])
+def test_a_record_that_does_not_start_with_the_session_is_refused(lines: list[dict[str, Any]]):
+    with pytest.raises(RecordNotTraceable, match="first line is not session_started"):
+        trace_from_record(lines)
+
+
+def test_reading_drops_a_torn_last_line(tmp_path: Path):
+    record = tmp_path / "record.jsonl"
+    record.write_text(RECORD.read_text() + '{"seq":22,"type":"prompt_')
+    assert read_record(record) == fixture_lines()
+
+
+def test_reading_refuses_a_broken_line_before_the_last(tmp_path: Path):
+    record = tmp_path / "record.jsonl"
+    lines = RECORD.read_text().splitlines()
+    record.write_text("\n".join([lines[0], "{not json", *lines[1:]]) + "\n")
+    with pytest.raises(RecordNotTraceable, match="line 2 is not JSON"):
+        read_record(record)

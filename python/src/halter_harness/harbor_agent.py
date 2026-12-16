@@ -28,7 +28,14 @@ from harbor.agents.installed.base import (
 from harbor.agents.options import InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
-from pydantic import Field
+from pydantic import Field, ValidationError
+
+from halter_harness.atif_trace import (
+    TRACE_FILENAME,
+    RecordNotTraceable,
+    read_record,
+    trace_from_record,
+)
 
 INSTALL_DIR = "/installed-agent"
 BINARY = f"{INSTALL_DIR}/halter"
@@ -239,15 +246,18 @@ class HalterAgent(BaseInstalledAgent):
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
-        """Give Harbor the session's tokens and cost from the record's last `prompt_ended` line.
+        """Save the session's trace, and give Harbor its tokens and cost.
 
-        The context is left as it is when the record has no such line, as when Harbor stopped
-        Halter before the prompt ended.
+        The trace goes to `trajectory.json` in the agent's logs folder, where Harbor and
+        Phoenix look for it. The tokens and cost come from the record's last `prompt_ended`
+        line, and the context is left as it is when the record has no such line, as when
+        Harbor stopped Halter before the prompt ended.
         """
         records = sorted((self.logs_dir / "halter").glob("*/record.jsonl"))
         if not records:
             self.logger.warning("Halter left no record in %s", self.logs_dir)
             return
+        self.save_trace(records[-1])
         # Session ids are UUIDv7, which sort by time, so the last folder is the newest session.
         ended = last_prompt_ended(records[-1])
         if ended is None:
@@ -265,6 +275,18 @@ class HalterAgent(BaseInstalledAgent):
             "halter_session_id": records[-1].parent.name,
             "end_reason": ended["reason"],
         }
+
+    def save_trace(self, record: Path) -> None:
+        """Write the record's ATIF trace beside the logs, or warn when it can't be made.
+
+        A missing trace costs only the viewer, so it never fails a trial that ran.
+        """
+        try:
+            trace = trace_from_record(read_record(record))
+        except (OSError, RecordNotTraceable, KeyError, TypeError, ValidationError) as error:
+            self.logger.warning("no trace for Halter's record %s: %s", record, error)
+            return
+        (self.logs_dir / TRACE_FILENAME).write_text(json.dumps(trace, indent=2) + "\n")
 
 
 class HalterBaseline(HalterAgent):

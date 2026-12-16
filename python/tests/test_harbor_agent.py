@@ -449,3 +449,30 @@ def test_the_eval_tool_grades_a_malformed_request_and_loses_a_rejected_certifica
     assert graded is not None and lost is not None
     assert COUNTED_FOR_CLASS[graded.__name__] is Counted.GRADED
     assert COUNTED_FOR_CLASS[lost.__name__] is Counted.LOST
+
+
+def test_a_finished_trial_leaves_its_trace_beside_the_record(setup_files: dict[str, Path]) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+    session.mkdir(parents=True)
+    shutil.copy(RECORD, session / "record.jsonl")
+    make_agent(setup_files).populate_context_post_run(AgentContext())
+    trace = json.loads((setup_files["logs"] / "trajectory.json").read_text())
+    assert trace["schema_version"] == "ATIF-v1.7"
+    assert trace["final_metrics"]["total_cost_usd"] == 0.00269
+
+
+def test_a_record_that_makes_no_trace_still_gives_harbor_its_tokens(
+    setup_files: dict[str, Path],
+) -> None:
+    sessions = setup_files["logs"] / "halter"
+    usage = {
+        "input_tokens": 100,
+        "cache_read_tokens": 20,
+        "cache_write_tokens": 3,
+        "output_tokens": 9,
+    }
+    write_prompt_ended(sessions / "0194f3a2-0000-7000-8000-000000000002", usage, 0.25)
+    context = AgentContext()
+    make_agent(setup_files).populate_context_post_run(context)
+    assert not (setup_files["logs"] / "trajectory.json").exists()
+    assert context.cost_usd == 0.25
