@@ -218,3 +218,11 @@ def test_each_drawn_task_keeps_its_checks_in_order():
     drawn = draw_benchmark([task("a")], passing_checks(["a"]), 0)
     assert [item.trial_name for item in drawn[0].checks["nop"]] == ["a-nop-1", "a-nop-2"]
     assert [item.trial_name for item in drawn[0].checks["oracle"]] == ["a-oracle-1", "a-oracle-2"]
+
+
+def test_a_reward_written_as_a_float_passes_like_the_whole_number():
+    checks = {
+        "nop": (check("a", "nop", reward=0.0), check("a", "nop", reward=0.0)),
+        "oracle": (check("a", "oracle", reward=1.0), check("a", "oracle", reward=1.0)),
+    }
+    assert removal_reason(checks) is None
