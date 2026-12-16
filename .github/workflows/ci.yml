@@ -24,7 +24,21 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       # Installs the Rust version rust-toolchain.toml names, with rustfmt and clippy.
       - run: rustup toolchain install
+      # Keeps the compiled dependencies between runs, so a run compiles only Halter's own crates.
+      # A new toolchain or a changed Cargo.lock starts a new entry from the closest older one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
       - run: scripts/check.sh
+        env:
+          # Incremental files help only a person rebuilding the same code, and would fill the cache.
+          CARGO_INCREMENTAL: "0"
 
   macos:
     # Halter starts and stops processes, which differs between Linux and macOS. GitHub runs few
