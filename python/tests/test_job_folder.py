@@ -46,8 +46,8 @@ class MadeUpTrial:
     agent: str = "halter-baseline"
     rewards: dict[str, float | int] | None = field(default_factory=lambda: {"reward": 1})
     exception: str | None = None
-    tokens: tuple[int, int, int] | None = (1000, 600, 50)
-    minutes: int = 12
+    tokens: tuple[int | None, int | None, int | None] | None = (1000, 300, 50)
+    minutes: float = 12.5
     with_lock: bool = True
     digest: str = DIGEST
 
@@ -169,10 +169,10 @@ def test_a_solved_trial_is_read_with_every_field(tmp_path: Path):
     assert trial.agent_version == "0.1.0"
     assert trial.model_name == "example-model-1"
     assert (trial.reward, trial.lost_class, trial.exception_class) == (1, None, None)
-    assert trial.harbor_tokens == Tokens(uncached_input=400, cached_input=600, output=50)
+    assert trial.harbor_tokens == Tokens(uncached_input=700, cached_input=300, output=50)
     assert trial.harbor_cost_usd == 0.02
-    assert (trial.started_at, trial.minutes) == (START, 12.0)
-    assert trial.finished_at == START + timedelta(minutes=12)
+    assert (trial.started_at, trial.minutes) == (START, 12.5)
+    assert trial.finished_at == START + timedelta(minutes=12.5)
     assert trial.result_sha256 == hashlib.sha256((folder / "result.json").read_bytes()).hexdigest()
     assert trial.agent_dir == folder / "agent"
 
@@ -252,8 +252,11 @@ def test_the_number_named_reward_decides_among_several(tmp_path: Path):
     assert read_one(tmp_path, MadeUpTrial(rewards=rewards)).reward == 1
 
 
-def test_a_trial_without_token_counts_has_none(tmp_path: Path):
-    assert read_one(tmp_path, MadeUpTrial(tokens=None)).harbor_tokens is None
+@pytest.mark.parametrize("tokens", [None, (None, 300, 50), (1000, None, 50), (1000, 300, None)])
+def test_a_trial_missing_any_token_count_has_none(
+    tmp_path: Path, tokens: tuple[int | None, int | None, int | None] | None
+):
+    assert read_one(tmp_path, MadeUpTrial(tokens=tokens)).harbor_tokens is None
 
 
 @pytest.mark.parametrize("reward", [0.5, 2, -0.5, -2])
