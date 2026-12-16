@@ -148,6 +148,34 @@ fn print_conversation(state: &State, session_id: &str, resume_command: &str) {
     let _ = out.write_all(print.as_bytes()).and_then(|()| out.flush());
 }
 
+/// Makes any signal from here on exit at once, from a thread of its own, since Halter's last
+/// line can still wait on a terminal that has stopped reading after the async runtime, which
+/// heard the signals until now, has gone.
+fn exit_at_once_on_any_signal() {
+    let (ready, listening) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+        else {
+            return;
+        };
+        runtime.block_on(async move {
+            let Ok(mut signals) = Signals::listen_with_hang_up() else {
+                return;
+            };
+            // The send fails only once the caller stopped waiting, which it never does.
+            let _ = ready.send(());
+            signals.next().await;
+            terminal::give_back_at_once(STOPPED_AT_ONCE);
+            std::process::exit(CANCELLED.into());
+        });
+    });
+    // Waiting until the signals are heard leaves no moment where one is lost. A thread that
+    // could not listen drops its sender, and then there is nothing to wait for.
+    let _ = listening.recv();
+}
+
 /// Leaves at once on a second signal: stops a pager or an editor that has the terminal, puts
 /// the terminal back without waiting on it, and exits with the status of a cancel.
 fn exit_at_once_from_the_screen(open_program: &foreground::OpenProgram, editor_file: &Path) -> ! {
@@ -231,7 +259,7 @@ fn user_command(variables: &[&str], default: &str) -> String {
 }
 
 /// Waits for the session and the screen's thread to end, then gives the terminal back and
-/// hands what the screen showed last to `print`. The waiting for the terminal happens off the
+/// hands what the screen showed last to `print`, when the session ended without a failure. The waiting for the terminal happens off the
 /// async thread, so a signal can still be heard meanwhile.
 async fn close(
     handle: OpenSessionHandle,
@@ -242,10 +270,12 @@ async fn close(
     thread::Result<std::io::Result<State>>,
 ) {
     let finished = handle.finish().await;
+    // A session that failed has no conversation worth carrying on, so nothing is printed.
+    let print = finished.is_ok().then_some(print);
     let screen = tokio::task::spawn_blocking(move || {
         let screen = screen_thread.join();
         terminal::give_back();
-        if let Ok(Ok(state)) = &screen {
+        if let (Some(print), Ok(Ok(state))) = (print, &screen) {
             print(state);
         }
         screen
@@ -361,6 +391,7 @@ async fn run_both(
         closed = close(handle, screen_thread, print) => closed,
         _ = signals.next() => exit_at_once_from_the_screen(&open_program, &editor_file),
     };
+    exit_at_once_on_any_signal();
     match (finished, screen) {
         (Err(error), _) => Err(error.into()),
         (Ok(()), Err(_)) => Err(Outcome::Bug("the screen's thread panicked".to_owned())),

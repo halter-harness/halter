@@ -1,8 +1,8 @@
 //! Takes the terminal over for the screen, and gives it back the same way on every way out.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Stdout, Write};
-use std::os::fd::AsFd;
+use std::io::{self, IsTerminal, Stdout, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::panic;
 use std::time::Duration;
@@ -116,58 +116,72 @@ pub(crate) fn give_back() {
 }
 
 /// Puts the terminal back as far as it can without waiting on it, then writes Halter's
-/// `last_line`, for leaving at once.
+/// `last_line` to standard error, for leaving at once.
 ///
 /// A terminal that has stopped reading holds the screen's own writes, and anything written
 /// behind them through standard output would wait for ever. So this turns raw mode off, which
-/// is a setting and not output, and writes through a handle of its own that never waits more
+/// is a setting and not output, and writes through handles of its own that never wait more
 /// than a moment. What a full terminal cannot take is dropped.
 pub(crate) fn give_back_at_once(last_line: &str) {
     let _ = disable_raw_mode();
-    // The terminal is opened again by its name, so the handle has a non-blocking setting of its
-    // own and standard output, which other programs share, keeps its setting.
-    let Ok(name) = ttyname(io::stdout().as_fd()) else {
+    write_to_terminal_without_waiting(io::stdout().as_fd(), &give_back_codes());
+    let line = format!("halter: {last_line}\n");
+    if io::stderr().is_terminal() {
+        write_to_terminal_without_waiting(io::stderr().as_fd(), &line);
+    } else {
+        // A file or a pipe takes the line at once, as it always has.
+        let _ = io::stderr().write_all(line.as_bytes());
+    }
+}
+
+/// Writes `text` to the terminal on `output` through a handle of its own that doesn't block,
+/// so the setting of `output`, which other programs share, stays as it is. Nothing is written
+/// when the terminal can't be opened again by its name.
+fn write_to_terminal_without_waiting(output: BorrowedFd, text: &str) {
+    let Ok(name) = ttyname(output) else {
         return;
     };
     let flags = OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
-    let Ok(mut terminal) = OpenOptions::new()
+    if let Ok(mut terminal) = OpenOptions::new()
         .write(true)
         .custom_flags(flags.bits())
         .open(name)
-    else {
-        return;
-    };
-    write_without_waiting(
-        &mut terminal,
-        at_once_bytes(last_line).as_bytes(),
-        PollTimeout::from(ROOM_WAIT_MILLISECONDS),
-    );
+    {
+        write_without_waiting(
+            &mut terminal,
+            text.as_bytes(),
+            PollTimeout::from(ROOM_WAIT_MILLISECONDS),
+        );
+    }
 }
 
-/// What leaving at once writes: the codes that put the terminal back, then the last line.
-fn at_once_bytes(last_line: &str) -> String {
-    // The screen's last write may have stopped inside an escape code, and CAN ends it, so the
-    // codes after it are read as written.
-    let mut bytes = String::from("\u{18}");
+/// The codes that put the terminal back, after one that ends any code the screen's last write
+/// left half written.
+fn give_back_codes() -> String {
+    // CAN ends an escape code part way, so the codes after it are read as written.
+    let mut codes = String::from("\u{18}");
     // Writing into a string cannot fail.
-    let _ = DisableMouseCapture.write_ansi(&mut bytes);
-    let _ = DisableBracketedPaste.write_ansi(&mut bytes);
-    let _ = DisableFocusChange.write_ansi(&mut bytes);
-    let _ = PopKeyboardEnhancementFlags.write_ansi(&mut bytes);
-    let _ = LeaveAlternateScreen.write_ansi(&mut bytes);
-    let _ = cursor::Show.write_ansi(&mut bytes);
-    bytes.push_str("halter: ");
-    bytes.push_str(last_line);
-    bytes.push('\n');
-    bytes
+    let _ = DisableMouseCapture.write_ansi(&mut codes);
+    let _ = DisableBracketedPaste.write_ansi(&mut codes);
+    let _ = DisableFocusChange.write_ansi(&mut codes);
+    let _ = PopKeyboardEnhancementFlags.write_ansi(&mut codes);
+    let _ = LeaveAlternateScreen.write_ansi(&mut codes);
+    let _ = cursor::Show.write_ansi(&mut codes);
+    codes
 }
 
-/// How long a write to a full terminal waits for room before the rest is dropped.
+/// How long a write to a full terminal waits for room each time.
 const ROOM_WAIT_MILLISECONDS: u8 = 100;
 
+/// How many times a write to a full terminal waits for room before the rest is dropped. Another
+/// thread blocked in a write to the same terminal can keep it full, room or not, so the waits
+/// are counted and not only timed.
+const ROOM_WAITS: usize = 3;
+
 /// Writes `bytes` to `terminal`, which doesn't block, waiting up to `room_wait` each time it is
-/// full. Whatever is left when the wait runs out, or the write fails, is dropped.
+/// full, and a few times at most. Whatever is left then, or when the write fails, is dropped.
 fn write_without_waiting(terminal: &mut File, mut bytes: &[u8], room_wait: PollTimeout) {
+    let mut waits_left = ROOM_WAITS;
     while !bytes.is_empty() {
         match terminal.write(bytes) {
             Ok(0) => return,
@@ -175,9 +189,10 @@ fn write_without_waiting(terminal: &mut File, mut bytes: &[u8], room_wait: PollT
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 let mut room = [PollFd::new(terminal.as_fd(), PollFlags::POLLOUT)];
-                if !matches!(poll(&mut room, room_wait), Ok(1..)) {
+                if waits_left == 0 || !matches!(poll(&mut room, room_wait), Ok(1..)) {
                     return;
                 }
+                waits_left -= 1;
             }
             Err(_) => return,
         }
@@ -218,8 +233,8 @@ mod tests {
     }
 
     #[test]
-    fn leaving_at_once_ends_any_code_then_puts_the_terminal_back_then_says_why() {
-        let bytes = at_once_bytes("stopped at once");
+    fn leaving_at_once_ends_any_code_then_puts_the_terminal_back() {
+        let bytes = give_back_codes();
 
         assert!(bytes.starts_with('\u{18}'), "{bytes:?}");
         let leave = bytes
@@ -228,7 +243,6 @@ mod tests {
         let mouse = bytes.find("\u{1b}[?1000l").expect("gives the mouse back");
         let cursor = bytes.find("\u{1b}[?25h").expect("shows the cursor");
         assert!(mouse < leave && leave < cursor, "{bytes:?}");
-        assert!(bytes.ends_with("halter: stopped at once\n"), "{bytes:?}");
     }
 
     #[test]
