@@ -5,6 +5,7 @@ use halter_core::event::{Entry, Line, ToolStatus};
 use halter_core::model::{
     Block, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
+use halter_core::project_instructions::ProjectInstructions;
 use serde_json::json;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
@@ -585,4 +586,92 @@ fn say(text: &str) -> Block {
     Block::Text {
         text: text.to_owned(),
     }
+}
+
+/// The fixture with these project instructions in line 0.
+fn fixture_with_instructions(instructions: ProjectInstructions) -> Vec<Line> {
+    let mut lines = fixture();
+    let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    manifest.project_instructions = Some(instructions);
+    lines
+}
+
+fn instructions_read(text: &str, bytes_cut: u64) -> ProjectInstructions {
+    ProjectInstructions::Read {
+        text: text.to_owned(),
+        sha256: "made-up".to_owned(),
+        bytes_cut,
+    }
+}
+
+#[test]
+fn the_instructions_go_at_the_top_of_the_first_prompt_only() {
+    let lines = fixture_with_instructions(instructions_read("Use tabs.\n", 0));
+
+    // Line 16 starts the second prompt's first turn.
+    let request = build_request(&lines[..16]).unwrap();
+
+    assert_eq!(
+        request.messages[0],
+        user(
+            "<project_instructions file=\"AGENTS.md\">\nUse tabs.\n\n</project_instructions>\n\n\
+             make the failing test in tests/test_dates.py pass"
+        )
+    );
+    assert_eq!(request.messages[6], user("now add a test for a leap year"));
+}
+
+#[test]
+fn cut_instructions_say_so_in_their_block() {
+    let lines = fixture_with_instructions(instructions_read("Use tabs.\n", 900));
+
+    let request = build_request(&first_prompt_of(&lines)).unwrap();
+
+    let Message::User { text } = &request.messages[0] else {
+        panic!("the first message is the user's");
+    };
+    assert!(
+        text.starts_with(
+            "<project_instructions file=\"AGENTS.md\">\nUse tabs.\n\n[The file is longer than \
+             32 KiB, so the rest was cut.]\n</project_instructions>\n\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn instructions_that_were_not_used_send_nothing() {
+    let lines = fixture_with_instructions(ProjectInstructions::NotUsed {
+        reason: "it is a link, which could point at any file".to_owned(),
+    });
+
+    let request = build_request(&first_prompt_of(&lines)).unwrap();
+
+    assert_eq!(
+        request.messages,
+        [user("make the failing test in tests/test_dates.py pass")]
+    );
+}
+
+#[test]
+fn a_session_opened_with_a_message_puts_the_instructions_on_it() {
+    let lines = fixture_with_instructions(instructions_read("Use tabs.\n", 0));
+    let mut opened = vec![lines[0].clone()];
+    push(&mut opened, message("hello"));
+
+    let request = build_request(&opened).unwrap();
+
+    assert_eq!(
+        request.messages,
+        [user(
+            "<project_instructions file=\"AGENTS.md\">\nUse tabs.\n\n</project_instructions>\n\n\
+             hello"
+        )]
+    );
+}
+
+fn first_prompt_of(lines: &[Line]) -> Vec<Line> {
+    lines.iter().take(2).cloned().collect()
 }

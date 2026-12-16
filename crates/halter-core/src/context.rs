@@ -7,6 +7,7 @@
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::model::{Block, Message, ModelRequest, StopReason, ToolResult};
+use crate::project_instructions::ProjectInstructions;
 use crate::sha256::sha256_hex;
 
 /// Why a record cannot be turned into a request.
@@ -45,6 +46,8 @@ pub enum ContextError {
 /// - The history is the chain of lines found by walking `parent` back from the last line.
 /// - `system`, `tools`, the output limit and the effort come from line 0, never from the build
 ///   that is running, so a resumed session sends what it sent before.
+/// - The project instructions line 0 holds, if it holds any, go in a labelled block at the top
+///   of the first user message, whether that is a prompt or a message.
 /// - Each prompt becomes a user message, and so does each message the user added while a
 ///   prompt ran. Such a message goes after the reply of the turn it arrived in and after that
 ///   reply's results, even when its line sits between a call and its result, so the history
@@ -68,7 +71,13 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let Entry::SessionStarted(manifest) = &first.entry else {
         return Err(ContextError::NoManifest);
     };
-    let mut messages = Messages::default();
+    let mut messages = Messages {
+        instructions: manifest
+            .project_instructions
+            .as_ref()
+            .and_then(ProjectInstructions::block),
+        ..Messages::default()
+    };
     for line in rest {
         messages.add(line)?;
     }
@@ -130,6 +139,8 @@ struct Messages {
     in_turn: bool,
     /// Messages from the user that wait for the current turn's reply and results.
     waiting: Vec<String>,
+    /// The project instructions' block, until it goes at the top of the first user message.
+    instructions: Option<String>,
 }
 
 struct OpenCall {
@@ -143,13 +154,13 @@ impl Messages {
             Entry::PromptStarted { text, .. } => {
                 self.close_reply()?;
                 self.end_turn();
-                self.done.push(Message::User { text: text.clone() });
+                self.push_user(text);
             }
             Entry::UserMessage { text, .. } => {
                 if self.in_turn {
                     self.waiting.push(text.clone());
                 } else {
-                    self.done.push(Message::User { text: text.clone() });
+                    self.push_user(text);
                 }
             }
             Entry::TurnStarted { .. } => {
@@ -222,6 +233,15 @@ impl Messages {
             self.end_turn();
         }
         Ok(())
+    }
+
+    /// Adds a message from the user. The first one gets the project instructions at its top.
+    fn push_user(&mut self, text: &str) {
+        let text = match self.instructions.take() {
+            Some(block) => format!("{block}{text}"),
+            None => text.to_owned(),
+        };
+        self.done.push(Message::User { text });
     }
 
     /// Ends the current turn: the messages that waited for its reply and results follow them.
