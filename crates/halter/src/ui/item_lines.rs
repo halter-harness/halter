@@ -314,18 +314,15 @@ fn spaces_for_tabs(line: &str) -> String {
 
 /// Breaks text into lines no wider than `width` columns, at spaces where it can, keeping the
 /// text's own line breaks. A line's leading spaces, such as code's indentation, start each
-/// line it wraps to, unless they take half the width or more.
+/// line it wraps to, up to just under half the width.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let words = paragraph.trim_start_matches(' ');
-        let indent = &paragraph[..paragraph.len() - words.len()];
-        let indent = if 2 * display_width(indent) < width {
-            indent
-        } else {
-            ""
-        };
-        let room = width - display_width(indent);
+        // Capped below half the width, so a long line still has room, and a deeper line never
+        // starts left of a shallower one.
+        let indent = " ".repeat((paragraph.len() - words.len()).min(width.saturating_sub(1) / 2));
+        let room = width - indent.len();
         lines.extend(
             wrap_words(words, room)
                 .into_iter()
@@ -407,9 +404,11 @@ mod tests {
     }
 
     #[test]
-    fn indentation_of_half_the_width_or_more_is_dropped() {
-        assert_eq!(wrap("     word", 10), ["word"]);
-        assert_eq!(wrap("    word", 10), ["    word"]);
+    fn indentation_stops_just_under_half_the_width() {
+        assert_eq!(
+            wrap("   a\n    b\n        c", 10),
+            ["   a", "    b", "    c"]
+        );
     }
 
     #[test]
