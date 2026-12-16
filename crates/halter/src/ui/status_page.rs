@@ -426,6 +426,57 @@ mod tests {
     }
 
     #[test]
+    fn a_column_shows_only_when_all_of_it_fits() {
+        let headings =
+            |width| text(&status_page_lines(&SESSION, &session_rows(), width, &DARK))[2].clone();
+
+        assert!(headings(73).ends_with("context"), "{}", headings(73));
+        assert!(headings(72).ends_with("cost"), "{}", headings(72));
+        assert!(headings(49).ends_with("output"), "{}", headings(49));
+        assert!(headings(48).ends_with("from cache"), "{}", headings(48));
+    }
+
+    #[test]
+    fn calls_that_read_nothing_before_any_read_all_show_none_yet() {
+        let lines = text(&status_page_lines(
+            &SESSION,
+            &[row(1, 1, 2_000, 0), row(1, 2, 2_100, 0)],
+            100,
+            &DARK,
+        ));
+
+        assert!(
+            lines[4].contains("none yet") && lines[5].contains("none yet"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn the_note_and_the_command_wrap_inside_the_margins_of_a_narrow_window() {
+        let lines = text(&status_page_lines(&SESSION, &session_rows(), 40, &DARK));
+
+        let from_note = lines.iter().position(|line| line.contains('●')).unwrap();
+        assert_eq!(
+            lines[from_note..from_note + 3],
+            [
+                "      ● 1 call went cold, reading far",
+                "        less from the cache than the",
+                "        call before.",
+            ]
+        );
+        assert_eq!(
+            lines[lines.len() - 5..],
+            [
+                "      The same table for any finished",
+                "      session:",
+                "      halter meter",
+                "      0193f2a1-6c1e-7b3a-9d2f-4e5a6b7",
+                "      c8d90",
+            ]
+        );
+    }
+
+    #[test]
     fn the_page_ends_with_the_command_that_prints_the_same_table() {
         let lines = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK));
 

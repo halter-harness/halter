@@ -1839,7 +1839,10 @@ mod tests {
 
         let end = text(&drawn(&mut state, 80, 14, "00:50.000"));
         assert!(!end.contains("Session 0193f2a1"), "{end}");
-        assert!(end.contains("halter meter 0193f2a1"), "{end}");
+        let rows: Vec<&str> = end.lines().collect();
+        // The page's last line sits above an empty row and the status line.
+        assert!(rows[11].contains("halter meter 0193f2a1"), "{end}");
+        assert_eq!(rows[12].trim(), "", "{end}");
     }
 
     #[test]
