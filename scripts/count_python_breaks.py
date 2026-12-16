@@ -23,9 +23,13 @@ def main() -> int:
             not_tried += 1
         elif result["test_outcome"] == "survived":
             missed += 1
-        else:
-            # Killed, timed out, or broken so badly the module no longer loads.
+        elif result["test_outcome"] == "killed":
+            # The tests failed or ran past their time limit, which a module broken so badly
+            # it no longer loads also does.
             caught += 1
+        else:
+            # "incompetent": the test command itself could not be started.
+            not_tried += 1
     tried = caught + missed
     counts = f"{tried} tried, {caught} caught, {missed} missed"
     if not_tried:
