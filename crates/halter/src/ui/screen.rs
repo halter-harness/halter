@@ -73,9 +73,20 @@ struct Look {
     keys: KeyNames,
 }
 
-/// Draws the whole screen in the state's theme, naming keys as `keys` does. `now` times a
-/// model call that has sent nothing back yet.
+/// Draws the whole screen in the state's theme and characters, naming keys as `keys` does.
+/// `now` times a model call that has sent nothing back yet.
 pub(crate) fn draw(
+    frame: &mut Frame,
+    state: &mut State,
+    facts: &Facts,
+    keys: &KeyNames,
+    now: Timestamp,
+) {
+    draw_everything(frame, state, facts, keys, now);
+    state.glyphs.cells(frame.buffer_mut());
+}
+
+fn draw_everything(
     frame: &mut Frame,
     state: &mut State,
     facts: &Facts,
@@ -764,6 +775,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::sample::{
         call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
@@ -1895,6 +1907,26 @@ mod tests {
                     "no cursor for {theme:?} on {support:?} with {words:?} typed"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_plain_locale_draws_the_same_screen_in_ascii() {
+        let mut state = finished();
+        state.glyphs = Glyphs::Plain;
+
+        let plain = text(&drawn(&mut state, 100, 38, "00:50.000"));
+
+        assert!(plain.is_ascii(), "{plain}");
+        let unicode = text(&drawn(&mut finished(), 100, 38, "00:50.000"));
+        assert!(unicode.contains(marks::REPLY) && unicode.contains(marks::RAIL));
+        assert_eq!(plain.lines().count(), unicode.lines().count());
+        for (plain_line, unicode_line) in plain.lines().zip(unicode.lines()) {
+            assert_eq!(
+                plain_line.len(),
+                unicode_line.chars().count(),
+                "{plain_line:?} from {unicode_line:?}"
+            );
         }
     }
 
