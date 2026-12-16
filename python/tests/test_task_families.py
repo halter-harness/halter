@@ -111,3 +111,14 @@ def test_a_missing_map_is_refused(tmp_path: Path):
 def test_every_bad_family_is_reported_at_once(tmp_path: Path):
     reasons = reasons_for(tmp_path, family(tasks='"example/a"') + family("shell", ""))
     assert "family 1:" in reasons and "family 2:" in reasons
+
+
+@pytest.mark.parametrize("table", ["families", "Family"])
+def test_a_misspelt_table_name_is_refused(tmp_path: Path, table: str):
+    text = family().replace("[[family]]", f"[[{table}]]")
+    assert f"only [[family]] tables belong here, not ['{table}']" in reasons_for(tmp_path, text)
+
+
+def test_a_family_with_an_unknown_key_is_refused(tmp_path: Path):
+    text = family().replace("tasks = [", 'task = "example/c"\ntasks = [')
+    assert "family 1: has keys a family doesn't have: ['task']" in reasons_for(tmp_path, text)

@@ -8,6 +8,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+FAMILY_KEYS = {"benchmark", "name", "reason", "tasks"}
+
 
 @dataclass(frozen=True)
 class FamiliesRefused:
@@ -21,12 +23,18 @@ def read_families(path: Path) -> dict[tuple[str, str], str] | FamiliesRefused:
 
     The file holds `[[family]]` tables, each with a benchmark, a name, the reason the tasks
     belong together and at least two tasks. A task listed in two families, a family named twice
-    in one benchmark and a table with a missing or wrong field are refused.
+    in one benchmark, a table with a missing, wrong or unknown field, and any other key are
+    refused.
     """
     try:
-        families = tomllib.loads(path.read_text()).get("family", [])
+        document = tomllib.loads(path.read_text())
     except (OSError, tomllib.TOMLDecodeError) as error:
         return FamiliesRefused((f"{path}: can't be read: {error}",))
+    # A misspelt table name would drop every family without a word, so nothing else may appear.
+    unknown = sorted(set(document) - {"family"})
+    if unknown:
+        return FamiliesRefused((f"{path}: only [[family]] tables belong here, not {unknown}",))
+    families = document.get("family", [])
     if not isinstance(families, list):
         return FamiliesRefused((f"{path}: `family` must be a list of [[family]] tables",))
 
@@ -55,6 +63,9 @@ def _family_problem(family: object) -> str | None:
     """Say what is wrong with one [[family]] table, or None when it is whole."""
     if not isinstance(family, dict):
         return "is not a table"
+    unknown = sorted(set(family) - FAMILY_KEYS)
+    if unknown:
+        return f"has keys a family doesn't have: {unknown}"
     for key in ("benchmark", "name", "reason"):
         value = family.get(key)
         if not isinstance(value, str) or not value:

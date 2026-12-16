@@ -86,10 +86,10 @@ def test_a_task_without_a_repository_is_its_own_project(tmp_path: Path):
     assert read(tmp_path)[0].project == "example/fix-the-parser"
 
 
-def test_a_family_wins_over_the_repository(tmp_path: Path):
+def test_a_family_names_the_project_with_its_repository(tmp_path: Path):
     write_task(tmp_path, "t", "example/t", "https://example.com/parser")
     family_of = {("example-bench", "example/t"): "parsers"}
-    assert read(tmp_path, family_of)[0].project == "parsers"
+    assert read(tmp_path, family_of)[0].project == "example.com/parser + parsers"
 
 
 def test_a_family_of_another_benchmark_does_not_apply(tmp_path: Path):
@@ -142,3 +142,34 @@ def test_the_dataset_digest_is_harbors_hash_of_the_sorted_task_digests(tmp_path:
     joined = ",".join(sorted(task.digest.removeprefix("sha256:") for task in pool))
     expected = "sha256:" + hashlib.sha256(joined.encode()).hexdigest()
     assert dataset_content_digest(dataset(tmp_path), pool) == expected
+
+
+def test_a_family_over_part_of_a_repository_joins_the_whole_repository(tmp_path: Path):
+    write_task(tmp_path, "a", "example/a", "https://example.com/x")
+    write_task(tmp_path, "b", "example/b", "https://example.com/x")
+    write_task(tmp_path, "c", "example/c", "https://example.com/y")
+    write_task(tmp_path, "d", "example/d", "https://example.com/z")
+    family_of = {("example-bench", "example/a"): "f", ("example-bench", "example/c"): "f"}
+    projects = {task.name: task.project for task in read(tmp_path, family_of)}
+    joined = "example.com/x + example.com/y + f"
+    assert projects == {
+        "example/a": joined,
+        "example/b": joined,
+        "example/c": joined,
+        "example/d": "example.com/z",
+    }
+
+
+def test_two_families_joined_by_a_repository_are_one_project(tmp_path: Path):
+    write_task(tmp_path, "a", "example/a", "https://example.com/x")
+    write_task(tmp_path, "b", "example/b", "https://example.com/x")
+    write_task(tmp_path, "c", "example/c")
+    write_task(tmp_path, "d", "example/d")
+    family_of = {
+        ("example-bench", "example/a"): "f",
+        ("example-bench", "example/c"): "f",
+        ("example-bench", "example/b"): "g",
+        ("example-bench", "example/d"): "g",
+    }
+    projects = {task.project for task in read(tmp_path, family_of)}
+    assert projects == {"example.com/x + f + g"}

@@ -216,3 +216,27 @@ def test_a_negative_seed_breaks_the_schema(setup: Setup, capsys: pytest.CaptureF
     assert main(setup.arguments(setup.write_checks(), seed=-1)) == 1
     assert "seed" in capsys.readouterr().err
     assert not setup.out.exists()
+
+
+def test_a_check_job_given_twice_is_refused(setup: Setup, capsys: pytest.CaptureFixture[str]):
+    jobs = setup.write_checks(attempts=1)
+    assert main(setup.arguments([*jobs, jobs[0].parent / "." / jobs[0].name, jobs[1]])) == 1
+    error = capsys.readouterr().err
+    assert f"{jobs[0].parent / '.' / jobs[0].name}: given more than once" in error
+
+
+def test_a_copied_check_job_is_refused(setup: Setup, capsys: pytest.CaptureFixture[str]):
+    jobs = setup.write_checks(attempts=1)
+    copy = shutil.copytree(jobs[0], setup.root / "nop-checks-copy")
+    assert main(setup.arguments([*jobs, copy])) == 1
+    assert "trial cli-flag__n0aaaaa is in more than one check job" in capsys.readouterr().err
+
+
+def test_one_task_name_in_two_benchmarks_is_refused(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+):
+    write_task(setup.root / "family-tasks", "cli-flag", "example/cli-flag")
+    assert main(setup.arguments(setup.write_checks())) == 1
+    assert "task example/cli-flag is in both example-bench and shell-bench" in (
+        capsys.readouterr().err
+    )

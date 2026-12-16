@@ -154,21 +154,40 @@ def _read_pools(
     benchmarks = [dataset.benchmark for dataset in datasets]
     if len(set(benchmarks)) != len(benchmarks):
         reasons.append(f"a benchmark is named twice: {', '.join(benchmarks)}")
+    # A check try names its task but not its benchmark, so a task name must be in one pool.
+    benchmark_of: dict[str, str] = {}
+    for pool in pools:
+        for task in pool:
+            earlier = benchmark_of.setdefault(task.name, task.benchmark)
+            if earlier != task.benchmark:
+                reasons.append(f"task {task.name} is in both {earlier} and {task.benchmark}")
     if reasons:
         raise Refused("\n".join(reasons))
     return pools
 
 
 def _read_checks(check_jobs: Sequence[Path]) -> list[CheckTry]:
-    """Read the tries of every check job, or raise Refused with every reason found."""
+    """Read the tries of every check job, or raise Refused with every reason found.
+
+    A job given twice and a trial found in two jobs, as in a copied job folder, are refused.
+    """
     reasons: list[str] = []
     tries: list[CheckTry] = []
+    seen: set[Path] = set()
     for folder in check_jobs:
+        # The same job given twice would count one run of a check as two.
+        if folder.resolve() in seen:
+            reasons.append(f"{folder}: given more than once")
+            continue
+        seen.add(folder.resolve())
         read = read_check_job(folder)
         if isinstance(read, JobRefused):
             reasons.extend(f"{folder}: {reason}" for reason in read.reasons)
         else:
             tries.extend(read)
+    trial_names = [check.trial_name for check in tries]
+    for name in sorted({name for name in trial_names if trial_names.count(name) > 1}):
+        reasons.append(f"trial {name} is in more than one check job")
     if reasons:
         raise Refused("\n".join(reasons))
     return tries

@@ -44,33 +44,62 @@ def read_pool(
     """Read every task in the dataset's folder, sorted by name.
 
     A task's digest is Harbor's content hash of its folder, the same one a trial's lock
-    records. Its project is its family when the map names one, otherwise the repository its
-    metadata names, otherwise the task alone. A folder with no task, a task that Harbor can't
-    load and two folders with one task name are refused.
+    records. Tasks share a project when they share a family or the repository their metadata
+    names, directly or through other tasks, and a task with neither is its own project. A
+    folder with no task, a task that Harbor can't load and two folders with one task name are
+    refused.
     """
     reasons: list[str] = []
-    tasks: dict[str, PoolTask] = {}
+    found: dict[str, tuple[str, list[str]]] = {}
     for task_file in sorted(dataset.tasks_folder.glob(f"*/{TASK_FILE}")):
         try:
             task = Task(task_file.parent, disable_verification=True)
         except (OSError, ValueError, ValidationError) as error:
             reasons.append(f"{task_file.parent}: Harbor can't load the task: {error}")
             continue
-        if task.name in tasks:
+        if task.name in found:
             reasons.append(f"{task_file.parent}: a second folder for {task.name}")
             continue
         content_hash, _ = Packager.compute_content_hash(task_file.parent)
-        tasks[task.name] = PoolTask(
-            benchmark=dataset.benchmark,
-            name=task.name,
-            digest=f"sha256:{content_hash}",
-            project=family_of.get((dataset.benchmark, task.name)) or _repository(task) or task.name,
-        )
-    if not tasks and not reasons:
+        family = family_of.get((dataset.benchmark, task.name))
+        groups = [key for key in (family, _repository(task)) if key is not None]
+        found[task.name] = (f"sha256:{content_hash}", groups)
+    if not found and not reasons:
         reasons.append(f"{dataset.tasks_folder}: holds no folder with a {TASK_FILE}")
     if reasons:
         return PoolRefused(tuple(reasons))
-    return tuple(tasks[name] for name in sorted(tasks))
+    project_of = _projects({name: groups for name, (_, groups) in found.items()})
+    return tuple(
+        PoolTask(dataset.benchmark, name, found[name][0], project_of[name])
+        for name in sorted(found)
+    )
+
+
+def _projects(groups_of: dict[str, list[str]]) -> dict[str, str]:
+    """Name each task's project: every family and repository joined to it through any task.
+
+    A family that covers part of a repository pulls the rest of that repository in, so no
+    shared material can end up on both sides of the split. A project is named by its families
+    and repositories in sorted order, and a task with none is named after itself.
+    """
+    parent: dict[str, str] = {}
+
+    def root(key: str) -> str:
+        while parent.setdefault(key, key) != key:
+            key = parent[key]
+        return key
+
+    for groups in groups_of.values():
+        for other in groups[1:]:
+            parent[root(other)] = root(groups[0])
+    members: dict[str, set[str]] = {}
+    for groups in groups_of.values():
+        for key in groups:
+            members.setdefault(root(key), set()).add(key)
+    return {
+        name: " + ".join(sorted(members[root(groups[0])])) if groups else name
+        for name, groups in groups_of.items()
+    }
 
 
 def dataset_content_digest(dataset: Dataset, tasks: tuple[PoolTask, ...]) -> str:
