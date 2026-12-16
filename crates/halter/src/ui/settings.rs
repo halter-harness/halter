@@ -216,4 +216,17 @@ mod tests {
             "a broken file is not written over"
         );
     }
+
+    #[test]
+    fn a_file_that_cannot_be_read_gives_no_settings_and_is_not_written_over() {
+        let folder = folder("unreadable");
+        let path = folder.path().join("ui.toml");
+        fs::create_dir(&path).unwrap();
+
+        let (settings, problem) = read(&path);
+
+        assert_eq!(settings, Settings::default());
+        assert!(problem.unwrap().contains("cannot read"));
+        assert!(remember(&path, Setting::View(View::Full)).is_err());
+    }
 }
