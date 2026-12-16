@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import shlex
 import tomllib
 from pathlib import Path
@@ -283,7 +284,7 @@ class HalterAgent(BaseInstalledAgent):
         """
         try:
             trace = trace_from_record(read_record(record))
-            (self.logs_dir / TRACE_FILENAME).write_text(json.dumps(trace, indent=2) + "\n")
+            write_new_file(self.logs_dir / TRACE_FILENAME, json.dumps(trace, indent=2) + "\n")
         # A record from another Halter version can lack a field the exporter reads, which shows
         # as a KeyError or TypeError. The trial's tokens and cost must still reach Harbor.
         except (OSError, RecordNotTraceable, KeyError, TypeError, ValidationError) as error:
@@ -311,6 +312,20 @@ class HalterCandidate(HalterAgent):
     @override
     def name() -> str:
         return "halter-candidate"
+
+
+def write_new_file(path: Path, text: str) -> None:
+    """Write a file in a folder the sandbox can also write, never through a link it planted.
+
+    The task's commands can write the agent's logs folder, which is the host's own folder for
+    a local sandbox, so an entry already at `path` is removed and the file is made anew. A link
+    made again between the two steps makes the write fail with FileExistsError, an OSError.
+    """
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(descriptor, "w") as file:
+        file.write(text)
 
 
 def stop_command() -> str:
