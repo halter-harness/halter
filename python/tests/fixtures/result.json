@@ -1,24 +1,282 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "plan_sha256": "REPLACED_BY_TEST",
+  "split": {
+    "file": "splits/example-pool.json",
+    "sha256": "REPLACED_BY_TEST",
+    "split": "dev"
+  },
+  "claim": "cost",
   "started_at": "2027-01-10T09:00:00Z",
   "finished_at": "2027-01-10T15:30:00Z",
-  "harbor": { "job_ids": ["job-example-1"], "lock_sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
-  "harness_manifest": {
-    "version": "0.0.1",
-    "commit": "2222222222222222222222222222222222222222",
-    "dirty": false,
-    "profile_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
-    "model_id": "example-model-1",
-    "provider": "example-provider"
+  "harbor": {
+    "version": "0.28.0",
+    "jobs": [
+      {
+        "name": "example-job",
+        "benchmark": "example-bench",
+        "lock_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "hub_url": "https://example.com/jobs/example-job"
+      }
+    ]
   },
-  "dataset": { "name": "example-bench", "version": "1.0", "split_sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
-  "tries_per_task": 3,
-  "trial_counts": { "run": 60, "graded": 59, "infrastructure_error": 1, "excluded": 0 },
-  "scores": { "baseline": { "solved_percent": 40.0 }, "candidate": { "solved_percent": 41.5 } },
-  "paired_difference": { "estimate": 1.5, "lower": -2.1, "upper": 5.1, "confidence": 0.9, "method": "paired-t" },
-  "cost_usd": { "baseline": 12.4, "candidate": 10.9 },
-  "decision": "not-proven",
-  "stats": { "script_version": "0.0.1", "bootstrap_seed": 7 },
-  "trace_links": { "harbor_job": "https://example.com/jobs/job-example-1" }
+  "tool": {
+    "version": "0.0.1",
+    "bootstrap_seed": 7,
+    "bootstrap_draws": 10000
+  },
+  "arms": {
+    "baseline": {
+      "manifest": {
+        "kind": "halter",
+        "version": "0.1.0",
+        "commit": "2222222222222222222222222222222222222222",
+        "dirty": false,
+        "profile_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "models": [
+          "example-model-1"
+        ],
+        "backend_ids": [
+          "example-backend-1"
+        ]
+      },
+      "planned_tries": 3,
+      "graded_tries": 3,
+      "lost_tries": {},
+      "score": {
+        "percent": 66.7,
+        "lower": 0.0,
+        "upper": 100.0
+      },
+      "per_benchmark": [
+        {
+          "benchmark": "example-bench",
+          "percent": 66.7
+        }
+      ],
+      "board_average_percent": 66.7,
+      "solved_every_try_percent": 0.0,
+      "solved_once_percent": 100.0,
+      "cost": {
+        "total_usd": 0.6,
+        "per_trial_usd": 0.2,
+        "per_solve_usd": 0.3,
+        "recorded_usd": 0.6,
+        "trials_without_tokens": 0
+      },
+      "tokens": {
+        "uncached_input": 3000,
+        "cached_input": 9000,
+        "output": 600
+      },
+      "false_done_percent": 50.0,
+      "end_reasons": {
+        "completed": 3
+      },
+      "ended_at_task_time_limit": 0,
+      "source_fetches": 0,
+      "patches_not_applied": 0,
+      "median_minutes": 12.5
+    },
+    "candidate": {
+      "manifest": {
+        "kind": "halter",
+        "version": "0.1.0",
+        "commit": "5555555555555555555555555555555555555555",
+        "dirty": false,
+        "profile_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "models": [
+          "example-model-1"
+        ],
+        "backend_ids": [
+          "example-backend-1"
+        ]
+      },
+      "planned_tries": 3,
+      "graded_tries": 3,
+      "lost_tries": {},
+      "score": {
+        "percent": 66.7,
+        "lower": 0.0,
+        "upper": 100.0
+      },
+      "per_benchmark": [
+        {
+          "benchmark": "example-bench",
+          "percent": 66.7
+        }
+      ],
+      "board_average_percent": 66.7,
+      "solved_every_try_percent": 0.0,
+      "solved_once_percent": 100.0,
+      "cost": {
+        "total_usd": 0.6,
+        "per_trial_usd": 0.2,
+        "per_solve_usd": 0.3,
+        "recorded_usd": 0.6,
+        "trials_without_tokens": 0
+      },
+      "tokens": {
+        "uncached_input": 3000,
+        "cached_input": 9000,
+        "output": 600
+      },
+      "false_done_percent": 50.0,
+      "end_reasons": {
+        "completed": 3
+      },
+      "ended_at_task_time_limit": 0,
+      "source_fetches": 0,
+      "patches_not_applied": 0,
+      "median_minutes": 12.5
+    }
+  },
+  "paired_difference": {
+    "confidence": 0.9,
+    "tasks": 1,
+    "estimate": 0.0,
+    "paired_t": {
+      "lower": 0.0,
+      "upper": 0.0
+    },
+    "bootstrap": {
+      "lower": 0.0,
+      "upper": 0.0
+    },
+    "per_benchmark": [
+      {
+        "benchmark": "example-bench",
+        "tasks": 1,
+        "estimate": 0.0,
+        "paired_t": {
+          "lower": 0.0,
+          "upper": 0.0
+        }
+      }
+    ]
+  },
+  "cost_per_solve_difference": {
+    "estimate": 0.0,
+    "lower": -0.1,
+    "upper": null
+  },
+  "lost_tries_difference": {
+    "baseline_percent": 0.0,
+    "candidate_percent": 0.0,
+    "estimate": 0.0,
+    "paired_t": {
+      "lower": 0.0,
+      "upper": 0.0
+    }
+  },
+  "decision": {
+    "outcome": "not-proven",
+    "decided_by": "no-rule",
+    "worth_a_confirm": false
+  },
+  "tasks_left_out": [],
+  "tasks_turned": [],
+  "tasks_nobody_solved": [],
+  "task_rows": [
+    {
+      "benchmark": "example-bench",
+      "task": "fix-the-parser",
+      "project": "parser",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "fix-the-parser-baseline-1",
+          "result_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "reward": 1,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "fix-the-parser-baseline-2",
+          "result_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "reward": 1,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "fix-the-parser-baseline-3",
+          "result_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "reward": 0,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "example-bench",
+      "task": "fix-the-parser",
+      "project": "parser",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "fix-the-parser-candidate-1",
+          "result_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "reward": 1,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "fix-the-parser-candidate-2",
+          "result_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "reward": 0,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "fix-the-parser-candidate-3",
+          "result_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "reward": 1,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        }
+      ]
+    }
+  ]
 }

@@ -1,27 +1,30 @@
 # Made-up plan used only by the tests.
-schema_version = 1
+schema_version = 2
+kind = "comparison"
 title = "Shorter system prompt"
 hypothesis = "Removing repeated tool advice from the prompt cuts cost without hurting the score."
 change = "System prompt drops its second paragraph."
-expected_effect_points = 0
+claim = "cost"
 tries_per_task = 3
+sandbox = "daytona"
 cost_cap_usd = 50
+trial_cost_cap_usd = 1.5
 
 [baseline]
-git_ref = "main"
+kind = "halter"
+commit = "2222222222222222222222222222222222222222"
+profile = "harbor/example-model.toml"
 
 [candidate]
-git_ref = "shorter-prompt"
+kind = "halter"
+commit = "5555555555555555555555555555555555555555"
+profile = "harbor/example-model.toml"
 
 [model]
 id = "example-model-1"
 provider = "example-provider"
+snapshot = "example-model-1-2027-01-01"
 
 [tasks]
-dataset = "example-bench"
-dataset_version = "1.0"
-split = "held-out"
-
-[pass_rule]
-confidence = 0.90
-rule = "Keep when the lower edge of the paired interval is above zero."
+split_file = "splits/example-pool.json"
+split = "dev"

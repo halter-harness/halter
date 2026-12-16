@@ -1,121 +1,373 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/halter-harness/halter/experiments/schema/result.schema.json",
-  "title": "Experiment result",
-  "description": "result.json: written only by the Python eval tool after the run, never by hand.",
+  "title": "Experiment result, version 2",
+  "description": "result.json: written only by halter-result after a comparison has run, never by hand. Its task rows hold every try, so every other number in it can be worked out again from them.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "plan_sha256", "started_at", "finished_at", "harbor", "harness_manifest", "dataset", "tries_per_task", "trial_counts", "scores", "paired_difference", "cost_usd", "decision", "stats", "trace_links"],
+  "required": ["schema_version", "plan_sha256", "split", "claim", "started_at", "finished_at", "harbor", "tool", "arms", "paired_difference", "cost_per_solve_difference", "lost_tries_difference", "decision", "tasks_left_out", "tasks_turned", "tasks_nobody_solved", "task_rows"],
   "properties": {
-    "schema_version": { "const": 1 },
-    "plan_sha256": { "$ref": "#/$defs/sha256", "description": "Hash of plan.toml as it was when the run started. CI fails if plan.toml changes afterwards." },
-    "started_at": { "type": "string", "format": "date-time" },
-    "finished_at": { "type": "string", "format": "date-time" },
+    "schema_version": { "const": 2 },
+    "plan_sha256": { "$ref": "#/$defs/sha256", "description": "Hash of plan.toml as it was when the result was written. CI fails if plan.toml changes afterwards." },
+    "split": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "sha256", "split"],
+      "properties": {
+        "file": { "type": "string", "pattern": "^splits/[a-z0-9][a-z0-9.-]*\\.json$", "description": "The plan's split file, relative to the experiments folder." },
+        "sha256": { "$ref": "#/$defs/sha256", "description": "Hash of the split file's bytes. CI fails if it no longer matches the file." },
+        "split": { "enum": ["dev", "held-out"] }
+      }
+    },
+    "claim": { "enum": ["score", "cost"], "description": "Copied from the plan." },
+    "started_at": { "type": "string", "format": "date-time", "description": "When the first trial started." },
+    "finished_at": { "type": "string", "format": "date-time", "description": "When the last trial finished." },
     "harbor": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["job_ids", "lock_sha256"],
-      "properties": {
-        "job_ids": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
-        "lock_sha256": { "$ref": "#/$defs/sha256" }
-      }
-    },
-    "harness_manifest": {
-      "type": "object",
-      "description": "Copied from the run manifest the halter binary emits.",
-      "additionalProperties": false,
-      "required": ["version", "commit", "dirty", "profile_sha256", "model_id", "provider"],
+      "required": ["version", "jobs"],
       "properties": {
         "version": { "type": "string", "minLength": 1 },
-        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-        "dirty": { "type": "boolean" },
-        "profile_sha256": { "$ref": "#/$defs/sha256" },
-        "model_id": { "type": "string", "minLength": 1 },
-        "provider": { "type": "string", "minLength": 1 }
+        "jobs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "benchmark", "lock_sha256"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "description": "The job's folder name." },
+              "benchmark": { "$ref": "#/$defs/benchmark" },
+              "lock_sha256": { "$ref": "#/$defs/sha256", "description": "Hash of the job's lock.json, which ties the result to the job folder." },
+              "hub_url": { "type": "string", "format": "uri", "description": "The job's private copy on Harbor Hub, where its traces are. Left out when the job was not uploaded." }
+            }
+          }
+        }
       }
     },
-    "dataset": {
+    "tool": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "version", "split_sha256"],
+      "required": ["version", "bootstrap_seed", "bootstrap_draws"],
       "properties": {
-        "name": { "type": "string", "minLength": 1 },
-        "version": { "type": "string", "minLength": 1 },
-        "split_sha256": { "$ref": "#/$defs/sha256" }
+        "version": { "type": "string", "minLength": 1, "description": "The halter-harness package version that wrote the result." },
+        "bootstrap_seed": { "type": "integer", "minimum": 0 },
+        "bootstrap_draws": { "type": "integer", "minimum": 1 }
       }
     },
-    "tries_per_task": { "type": "integer", "minimum": 1 },
-    "trial_counts": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["run", "graded", "infrastructure_error", "excluded"],
-      "properties": {
-        "run": { "type": "integer", "minimum": 0 },
-        "graded": { "type": "integer", "minimum": 0 },
-        "infrastructure_error": { "type": "integer", "minimum": 0 },
-        "excluded": { "type": "integer", "minimum": 0 },
-        "exclusion_reasons": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "scores": {
+    "arms": {
       "type": "object",
       "additionalProperties": false,
       "required": ["baseline", "candidate"],
       "properties": {
-        "baseline": { "$ref": "#/$defs/score" },
-        "candidate": { "$ref": "#/$defs/score" }
+        "baseline": { "$ref": "#/$defs/arm" },
+        "candidate": { "$ref": "#/$defs/arm" }
       }
     },
     "paired_difference": {
       "type": "object",
-      "description": "Candidate minus baseline, in percentage points, averaged per task first.",
+      "description": "Candidate minus baseline pass rate, in percentage points, worked out per task first. Every task weighs the same.",
       "additionalProperties": false,
-      "required": ["estimate", "lower", "upper", "confidence", "method"],
+      "required": ["confidence", "tasks", "estimate", "paired_t", "bootstrap", "per_benchmark"],
       "properties": {
+        "confidence": { "const": 0.9 },
+        "tasks": { "type": "integer", "minimum": 1, "description": "Tasks with a graded try in both arms." },
         "estimate": { "type": "number" },
-        "lower": { "type": "number" },
-        "upper": { "type": "number" },
-        "confidence": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
-        "method": { "enum": ["paired-t", "task-bootstrap"] }
+        "paired_t": { "$ref": "#/$defs/interval" },
+        "bootstrap": { "$ref": "#/$defs/interval", "description": "Projects drawn with replacement, so the tasks of one project stay together." },
+        "per_benchmark": {
+          "type": "array",
+          "description": "The same for each benchmark alone, for reading only. The decision uses all tasks together.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["benchmark", "tasks", "estimate", "paired_t"],
+            "properties": {
+              "benchmark": { "$ref": "#/$defs/benchmark" },
+              "tasks": { "type": "integer", "minimum": 1 },
+              "estimate": { "type": "number" },
+              "paired_t": { "$ref": "#/$defs/interval" }
+            }
+          }
+        }
       }
     },
-    "cost_usd": {
+    "cost_per_solve_difference": {
+      "type": "object",
+      "description": "Candidate minus baseline cost per solved try, in US dollars, with a 90% bootstrap interval by project. An edge is null when it lies beyond any number, because an arm solved nothing in enough draws.",
+      "additionalProperties": false,
+      "required": ["estimate", "lower", "upper"],
+      "properties": {
+        "estimate": { "type": ["number", "null"] },
+        "lower": { "type": ["number", "null"] },
+        "upper": { "type": ["number", "null"] }
+      }
+    },
+    "lost_tries_difference": {
+      "type": "object",
+      "description": "Each arm's share of planned tries that were lost, and the paired 90% interval of the per-task difference, candidate minus baseline, in percentage points.",
+      "additionalProperties": false,
+      "required": ["baseline_percent", "candidate_percent", "estimate", "paired_t"],
+      "properties": {
+        "baseline_percent": { "$ref": "#/$defs/percent" },
+        "candidate_percent": { "$ref": "#/$defs/percent" },
+        "estimate": { "type": "number" },
+        "paired_t": { "$ref": "#/$defs/interval" }
+      }
+    },
+    "decision": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["baseline", "candidate"],
+      "required": ["outcome", "decided_by"],
       "properties": {
-        "baseline": { "type": "number", "minimum": 0 },
-        "candidate": { "type": "number", "minimum": 0 }
+        "outcome": { "enum": ["keep", "keep-for-cost", "vetoed", "not-proven"] },
+        "decided_by": {
+          "enum": ["lost-tries-veto", "score-rule", "cost-rule", "no-rule"],
+          "description": "The rule that decided, taken in this order: the veto, then the keep rule of the plan's claim, else not proven."
+        },
+        "worth_a_confirm": { "type": "boolean", "description": "On the development split only: whether the change goes on to a confirm." }
       }
     },
-    "decision": { "enum": ["keep", "not-proven", "vetoed"] },
-    "veto_reason": { "type": "string", "description": "Required when the decision is vetoed." },
-    "stats": {
+    "relabelling": {
       "type": "object",
+      "description": "Only when both arms are the same build: the tries of each task dealt into two arms at random, and the share of deals the paired interval keeps.",
       "additionalProperties": false,
-      "required": ["script_version"],
+      "required": ["seed", "deals", "kept_percent"],
       "properties": {
-        "script_version": { "type": "string", "minLength": 1 },
-        "bootstrap_seed": { "type": "integer" }
+        "seed": { "type": "integer", "minimum": 0 },
+        "deals": { "type": "integer", "minimum": 1 },
+        "kept_percent": { "$ref": "#/$defs/percent" }
       }
     },
-    "trace_links": {
-      "type": "object",
-      "description": "Where the full traces live. The repo holds entries, not artifacts.",
-      "additionalProperties": { "type": "string", "format": "uri" }
+    "tasks_left_out": {
+      "type": "array",
+      "description": "Tasks with no graded try in at least one arm, left out of both.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["benchmark", "task", "reason"],
+        "properties": {
+          "benchmark": { "$ref": "#/$defs/benchmark" },
+          "task": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "tasks_turned": {
+      "type": "array",
+      "description": "Tasks the baseline solved on every try and the candidate on none.",
+      "items": { "$ref": "#/$defs/task_name" }
+    },
+    "tasks_nobody_solved": {
+      "type": "array",
+      "description": "Tasks that failed on every try of both arms.",
+      "items": { "$ref": "#/$defs/task_name" }
+    },
+    "task_rows": {
+      "type": "array",
+      "minItems": 2,
+      "description": "One row for each task and arm, with every try.",
+      "items": { "$ref": "#/$defs/task_row" }
     }
   },
-  "if": { "properties": { "decision": { "const": "vetoed" } } },
-  "then": { "required": ["veto_reason"] },
+  "allOf": [
+    { "$ref": "#/$defs/decision_vetoed" },
+    { "$ref": "#/$defs/decision_keep" },
+    { "$ref": "#/$defs/decision_keep_for_cost" },
+    { "$ref": "#/$defs/decision_not_proven" },
+    {
+      "if": { "properties": { "split": { "properties": { "split": { "const": "dev" } } } } },
+      "then": { "properties": { "decision": { "required": ["worth_a_confirm"] } } },
+      "else": { "properties": { "decision": { "not": { "required": ["worth_a_confirm"] } } } }
+    }
+  ],
   "$defs": {
+    "decision_vetoed": {
+      "description": "Each outcome goes with the one rule that can give it, and a keep with the plan's claim.",
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "vetoed" } } } } },
+      "then": { "properties": { "decision": { "properties": { "decided_by": { "const": "lost-tries-veto" } } } } }
+    },
+    "decision_keep": {
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "keep" } } } } },
+      "then": { "properties": { "claim": { "const": "score" }, "decision": { "properties": { "decided_by": { "const": "score-rule" } } } } }
+    },
+    "decision_keep_for_cost": {
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "keep-for-cost" } } } } },
+      "then": { "properties": { "claim": { "const": "cost" }, "decision": { "properties": { "decided_by": { "const": "cost-rule" } } } } }
+    },
+    "decision_not_proven": {
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "not-proven" } } } } },
+      "then": { "properties": { "decision": { "properties": { "decided_by": { "const": "no-rule" } } } } }
+    },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "score": {
+    "benchmark": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
+    "percent": { "type": "number", "minimum": 0, "maximum": 100 },
+    "count": { "type": "integer", "minimum": 0 },
+    "interval": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["solved_percent"],
+      "required": ["lower", "upper"],
       "properties": {
-        "solved_percent": { "type": "number", "minimum": 0, "maximum": 100 }
+        "lower": { "type": "number" },
+        "upper": { "type": "number" }
       }
+    },
+    "task_name": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["benchmark", "task"],
+      "properties": {
+        "benchmark": { "$ref": "#/$defs/benchmark" },
+        "task": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uncached_input", "cached_input", "output"],
+      "properties": {
+        "uncached_input": { "$ref": "#/$defs/count" },
+        "cached_input": { "$ref": "#/$defs/count" },
+        "output": { "$ref": "#/$defs/count" }
+      }
+    },
+    "manifest": {
+      "description": "What the arm was. For Halter, read from the first line of its session records and from its replies. For another harness, read from Harbor's trial files.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": { "kind": { "enum": ["halter", "reference"] } },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "halter" } }, "required": ["kind"] },
+          "then": {
+            "additionalProperties": false,
+            "required": ["kind", "version", "commit", "dirty", "profile_sha256", "models", "backend_ids"],
+            "properties": {
+              "kind": { "const": "halter" },
+              "version": { "type": "string", "minLength": 1 },
+              "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "dirty": { "const": false, "description": "A build with uncommitted changes is refused before counting." },
+              "profile_sha256": { "$ref": "#/$defs/sha256" },
+              "models": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Every model name the arm's replies carried." },
+              "backend_ids": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Every backend id the arm's replies carried." }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "reference" } }, "required": ["kind"] },
+          "then": {
+            "additionalProperties": false,
+            "required": ["kind", "agent", "version", "model"],
+            "properties": {
+              "kind": { "const": "reference" },
+              "agent": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "minLength": 1 },
+              "model": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      ]
+    },
+    "arm": {
+      "description": "The numbers of the result card for one arm. A Halter-only number is left out for another harness, which leaves no session record.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest", "planned_tries", "graded_tries", "lost_tries", "score", "per_benchmark", "board_average_percent", "solved_every_try_percent", "solved_once_percent", "cost", "tokens", "ended_at_task_time_limit", "source_fetches", "patches_not_applied", "median_minutes"],
+      "properties": {
+        "manifest": { "$ref": "#/$defs/manifest" },
+        "planned_tries": { "$ref": "#/$defs/count" },
+        "graded_tries": { "$ref": "#/$defs/count" },
+        "lost_tries": {
+          "type": "object",
+          "description": "Lost tries by Harbor error class.",
+          "additionalProperties": { "$ref": "#/$defs/count" }
+        },
+        "score": {
+          "type": "object",
+          "description": "The mean of the task pass rates, in percent, with a 95% t interval over tasks.",
+          "additionalProperties": false,
+          "required": ["percent", "lower", "upper"],
+          "properties": {
+            "percent": { "$ref": "#/$defs/percent" },
+            "lower": { "type": "number" },
+            "upper": { "type": "number" }
+          }
+        },
+        "per_benchmark": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["benchmark", "percent"],
+            "properties": {
+              "benchmark": { "$ref": "#/$defs/benchmark" },
+              "percent": { "$ref": "#/$defs/percent" }
+            }
+          }
+        },
+        "board_average_percent": { "$ref": "#/$defs/percent", "description": "The plain average of the benchmark scores, the board's headline figure." },
+        "solved_every_try_percent": { "$ref": "#/$defs/percent" },
+        "solved_once_percent": { "$ref": "#/$defs/percent" },
+        "cost": {
+          "type": "object",
+          "description": "Worked out from the token counts and the price table of the plan's baseline profile.",
+          "additionalProperties": false,
+          "required": ["total_usd", "per_trial_usd", "per_solve_usd", "trials_without_tokens"],
+          "properties": {
+            "total_usd": { "type": "number", "minimum": 0 },
+            "per_trial_usd": { "type": "number", "minimum": 0 },
+            "per_solve_usd": { "type": ["number", "null"], "minimum": 0, "description": "Null when the arm solved nothing." },
+            "recorded_usd": { "type": "number", "minimum": 0, "description": "Halter only: the cost its own records show." },
+            "trials_without_tokens": { "$ref": "#/$defs/count" }
+          }
+        },
+        "tokens": { "$ref": "#/$defs/tokens" },
+        "false_done_percent": { "type": ["number", "null"], "minimum": 0, "maximum": 100, "description": "Halter only: of the trials Halter ended as completed, the share the grader failed. Null when none ended as completed." },
+        "end_reasons": {
+          "type": "object",
+          "description": "Halter only: trials by the end reason of their record.",
+          "additionalProperties": { "$ref": "#/$defs/count" }
+        },
+        "ended_at_task_time_limit": { "$ref": "#/$defs/count" },
+        "source_fetches": { "$ref": "#/$defs/count", "description": "Trials whose commands name the benchmark's repository or Harbor Hub." },
+        "patches_not_applied": { "$ref": "#/$defs/count", "description": "Tries whose commits the grader could not apply." },
+        "median_minutes": { "type": "number", "minimum": 0 }
+      }
+    },
+    "task_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["benchmark", "task", "project", "arm", "tries"],
+      "properties": {
+        "benchmark": { "$ref": "#/$defs/benchmark" },
+        "task": { "type": "string", "minLength": 1 },
+        "project": { "type": "string", "minLength": 1, "description": "From the split file; the bootstrap draws whole projects." },
+        "arm": { "enum": ["baseline", "candidate"] },
+        "tries": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/try" } }
+      }
+    },
+    "try": {
+      "type": "object",
+      "description": "One trial. A graded try has a reward of 0 or 1. A lost try has the Harbor error class that lost it and counts in neither the solved count nor the total.",
+      "additionalProperties": false,
+      "required": ["trial_name", "result_sha256", "minutes", "fetched_task_source"],
+      "properties": {
+        "trial_name": { "type": "string", "minLength": 1, "description": "Harbor's name for the trial." },
+        "result_sha256": { "$ref": "#/$defs/sha256", "description": "Hash of the trial's result.json in the job folder." },
+        "reward": { "enum": [0, 1] },
+        "lost_class": { "type": "string", "minLength": 1 },
+        "error_class": { "type": "string", "minLength": 1, "description": "The Harbor error class of a graded try that ended in one, such as a crash." },
+        "end_reason": { "type": "string", "minLength": 1, "description": "Halter only: the end reason of the record's last prompt." },
+        "tokens": { "$ref": "#/$defs/tokens", "description": "Left out when the trial has no token counts." },
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "minutes": { "type": "number", "minimum": 0 },
+        "fetched_task_source": { "type": "boolean" },
+        "patch_applied": { "type": "boolean", "description": "Only for a benchmark that grades the agent's commits as a patch." }
+      },
+      "oneOf": [
+        { "required": ["reward"], "not": { "required": ["lost_class"] } },
+        { "required": ["lost_class"], "not": { "required": ["reward"] } }
+      ]
     }
   }
 }
