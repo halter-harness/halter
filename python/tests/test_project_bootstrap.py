@@ -102,7 +102,9 @@ def test_levels_of_1_and_99_percent_are_accepted() -> None:
     assert percentile_interval(0.0, draws, 99) == Interval(0.0, 1.0, 199.0)
 
 
-@pytest.mark.parametrize(("draws", "level"), [([], 90), ([1.0], 0), ([1.0], 100), ([1.0], 101)])
+@pytest.mark.parametrize(
+    ("draws", "level"), [([], 90), ([1.0], 0), ([1.0], 100), ([1.0], 101), ([1.0], -5)]
+)
 def test_percentiles_of_no_draws_or_at_a_bad_level_are_refused(
     draws: list[float], level: int
 ) -> None:

@@ -239,13 +239,22 @@ def test_the_mean_does_not_depend_on_the_order_of_the_values() -> None:
 
 
 @pytest.mark.parametrize(
-    ("values", "level"), [([1.0], 90), ([], 90), ([1.0, 2.0], 0), ([1.0, 2.0], 100)]
+    ("values", "level"),
+    [([1.0], 90), ([], 90), ([1.0, 2.0], 0), ([1.0, 2.0], 100), ([1.0, 2.0], -5)],
 )
 def test_an_interval_with_too_few_values_or_a_bad_level_is_refused(
     values: list[float], level: int
 ) -> None:
     with pytest.raises(ValueError):
         t_interval(values, level)
+
+
+def test_two_values_and_levels_of_1_and_99_percent_are_accepted() -> None:
+    # With 1 degree of freedom t is a Cauchy variable, whose percentile at p is tan((p - 1/2) pi).
+    narrow = t_interval([0.0, 2.0], 1)
+    assert narrow.high - narrow.estimate == pytest.approx(math.tan(0.005 * math.pi), rel=1e-10)
+    wide = t_interval([0.0, 2.0], 99)
+    assert wide.high - wide.estimate == pytest.approx(math.tan(0.495 * math.pi), rel=1e-10)
 
 
 def test_the_interval_keeps_between_3_and_7_percent_of_comparisons_with_no_real_difference() -> (
