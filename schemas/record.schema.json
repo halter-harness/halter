@@ -363,6 +363,10 @@
           "description": "What the model will be shown.",
           "type": "string"
         },
+        "output_file": {
+          "description": "Where the whole output was saved, as a path inside the session folder, or none when\nit was short or could not be saved.",
+          "type": "string"
+        },
         "status": {
           "description": "How the call ended.",
           "$ref": "#/$defs/ToolStatus"

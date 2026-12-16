@@ -18,13 +18,38 @@ use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::event::ToolStatus;
+use crate::tool::output_file::{
+    NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
+};
 
 /// How much of the start and of the end of a command's output is kept.
 const KEPT_BYTES: usize = 8 * 1024;
 
-/// The line the model sees in place of the middle of a long output, with `{bytes}` standing for
-/// how many bytes were left out. It is fixed text the model sees, so the prompt changelog lists it.
-pub(crate) const LEFT_OUT_LINE: &str = "[{bytes} bytes left out]";
+// The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
+// bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
+// `{reason}` for why nothing was saved. They are fixed text the model sees, so the prompt
+// changelog lists them.
+
+/// The line for an output saved whole.
+pub(crate) const LEFT_OUT_SAVED_LINE: &str =
+    "[{bytes} bytes left out. The full output is in $HALTER_OUTPUTS/{file}]";
+
+/// The line for an output whose saving a limit stopped.
+pub(crate) const LEFT_OUT_PART_SAVED_LINE: &str =
+    "[{bytes} bytes left out. Only the first {saved} bytes are in $HALTER_OUTPUTS/{file}]";
+
+/// The line for an output that could not be saved.
+pub(crate) const LEFT_OUT_NOT_SAVED_LINE: &str =
+    "[{bytes} bytes left out. The full output was not saved: {reason}]";
+
+/// The reason given when the session's files already hold its limit.
+pub(crate) const SESSION_LIMIT_REASON: &str = "the session's limit for saved output is reached";
+
+/// The reason given when the disk is nearly full.
+pub(crate) const DISK_NEARLY_FULL_REASON: &str = "the disk is nearly full";
+
+/// The reason given when the disk could not keep up with the output.
+pub(crate) const DISK_TOO_SLOW_REASON: &str = "the disk could not keep up with the output";
 
 /// How long a stopped command gets to exit after the polite signal, before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
@@ -108,6 +133,9 @@ pub struct ShellRun {
     pub bytes_left_out: u64,
     /// How long the command ran, by the clock passed in.
     pub duration: Duration,
+    /// Where the whole output was saved, as a path inside the session folder, or none when it
+    /// was short or could not be saved.
+    pub output_file: Option<String>,
 }
 
 impl ShellRun {
@@ -143,17 +171,19 @@ impl ShellRun {
 pub struct Shell {
     workspace: PathBuf,
     hidden_env: Vec<String>,
+    outputs: OutputFolder,
     leftover_output: JoinSet<()>,
 }
 
 impl Shell {
     /// Makes a shell whose commands start in `workspace`, with the variables named in
     /// `hidden_env`, such as the one holding the model's API key, taken out of their
-    /// environment.
-    pub fn new(workspace: PathBuf, hidden_env: Vec<String>) -> Shell {
+    /// environment, and whose long outputs are saved in `outputs`.
+    pub fn new(workspace: PathBuf, hidden_env: Vec<String>, outputs: OutputFolder) -> Shell {
         Shell {
             workspace,
             hidden_env,
+            outputs,
             leftover_output: JoinSet::new(),
         }
     }
@@ -163,7 +193,7 @@ impl Shell {
     /// A caller can rely on this:
     /// - The command starts in the workspace in a new process group, with standard input
     ///   empty, standard output and standard error on one pipe, `GIT_TERMINAL_PROMPT=0`, and
-    ///   none of the hidden variables.
+    ///   none of the hidden variables. `HALTER_OUTPUTS` holds the outputs folder's path.
     /// - When `limit` runs out or `cancel` resolves, the whole group gets SIGTERM and SIGCONT.
     ///   It gets SIGKILL `GRACE` later, or as soon as bash has exited and nothing holds the
     ///   output open any more, and again once bash has been reaped. The call returns once bash
@@ -178,9 +208,15 @@ impl Shell {
     ///   group again, which reaches a process forked as the first kill came, and exits.
     /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
     ///   bytes that are not UTF-8 as U+FFFD.
+    /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
+    ///   up to the limits, and the line in its middle names the file through `HALTER_OUTPUTS`.
+    ///   `seq` is the record number of the call's `tool_call_started` line. A file that cannot
+    ///   be written leaves the result as it would be without it, and the line says so. The
+    ///   file is closed before this returns.
     pub async fn run(
         &mut self,
         command: &str,
+        seq: u64,
         limit: TimeLimit,
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
@@ -188,9 +224,11 @@ impl Shell {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
+        let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
         let (ending, capped) = match self.start(command) {
             Ok(running) => {
-                let (ending, capped, still_open) = running.finish(limit, clock, cancel).await;
+                let (ending, capped, still_open) =
+                    running.finish(limit, clock, cancel, saver).await;
                 if let Some(output) = still_open {
                     self.leftover_output.spawn(discard(output));
                 }
@@ -201,11 +239,17 @@ impl Shell {
         // The clock can be stepped back while a command runs. A time that went backwards
         // counts as no time.
         let duration = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
+        self.outputs.count(&capped.saved);
+        let output_file = match &capped.saved {
+            Saved::File { name, .. } => Some(format!("{OUTPUTS_FOLDER}/{name}")),
+            Saved::NoNeed | Saved::Not(_) => None,
+        };
         ShellRun {
             output: model_text(&ending, &capped.text),
             bytes_left_out: capped.bytes_left_out,
             ending,
             duration,
+            output_file,
         }
     }
 
@@ -229,6 +273,7 @@ impl Shell {
             .stdout(writer_too)
             .stderr(writer)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env(OUTPUTS_VARIABLE, self.outputs.path())
             .process_group(0);
         if let Some(startup) = std::env::var_os("BASH_ENV") {
             bash.arg(startup);
@@ -283,8 +328,9 @@ impl Running {
         limit: TimeLimit,
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
+        saver: OutputSaver,
     ) -> (Ending, Capped, Option<Receiver>) {
-        let mut cap = OutputCap::default();
+        let mut cap = OutputCap::new(saver);
         let mut reading = Reading::Open;
         let ending = {
             let mut read = pin!(read_into(&mut self.output, &mut cap));
@@ -544,17 +590,29 @@ fn send(group: Pid, signal: Signal) {
     let _ = killpg(group, signal);
 }
 
-/// A command's output with its middle cut out.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// A command's output with its middle cut out, and what was saved of it.
+#[derive(Debug, PartialEq, Eq)]
 struct Capped {
     text: String,
     bytes_left_out: u64,
+    saved: Saved,
+}
+
+impl Default for Capped {
+    fn default() -> Capped {
+        Capped {
+            text: String::new(),
+            bytes_left_out: 0,
+            saved: Saved::NoNeed,
+        }
+    }
 }
 
 /// Keeps the first and last `KEPT_BYTES` of a stream as it arrives, so a long output never sits
-/// in memory.
-#[derive(Debug, Default)]
+/// in memory, and passes every byte to the saver.
+#[derive(Debug)]
 struct OutputCap {
+    saver: OutputSaver,
     head: Vec<u8>,
     // The last bytes after the head, oldest first once rotated by `start`.
     tail: Vec<u8>,
@@ -564,7 +622,19 @@ struct OutputCap {
 }
 
 impl OutputCap {
+    fn new(saver: OutputSaver) -> OutputCap {
+        OutputCap {
+            saver,
+            head: Vec::new(),
+            tail: Vec::new(),
+            start: 0,
+            total: 0,
+            read_error: None,
+        }
+    }
+
     fn push(&mut self, mut bytes: &[u8]) {
+        self.saver.push(bytes);
         self.total += bytes.len() as u64;
         let room = KEPT_BYTES - self.head.len();
         let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
@@ -595,6 +665,7 @@ impl OutputCap {
 
     fn finish(mut self) -> Capped {
         self.tail.rotate_left(self.start);
+        let saved = self.saver.finish();
         let kept = (self.head.len() + self.tail.len()) as u64;
         let mut capped = if kept == self.total {
             let mut all = self.head;
@@ -602,6 +673,7 @@ impl OutputCap {
             Capped {
                 text: String::from_utf8_lossy(&all).into_owned(),
                 bytes_left_out: 0,
+                saved,
             }
         } else {
             let head = &self.head[..whole_chars_end(&self.head)];
@@ -611,16 +683,52 @@ impl OutputCap {
                 text: format!(
                     "{}\n{}\n{}",
                     String::from_utf8_lossy(head),
-                    LEFT_OUT_LINE.replace("{bytes}", &left_out.to_string()),
+                    left_out_line(left_out, &saved),
                     String::from_utf8_lossy(tail)
                 ),
                 bytes_left_out: left_out,
+                saved,
             }
         };
         if let Some(note) = self.read_error {
             capped.text.push_str(&note);
         }
         capped
+    }
+}
+
+/// The line in place of the middle of an output, which says where the whole output is.
+fn left_out_line(left_out: u64, saved: &Saved) -> String {
+    // `{bytes}` goes in first, so a reason that happens to hold that text is left alone.
+    let with_bytes = |template: &str| template.replace("{bytes}", &left_out.to_string());
+    match saved {
+        Saved::File {
+            name, whole: true, ..
+        } => with_bytes(LEFT_OUT_SAVED_LINE).replace("{file}", name),
+        Saved::File {
+            name,
+            bytes,
+            whole: false,
+        } => with_bytes(LEFT_OUT_PART_SAVED_LINE)
+            .replace("{saved}", &bytes.to_string())
+            .replace("{file}", name),
+        Saved::Not(NotSaved::SessionLimitReached) => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", SESSION_LIMIT_REASON)
+        }
+        Saved::Not(NotSaved::DiskNearlyFull) => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", DISK_NEARLY_FULL_REASON)
+        }
+        Saved::Not(NotSaved::DiskTooSlow) => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", DISK_TOO_SLOW_REASON)
+        }
+        Saved::Not(NotSaved::WriteFailed(reason)) => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", reason)
+        }
+        // The saver makes a file for every output longer than the part kept, so this does not
+        // come; if it did, the line would still be true.
+        Saved::NoNeed => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", "no file was made")
+        }
     }
 }
 
@@ -716,7 +824,10 @@ impl fmt::Display for Seconds {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::tool::output_file::OutputLimits;
 
     /// Runs `command` behind the gate as `Shell::start` does, passing `startup` the way it
     /// passes Halter's `BASH_ENV`, then writes `input` to bash's input and closes it. Returns
@@ -829,8 +940,27 @@ mod tests {
         assert_eq!((code, output), plain_bash(command));
     }
 
+    /// A cap whose saver has no room, so it never touches the disk and every cut output reads
+    /// as not saved.
+    fn cap_with_no_room() -> OutputCap {
+        let limits = OutputLimits {
+            per_call: 0,
+            per_session: 0,
+        };
+        let folder = OutputFolder::new(Path::new("/nonexistent-halter-session"), limits);
+        OutputCap::new(folder.saver(1).shown_whole_up_to(2 * KEPT_BYTES))
+    }
+
+    /// The line for `left_out` bytes cut from an output that `cap_with_no_room` could not save.
+    fn not_saved_line(left_out: usize) -> String {
+        format!(
+            "[{left_out} bytes left out. The full output was not saved: the session's limit for \
+             saved output is reached]"
+        )
+    }
+
     fn capped(chunks: &[&[u8]]) -> Capped {
-        let mut cap = OutputCap::default();
+        let mut cap = cap_with_no_room();
         for chunk in chunks {
             cap.push(chunk);
         }
@@ -858,9 +988,9 @@ mod tests {
         let pieces = capped(&in_pieces);
 
         let expected = format!(
-            "{}\n[{} bytes left out]\n{}",
+            "{}\n{}\n{}",
             String::from_utf8_lossy(&bytes[..KEPT_BYTES]),
-            KEPT_BYTES + 5,
+            not_saved_line(KEPT_BYTES + 5),
             String::from_utf8_lossy(&bytes[bytes.len() - KEPT_BYTES..])
         );
         assert_eq!(whole.text, expected);
@@ -884,7 +1014,7 @@ mod tests {
         assert_eq!(capped.bytes_left_out, left_out as u64);
         assert_eq!(
             capped.text,
-            format!("{head}\n[{left_out} bytes left out]\n{tail}")
+            format!("{head}\n{}\n{tail}", not_saved_line(left_out))
         );
     }
 
@@ -904,7 +1034,7 @@ mod tests {
 
     #[test]
     fn a_read_error_is_shown_after_the_output() {
-        let mut cap = OutputCap::default();
+        let mut cap = cap_with_no_room();
         cap.push(b"partial");
         cap.note_read_error(&io::Error::other("broken"));
 
@@ -957,7 +1087,7 @@ mod tests {
         // closes the output within the bound.
         watchdog.kill_again();
         let stopped = tokio::time::timeout(Duration::from_secs(1), async {
-            read_into(&mut output, &mut OutputCap::default())
+            read_into(&mut output, &mut cap_with_no_room())
                 .await
                 .unwrap();
             (
@@ -997,7 +1127,7 @@ mod tests {
         // The end of the pipe closes as it would if Halter died.
         drop(alive);
         let mut output = Receiver::from_owned_fd(output.into()).unwrap();
-        let mut cap = OutputCap::default();
+        let mut cap = cap_with_no_room();
         let stopped = tokio::time::timeout(Duration::from_secs(3), async {
             read_into(&mut output, &mut cap).await.unwrap();
             bash.wait().await.unwrap()

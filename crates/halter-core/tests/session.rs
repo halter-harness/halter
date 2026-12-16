@@ -1842,3 +1842,31 @@ async fn the_backend_a_reply_names_is_kept_on_its_line_and_left_out_when_none() 
         .unwrap();
     assert!(!serde_json::to_string(reply).unwrap().contains("backend"));
 }
+
+#[tokio::test]
+async fn a_long_output_is_saved_under_its_record_number_whatever_the_call_id() {
+    let script = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![shell("../../escape", "seq 1 20000")],
+        ),
+        done("Done."),
+    ];
+
+    let (ended, scratch) = run(script, limits()).await;
+
+    let started = ended
+        .lines
+        .iter()
+        .find(|line| matches!(line.entry, Entry::ToolCallStarted { .. }))
+        .unwrap();
+    let saved_as = format!("outputs/{}.txt", started.seq);
+    assert!(ended.entries().iter().any(|entry| matches!(
+        entry,
+        Entry::ToolCallFinished { output_file: Some(file), .. } if *file == saved_as
+    )));
+    let session = scratch.sessions().join(SESSION);
+    let saved = fs::read_to_string(session.join(&saved_as)).unwrap();
+    assert_eq!(saved.lines().count(), 20_000);
+    assert!(!scratch.0.join("escape").exists());
+}

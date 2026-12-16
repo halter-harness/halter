@@ -8,9 +8,13 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::event::ToolStatus;
+use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 
 const LIMIT: TimeLimit = TimeLimit::Command(Duration::from_secs(120));
+
+/// The record number the tests give a call's `tool_call_started` line.
+const SEQ: u64 = 7;
 
 /// A folder under the system's temporary folder, removed when the test ends.
 struct Scratch(PathBuf);
@@ -44,8 +48,23 @@ fn clock() -> ManualClock {
     ManualClock::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
 }
 
+/// The session folder the tests use for a workspace: a folder inside it, so the scratch folder
+/// removes both.
+fn session_folder(workspace: &Path) -> PathBuf {
+    workspace.join(".session")
+}
+
 fn shell(workspace: &Path) -> Shell {
-    Shell::new(workspace.to_owned(), Vec::new())
+    shell_with_limits(workspace, OutputLimits::DEFAULT)
+}
+
+fn shell_with_limits(workspace: &Path, limits: OutputLimits) -> Shell {
+    // A test of a workspace that is missing must find it still missing.
+    if workspace.is_dir() {
+        fs::create_dir_all(session_folder(workspace)).expect("the scratch folder is writable");
+    }
+    let outputs = OutputFolder::new(&session_folder(workspace), limits);
+    Shell::new(workspace.to_owned(), Vec::new(), outputs)
 }
 
 /// Fails the test instead of hanging it when a command is not stopped. Real time is only the
@@ -57,7 +76,7 @@ async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
 }
 
 async fn run_to_end(command: &str, workspace: &Path) -> ShellRun {
-    within_3_seconds(shell(workspace).run(command, LIMIT, &clock(), pending())).await
+    within_3_seconds(shell(workspace).run(command, SEQ, LIMIT, &clock(), pending())).await
 }
 
 /// A named pipe that a command writes to, so a test can tell when the command got somewhere.
@@ -129,7 +148,7 @@ async fn run_letting_time_pass_in(
     };
     let command = ready.ready_at(&template);
     let clock = clock();
-    let run = shell.run(&command, limit, &clock, pending());
+    let run = shell.run(&command, SEQ, limit, &clock, pending());
     let pass_time = async {
         ready.closed().await;
         for &wait in waits {
@@ -188,10 +207,12 @@ async fn standard_input_is_empty() {
 async fn the_command_starts_in_the_workspace_without_hidden_variables() {
     let scratch = Scratch::new();
     let hidden = ["HOME".to_owned()];
-    let mut shell = Shell::new(scratch.path().to_owned(), hidden.to_vec());
+    let outputs = OutputFolder::new(&session_folder(scratch.path()), OutputLimits::DEFAULT);
+    let mut shell = Shell::new(scratch.path().to_owned(), hidden.to_vec(), outputs);
 
     let run = within_3_seconds(shell.run(
         r#"pwd -P; echo "${HOME-unset}"; echo "$GIT_TERMINAL_PROMPT""#,
+        SEQ,
         LIMIT,
         &clock(),
         pending(),
@@ -205,12 +226,26 @@ async fn the_command_starts_in_the_workspace_without_hidden_variables() {
     );
 }
 
-#[tokio::test]
-async fn a_long_output_keeps_its_first_and_last_8_kb() {
-    let scratch = Scratch::new();
-    let full: String = (1..=20_000)
+/// The numbers 1 to 20,000, one per line, as `seq 1 20000` prints them: 108,894 bytes.
+fn numbers() -> String {
+    (1..=20_000)
         .flat_map(|number| [number.to_string(), "\n".to_owned()])
-        .collect();
+        .collect()
+}
+
+/// The saved output of the call with record number `seq`.
+fn saved(workspace: &Path, seq: u64) -> PathBuf {
+    session_folder(workspace).join(format!("outputs/{seq}.txt"))
+}
+
+async fn run_in(shell: &mut Shell, command: &str, seq: u64) -> ShellRun {
+    within_3_seconds(shell.run(command, seq, LIMIT, &clock(), pending())).await
+}
+
+#[tokio::test]
+async fn a_long_output_keeps_its_first_and_last_8_kb_and_is_saved_whole() {
+    let scratch = Scratch::new();
+    let full = numbers();
 
     let run = run_to_end("seq 1 20000", scratch.path()).await;
 
@@ -219,10 +254,176 @@ async fn a_long_output_keeps_its_first_and_last_8_kb() {
     assert_eq!(
         run.output,
         format!(
-            "exit code 0\n{}\n[{left_out} bytes left out]\n{}",
+            "exit code 0\n{}\n[{left_out} bytes left out. The full output is in \
+             $HALTER_OUTPUTS/7.txt]\n{}",
             &full[..8192],
             &full[full.len() - 8192..]
         )
+    );
+    assert_eq!(run.output_file.as_deref(), Some("outputs/7.txt"));
+    assert_eq!(
+        fs::read_to_string(saved(scratch.path(), SEQ)).unwrap(),
+        full
+    );
+}
+
+#[tokio::test]
+async fn an_output_shown_whole_makes_no_file() {
+    let scratch = Scratch::new();
+
+    // 16 KiB is the most the model is shown whole.
+    let run = run_to_end("head -c 16384 /dev/zero", scratch.path()).await;
+
+    assert_eq!(run.bytes_left_out, 0);
+    assert_eq!(run.output_file, None);
+    assert!(!session_folder(scratch.path()).join("outputs").exists());
+}
+
+#[tokio::test]
+async fn commands_are_told_the_outputs_folder() {
+    let scratch = Scratch::new();
+
+    let run = run_to_end(r#"echo "$HALTER_OUTPUTS""#, scratch.path()).await;
+
+    let folder = session_folder(scratch.path()).join("outputs");
+    assert_eq!(run.output, format!("exit code 0\n{}\n", folder.display()));
+}
+
+#[tokio::test]
+async fn only_the_owner_can_read_the_saved_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+
+    run_to_end("seq 1 20000", scratch.path()).await;
+
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&session_folder(scratch.path()).join("outputs")), 0o700);
+    assert_eq!(mode(&saved(scratch.path(), SEQ)), 0o600);
+}
+
+#[tokio::test]
+async fn the_limit_for_one_call_stops_the_writing() {
+    let scratch = Scratch::new();
+    let limits = OutputLimits {
+        per_call: 20_000,
+        per_session: 1_000_000,
+    };
+    let mut shell = shell_with_limits(scratch.path(), limits);
+
+    let run = run_in(&mut shell, "seq 1 20000", SEQ).await;
+
+    assert!(
+        run.output
+            .contains("bytes left out. Only the first 20000 bytes are in $HALTER_OUTPUTS/7.txt]"),
+        "{}",
+        run.output
+    );
+    let file = fs::read_to_string(saved(scratch.path(), SEQ)).unwrap();
+    assert_eq!(file, numbers()[..20_000]);
+    assert_eq!(run.output_file.as_deref(), Some("outputs/7.txt"));
+}
+
+#[tokio::test]
+async fn the_limit_for_the_session_spans_its_calls() {
+    let scratch = Scratch::new();
+    let limits = OutputLimits {
+        per_call: 20_000,
+        per_session: 30_000,
+    };
+    let mut shell = shell_with_limits(scratch.path(), limits);
+
+    run_in(&mut shell, "seq 1 20000", 7).await;
+    let second = run_in(&mut shell, "seq 1 20000", 8).await;
+    let third = run_in(&mut shell, "seq 1 20000", 9).await;
+
+    assert!(
+        second
+            .output
+            .contains("Only the first 10000 bytes are in $HALTER_OUTPUTS/8.txt]"),
+        "{}",
+        second.output
+    );
+    assert!(
+        third.output.contains(
+            "bytes left out. The full output was not saved: the session's limit for saved \
+             output is reached]"
+        ),
+        "{}",
+        third.output
+    );
+    assert_eq!(third.output_file, None);
+    assert!(!saved(scratch.path(), 9).exists());
+}
+
+#[tokio::test]
+async fn a_resumed_session_counts_the_files_already_saved() {
+    let scratch = Scratch::new();
+    let outputs = session_folder(scratch.path()).join("outputs");
+    fs::create_dir_all(&outputs).unwrap();
+    fs::write(outputs.join("3.txt"), vec![b'x'; 25_000]).unwrap();
+    let limits = OutputLimits {
+        per_call: 20_000,
+        per_session: 30_000,
+    };
+    let mut shell = shell_with_limits(scratch.path(), limits);
+
+    let run = run_in(&mut shell, "seq 1 20000", SEQ).await;
+
+    assert!(
+        run.output
+            .contains("Only the first 5000 bytes are in $HALTER_OUTPUTS/7.txt]"),
+        "{}",
+        run.output
+    );
+}
+
+#[tokio::test]
+async fn an_output_that_cannot_be_saved_still_comes_back_cut() {
+    let scratch = Scratch::new();
+    // A file where the folder should be, so the folder cannot be made.
+    fs::create_dir_all(session_folder(scratch.path())).unwrap();
+    fs::write(session_folder(scratch.path()).join("outputs"), "").unwrap();
+    let full = numbers();
+
+    let run = run_to_end("seq 1 20000", scratch.path()).await;
+
+    assert_eq!(run.status(), ToolStatus::Completed);
+    assert!(
+        run.output
+            .starts_with(&format!("exit code 0\n{}\n", &full[..8192]))
+    );
+    assert!(run.output.ends_with(&full[full.len() - 8192..]));
+    // A folder that cannot be listed counts as full, so a resume cannot reset the limit.
+    assert!(
+        run.output.contains(
+            "bytes left out. The full output was not saved: the session's limit for saved \
+             output is reached]"
+        ),
+        "{}",
+        run.output
+    );
+    assert_eq!(run.output_file, None);
+}
+
+#[tokio::test]
+async fn a_link_where_the_file_goes_is_not_written_through() {
+    let scratch = Scratch::new();
+    let outputs = session_folder(scratch.path()).join("outputs");
+    fs::create_dir_all(&outputs).unwrap();
+    let target = scratch.path().join("target.txt");
+    fs::write(&target, "kept").unwrap();
+    std::os::unix::fs::symlink(&target, outputs.join("7.txt")).unwrap();
+
+    let run = run_to_end("seq 1 20000", scratch.path()).await;
+
+    assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+    assert!(fs::symlink_metadata(outputs.join("7.txt")).is_ok());
+    assert_eq!(run.output_file, None);
+    assert!(
+        run.output
+            .contains("The full output was not saved: File exists"),
+        "{}",
+        run.output
     );
 }
 
@@ -335,6 +536,7 @@ async fn a_cancel_stops_the_command() {
 
     let run = within_3_seconds(shell(scratch.path()).run(
         &ready.ready_at("sleep 30 & READY; exec sleep 30"),
+        SEQ,
         LIMIT,
         &clock(),
         ready.closed(),
@@ -397,7 +599,7 @@ async fn dropping_the_call_stops_the_command() {
     let clock = clock();
     let mut shell = shell(scratch.path());
 
-    let mut run = Box::pin(shell.run(&command, LIMIT, &clock, pending()));
+    let mut run = Box::pin(shell.run(&command, SEQ, LIMIT, &clock, pending()));
     within_3_seconds(async {
         tokio::select! {
             _ = &mut run => panic!("the command should still be running"),

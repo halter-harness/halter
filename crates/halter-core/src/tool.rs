@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub mod edit;
+pub mod output_file;
 pub mod shell;
 
 /// A tool as the model sees it: its name, what it does and the input it takes.

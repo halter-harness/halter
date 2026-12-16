@@ -526,6 +526,7 @@ mod tests {
             exit_code: Some(0),
             duration_ms: Some(5),
             bytes_left_out: 0,
+            output_file: None,
         }
     }
 
