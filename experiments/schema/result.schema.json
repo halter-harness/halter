@@ -171,6 +171,10 @@
     }
   },
   "allOf": [
+    { "$ref": "#/$defs/decision_vetoed" },
+    { "$ref": "#/$defs/decision_keep" },
+    { "$ref": "#/$defs/decision_keep_for_cost" },
+    { "$ref": "#/$defs/decision_not_proven" },
     {
       "if": { "properties": { "split": { "properties": { "split": { "const": "dev" } } } } },
       "then": { "properties": { "decision": { "required": ["worth_a_confirm"] } } },
@@ -178,6 +182,23 @@
     }
   ],
   "$defs": {
+    "decision_vetoed": {
+      "description": "Each outcome goes with the one rule that can give it, and a keep with the plan's claim.",
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "vetoed" } } } } },
+      "then": { "properties": { "decision": { "properties": { "decided_by": { "const": "lost-tries-veto" } } } } }
+    },
+    "decision_keep": {
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "keep" } } } } },
+      "then": { "properties": { "claim": { "const": "score" }, "decision": { "properties": { "decided_by": { "const": "score-rule" } } } } }
+    },
+    "decision_keep_for_cost": {
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "keep-for-cost" } } } } },
+      "then": { "properties": { "claim": { "const": "cost" }, "decision": { "properties": { "decided_by": { "const": "cost-rule" } } } } }
+    },
+    "decision_not_proven": {
+      "if": { "properties": { "decision": { "properties": { "outcome": { "const": "not-proven" } } } } },
+      "then": { "properties": { "decision": { "properties": { "decided_by": { "const": "no-rule" } } } } }
+    },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "benchmark": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
     "percent": { "type": "number", "minimum": 0, "maximum": 100 },

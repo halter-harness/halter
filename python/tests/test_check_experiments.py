@@ -266,3 +266,173 @@ def test_development_result_without_the_screen_answer_is_reported(experiments: P
 def test_dirty_halter_build_is_reported(experiments: Path):
     edit_result(experiments, ["arms", "candidate", "manifest", "dirty"], True)
     assert "arms/candidate/manifest/dirty" in problems_of(experiments)
+
+
+def edit_split(experiments: Path, task_index: int, **changes: object) -> None:
+    """Change fields of one task of the split file, and keep the result's hash of it up to date."""
+    path = experiments / SPLIT
+    split = json.loads(path.read_text())
+    split["tasks"][task_index].update(changes)
+    path.write_text(json.dumps(split))
+    edit_result(experiments, ["split", "sha256"], sha256_of(path))
+
+
+def test_result_with_another_claim_is_reported(experiments: Path):
+    edit_result(experiments, ["claim"], "score")
+    assert "claims 'score', the plan 'cost'" in problems_of(experiments)
+
+
+def test_cost_result_of_a_score_plan_is_reported(experiments: Path):
+    edit_plan(experiments, 'claim = "cost"', 'claim = "score"')
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    assert "claims 'cost', the plan 'score'" in problems_of(experiments)
+
+
+def test_result_with_another_candidate_commit_is_reported(experiments: Path):
+    edit_result(experiments, ["arms", "candidate", "manifest", "commit"], "6" * 40)
+    assert "candidate differs from the plan in commit" in problems_of(experiments)
+
+
+def test_result_with_a_halter_arm_where_the_plan_has_another_harness_is_reported(
+    experiments: Path,
+):
+    edit_plan(
+        experiments,
+        'kind = "halter"\ncommit = "2222222222222222222222222222222222222222"\n'
+        'profile = "harbor/example-model.toml"\n',
+        'kind = "reference"\nagent = "mini-swe-agent"\nversion = "2.1.0"\n'
+        'model = "example/example-model-1"\n',
+    )
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    assert "baseline differs from the plan in kind, agent, version, model" in problems_of(
+        experiments
+    )
+
+
+def test_matching_reference_arm_passes_and_another_version_is_reported(experiments: Path):
+    edit_plan(
+        experiments,
+        'kind = "halter"\ncommit = "2222222222222222222222222222222222222222"\n'
+        'profile = "harbor/example-model.toml"\n',
+        'kind = "reference"\nagent = "mini-swe-agent"\nversion = "2.1.0"\n'
+        'model = "example/example-model-1"\n',
+    )
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    reference = {
+        "kind": "reference",
+        "agent": "mini-swe-agent",
+        "version": "2.1.0",
+        "model": "example/example-model-1",
+    }
+    edit_result(experiments, ["arms", "baseline", "manifest"], reference)
+    assert check_experiments(experiments) == []
+    edit_result(experiments, ["arms", "baseline", "manifest"], {**reference, "version": "2.2.0"})
+    assert "baseline differs from the plan in version" in problems_of(experiments)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "decided_by"),
+    [
+        ("vetoed", "score-rule"),
+        ("keep", "score-rule"),
+        ("keep-for-cost", "score-rule"),
+        ("not-proven", "cost-rule"),
+    ],
+)
+def test_decision_whose_rule_cannot_give_its_outcome_is_reported(
+    experiments: Path, outcome: str, decided_by: str
+):
+    # The fixture's claim is cost, so a keep by the score rule breaks two rules at once and a
+    # keep for cost by the score rule breaks one.
+    decision = {"outcome": outcome, "decided_by": decided_by, "worth_a_confirm": True}
+    edit_result(experiments, ["decision"], decision)
+    assert "result.json: " in problems_of(experiments)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "decided_by"),
+    [
+        ("vetoed", "lost-tries-veto"),
+        ("keep-for-cost", "cost-rule"),
+        ("not-proven", "no-rule"),
+    ],
+)
+def test_decision_with_its_own_rule_passes(experiments: Path, outcome: str, decided_by: str):
+    decision = {"outcome": outcome, "decided_by": decided_by, "worth_a_confirm": False}
+    edit_result(experiments, ["decision"], decision)
+    assert check_experiments(experiments) == []
+
+
+def test_keep_needs_a_score_claim(experiments: Path):
+    decision = {"outcome": "keep", "decided_by": "score-rule", "worth_a_confirm": True}
+    edit_result(experiments, ["decision"], decision)
+    assert "claim" in problems_of(experiments)
+    edit_plan(experiments, 'claim = "cost"', 'claim = "score"')
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    edit_result(experiments, ["claim"], "score")
+    assert check_experiments(experiments) == []
+
+
+def test_held_out_result_with_a_screen_answer_is_reported(experiments: Path):
+    edit_plan(experiments, 'split = "dev"', 'split = "held-out"')
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    edit_result(experiments, ["split", "split"], "held-out")
+    edit_split(experiments, 0, split="held-out")
+    assert "worth_a_confirm" in problems_of(experiments)
+    edit_result(experiments, ["decision"], {"outcome": "not-proven", "decided_by": "no-rule"})
+    assert check_experiments(experiments) == []
+
+
+def test_result_whose_split_file_was_deleted_is_reported(experiments: Path):
+    (experiments / SPLIT).unlink()
+    assert "names split file splits/example-pool.json, which does not exist" in problems_of(
+        experiments
+    )
+
+
+def test_task_kept_in_a_split_with_a_removal_reason_is_reported(experiments: Path):
+    edit_split(experiments, 0, removed_because="a made-up reason")
+    assert "example-pool.json: tasks/0" in problems_of(experiments)
+
+
+def test_split_file_listing_a_task_twice_is_reported(experiments: Path):
+    edit_split(experiments, 1, name="fix-the-parser", project="parser", split="dev")
+    assert "lists example-bench/fix-the-parser more than once" in problems_of(experiments)
+
+
+def test_split_task_outside_the_file_datasets_is_reported(experiments: Path):
+    edit_split(experiments, 1, benchmark="other-bench")
+    assert "other-bench/add-a-flag belongs to none of the file's datasets" in problems_of(
+        experiments
+    )
+
+
+def test_project_with_tasks_in_both_splits_is_reported(experiments: Path):
+    edit_split(experiments, 1, project="parser")
+    assert "project example-bench/parser has tasks in both splits" in problems_of(experiments)
+
+
+def test_removed_task_may_share_a_project_with_a_kept_one(experiments: Path):
+    edit_split(experiments, 2, project="parser")
+    assert check_experiments(experiments) == []
+
+
+def test_task_row_outside_the_result_split_is_reported(experiments: Path):
+    edit_split(experiments, 0, split="held-out", project="cli")
+    assert "task_rows/0: example-bench/fix-the-parser is not in dev" in problems_of(experiments)
+
+
+@pytest.mark.parametrize("other_project", ["lexer", "tokenizer"])
+def test_task_row_with_another_project_is_reported(experiments: Path, other_project: str):
+    edit_split(experiments, 0, project=other_project)
+    assert "task_rows/0: project differs from the split file's" in problems_of(experiments)
+
+
+def test_held_out_task_row_of_a_development_task_is_reported(experiments: Path):
+    edit_plan(experiments, 'split = "dev"', 'split = "held-out"')
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    edit_result(experiments, ["split", "split"], "held-out")
+    edit_result(experiments, ["decision"], {"outcome": "not-proven", "decided_by": "no-rule"})
+    assert "task_rows/0: example-bench/fix-the-parser is not in held-out" in problems_of(
+        experiments
+    )

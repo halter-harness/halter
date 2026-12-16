@@ -10,11 +10,19 @@ from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 
+from halter_harness.split_rules import rows_outside_split, split_file_problems
+
 SCHEMA_FOLDER = "schema"
 SPLITS_FOLDER = "splits"
 
 # Each plan version keeps its own schema, so a plan written before a new version stays valid.
 PLAN_SCHEMAS = {1: "plan-v1.schema.json", 2: "plan.schema.json"}
+
+# The fields of a plan's arm that its result's manifest repeats, for each kind of arm.
+MANIFEST_KEYS_FROM_PLAN = {
+    "halter": ("kind", "commit"),
+    "reference": ("kind", "agent", "version", "model"),
+}
 
 
 @dataclass(frozen=True)
@@ -78,26 +86,55 @@ def split_file_of(plan: dict[str, Any]) -> str | None:
     return split_file if isinstance(split_file, str) else None
 
 
-def check_result_against_plan(
-    result: dict[str, Any], plan: dict[str, Any], experiments_dir: Path, label: str
+def split_problems(
+    result: dict[str, Any], plan: dict[str, Any], experiments_dir: Path, validators: Validators
 ) -> list[str]:
-    """Check that a result names the plan's split file and split, and that the file is unchanged."""
-    split_file = split_file_of(plan)
-    if split_file is None:
-        return [f"{label}: only a version 2 comparison plan can have a result"]
-    split = result.get("split")
-    if not isinstance(split, dict):
-        # The schema has already reported the missing field.
-        return []
+    """Check that a result names the plan's split, that the file is unchanged, and its tasks."""
+    label, split_file, split = "result.json", plan["tasks"]["split_file"], result["split"]
     problems = []
-    if split.get("file") != split_file:
-        problems.append(f"{label}: names split file {split.get('file')!r}, the plan {split_file!r}")
-    if split.get("split") != plan["tasks"].get("split"):
-        problems.append(f"{label}: names split {split.get('split')!r}, the plan another")
+    if split["file"] != split_file:
+        problems.append(f"{label}: names split file {split['file']!r}, the plan {split_file!r}")
+    if split["split"] != plan["tasks"]["split"]:
+        problems.append(f"{label}: names split {split['split']!r}, the plan another")
     path = experiments_dir / split_file
-    if path.is_file() and split.get("sha256") != sha256_of(path):
-        problems.append(f"{label}: {split_file} changed after the result was written")
+    if not path.is_file():
+        # The plan's own check has already said the file is missing.
+        return problems
+    if split["sha256"] != sha256_of(path):
+        return [*problems, f"{label}: {split_file} changed after the result was written"]
+    split_document = json.loads(path.read_text())
+    if validators.split.is_valid(split_document):
+        problems += rows_outside_split(result["task_rows"], split_document, split["split"], label)
     return problems
+
+
+def arm_problems(result: dict[str, Any], plan: dict[str, Any]) -> list[str]:
+    """Check that each arm of a result is the arm its plan names."""
+    problems = []
+    for arm in ("baseline", "candidate"):
+        planned, manifest = plan[arm], result["arms"][arm]["manifest"]
+        # A Halter arm's profile is named by its file in the plan and by its hash in the result,
+        # and halter-result compares the two before it writes anything.
+        keys = MANIFEST_KEYS_FROM_PLAN[planned["kind"]]
+        differing = [key for key in keys if manifest.get(key) != planned[key]]
+        if differing:
+            problems.append(f"result.json: {arm} differs from the plan in {', '.join(differing)}")
+    return problems
+
+
+def check_result_against_plan(
+    result: dict[str, Any], plan: dict[str, Any], experiments_dir: Path, validators: Validators
+) -> list[str]:
+    """Check that a result agrees with its plan and with the plan's split file.
+
+    Both must already fit their schemas.
+    """
+    if split_file_of(plan) is None:
+        return ["result.json: only a version 2 comparison plan can have a result"]
+    problems = split_problems(result, plan, experiments_dir, validators)
+    if result["claim"] != plan["claim"]:
+        problems.append(f"result.json: claims {result['claim']!r}, the plan {plan['claim']!r}")
+    return problems + arm_problems(result, plan)
 
 
 def check_folder(folder: Path, experiments_dir: Path, validators: Validators) -> list[str]:
@@ -125,14 +162,18 @@ def check_folder(folder: Path, experiments_dir: Path, validators: Validators) ->
         result = json.loads(result_path.read_text())
     except json.JSONDecodeError as error:
         return [*problems, f"{result_path}: not valid JSON: {error}"]
-    problems += schema_errors(validators.result, result, str(result_path))
-    if not isinstance(result, dict):
-        return problems
+    result_errors = schema_errors(validators.result, result, str(result_path))
+    if result_errors:
+        return problems + result_errors
 
     # The plan is frozen once a result exists: a change after the run would hide what was promised.
-    if result.get("plan_sha256") != hashlib.sha256(plan_bytes).hexdigest():
+    if result["plan_sha256"] != hashlib.sha256(plan_bytes).hexdigest():
         problems.append(f"{plan_path}: changed after its result was recorded")
-    return problems + check_result_against_plan(result, plan, experiments_dir, str(result_path))
+    if problems:
+        # The checks below read the plan's fields, which a plan with schema errors may lack.
+        return problems
+    found = check_result_against_plan(result, plan, experiments_dir, validators)
+    return [f"{folder}/{problem}" for problem in found]
 
 
 def check_splits(splits_dir: Path, validator: Draft202012Validator) -> list[str]:
@@ -144,7 +185,8 @@ def check_splits(splits_dir: Path, validator: Draft202012Validator) -> list[str]
         except json.JSONDecodeError as error:
             problems.append(f"{path}: not valid JSON: {error}")
             continue
-        problems += schema_errors(validator, split, str(path))
+        errors = schema_errors(validator, split, str(path))
+        problems += errors or split_file_problems(split, str(path))
     return problems
 
 
