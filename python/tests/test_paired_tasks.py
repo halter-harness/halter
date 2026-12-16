@@ -50,9 +50,10 @@ def test_a_task_with_two_rows_for_one_arm_is_refused() -> None:
         paired_tasks([*rows, rows[0]])
 
 
-def test_a_task_whose_arms_name_different_projects_is_refused() -> None:
+@pytest.mark.parametrize("other", ["elsewhere", "aaa"])
+def test_a_task_whose_arms_name_different_projects_is_refused(other: str) -> None:
     rows = task_rows("alpha", [graded(1)], [graded(0)])
-    rows[1] = {**rows[1], "project": "elsewhere"}
+    rows[1] = {**rows[1], "project": other}
     with pytest.raises(ValueError, match="different project"):
         paired_tasks(rows)
 

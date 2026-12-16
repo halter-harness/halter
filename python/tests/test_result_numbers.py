@@ -44,6 +44,8 @@ def test_a_candidate_that_solves_more_on_every_task_is_kept() -> None:
     assert numbers["paired_difference"]["estimate"] == pytest.approx((100 + 200 / 3) / 2)
     assert numbers["paired_difference"]["paired_t"]["lower"] > 0
     assert numbers["paired_difference"]["bootstrap"]["lower"] > 0
+    # Half the baseline's tasks were never solved, but the candidate solved each of them.
+    assert numbers["tasks_nobody_solved"] == []
 
 
 def test_swapping_the_arms_negates_the_estimate_and_is_not_kept() -> None:
@@ -154,7 +156,8 @@ def test_the_development_split_says_whether_to_confirm_and_held_out_does_not() -
 
 def test_each_benchmark_with_two_tasks_gets_its_own_interval() -> None:
     rows = rewards_rows([([0], [1]), ([1], [1])], benchmark="bench-a")
-    rows += task_rows("lone", [graded(0)], [graded(1)], benchmark="bench-b")
+    # A benchmark with one task, sorted before the other, is skipped and the rest still read.
+    rows += task_rows("lone", [graded(0)], [graded(1)], benchmark="bench-0")
     per_benchmark = result_numbers(rows, settings())["paired_difference"]["per_benchmark"]
     assert [entry["benchmark"] for entry in per_benchmark] == ["bench-a"]
     assert per_benchmark[0]["tasks"] == 2
@@ -224,8 +227,9 @@ def card_rows() -> list[dict[str, Any]]:
         + task_rows(
             "t3",
             [
-                graded(0, minutes=40, error_class="AgentTimeoutError", end_reason="cancelled",
-                       patch_applied=False),
+                # Built at run time, as a class read from a file is, so it is not interned.
+                graded(0, minutes=40, error_class="".join(["Agent", "TimeoutError"]),
+                       end_reason="cancelled", patch_applied=False),
                 graded(0, minutes=50, patch_applied=True, end_reason="completed"),
             ],
             [graded(0), graded(1)],
@@ -275,6 +279,15 @@ def test_the_card_numbers_of_an_arm_match_a_count_by_hand() -> None:
         "model_error": 1,
         "turn_cap": 1,
     }
+
+
+def test_the_false_done_share_is_not_rounded() -> None:
+    done = [graded(1, end_reason="completed"), graded(0, end_reason="completed")]
+    rows = task_rows("t1", [*done, graded(1, end_reason="completed")], [graded(1)])
+    rows += task_rows("t2", [graded(1)], [graded(1)])
+    # One of three completed tries failed.
+    card = result_numbers(rows, settings())["arms"]["baseline"]
+    assert card["false_done_percent"] == pytest.approx(100 / 3)
 
 
 def test_a_reference_arm_has_no_halter_only_numbers() -> None:
