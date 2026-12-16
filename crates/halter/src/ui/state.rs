@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::ui::background::Shade;
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
+use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
@@ -235,6 +236,8 @@ pub(crate) struct State {
     pub(crate) background: Shade,
     /// Whether the window has the user's attention.
     pub(crate) focus: Focus,
+    /// The characters the terminal can show.
+    pub(crate) glyphs: Glyphs,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
     /// The page shown in place of the conversation and the writing area, if any.
@@ -319,6 +322,7 @@ impl State {
             colour_support: ColourSupport::default(),
             background: Shade::default(),
             focus: Focus::default(),
+            glyphs: Glyphs::default(),
             spacing: None,
             page: None,
             page_top: 0,

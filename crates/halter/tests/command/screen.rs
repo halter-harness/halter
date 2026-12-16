@@ -178,6 +178,8 @@ impl OnTerminal {
             // Every colour, as most terminals announce. With the terminal's own colours a blank
             // cell matches an empty one, so the library skips writing it and words come apart.
             .env("COLORTERM", "truecolor")
+            // A UTF-8 locale, as terminals set, so the marks are drawn as themselves.
+            .env("LANG", "C.UTF-8")
             .envs(env.iter().copied())
             .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
             .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
@@ -374,6 +376,27 @@ fn a_prompt_that_ends_while_the_window_is_out_of_focus_rings_the_bell() {
         .expect("focus reports stopped");
     assert!(reported < bell && bell < stopped, "{written:?}");
     assert_eq!(written.matches(BELL).count(), 1, "{written:?}");
+}
+
+#[test]
+fn a_terminal_with_a_plain_locale_gets_only_ascii() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with_env(
+        &scratch,
+        &["--profile", profile.to_str().unwrap()],
+        &[("LANG", "C")],
+    );
+
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_for("`-");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(written.is_ascii(), "{written:?}");
+    assert!(printed_after_the_screen(&written).contains("The dates are fixed."));
 }
 
 #[test]

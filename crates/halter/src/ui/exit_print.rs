@@ -49,7 +49,7 @@ pub(crate) fn exit_print(
         conversation_lines(&state.items, Activity::Idle, now, width, layout, theme).lines;
     lines.push(Line::default());
     lines.extend(summary_lines(state, session, theme));
-    ansi_text(&lines, theme)
+    state.glyphs.text(ansi_text(&lines, theme))
 }
 
 /// The session's totals in two lines, then the command that carries it on.
@@ -147,6 +147,7 @@ fn grouped(number: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::ui::glyphs::Glyphs;
     use halter_core::event::EndReason;
 
     use super::*;
@@ -271,6 +272,21 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("fix the failing date test"))
         );
+    }
+
+    #[test]
+    fn a_plain_locale_gets_the_print_in_ascii() {
+        let mut state = ended_session();
+        state.glyphs = Glyphs::Plain;
+        let session = Session {
+            id: "0193f2a1",
+            resume_command: "halter resume 0193f2a1 \"...\"",
+        };
+
+        let print = exit_print(&state, &session, Timestamp::UNIX_EPOCH, 100, &DARK);
+
+        assert!(print.is_ascii(), "{print}");
+        assert!(print.contains("Session 0193f2a1 . "), "{print}");
     }
 
     #[test]

@@ -154,7 +154,7 @@ fn do_screen_action(
                 everything,
                 &theme,
             );
-            let text = ansi_text(&conversation.lines, &theme);
+            let text = state.glyphs.text(ansi_text(&conversation.lines, &theme));
             terminal::give_back();
             let shown = pager::show(
                 &handover.pager,
