@@ -1,0 +1,141 @@
+"""What the eval tool reads from a Halter session record: the build, the profile, the tokens, the
+end reason, the models that answered and the commands that ran.
+
+A record is one JSON object per line, as `schemas/record.schema.json` describes. A last line cut
+short by a kill is skipped, the way Halter itself treats it. The sandbox can write the folder a
+record sits in, so every field read is checked for its type before it is used.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from halter_harness.atif_trace import RecordNotTraceable
+from halter_harness.atif_trace import read_record as read_lines
+
+# The lines that carry the usage of one model call: a reply, a call that failed after it spent
+# tokens, and a call stopped part way.
+_USAGE_LINES = ("assistant_message", "model_call_failed", "model_call_stopped")
+_USAGE_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+
+
+@dataclass(frozen=True)
+class RecordTokens:
+    """Every token a session's model calls used, failed and stopped calls included."""
+
+    uncached_input: int
+    cached_input: int
+    cache_write: int
+    output: int
+
+
+@dataclass(frozen=True)
+class SessionRecord:
+    """The parts of one session record that a result needs."""
+
+    version: str
+    commit: str
+    dirty: bool
+    profile_sha256: str
+    profile: dict[str, Any]
+    tokens: RecordTokens
+    recorded_cost_usd: float
+    end_reason: str | None
+    models: frozenset[str]
+    backend_ids: frozenset[str]
+    commands: tuple[str, ...]
+
+
+class _WrongShape(Exception):
+    """A field the eval tool reads is missing or of the wrong type."""
+
+
+def read_record(path: Path) -> SessionRecord | str | None:
+    """Read a session record, say why it can't be read, or return None when it holds no line.
+
+    None means the record has no complete line at all, which a kill right after Halter created
+    the file leaves. The end reason is the last prompt's, or None when the session was killed
+    before any prompt ended. A record whose first line is not the session's start is refused.
+    """
+    try:
+        lines = read_lines(path)
+    except OSError as error:
+        return f"{path}: can't be read: {error}"
+    except RecordNotTraceable as error:
+        return str(error)
+    if not lines:
+        return None
+    if lines[0].get("type") != "session_started":
+        return f"{path}: does not start with the session's first line"
+    try:
+        return _session_record(lines)
+    except _WrongShape as error:
+        return f"{path}: {error}"
+
+
+def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
+    """Read the parts a result needs from a record's lines. Raises _WrongShape."""
+    first = lines[0]
+    build = _field(first, "halter", dict)
+    replies = [line for line in lines if line.get("type") == "assistant_message"]
+    usage_lines = [line for line in lines if line.get("type") in _USAGE_LINES]
+    ended = [line for line in lines if line.get("type") == "prompt_ended"]
+    return SessionRecord(
+        version=_field(build, "version", str),
+        commit=_field(build, "commit", str),
+        dirty=_field(build, "dirty", bool),
+        profile_sha256=_field(first, "profile_sha256", str),
+        profile=_field(first, "profile", dict),
+        tokens=_tokens(usage_lines),
+        recorded_cost_usd=sum(_cost(line) for line in usage_lines),
+        end_reason=_field(ended[-1], "reason", str) if ended else None,
+        models=frozenset(_field(line, "model", str) for line in replies),
+        backend_ids=frozenset(
+            _field(line, "backend", str) for line in replies if line.get("backend") is not None
+        ),
+        commands=_commands(lines),
+    )
+
+
+def _field[T](line: dict[str, Any], key: str, kind: type[T]) -> T:
+    """Return a field of a line, which must be present and of the given type."""
+    value = line.get(key)
+    # True and false are numbers to Python, but never a count in a record.
+    if not isinstance(value, kind) or (kind is not bool and isinstance(value, bool)):
+        raise _WrongShape(f"a line's {key} is missing or not a {kind.__name__}")
+    return value
+
+
+def _tokens(usage_lines: Sequence[dict[str, Any]]) -> RecordTokens:
+    """Sum the usage of every model call, so a trial killed before its prompt ended still counts."""
+    usages = [_field(line, "usage", dict) for line in usage_lines if line.get("usage") is not None]
+    sums = {key: sum(_field(usage, key, int) for usage in usages) for key in _USAGE_KEYS}
+    return RecordTokens(
+        uncached_input=sums["input_tokens"],
+        cached_input=sums["cache_read_tokens"],
+        cache_write=sums["cache_write_tokens"],
+        output=sums["output_tokens"],
+    )
+
+
+def _cost(line: dict[str, Any]) -> float:
+    """Return the cost a usage line shows, nothing when it shows none."""
+    cost = line.get("cost_usd")
+    if cost is None:
+        return 0.0
+    if isinstance(cost, bool) or not isinstance(cost, int | float):
+        raise _WrongShape("a line's cost_usd is not a number")
+    return float(cost)
+
+
+def _commands(lines: Sequence[dict[str, Any]]) -> tuple[str, ...]:
+    """Return the text of every shell command the model asked for."""
+    return tuple(
+        line["input"]["command"]
+        for line in lines
+        if line.get("type") == "tool_call_started"
+        and line.get("name") == "shell"
+        and isinstance(line.get("input"), dict)
+        and isinstance(line["input"].get("command"), str)
+    )
