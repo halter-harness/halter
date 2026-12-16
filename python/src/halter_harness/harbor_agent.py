@@ -20,6 +20,7 @@ from harbor.agents.installed.base import (
     BaseInstalledAgent,
     ContextWindowExceededError,
     ModelNotFoundError,
+    NetworkConnectionError,
     NonZeroAgentExitCodeError,
     OutputTokenExceededError,
     UnknownApiError,
@@ -75,11 +76,13 @@ ERROR_FOR_MODEL_FAILURE: dict[str, type[NonZeroAgentExitCodeError]] = {
     "auth_failed": AgentAuthenticationError,
     "model_not_found": ModelNotFoundError,
     "context_too_long": ContextWindowExceededError,
-    "bad_request": UnknownApiError,
+    # Halter builds its own requests, so a request the provider refuses as malformed is the
+    # harness's fault, and its try is graded like a crash.
+    "bad_request": NonZeroAgentExitCodeError,
     "bad_reply": UnknownApiError,
-    # A rejected certificate means the sandbox's network is set up wrong, which no Harbor class
-    # names, so it keeps the class for an exit Harbor cannot sort.
-    "certificate_rejected": NonZeroAgentExitCodeError,
+    # A rejected certificate means the sandbox's network is set up wrong, so the try says
+    # nothing about the harness: it is lost and tried again.
+    "certificate_rejected": NetworkConnectionError,
 }
 
 
@@ -262,6 +265,29 @@ class HalterAgent(BaseInstalledAgent):
             "halter_session_id": records[-1].parent.name,
             "end_reason": ended["reason"],
         }
+
+
+class HalterBaseline(HalterAgent):
+    """`HalterAgent` under the name of a comparison's baseline arm.
+
+    Harbor keeps an agent's name with every trial and groups its summary by it, and the eval
+    tool reads a trial's arm from it. Two arms with the same settings, as when a build runs
+    against itself, also need two names for Harbor's resume to tell their trials apart.
+    """
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "halter-baseline"
+
+
+class HalterCandidate(HalterAgent):
+    """`HalterAgent` under the name of a comparison's candidate arm, as for the baseline."""
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "halter-candidate"
 
 
 def stop_command() -> str:
