@@ -644,6 +644,7 @@ impl State {
                 None
             }
             KeyCode::Enter if typed_command && !new_line => self.run_typed(&text, &choices),
+            KeyCode::Tab if !choices.is_empty() => self.complete(&text, &choices),
             KeyCode::Up if !choices.is_empty() => {
                 self.chosen = self.chosen(&choices).saturating_sub(1);
                 None
@@ -768,6 +769,15 @@ impl State {
         let choices = slash_command::choices(&self.text());
         let chosen = self.chosen(&choices);
         (choices, chosen)
+    }
+
+    /// Tab on a command: writes out the chosen row of the list, so the next Tab or Enter
+    /// takes it from there.
+    fn complete(&mut self, text: &str, choices: &[Choice]) -> Option<Action> {
+        let choice = choices[self.chosen(choices)];
+        self.set_text(&slash_command::completed(text, &choice));
+        self.chosen = 0;
+        None
     }
 
     /// Enter on a command: the chosen row of the list when there is one, and else the command
@@ -2403,6 +2413,43 @@ mod tests {
         state.take_event(prompt_started(3, "00:06.000", "and the leap years?"));
         state.take_event(prompt_ended(4, "00:09.000"));
         assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn tab_completes_a_command_and_then_its_choice() {
+        let mut state = State::new();
+
+        typed(&mut state, "/th");
+        state.take_key(press(KeyCode::Tab));
+        assert_eq!(state.text(), "/theme ");
+
+        typed(&mut state, "d");
+        state.take_key(press(KeyCode::Tab));
+        assert_eq!(state.text(), "/theme dark");
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn tab_completes_the_chosen_row_and_a_command_that_takes_nothing() {
+        let mut state = State::new();
+        typed(&mut state, "/theme ");
+        state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::Tab));
+        assert_eq!(state.text(), "/theme dark");
+
+        let mut state = State::new();
+        typed(&mut state, "/he");
+        state.take_key(press(KeyCode::Tab));
+        assert_eq!(state.text(), "/help");
+        assert_eq!(state.page, None);
+    }
+
+    #[test]
+    fn tab_after_an_unknown_command_leaves_it_written() {
+        let mut state = State::new();
+        typed(&mut state, "/nothing");
+        state.take_key(press(KeyCode::Tab));
+        assert!(state.text().starts_with("/nothing"));
     }
 
     #[test]

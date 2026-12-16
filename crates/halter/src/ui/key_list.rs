@@ -34,6 +34,7 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
                 ("↑ ↓".to_owned(), "earlier prompts"),
                 (keys.editor.to_owned(), "write in your editor"),
                 ("/".to_owned(), "commands"),
+                ("tab".to_owned(), "complete a command"),
             ],
         },
         Section {
