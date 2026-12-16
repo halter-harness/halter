@@ -105,3 +105,113 @@ pub(crate) fn delta(text: &str) -> Event {
         text: text.to_owned(),
     }
 }
+
+/// Line 0 of a session that works in `workspace`.
+pub(crate) fn session_started_in(workspace: &std::path::Path) -> Event {
+    let Event::Recorded(mut line) = session_started() else {
+        unreachable!("session_started gives a recorded line");
+    };
+    let halter_core::event::Entry::SessionStarted(manifest) = &mut line.entry else {
+        unreachable!("line 0 is the manifest");
+    };
+    manifest.workspace = workspace.display().to_string();
+    Event::Recorded(line)
+}
+
+/// A complete reply with some text and tool calls, each given as its id, name and input.
+pub(crate) fn reply_with_calls(
+    seq: u64,
+    at: &str,
+    text: &str,
+    calls: &[(&str, &str, Value)],
+) -> Event {
+    let mut blocks = vec![json!({"type": "text", "text": text})];
+    for (id, name, input) in calls {
+        blocks.push(json!({"type": "tool_call", "id": id, "name": name, "input": input}));
+    }
+    line(
+        seq,
+        at,
+        "assistant_message",
+        json!({
+            "turn": 1,
+            "stop": "tool_use",
+            "blocks": blocks,
+            "usage": {
+                "input_tokens": 120,
+                "cache_read_tokens": 3000,
+                "cache_write_tokens": 0,
+                "output_tokens": 60
+            },
+            "cost_usd": 0.0041,
+            "model": "example-model-1",
+            "provider_content": {
+                "provider": "openai-compatible",
+                "message": {"role": "assistant", "content": text}
+            }
+        }),
+    )
+}
+
+/// A shell command starting.
+pub(crate) fn command_started(seq: u64, at: &str, call_id: &str, command: &str) -> Event {
+    line(
+        seq,
+        at,
+        "tool_call_started",
+        json!({
+            "call_id": call_id,
+            "name": "shell",
+            "input": {"command": command},
+            "before_sha256": null,
+            "after_sha256": null
+        }),
+    )
+}
+
+/// An edit starting, with the file's hashes before and after it.
+pub(crate) fn edit_started(
+    seq: u64,
+    at: &str,
+    call_id: &str,
+    input: &Value,
+    hashes: (Option<&str>, &str),
+) -> Event {
+    line(
+        seq,
+        at,
+        "tool_call_started",
+        json!({
+            "call_id": call_id,
+            "name": "edit",
+            "input": input,
+            "before_sha256": hashes.0,
+            "after_sha256": hashes.1
+        }),
+    )
+}
+
+/// A tool call ending with its status, what the model is shown, its exit code and its time.
+pub(crate) fn call_finished(
+    seq: u64,
+    at: &str,
+    call_id: &str,
+    status: &str,
+    output: &str,
+    exit_code: Option<i32>,
+    duration_ms: Option<u64>,
+) -> Event {
+    line(
+        seq,
+        at,
+        "tool_call_finished",
+        json!({
+            "call_id": call_id,
+            "status": status,
+            "output": output,
+            "exit_code": exit_code,
+            "duration_ms": duration_ms,
+            "bytes_left_out": 0
+        }),
+    )
+}

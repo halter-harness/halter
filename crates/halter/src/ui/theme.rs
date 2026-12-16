@@ -27,6 +27,10 @@ pub(crate) struct Theme {
     pub(crate) band_fill: Color,
     /// The fill behind the writing area.
     pub(crate) writing_fill: Color,
+    /// The fill behind a line an edit took out.
+    pub(crate) removed_fill: Color,
+    /// The fill behind a line an edit put in.
+    pub(crate) added_fill: Color,
 }
 
 /// The dark theme: ink with a little green in it, so long sessions stay easy on the eyes.
@@ -42,6 +46,8 @@ pub(crate) const DARK: Theme = Theme {
     rail: rgb(0x4a, 0x5b, 0x65),
     band_fill: rgb(0x27, 0x21, 0x17),
     writing_fill: rgb(0x1c, 0x23, 0x28),
+    removed_fill: rgb(0x30, 0x1d, 0x1b),
+    added_fill: rgb(0x17, 0x29, 0x1f),
 };
 
 const fn rgb(red: u8, green: u8, blue: u8) -> Color {
@@ -58,6 +64,24 @@ pub(crate) mod marks {
     pub(crate) const RAIL_RUNNING: &str = "┆";
     /// Halter's reply.
     pub(crate) const REPLY: &str = "●";
+    /// A shell command.
+    pub(crate) const COMMAND: &str = "$";
+    /// A file edit.
+    pub(crate) const EDIT: &str = "±";
+    /// A notice from Halter itself, and a tool call that never ran.
+    pub(crate) const NOTICE: &str = "!";
+    /// A step that passed.
+    pub(crate) const PASSED: &str = "✓";
+    /// A step that failed.
+    pub(crate) const FAILED: &str = "✗";
+    /// Lines left out of a folded step.
+    pub(crate) const FOLDED: &str = "…";
+    /// Unchanged lines left out between two changes of a diff.
+    pub(crate) const GAP: &str = "⋯";
+    /// A line an edit took out. A true minus sign, the width of the plus.
+    pub(crate) const REMOVED: &str = "−";
+    /// A line an edit put in.
+    pub(crate) const ADDED: &str = "+";
     /// The end of a prompt's rail.
     pub(crate) const END: &str = "╰─";
     /// The header's mark before Halter's name.
@@ -100,7 +124,13 @@ mod tests {
     #[test]
     fn every_text_colour_reads_on_every_fill_it_sits_on() {
         let theme = DARK;
-        let fills = [theme.background, theme.band_fill, theme.writing_fill];
+        let fills = [
+            theme.background,
+            theme.band_fill,
+            theme.writing_fill,
+            theme.removed_fill,
+            theme.added_fill,
+        ];
         let texts = [
             theme.text,
             theme.quiet,

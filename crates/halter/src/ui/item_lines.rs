@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
 use crate::ui::state::{Activity, Item, seconds_between};
+use crate::ui::step_lines::{Run, command_lines, edit_lines, not_run_lines, notice_lines};
 use crate::ui::theme::{Theme, marks};
 
 /// Empty columns on the left and the right of everything.
@@ -44,6 +45,39 @@ pub(crate) fn conversation_lines(
             Item::Reply { text } => {
                 lines.push(rail_row(theme));
                 lines.extend(reply(text, width, theme));
+            }
+            Item::Command {
+                command,
+                started,
+                live,
+                end,
+                ..
+            } => {
+                lines.push(rail_row(theme));
+                let run = Run {
+                    started: *started,
+                    live,
+                    now,
+                };
+                lines.extend(command_lines(command, &run, end.as_ref(), width, theme));
+            }
+            Item::Edit {
+                path, diff, end, ..
+            } => {
+                lines.push(rail_row(theme));
+                lines.extend(edit_lines(path, diff.as_ref(), end.as_ref(), width, theme));
+            }
+            Item::NotRun {
+                name,
+                input,
+                reason,
+            } => {
+                lines.push(rail_row(theme));
+                lines.extend(not_run_lines(name, input, reason, width, theme));
+            }
+            Item::Notice { text } => {
+                lines.push(rail_row(theme));
+                lines.extend(notice_lines(text, width, theme));
             }
             Item::End {
                 end,
@@ -184,7 +218,7 @@ pub(crate) fn dollars(cost: f64) -> String {
 
 /// Text made safe to draw: control characters escaped as the plain log does, and tabs turned
 /// into spaces, since the drawing library gives a tab no width.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     shown(text)
         .split('\n')
         .map(spaces_for_tabs)
@@ -210,7 +244,7 @@ fn spaces_for_tabs(line: &str) -> String {
 
 /// Breaks text into lines no wider than `width` columns, at spaces where it can, keeping the
 /// text's own line breaks.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         let mut line = String::new();

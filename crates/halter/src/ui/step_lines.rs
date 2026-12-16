@@ -1,0 +1,574 @@
+//! Turns the steps on a prompt's rail into styled lines: commands, edits with their diffs,
+//! notices and tool calls that never ran.
+
+use halter_core::event::ToolStatus;
+use jiff::Timestamp;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
+use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain, wrap};
+use crate::ui::state::{StepEnd, seconds_between};
+use crate::ui::theme::{Theme, marks};
+
+/// Output lines kept from the start of a command that passed.
+const HEAD_LINES: usize = 2;
+
+/// Output lines kept from the end of a command that passed.
+const TAIL_LINES: usize = 5;
+
+/// Output lines kept from the end of a command that failed, where its error usually is.
+const FAILED_TAIL_LINES: usize = 10;
+
+/// The most rows of a diff shown before the rest is folded.
+const DIFF_ROWS: usize = 30;
+
+/// The narrowest a diff's line numbers are, so short files line up with the mock's layout.
+const NUMBER_WIDTH: usize = 4;
+
+/// Output lines shown while a command runs: its newest ones.
+const LIVE_LINES: usize = 5;
+
+/// What the screen knows of a command while it runs.
+pub(crate) struct Run<'a> {
+    /// When it started.
+    pub(crate) started: Timestamp,
+    /// Its newest output.
+    pub(crate) live: &'a str,
+    /// The time now, for its counter.
+    pub(crate) now: Timestamp,
+}
+
+/// A shell command: the command, then its newest output and how long it has run, or its
+/// output folded and how it ended.
+pub(crate) fn command_lines(
+    command: &str,
+    run: &Run<'_>,
+    end: Option<&StepEnd>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let mut lines = header(marks::COMMAND, command_spans(command, width), theme);
+    match end {
+        None => {
+            for text in newest_lines(run.live) {
+                lines.push(live_row(&text, width, theme));
+            }
+            lines.push(running_row(seconds_between(run.started, run.now), theme));
+        }
+        Some(end) => {
+            let body = command_output(&end.output);
+            let failed = !passed(end);
+            for row in folded(&body, failed) {
+                lines.push(output_row(row, width, theme));
+            }
+            lines.push(rail_spans(command_result(end, theme), theme));
+        }
+    }
+    lines
+}
+
+/// A file edit: the path, the lines added and removed, and the diff, or why it failed.
+pub(crate) fn edit_lines(
+    path: &str,
+    diff: Option<&EditDiff>,
+    end: Option<&StepEnd>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let mut title = vec![Span::styled(
+        cut(&plain(path), text_width(width)),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
+    if let Some(diff) = diff {
+        title.push(Span::raw("  "));
+        title.push(Span::styled(
+            format!("{}{}", marks::ADDED, diff.added),
+            Style::new().fg(theme.green),
+        ));
+        title.push(Span::raw(" "));
+        title.push(Span::styled(
+            format!("{}{}", marks::REMOVED, diff.removed),
+            Style::new().fg(theme.red),
+        ));
+    }
+    let mut lines = header(marks::EDIT, vec![title], theme);
+    match (end, diff) {
+        (None, _) => lines.push(running_row(0, theme)),
+        (Some(_), Some(diff)) => lines.extend(diff_lines(diff, width, theme)),
+        (Some(end), None) => {
+            let failure = plain(&end.output);
+            let mut words = wrap(&failure, text_width(width).saturating_sub(2)).into_iter();
+            let first = words.next().unwrap_or_default();
+            lines.push(rail_spans(
+                vec![
+                    Span::styled(format!("{} ", marks::FAILED), Style::new().fg(theme.red)),
+                    Span::styled(first, Style::new().fg(theme.quiet)),
+                ],
+                theme,
+            ));
+            for rest in words {
+                lines.push(rail_spans(
+                    vec![Span::styled(
+                        format!("  {rest}"),
+                        Style::new().fg(theme.quiet),
+                    )],
+                    theme,
+                ));
+            }
+        }
+    }
+    lines
+}
+
+/// A tool call that never ran: the tool and input the model wrote, and why.
+pub(crate) fn not_run_lines(
+    name: &str,
+    input: &str,
+    reason: &str,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let call = cut(&plain(&format!("{name} {input}")), text_width(width));
+    let mut lines = header(
+        marks::NOTICE,
+        vec![vec![Span::styled(call, Style::new().fg(theme.text))]],
+        theme,
+    );
+    for words in wrap(&plain(reason), text_width(width)) {
+        lines.push(rail_spans(
+            vec![Span::styled(words, Style::new().fg(theme.faint))],
+            theme,
+        ));
+    }
+    lines
+}
+
+/// A notice from Halter itself, wrapped like a reply.
+pub(crate) fn notice_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let rows = wrap(&plain(text), text_width(width))
+        .into_iter()
+        .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
+        .collect();
+    header(marks::NOTICE, rows, theme)
+}
+
+/// The command's text, bold, wrapped to the space beside the rail.
+fn command_spans(command: &str, width: usize) -> Vec<Vec<Span<'static>>> {
+    wrap(&plain(command), text_width(width))
+        .into_iter()
+        .map(|words| {
+            vec![Span::styled(
+                words,
+                Style::new().add_modifier(Modifier::BOLD),
+            )]
+        })
+        .collect()
+}
+
+/// Rows with the step's mark beside the first and the rail beside the rest.
+fn header(mark: &'static str, rows: Vec<Vec<Span<'static>>>, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (index, spans) in rows.into_iter().enumerate() {
+        let side = if index == 0 {
+            Span::styled(
+                mark,
+                Style::new()
+                    .fg(mark_colour(mark, theme))
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled(marks::RAIL, Style::new().fg(theme.rail))
+        };
+        let mut row = vec![Span::raw(" ".repeat(MARGIN)), side, Span::raw("  ")];
+        row.extend(spans);
+        lines.push(Line::from(row));
+    }
+    lines
+}
+
+/// Halter's own notices are amber, since they ask for the user's attention. Its tools are teal.
+fn mark_colour(mark: &str, theme: &Theme) -> ratatui::style::Color {
+    if mark == marks::NOTICE {
+        theme.amber
+    } else {
+        theme.teal
+    }
+}
+
+/// A row beside the rail, holding the spans given.
+fn rail_spans(spans: Vec<Span<'static>>, theme: &Theme) -> Line<'static> {
+    let mut row = vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::RAIL, Style::new().fg(theme.rail)),
+        Span::raw("  "),
+    ];
+    row.extend(spans);
+    Line::from(row)
+}
+
+/// The last few lines of a running command's output. A line still being written counts, and
+/// a carriage return starts its line again, as a progress counter's does on a terminal.
+fn newest_lines(live: &str) -> Vec<String> {
+    let lines: Vec<&str> = live
+        .trim_end_matches('\n')
+        .split('\n')
+        .map(|written| {
+            let whole = written.trim_end_matches('\r');
+            whole.rsplit('\r').next().unwrap_or(whole)
+        })
+        .collect();
+    if lines == [""] {
+        return Vec::new();
+    }
+    let skip = lines.len().saturating_sub(LIVE_LINES);
+    lines[skip..].iter().map(|line| plain(line)).collect()
+}
+
+/// A line of output beside the dashed rail of a step that still runs.
+fn live_row(text: &str, width: usize, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::RAIL_RUNNING, Style::new().fg(theme.teal)),
+        Span::raw("  "),
+        Span::styled(cut(text, text_width(width)), Style::new().fg(theme.quiet)),
+    ])
+}
+
+/// The row under a step that still runs: a dashed rail and a counter of seconds.
+fn running_row(seconds: u64, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(marks::RAIL_RUNNING, Style::new().fg(theme.teal)),
+        Span::raw("  "),
+        Span::styled("running", Style::new().fg(theme.teal)),
+        Span::styled(
+            format!(" · {}", duration(seconds)),
+            Style::new().fg(theme.faint),
+        ),
+    ])
+}
+
+/// What a command printed, without the first line, which says how it ended and is shown as
+/// the result instead.
+fn command_output(output: &str) -> Vec<String> {
+    let body: Vec<String> = plain(output).lines().skip(1).map(str::to_owned).collect();
+    if body == ["(no output)"] {
+        return Vec::new();
+    }
+    body
+}
+
+/// Whether a command ran to its end and exited with status 0.
+fn passed(end: &StepEnd) -> bool {
+    end.status == ToolStatus::Completed && end.exit_code == Some(0)
+}
+
+/// One row of a folded output: a line, or a note of how many lines are left out there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folded<'a> {
+    Shown(&'a str),
+    LeftOut(usize),
+}
+
+/// The output's first and last lines for a command that passed, or its last lines for one
+/// that failed, with a note where lines are left out.
+fn folded(lines: &[String], failed: bool) -> Vec<Folded<'_>> {
+    let (head, tail) = if failed {
+        (0, FAILED_TAIL_LINES)
+    } else {
+        (HEAD_LINES, TAIL_LINES)
+    };
+    if lines.len() <= head + tail {
+        return lines.iter().map(|line| Folded::Shown(line)).collect();
+    }
+    let mut rows: Vec<Folded<'_>> = lines[..head]
+        .iter()
+        .map(|line| Folded::Shown(line))
+        .collect();
+    rows.push(Folded::LeftOut(lines.len() - head - tail));
+    rows.extend(
+        lines[lines.len() - tail..]
+            .iter()
+            .map(|line| Folded::Shown(line)),
+    );
+    rows
+}
+
+fn output_row(row: Folded<'_>, width: usize, theme: &Theme) -> Line<'static> {
+    match row {
+        Folded::Shown(text) => rail_spans(
+            vec![Span::styled(
+                cut(text, text_width(width)),
+                Style::new().fg(theme.quiet),
+            )],
+            theme,
+        ),
+        Folded::LeftOut(count) => left_out_row(count, theme),
+    }
+}
+
+fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
+    let noun = if count == 1 { "line" } else { "lines" };
+    rail_spans(
+        vec![Span::styled(
+            format!("{} {count} more {noun}", marks::FOLDED),
+            Style::new().fg(theme.faint),
+        )],
+        theme,
+    )
+}
+
+/// How a command ended: ok or failed with its exit code, or the first line of its output when
+/// it did not exit on its own, then how long it ran.
+fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
+    let (mark, words, colour) = match (end.status, end.exit_code) {
+        (ToolStatus::Completed, Some(0)) => (marks::PASSED, "ok".to_owned(), theme.green),
+        (ToolStatus::Completed, Some(_)) => (marks::FAILED, "failed".to_owned(), theme.red),
+        _ => (
+            marks::FAILED,
+            plain(end.output.lines().next().unwrap_or_default()),
+            theme.red,
+        ),
+    };
+    let mut facts = Vec::new();
+    if let Some(code) = end.exit_code {
+        facts.push(format!("exit {code}"));
+    }
+    if let Some(milliseconds) = end.duration_ms {
+        facts.push(run_time(milliseconds));
+    }
+    let mut spans = vec![Span::styled(
+        format!("{mark} {words}"),
+        Style::new().fg(colour),
+    )];
+    if !facts.is_empty() {
+        spans.push(Span::styled(
+            format!(" · {}", facts.join(" · ")),
+            Style::new().fg(theme.faint),
+        ));
+    }
+    spans
+}
+
+/// A step's run time: tenths of a second under ten seconds, whole seconds and minutes above.
+fn run_time(milliseconds: u64) -> String {
+    if milliseconds < 10_000 {
+        // Exact for any value under ten seconds, so the cast loses nothing.
+        #[expect(clippy::cast_precision_loss, reason = "the value is under 10,000")]
+        let seconds = milliseconds as f64 / 1000.0;
+        format!("{seconds:.1} s")
+    } else {
+        duration(milliseconds / 1000)
+    }
+}
+
+/// The diff's rows beside the rail, folded after the first thirty.
+fn diff_lines(diff: &EditDiff, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let biggest = diff
+        .rows
+        .iter()
+        .filter_map(|row| row.number)
+        .max()
+        .unwrap_or(0);
+    let number_width = biggest.to_string().len().max(NUMBER_WIDTH);
+    let mut lines: Vec<Line<'static>> = diff
+        .rows
+        .iter()
+        .take(DIFF_ROWS)
+        .map(|row| diff_row(row, number_width, width, theme))
+        .collect();
+    if diff.rows.len() > DIFF_ROWS {
+        lines.push(left_out_row(diff.rows.len() - DIFF_ROWS, theme));
+    }
+    lines
+}
+
+/// One row of a diff: its line number, a sign and the text, on a fill for a change.
+fn diff_row(row: &DiffRow, number_width: usize, width: usize, theme: &Theme) -> Line<'static> {
+    let (sign, sign_colour, fill) = match row.kind {
+        RowKind::Same => (" ", theme.faint, None),
+        RowKind::Removed => (marks::REMOVED, theme.red, Some(theme.removed_fill)),
+        RowKind::Added => (marks::ADDED, theme.green, Some(theme.added_fill)),
+        RowKind::Gap => {
+            let gap = format!("{:>number_width$}", marks::GAP);
+            return rail_spans(vec![Span::styled(gap, Style::new().fg(theme.faint))], theme);
+        }
+    };
+    let base = fill.map_or_else(Style::new, |fill| Style::new().bg(fill));
+    let number = row.number.map_or_else(
+        || " ".repeat(number_width),
+        |number| format!("{number:>number_width$}"),
+    );
+    let lead = format!("{number} {sign} ");
+    let room = text_width(width).saturating_sub(display_width(&lead));
+    let text = cut(&plain(&row.text), room);
+    let mut spans = vec![
+        Span::styled(format!("{number} "), base.fg(theme.faint)),
+        Span::styled(format!("{sign} "), base.fg(sign_colour)),
+        Span::styled(text.clone(), base.fg(theme.text)),
+    ];
+    if fill.is_some() {
+        // The fill runs to the right margin, so a change reads as a band.
+        spans.push(Span::styled(
+            " ".repeat(room.saturating_sub(display_width(&text))),
+            base,
+        ));
+    }
+    rail_spans(spans, theme)
+}
+
+/// The columns beside the rail, up to the right margin.
+fn text_width(width: usize) -> usize {
+    width.saturating_sub(TEXT_START + MARGIN).max(1)
+}
+
+/// A line cut to `width` columns, ending in the folded mark when it was too long.
+fn cut(text: &str, width: usize) -> String {
+    if display_width(text) <= width {
+        return text.to_owned();
+    }
+    let mut kept = String::new();
+    for character in text.chars() {
+        let mut next = kept.clone();
+        next.push(character);
+        if display_width(&next) + 1 > width {
+            break;
+        }
+        kept = next;
+    }
+    kept.push_str(marks::FOLDED);
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(count: usize) -> Vec<String> {
+        (1..=count).map(|number| format!("line {number}")).collect()
+    }
+
+    #[test]
+    fn a_passed_command_keeps_its_first_two_and_last_five_lines() {
+        let output = lines(20);
+        assert_eq!(
+            folded(&output, false),
+            [
+                Folded::Shown("line 1"),
+                Folded::Shown("line 2"),
+                Folded::LeftOut(13),
+                Folded::Shown("line 16"),
+                Folded::Shown("line 17"),
+                Folded::Shown("line 18"),
+                Folded::Shown("line 19"),
+                Folded::Shown("line 20"),
+            ]
+        );
+        assert_eq!(folded(&lines(7), false).len(), 7);
+        assert_eq!(folded(&lines(8), false)[2], Folded::LeftOut(1));
+    }
+
+    #[test]
+    fn a_failed_command_keeps_its_last_ten_lines() {
+        let output = lines(12);
+        let rows = folded(&output, true);
+        assert_eq!(rows[0], Folded::LeftOut(2));
+        assert_eq!(rows[1], Folded::Shown("line 3"));
+        assert_eq!(rows.len(), 11);
+        assert_eq!(folded(&lines(10), true).len(), 10);
+    }
+
+    #[test]
+    fn the_first_output_line_is_the_result_and_no_output_is_nothing() {
+        assert_eq!(command_output("exit code 0\nF.\nok"), ["F.", "ok"]);
+        assert_eq!(
+            command_output("exit code 0\n(no output)"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            command_output("the command could not start: no bash"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn run_times_read_in_tenths_under_ten_seconds() {
+        assert_eq!(run_time(800), "0.8 s");
+        assert_eq!(run_time(9_950), "9.9 s");
+        assert_eq!(run_time(10_000), "10 s");
+        assert_eq!(run_time(185_000), "3 min 5 s");
+    }
+
+    #[test]
+    fn a_long_line_is_cut_with_a_mark_inside_its_width() {
+        assert_eq!(cut("abcdef", 6), "abcdef");
+        assert_eq!(cut("abcdefg", 6), "abcde…");
+        assert_eq!(cut("一二三四", 6), "一二…");
+    }
+
+    fn shown_rows(lines: &[Line<'static>]) -> Vec<String> {
+        lines.iter().map(ToString::to_string).collect()
+    }
+
+    fn ended(status: ToolStatus, exit_code: Option<i32>, output: &str) -> StepEnd {
+        StepEnd {
+            status,
+            exit_code,
+            duration_ms: Some(800),
+            output: output.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_command_that_exits_with_0_keeps_its_first_lines_and_one_that_does_not_drops_them() {
+        let output = format!("exit code 0\n{}", lines(20).join("\n"));
+        let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
+        let rows = |end: &StepEnd| {
+            let run = Run {
+                started: at,
+                live: "",
+                now: at,
+            };
+            shown_rows(&command_lines(
+                "make",
+                &run,
+                Some(end),
+                100,
+                &crate::ui::theme::DARK,
+            ))
+        };
+
+        let passed = rows(&ended(ToolStatus::Completed, Some(0), &output));
+        assert_eq!(passed[1], "   │  line 1");
+        assert_eq!(passed.last().unwrap(), "   │  ✓ ok · exit 0 · 0.8 s");
+
+        let failed = rows(&ended(ToolStatus::Completed, Some(2), &output));
+        assert_eq!(failed[1], "   │  … 10 more lines");
+        assert_eq!(failed.last().unwrap(), "   │  ✗ failed · exit 2 · 0.8 s");
+
+        let timed_out = rows(&ended(
+            ToolStatus::TimedOut,
+            None,
+            "timed out after 30 s and was stopped\nslow",
+        ));
+        assert_eq!(timed_out[1], "   │  slow");
+        assert_eq!(
+            timed_out.last().unwrap(),
+            "   │  ✗ timed out after 30 s and was stopped · 0.8 s"
+        );
+    }
+
+    #[test]
+    fn a_running_command_shows_its_newest_five_lines_and_a_line_still_being_written() {
+        assert_eq!(newest_lines(""), Vec::<String>::new());
+        assert_eq!(newest_lines("a\nb\n"), ["a", "b"]);
+        let seven = format!("{}\npart", lines(6).join("\n"));
+        assert_eq!(
+            newest_lines(&seven),
+            ["line 3", "line 4", "line 5", "line 6", "part"]
+        );
+        assert_eq!(newest_lines("  1%\r  5%\r 20%"), [" 20%"]);
+        assert_eq!(newest_lines("a\r\nb\r\n"), ["a", "b"]);
+    }
+}
