@@ -37,6 +37,7 @@ def better_on_every_task(tasks: int = 8) -> list[tuple[list[int], list[int]]]:
 def test_a_candidate_that_solves_more_on_every_task_is_kept() -> None:
     numbers = result_numbers(rewards_rows(better_on_every_task()), settings())
     assert numbers["decision"] == {"outcome": "keep", "decided_by": "score-rule"}
+    assert numbers["paired_difference"]["confidence"] == 0.9
     # Half the tasks gain 100 points and half 66.7.
     assert numbers["paired_difference"]["estimate"] == pytest.approx((100 + 200 / 3) / 2)
     assert numbers["paired_difference"]["paired_t"]["lower"] > 0

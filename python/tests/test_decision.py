@@ -103,6 +103,7 @@ def test_three_lost_tries_against_none_do_not_veto() -> None:
 def test_a_share_exactly_2_points_higher_vetoes_when_the_interval_agrees() -> None:
     assert is_vetoed(LostTries(1, 100, 3, 100, Interval(2.0, 0.2, 3.8)))
     assert not is_vetoed(LostTries(1, 100, 3, 100, Interval(2.0, 0.0, 3.8)))
+    assert not is_vetoed(LostTries(1, 100, 3, 100, Interval(2.0, -0.4, 4.4)))
     assert not is_vetoed(LostTries(1, 100, 2, 100, Interval(1.0, 0.2, 1.8)))
 
 

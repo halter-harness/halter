@@ -38,6 +38,12 @@ def test_a_task_with_a_row_for_one_arm_only_is_refused() -> None:
         paired_tasks(task_rows("alpha", [graded(1)], [graded(0)])[:1])
 
 
+def test_a_row_for_an_arm_with_another_name_is_refused() -> None:
+    rows = task_rows("alpha", [graded(1)], [graded(0)])
+    with pytest.raises(ValueError, match="a row for each arm"):
+        paired_tasks([*rows, {**rows[0], "arm": "control"}])
+
+
 def test_a_task_with_two_rows_for_one_arm_is_refused() -> None:
     rows = task_rows("alpha", [graded(1)], [graded(0)])
     with pytest.raises(ValueError, match="two baseline rows"):
