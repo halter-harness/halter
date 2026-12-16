@@ -161,6 +161,19 @@ pub(crate) enum ScreenAction {
     Editor(String),
     /// Keep this setting for the next session.
     Remember(Setting),
+    /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
+    Bell,
+}
+
+/// Whether the terminal's window has the user's attention, as a terminal that reports focus
+/// says. One that doesn't report it is taken to have it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Focus {
+    /// The window is the one being used.
+    #[default]
+    In,
+    /// The user is in another window.
+    Out,
 }
 
 /// A page shown in place of the conversation and the writing area.
@@ -221,6 +234,8 @@ pub(crate) struct State {
     pub(crate) colour_support: ColourSupport,
     /// The terminal's background, which the auto theme matches.
     pub(crate) background: Shade,
+    /// Whether the window has the user's attention.
+    pub(crate) focus: Focus,
     /// The characters the terminal can show.
     pub(crate) glyphs: Glyphs,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
@@ -306,6 +321,7 @@ impl State {
             theme: ThemeName::default(),
             colour_support: ColourSupport::default(),
             background: Shade::default(),
+            focus: Focus::default(),
             glyphs: Glyphs::default(),
             spacing: None,
             page: None,
@@ -427,17 +443,15 @@ impl State {
                 ..
             } => {
                 self.session_totals = Some(*session_totals);
-                // A prompt that ends early records the messages it did not read just before
-                // this line, so they join the conversation here and not after the next prompt.
-                self.place_read_messages();
-                self.stop_armed = false;
-                let started = self.prompt_started.take().unwrap_or(line.ts);
-                self.items.push(Item::End {
+                let end = Item::End {
                     end: end.clone(),
                     totals: *prompt_totals,
-                    seconds: seconds_between(started, line.ts),
-                });
-                self.activity = Activity::Idle;
+                    seconds: seconds_between(
+                        self.prompt_started.take().unwrap_or(line.ts),
+                        line.ts,
+                    ),
+                };
+                self.end_prompt(end);
             }
             Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
                 text: cleared_words(*results),
@@ -1072,6 +1086,20 @@ impl State {
                 text: text.to_owned(),
                 recorded: true,
             }),
+        }
+    }
+
+    /// Ends the prompt with `end`, and rings the bell when the user is in another window.
+    fn end_prompt(&mut self, end: Item) {
+        // A prompt that ends early records the messages it did not read just before its last
+        // line, so they join the conversation here and not after the next prompt.
+        self.place_read_messages();
+        self.stop_armed = false;
+        self.items.push(end);
+        self.activity = Activity::Idle;
+        match self.focus {
+            Focus::In => {}
+            Focus::Out => self.screen_action = Some(ScreenAction::Bell),
         }
     }
 
@@ -2359,6 +2387,22 @@ mod tests {
             state.screen_action.take(),
             Some(ScreenAction::Remember(Setting::Theme(ThemeName::Light)))
         );
+    }
+
+    #[test]
+    fn a_prompt_that_ends_out_of_focus_rings_the_bell_once() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+        state.focus = Focus::Out;
+
+        state.take_event(prompt_ended(2, "00:05.000"));
+
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Bell));
+        state.focus = Focus::In;
+        state.take_event(prompt_started(3, "00:06.000", "and the leap years?"));
+        state.take_event(prompt_ended(4, "00:09.000"));
+        assert_eq!(state.screen_action, None);
     }
 
     #[test]
