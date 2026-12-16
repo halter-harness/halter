@@ -493,7 +493,7 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
         u16::try_from(writing_text_width(usize::from(area.width))).unwrap_or(0),
         rows - 2 * pad,
     );
-    let cursor = Style::new().bg(theme.text).fg(theme.background);
+    let cursor = cursor_style(theme);
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
         buffer.set_string(text.x, text.y, " ", cursor);
@@ -507,6 +507,16 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
     writing.set_cursor_style(cursor);
     writing.set_wrap_mode(WrapMode::WordOrGlyph);
     frame.render_widget(&*writing, text);
+}
+
+/// The writing area's cursor: a block in the text colour, or the cell's colours swapped when the
+/// theme leaves text and background to the terminal, since the same colour twice would hide it.
+fn cursor_style(theme: &Theme) -> Style {
+    if theme.text == theme.background {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new().bg(theme.text).fg(theme.background)
+    }
 }
 
 /// What an empty writing area says Enter, or a second Esc, will do.
@@ -1858,6 +1868,34 @@ mod tests {
                 .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset),
             "a cell kept a colour"
         );
+    }
+
+    #[test]
+    fn the_cursor_shows_in_every_theme_and_with_no_colour() {
+        for (theme, support) in [
+            (ThemeName::Dark, ColourSupport::Full),
+            (ThemeName::Terminal, ColourSupport::Full),
+            (ThemeName::Dark, ColourSupport::None),
+        ] {
+            for words in ["", "fix the dates"] {
+                let mut state = State::new();
+                state.theme = theme;
+                state.colour_support = support;
+                typed(&mut state, words);
+                let colours = state.colours();
+
+                let buffer = drawn(&mut state, 100, 38, "00:00.000");
+
+                let cursor = buffer.content().iter().find(|cell| {
+                    cell.modifier.contains(Modifier::REVERSED)
+                        || (cell.bg == colours.text && cell.bg != colours.background)
+                });
+                assert!(
+                    cursor.is_some(),
+                    "no cursor for {theme:?} on {support:?} with {words:?} typed"
+                );
+            }
+        }
     }
 
     #[test]

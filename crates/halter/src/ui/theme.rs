@@ -75,7 +75,9 @@ pub(crate) const LIGHT: Theme = Theme {
     added_fill: rgb(0xd9, 0xec, 0xd5),
 };
 
-/// The terminal's own 16 colours, for a terminal that can't show the others. It has no fills,
+/// The terminal's own 16 colours, for a terminal that can't show the others. The library writes
+/// them as the first 16 of the 256 indexed colours, which every 256-colour terminal shows as its
+/// own. It has no fills,
 /// since a fill from 16 colours rarely leaves the text on it readable, and leaves out blue and
 /// yellow, one of which is hard to read on most of the terminal's own themes.
 pub(crate) const TERMINAL: Theme = Theme {
@@ -118,7 +120,7 @@ pub(crate) const PLAIN: Theme = Theme {
 /// How much colour the terminal shows, from what its environment says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ColourSupport {
-    /// Any colour, as `COLORTERM=truecolor` or `24bit` says.
+    /// Any colour, as `COLORTERM=truecolor` or `24bit`, or a `TERM` with 256 colours, says.
     #[default]
     Full,
     /// Only the terminal's own 16 colours.
@@ -128,12 +130,20 @@ pub(crate) enum ColourSupport {
 }
 
 impl ColourSupport {
-    /// The support the variables `NO_COLOR` and `COLORTERM` describe. A `NO_COLOR` that is set
-    /// and not empty turns colour off, as no-color.org asks.
-    pub(crate) fn from_environment(no_color: Option<&str>, colorterm: Option<&str>) -> Self {
+    /// The support the variables `NO_COLOR`, `COLORTERM` and `TERM` describe. A `NO_COLOR` that
+    /// is set and not empty turns colour off, as no-color.org asks. A `TERM` with 256 colours
+    /// counts as every colour, since `COLORTERM` is often lost over ssh, sudo and tmux while
+    /// nearly every such terminal shows any colour.
+    pub(crate) fn from_environment(
+        no_color: Option<&str>,
+        colorterm: Option<&str>,
+        term: Option<&str>,
+    ) -> Self {
         if no_color.is_some_and(|value| !value.is_empty()) {
             ColourSupport::None
-        } else if matches!(colorterm, Some("truecolor" | "24bit")) {
+        } else if matches!(colorterm, Some("truecolor" | "24bit"))
+            || term.is_some_and(|term| term.contains("256color"))
+        {
             ColourSupport::Full
         } else {
             ColourSupport::Sixteen
@@ -305,13 +315,24 @@ mod tests {
     }
 
     #[test]
-    fn no_color_turns_colour_off_and_only_truecolor_gets_every_colour() {
+    fn no_color_turns_colour_off_and_truecolor_or_256_colours_get_every_colour() {
         let support = ColourSupport::from_environment;
-        assert_eq!(support(Some("1"), Some("truecolor")), ColourSupport::None);
-        assert_eq!(support(Some(""), Some("truecolor")), ColourSupport::Full);
-        assert_eq!(support(None, Some("24bit")), ColourSupport::Full);
-        assert_eq!(support(None, Some("yes")), ColourSupport::Sixteen);
-        assert_eq!(support(None, None), ColourSupport::Sixteen);
+        let wide = Some("xterm-256color");
+        assert_eq!(
+            support(Some("1"), Some("truecolor"), wide),
+            ColourSupport::None
+        );
+        assert_eq!(
+            support(Some(""), Some("truecolor"), None),
+            ColourSupport::Full
+        );
+        assert_eq!(support(None, Some("24bit"), None), ColourSupport::Full);
+        assert_eq!(support(None, None, wide), ColourSupport::Full);
+        assert_eq!(
+            support(None, Some("yes"), Some("xterm")),
+            ColourSupport::Sixteen
+        );
+        assert_eq!(support(None, None, None), ColourSupport::Sixteen);
     }
 
     #[test]

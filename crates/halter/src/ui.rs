@@ -216,6 +216,7 @@ async fn run_both(
     let colour_support = theme::ColourSupport::from_environment(
         variable("NO_COLOR").as_deref(),
         variable("COLORTERM").as_deref(),
+        variable("TERM").as_deref(),
     );
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = std::env::temp_dir().join(format!("halter-{}.md", facts.session_id));
