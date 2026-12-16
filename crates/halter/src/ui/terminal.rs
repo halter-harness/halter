@@ -247,6 +247,8 @@ mod tests {
         let (_reader, mut writer) = raw_terminal();
         let block = [b'x'; 1024];
         while writer.write(&block).is_ok() {}
+        // A terminal with less room than a block left can still take single bytes.
+        while writer.write(b"x").is_ok() {}
 
         write_without_waiting(&mut writer, b"the rest", PollTimeout::ZERO);
     }
