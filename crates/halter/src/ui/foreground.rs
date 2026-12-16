@@ -3,16 +3,19 @@
 //!
 //! The program runs in a process group of its own, which becomes the terminal's foreground
 //! group while it runs. So the keys that send signals, such as Ctrl-C, Ctrl-\ and Ctrl-Z, reach
-//! the program and not Halter, whose session goes on working behind it.
+//! the program and not Halter, whose session goes on working behind it. A program that stops
+//! itself, as an editor's suspend key does, is woken again, since there is no shell to bring
+//! it back.
 
 use std::io::{self, Write};
 use std::os::fd::BorrowedFd;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
 use nix::sys::termios::{SetArg, tcgetattr, tcsetattr};
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpgrp, tcsetpgrp};
 
 /// The program that is open on the terminal, if any, so another thread can end it.
@@ -38,11 +41,7 @@ impl OpenProgram {
 /// read. Arguments added to it become `$0`, `$1` and so on inside the script.
 pub(crate) fn shell_command(script: &str) -> Command {
     let mut command = Command::new("sh");
-    // The shell itself passes over the keys that send signals, so it waits for the whole
-    // program even when that is a pipeline whose first part dies of Ctrl-C.
-    command
-        .arg("-c")
-        .arg(format!("trap '' INT QUIT TSTP\n{script}"));
+    command.arg("-c").arg(script);
     command
 }
 
@@ -77,7 +76,7 @@ pub(crate) fn run(
         // a broken pipe. What they saw is what they wanted.
         let _ = pipe.write_all(text.as_bytes());
     }
-    let status = child.wait();
+    let status = wait_waking_stops(group);
     open.group.store(0, Ordering::SeqCst);
     if handed {
         take_the_terminal_back(terminal)?;
@@ -86,6 +85,24 @@ pub(crate) fn run(
         tcsetattr(terminal, SetArg::TCSANOW, &settings)?;
     }
     status
+}
+
+/// Waits for the process `leader` until it ends, waking its group each time it stops.
+fn wait_waking_stops(leader: Pid) -> io::Result<ExitStatus> {
+    loop {
+        match waitpid(leader, Some(WaitPidFlag::WUNTRACED)) {
+            Ok(WaitStatus::Exited(_, code)) => return Ok(ExitStatus::from_raw(code << 8)),
+            Ok(WaitStatus::Signaled(_, signal, _)) => {
+                return Ok(ExitStatus::from_raw(signal as i32));
+            }
+            Ok(WaitStatus::Stopped(..)) => {
+                // Nothing here can bring a stopped program back later, so it goes on now.
+                killpg(leader, Signal::SIGCONT)?;
+            }
+            Ok(_) | Err(nix::errno::Errno::EINTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 /// The failure a shell's exit status names, when it says the program was not found or could

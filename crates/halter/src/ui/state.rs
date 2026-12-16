@@ -603,7 +603,10 @@ impl State {
                 None
             }
             _ => {
-                self.writing.input(key);
+                if self.writing.input(key) {
+                    // Changed text is the user's own now, so Up and Down start afresh.
+                    self.recall = None;
+                }
                 None
             }
         }
@@ -657,6 +660,7 @@ impl State {
 
     /// Takes in pasted text as it is, line breaks included.
     pub(crate) fn take_paste(&mut self, text: &str) {
+        self.recall = None;
         self.writing
             .insert_str(text.replace("\r\n", "\n").replace('\r', "\n"));
     }
@@ -669,6 +673,7 @@ impl State {
         }
         if !self.writing.is_empty() {
             self.writing = TextArea::default();
+            self.recall = None;
             return None;
         }
         if quit_armed {
@@ -740,6 +745,7 @@ impl State {
 
     /// Takes back the text the user's editor left, in place of what was written.
     pub(crate) fn take_edited(&mut self, text: &str) {
+        self.recall = None;
         self.set_text(text);
     }
 
@@ -1565,6 +1571,25 @@ mod tests {
         state.take_key(press(KeyCode::Down));
 
         assert_eq!(state.writing.cursor().0, 1);
+    }
+
+    #[test]
+    fn a_text_brought_back_and_changed_stays_when_down_is_pressed() {
+        let changes: [fn(&mut State); 3] = [
+            |state| typed(state, " and more"),
+            |state| state.take_paste(" and more"),
+            |state| state.take_edited("first and more"),
+        ];
+        for change in changes {
+            let mut state = sent(&["first", "second"]);
+            state.take_key(press(KeyCode::Up));
+            state.take_key(press(KeyCode::Up));
+            change(&mut state);
+
+            state.take_key(press(KeyCode::Down));
+
+            assert_eq!(written(&state), "first and more");
+        }
     }
 
     #[test]

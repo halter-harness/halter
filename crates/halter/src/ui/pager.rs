@@ -25,7 +25,9 @@ pub(crate) fn show(
     terminal: BorrowedFd,
     open: &OpenProgram,
 ) -> io::Result<()> {
-    let mut command = foreground::shell_command(pager);
+    // The shell itself passes over the keys that send signals, so it waits for the whole
+    // pager even when that is a pipeline whose first part dies of Ctrl-C.
+    let mut command = foreground::shell_command(&format!("trap '' INT QUIT TSTP\n{pager}"));
     if std::env::var_os("LESS").is_none() {
         command.env("LESS", LESS_OPTIONS);
     }

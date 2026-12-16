@@ -15,11 +15,13 @@ pub(crate) const DEFAULT_EDITOR: &str = "vi";
 /// the text as the editor left it once it closes. `file` is where the text is kept meanwhile,
 /// and `open` lets another thread end the editor.
 ///
-/// The file is made new, readable by its owner only, and removed afterwards. The one line end
-/// that editors add at the end is taken off. The caller gives the terminal back first and takes
-/// it again afterwards. Fails, and the caller keeps the text it had, when the file is already
-/// there or cannot be written or read, when the shell cannot find or run the editor, or when
-/// the editor ends with a failure or is ended through `open`.
+/// The file is made new, readable by its owner only, and removed afterwards whatever happened.
+/// The one line end that editors add at the end is taken off. An editor that ends with a
+/// failure still gives back what it saved: vi ends with status 1 after any error met while
+/// editing, and its way to give up, `:cq`, saves nothing anyway. The caller gives the terminal
+/// back first and takes it again afterwards. Fails, and the caller keeps the text it had, when
+/// the file is already there or cannot be written or read, or when the shell cannot find or
+/// run the editor.
 pub(crate) fn edit(
     editor: &str,
     text: &str,
@@ -28,14 +30,16 @@ pub(crate) fn edit(
     open: &OpenProgram,
 ) -> io::Result<String> {
     // A file made new cannot be one that someone else put there, or a link to elsewhere.
-    OpenOptions::new()
+    let mut created = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(file)?
-        .write_all(text.as_bytes())?;
-    let edited = run_editor(editor, file, terminal, open).and_then(|()| fs::read_to_string(file));
-    // The text is the user's own, so it is not left behind, whatever the editor did.
+        .open(file)?;
+    let edited = created
+        .write_all(text.as_bytes())
+        .and_then(|()| run_editor(editor, file, terminal, open))
+        .and_then(|()| fs::read_to_string(file));
+    // The text is the user's own, so it is not left behind, whatever happened to it.
     let removed = fs::remove_file(file);
     let mut edited = edited?;
     removed?;
@@ -45,7 +49,8 @@ pub(crate) fn edit(
     Ok(edited)
 }
 
-/// Runs the editor on `file` and waits for it, failing unless it ends well.
+/// Runs the editor on `file` and waits for it, failing only when the shell could not find or
+/// run it.
 fn run_editor(
     editor: &str,
     file: &Path,
@@ -55,17 +60,7 @@ fn run_editor(
     let mut command = foreground::shell_command(&format!("{editor} \"$1\""));
     command.arg("sh").arg(file);
     let status = foreground::run(command, None, terminal, open)?;
-    if let Some(failure) = foreground::shell_failure(status) {
-        return Err(failure);
-    }
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(match status.code() {
-            Some(code) => format!("the editor ended with status {code}"),
-            None => "the editor was stopped".to_owned(),
-        }))
-    }
+    foreground::shell_failure(status).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -133,12 +128,24 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_that_fails_is_a_failure_and_leaves_no_file() {
-        let (edited, left_behind) = edit_in("fails", "exit 3; true", "draft");
+    fn an_editor_that_ends_with_a_failure_still_gives_back_what_it_saved() {
+        let (edited, left_behind) =
+            edit_in("fails", "printf 'kept' > \"$1\"; exit 1; true", "draft");
 
-        let error = edited.unwrap_err();
-        assert_eq!(error.to_string(), "the editor ended with status 3");
+        assert_eq!(edited.unwrap(), "kept");
         assert!(!left_behind);
+    }
+
+    #[test]
+    fn an_editor_that_suspends_itself_is_woken_and_finishes() {
+        // As an editor's suspend key does, the whole group stops, the shell included.
+        let (edited, _) = edit_in(
+            "stops",
+            "kill -STOP 0; printf 'back' > \"$1\"; true",
+            "draft",
+        );
+
+        assert_eq!(edited.unwrap(), "back");
     }
 
     #[test]

@@ -196,10 +196,11 @@ async fn run_both(
         keys: key_names::this_machine(),
     };
     let open_program = Arc::new(foreground::OpenProgram::default());
+    let editor_file = std::env::temp_dir().join(format!("halter-{}.md", facts.session_id));
     let handover = driver::Handover {
         open_program: Arc::clone(&open_program),
         editor: user_command(&["VISUAL", "EDITOR"], editor::DEFAULT_EDITOR),
-        editor_file: std::env::temp_dir().join(format!("halter-{}.md", facts.session_id)),
+        editor_file: editor_file.clone(),
         mouse,
         pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
     };
@@ -251,6 +252,9 @@ async fn run_both(
                     // A terminal handed to the pager or the editor is not this process's to put
                     // back until it is taken again, and one that was never handed cannot be taken.
                     let _ = foreground::take_the_terminal_back(std::io::stdin().as_fd());
+                    // An editor open on the user's text is gone now, and so is the screen's
+                    // thread that would remove its file. Most often there is no file.
+                    let _ = std::fs::remove_file(&editor_file);
                     terminal::give_back();
                     exit_at_once();
                 }
