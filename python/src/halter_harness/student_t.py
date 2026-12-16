@@ -13,7 +13,8 @@ from halter_harness.interval import Interval
 # The fraction converges within 53 steps for every percentile from 1 to 10**6 degrees of freedom.
 _MOST_STEPS = 300
 _SMALLEST = 1e-300
-_CLOSE_ENOUGH = 1e-16
+# A few float gaps above 1, so a product that settles one gap below 1 still counts as converged.
+_CLOSE_ENOUGH = 1e-15
 
 
 # The relabelling check asks for the same percentile thousands of times.
@@ -22,7 +23,8 @@ def t_percentile(probability: float, degrees_of_freedom: int) -> float:
     """Return the t value below which `probability` of the distribution lies.
 
     Raises ValueError when the probability is not strictly between 0 and 1 or the degrees of
-    freedom are below 1.
+    freedom are below 1. ArithmeticError would mean a bug here: the series this rests on
+    converged within 53 steps at every probability tried, from 1 to 10**6 degrees of freedom.
     """
     if not 0.0 < probability < 1.0:
         raise ValueError(f"probability must lie strictly between 0 and 1, not {probability}")
