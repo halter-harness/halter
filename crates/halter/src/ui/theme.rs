@@ -75,6 +75,81 @@ pub(crate) const LIGHT: Theme = Theme {
     added_fill: rgb(0xd9, 0xec, 0xd5),
 };
 
+/// The terminal's own 16 colours, for a terminal that can't show the others. It has no fills,
+/// since a fill from 16 colours rarely leaves the text on it readable, and leaves out blue and
+/// yellow, one of which is hard to read on most of the terminal's own themes.
+pub(crate) const TERMINAL: Theme = Theme {
+    background: Color::Reset,
+    text: Color::Reset,
+    quiet: Color::Reset,
+    faint: Color::DarkGray,
+    amber: Color::Magenta,
+    teal: Color::Cyan,
+    green: Color::Green,
+    red: Color::Red,
+    sand: Color::Magenta,
+    rail: Color::DarkGray,
+    band_fill: Color::Reset,
+    writing_fill: Color::Reset,
+    chosen_fill: Color::Reset,
+    removed_fill: Color::Reset,
+    added_fill: Color::Reset,
+};
+
+/// No colour at all, for `NO_COLOR`. The marks and bold text carry the structure.
+pub(crate) const PLAIN: Theme = Theme {
+    background: Color::Reset,
+    text: Color::Reset,
+    quiet: Color::Reset,
+    faint: Color::Reset,
+    amber: Color::Reset,
+    teal: Color::Reset,
+    green: Color::Reset,
+    red: Color::Reset,
+    sand: Color::Reset,
+    rail: Color::Reset,
+    band_fill: Color::Reset,
+    writing_fill: Color::Reset,
+    chosen_fill: Color::Reset,
+    removed_fill: Color::Reset,
+    added_fill: Color::Reset,
+};
+
+/// How much colour the terminal shows, from what its environment says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ColourSupport {
+    /// Any colour, as `COLORTERM=truecolor` or `24bit` says.
+    #[default]
+    Full,
+    /// Only the terminal's own 16 colours.
+    Sixteen,
+    /// None, because `NO_COLOR` is set.
+    None,
+}
+
+impl ColourSupport {
+    /// The support the variables `NO_COLOR` and `COLORTERM` describe. A `NO_COLOR` that is set
+    /// and not empty turns colour off, as no-color.org asks.
+    pub(crate) fn from_environment(no_color: Option<&str>, colorterm: Option<&str>) -> Self {
+        if no_color.is_some_and(|value| !value.is_empty()) {
+            ColourSupport::None
+        } else if matches!(colorterm, Some("truecolor" | "24bit")) {
+            ColourSupport::Full
+        } else {
+            ColourSupport::Sixteen
+        }
+    }
+
+    /// The colours to draw `chosen` in on this terminal.
+    pub(crate) fn colours(self, chosen: ThemeName) -> Theme {
+        match self {
+            ColourSupport::Full => chosen.colours(),
+            ColourSupport::Sixteen => TERMINAL,
+            ColourSupport::None => PLAIN,
+        }
+    }
+}
+
 /// Which of the themes the screen is drawn in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ThemeName {
@@ -83,6 +158,8 @@ pub(crate) enum ThemeName {
     Dark,
     /// Dark text on a pale background.
     Light,
+    /// The terminal's own 16 colours, with no fills.
+    Terminal,
 }
 
 impl ThemeName {
@@ -91,6 +168,7 @@ impl ThemeName {
         match self {
             ThemeName::Dark => DARK,
             ThemeName::Light => LIGHT,
+            ThemeName::Terminal => TERMINAL,
         }
     }
 
@@ -99,6 +177,7 @@ impl ThemeName {
         match self {
             ThemeName::Dark => "dark",
             ThemeName::Light => "light",
+            ThemeName::Terminal => "terminal",
         }
     }
 }
@@ -223,5 +302,25 @@ mod tests {
                 "{text:?} on the chosen fill is {ratio:.2} to 1"
             );
         }
+    }
+
+    #[test]
+    fn no_color_turns_colour_off_and_only_truecolor_gets_every_colour() {
+        let support = ColourSupport::from_environment;
+        assert_eq!(support(Some("1"), Some("truecolor")), ColourSupport::None);
+        assert_eq!(support(Some(""), Some("truecolor")), ColourSupport::Full);
+        assert_eq!(support(None, Some("24bit")), ColourSupport::Full);
+        assert_eq!(support(None, Some("yes")), ColourSupport::Sixteen);
+        assert_eq!(support(None, None), ColourSupport::Sixteen);
+    }
+
+    #[test]
+    fn a_terminal_short_of_colours_draws_every_theme_in_what_it_has() {
+        for chosen in [ThemeName::Dark, ThemeName::Light, ThemeName::Terminal] {
+            assert_eq!(ColourSupport::Sixteen.colours(chosen), TERMINAL);
+            assert_eq!(ColourSupport::None.colours(chosen), PLAIN);
+            assert_eq!(ColourSupport::Full.colours(chosen), chosen.colours());
+        }
+        assert_eq!(ThemeName::Light.colours(), LIGHT);
     }
 }

@@ -133,7 +133,7 @@ fn do_screen_action(
     match action {
         ScreenAction::Pager => {
             let width = usize::from(screen.size()?.width);
-            let theme = state.theme.colours();
+            let theme = state.colours();
             // The pager is for reading all of it, so it shows the full view.
             let everything = Layout {
                 view: View::Full,

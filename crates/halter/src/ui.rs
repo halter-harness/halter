@@ -121,13 +121,8 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         id: &session_id,
         resume_command: &resume_command,
     };
-    let print = exit_print::exit_print(
-        &state,
-        &session,
-        SystemClock.now(),
-        width,
-        &state.theme.colours(),
-    );
+    let print =
+        exit_print::exit_print(&state, &session, SystemClock.now(), width, &state.colours());
     let mut out = std::io::stdout().lock();
     // A terminal that has gone since the screen closed cannot show the conversation, and the
     // record still holds all of it.
@@ -217,6 +212,11 @@ async fn run_both(
     let (events, screen_events) = std_mpsc::channel::<Event>();
     let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
     let keys = key_names::this_machine();
+    let variable = |name| std::env::var(name).ok();
+    let colour_support = theme::ColourSupport::from_environment(
+        variable("NO_COLOR").as_deref(),
+        variable("COLORTERM").as_deref(),
+    );
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = std::env::temp_dir().join(format!("halter-{}.md", facts.session_id));
     let handover = driver::Handover {
@@ -234,6 +234,7 @@ async fn run_both(
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
+        state.colour_support = colour_support;
         let ran = driver::run_screen(
             &mut screen,
             &mut state,

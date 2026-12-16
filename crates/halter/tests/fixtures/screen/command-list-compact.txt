@@ -12,7 +12,7 @@
 
       /view      how much of each step to show: outline, folded or full
       /spacing   roomy or compact
-      /theme     dark or light
+      /theme     dark, light or the terminal's own colours
       /status    tokens, cache and cost for every turn
       /help      every key
       /quit      leave Halter

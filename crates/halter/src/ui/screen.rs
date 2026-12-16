@@ -83,7 +83,7 @@ pub(crate) fn draw(
     now: Timestamp,
 ) {
     let look = &Look {
-        theme: state.theme.colours(),
+        theme: state.colours(),
         keys: *keys,
     };
     let area = frame.area();
@@ -759,7 +759,7 @@ mod tests {
         call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
-    use crate::ui::theme::{DARK, LIGHT, ThemeName};
+    use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::sha256::sha256_hex;
     use serde_json::json;
 
@@ -1838,6 +1838,43 @@ mod tests {
             "nothing is left in the dark colours"
         );
         assert!(colours.contains(&LIGHT.band_fill) && colours.contains(&LIGHT.teal));
+    }
+
+    #[test]
+    fn with_no_colour_the_screen_keeps_its_words_and_marks_and_drops_every_colour() {
+        let mut state = finished();
+        state.colour_support = ColourSupport::None;
+
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+        assert_eq!(
+            text(&buffer),
+            text(&drawn(&mut finished(), 100, 38, "00:50.000"))
+        );
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset),
+            "a cell kept a colour"
+        );
+    }
+
+    #[test]
+    fn the_terminal_theme_uses_only_the_terminals_own_colours() {
+        let mut state = finished();
+        state.theme = ThemeName::Terminal;
+
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .all(|cell| !matches!(cell.fg, Color::Rgb(..)) && cell.bg == Color::Reset),
+            "a cell used a colour of its own or a fill"
+        );
+        assert!(buffer.content().iter().any(|cell| cell.fg == Color::Cyan));
     }
 
     #[test]
