@@ -705,6 +705,7 @@ dependencies = [
  "similar",
  "syntect",
  "tokio",
+ "toml",
  "uuid",
 ]
 

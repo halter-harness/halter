@@ -27,9 +27,10 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, Look, draw};
 use crate::ui::state::{Action, ScreenAction, State};
 use crate::ui::terminal::{self, Mouse, Screen};
-use crate::ui::{editor, pager};
+use crate::ui::{editor, pager, settings};
 
-/// What the screen hands the terminal to while it is away, and gets back afterwards.
+/// What the screen hands the terminal to while it is away, and the file it keeps the user's
+/// look in.
 pub(crate) struct Handover {
     /// Who gets the mouse when the screen takes the terminal back.
     pub(crate) mouse: Mouse,
@@ -41,6 +42,8 @@ pub(crate) struct Handover {
     pub(crate) editor_file: PathBuf,
     /// The pager or the editor while it is open, so the session's side can end it.
     pub(crate) open_program: Arc<OpenProgram>,
+    /// Where the look the user chose is kept, or why there is nowhere to keep it.
+    pub(crate) settings_file: Result<PathBuf, String>,
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -177,6 +180,16 @@ fn do_screen_action(
             match edited {
                 Ok(edited) => state.take_edited(&edited),
                 Err(error) => state.note = Some(format!("the editor gave no text back: {error}")),
+            }
+        }
+        ScreenAction::Remember(setting) => {
+            let kept = handover
+                .settings_file
+                .as_ref()
+                .map_err(|unset| format!("{unset}, so the setting lasts this session only"))
+                .and_then(|path| settings::remember(path, setting));
+            if let Err(problem) = kept {
+                state.note = Some(problem);
             }
         }
     }

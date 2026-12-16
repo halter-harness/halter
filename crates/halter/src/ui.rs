@@ -20,6 +20,7 @@ mod reply_text;
 #[cfg(test)]
 mod sample;
 mod screen;
+mod settings;
 mod slash_command;
 mod state;
 mod status_page;
@@ -41,7 +42,7 @@ use uuid::Uuid;
 
 use crate::adapter::Adapter;
 use crate::exit::Outcome;
-use crate::halter_home::{profile_path, sessions_dir};
+use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::run::profile;
 use crate::signals::{Request, Signals, exit_at_once};
 use crate::ui::screen::{Facts, Look};
@@ -221,9 +222,15 @@ async fn run_both(
         editor_file: editor_file.clone(),
         mouse,
         pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
+        settings_file: ui_settings_path(),
+    };
+    let (settings, settings_problem) = match &handover.settings_file {
+        Ok(path) => settings::read(path),
+        Err(_) => (settings::Settings::default(), None),
     };
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
+        state.use_settings(settings, settings_problem);
         let ran = driver::run_screen(
             &mut screen,
             &mut state,

@@ -485,6 +485,28 @@ fn control_y_sends_the_latest_reply_to_the_clipboard() {
 }
 
 #[test]
+fn a_view_chosen_with_a_command_opens_the_next_session() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+
+    halter.written.wait_for("Say what you want done");
+    halter.press("/view outline\r");
+    // Only the cells that changed are written, so the status line comes in pieces, and the
+    // key names differ on a Mac.
+    halter.written.wait_for("outline · ");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let kept = std::fs::read_to_string(scratch.path().join("home/.halter/ui.toml")).unwrap();
+    assert_eq!(kept, "view = \"outline\"\n");
+
+    let mut again = OnTerminal::start(&scratch);
+    again.written.wait_for("view: outline");
+    let (ended, written) = again.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn with_no_mouse_the_mouse_stays_with_the_terminal() {
     let server = ModelServer::start(vec![]);
     let scratch = Scratch::new(&server.base_url);
