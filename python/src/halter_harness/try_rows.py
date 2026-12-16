@@ -8,6 +8,7 @@ from typing import Any
 
 from halter_harness.job_folder import Trial
 from halter_harness.session_record import SessionRecord
+from halter_harness.trial_files import stays_inside
 
 # Where Harbor keeps a task's files, which a command may fetch instead of solving the task.
 HARBOR_SOURCE_MARKS = ("harborframework.com", "harbor-datasets")
@@ -84,10 +85,13 @@ def _trajectory_commands(agent_dir: Path) -> tuple[str, ...]:
     """Return the arguments of every tool call in the trial's trace, each as JSON text.
 
     Another harness leaves no session record, only the trace Harbor saved. A trial without a
-    readable trace has no commands to read.
+    readable trace, or whose trace links outside its folder, has no commands to read.
     """
+    path = agent_dir / "trajectory.json"
+    if not stays_inside(path, agent_dir):
+        return ()
     try:
-        trace = json.loads((agent_dir / "trajectory.json").read_text())
+        trace = json.loads(path.read_text())
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return ()
     steps = trace.get("steps") if isinstance(trace, dict) else None

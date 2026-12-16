@@ -155,3 +155,12 @@ def test_a_missing_or_broken_trace_fetched_nothing(tmp_path: Path) -> None:
     assert try_row(trial(tmp_path), None, PRICES, MARKS)["fetched_task_source"] is False
     (tmp_path / "agent" / "trajectory.json").write_text('["harborframework.com"]')
     assert try_row(trial(tmp_path), None, PRICES, MARKS)["fetched_task_source"] is False
+
+
+def test_a_trace_that_links_outside_the_trial_is_not_read(tmp_path: Path) -> None:
+    outside = tmp_path / "elsewhere.json"
+    write_trace(tmp_path / "a", [{"tool_calls": [{"arguments": {"cmd": "harborframework.com"}}]}])
+    (tmp_path / "a" / "trajectory.json").rename(outside)
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "agent" / "trajectory.json").symlink_to(outside)
+    assert try_row(trial(tmp_path), None, PRICES, MARKS)["fetched_task_source"] is False

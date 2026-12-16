@@ -12,6 +12,7 @@ from typing import Any
 from halter_harness.job_folder import Trial
 from halter_harness.profile_match import profile_differences
 from halter_harness.session_record import SessionRecord, read_record
+from halter_harness.trial_files import stays_inside
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,8 @@ def _record_of(trial: Trial) -> SessionRecord | str | None:
         if trial.lost_class is not None:
             return None
         return f"{trial.trial_name} was graded but left no session record"
+    if not stays_inside(paths[0], trial.agent_dir):
+        return f"{trial.trial_name}: its session record links outside the trial's folder"
     read = read_record(paths[0])
     return read if isinstance(read, SessionRecord) else f"{trial.trial_name}: {read}"
 

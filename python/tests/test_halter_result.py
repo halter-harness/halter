@@ -431,3 +431,17 @@ def test_rows_with_fewer_than_two_scored_tasks_are_refused(tmp_path: Path) -> No
         arm = trial.agent.removeprefix("halter-")
         write_record(job / trial.name / "agent", record_lines(COMMIT_OF_ARM[arm]))
     assert "the task rows can't be counted: " in refused(experiment, [job])
+
+
+def test_a_session_record_that_links_outside_the_trial_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    halter_folder = jobs[0] / "a1__baseline-0" / "agent" / "halter"
+    record = halter_folder / "s1" / "record.jsonl"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    record.rename(outside / "record.jsonl")
+    (halter_folder / "s1").rmdir()
+    (halter_folder / "s1").symlink_to(outside)
+    found = refused(experiment, jobs)
+    assert "a1__baseline-0: its session record links outside the trial's folder" in found
