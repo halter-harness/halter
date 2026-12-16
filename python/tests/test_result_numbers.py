@@ -283,7 +283,9 @@ def test_the_card_numbers_of_an_arm_match_a_count_by_hand() -> None:
 
 
 def test_the_false_done_share_is_not_rounded() -> None:
-    done = [graded(1, end_reason="completed"), graded(0, end_reason="completed")]
+    # Built at run time, as a reason read from a file is, so it is not interned.
+    completed = "".join(["comp", "leted"])
+    done = [graded(1, end_reason=completed), graded(0, end_reason=completed)]
     rows = task_rows("t1", [*done, graded(1, end_reason="completed")], [graded(1)])
     rows += task_rows("t2", [graded(1)], [graded(1)])
     # One of three completed tries failed.

@@ -59,6 +59,8 @@ def test_a_lower_edge_just_above_zero_is_kept() -> None:
 def test_a_lower_edge_of_exactly_zero_is_not_above_zero() -> None:
     edge = Interval(6.0, 0.0, 12.0)
     assert decide(Claim.SCORE, Split.HELD_OUT, evidence(score=edge)).outcome is Outcome.NOT_PROVEN
+    held = evidence(score=CLEAR_GAIN, bootstrap=edge)
+    assert decide(Claim.SCORE, Split.HELD_OUT, held).outcome is Outcome.NOT_PROVEN
 
 
 def test_a_cost_claim_that_is_cheaper_with_the_score_held_is_kept_by_the_cost_rule() -> None:
