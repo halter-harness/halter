@@ -1,12 +1,15 @@
 //! The terminal UI: `halter` with no command opens a session that stays open on a full screen,
 //! takes prompts one after another, and gives the terminal back as it found it.
 
+mod ansi_text;
+mod clipboard;
 mod driver;
 mod edit_diff;
 mod exit_print;
 mod git_branch;
 mod item_lines;
 mod key_names;
+mod pager;
 #[cfg(test)]
 mod sample;
 mod screen;
@@ -179,6 +182,13 @@ async fn run_both(
         theme: theme::DARK,
         keys: key_names::this_machine(),
     };
+    let handover = driver::Handover {
+        mouse,
+        pager: std::env::var("PAGER")
+            .ok()
+            .filter(|pager| !pager.trim().is_empty())
+            .unwrap_or_else(|| pager::DEFAULT_PAGER.to_owned()),
+    };
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         let ran = driver::run_screen(
@@ -186,6 +196,7 @@ async fn run_both(
             &mut state,
             &facts,
             &look,
+            &handover,
             &SystemClock,
             &screen_events,
             &screen_actions,

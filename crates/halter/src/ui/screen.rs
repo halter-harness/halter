@@ -363,6 +363,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     let keys = &look.keys;
     let hints = if state.quit_armed {
         format!("{} again to quit", keys.stop)
+    } else if state.copied {
+        "copied the latest reply".to_owned()
     } else if state.scrolled_to.is_some() {
         format!("scrolled up · {} back to the newest", keys.newest)
     } else {

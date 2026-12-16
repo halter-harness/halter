@@ -1,7 +1,7 @@
 //! The UI's own thread: takes the session's events and the keys pressed, passes on what the keys
 //! ask for, and redraws when something changed.
 
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -12,12 +12,27 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use ratatui::crossterm::event::{self, Event as TerminalEvent};
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+use ratatui::crossterm::terminal::{
+    BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
+};
 use tokio::sync::mpsc::Sender;
 
+use crate::signals::leave_interrupt_to_another_program;
+use crate::ui::ansi_text::ansi_text;
+use crate::ui::clipboard::copy_code;
+use crate::ui::item_lines::conversation_lines;
+use crate::ui::pager;
 use crate::ui::screen::{Facts, Look, draw};
-use crate::ui::state::{Action, State};
-use crate::ui::terminal::Screen;
+use crate::ui::state::{Action, Item, ScreenAction, State};
+use crate::ui::terminal::{self, Mouse, Screen};
+
+/// What the screen hands the terminal to while it is away, and gets back afterwards.
+pub(crate) struct Handover {
+    /// Who gets the mouse when the screen takes the terminal back.
+    pub(crate) mouse: Mouse,
+    /// The shell command that shows the conversation a page at a time.
+    pub(crate) pager: String,
+}
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
 const FRAME: Duration = Duration::from_millis(33);
@@ -31,11 +46,16 @@ const TICK: Duration = Duration::from_secs(1);
 /// Keys go to the state, and what they ask of the session goes to `actions`. The screen never
 /// waits on the session, and the session never waits on the screen. Returns the error of a
 /// terminal that failed, as one that was closed does.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the screen's own thread gets everything it uses here, once"
+)]
 pub(crate) fn run_screen(
     screen: &mut Screen,
     state: &mut State,
     facts: &Facts,
     look: &Look,
+    handover: &Handover,
     clock: &impl Clock,
     events: &Receiver<Event>,
     actions: &Sender<Action>,
@@ -75,6 +95,9 @@ pub(crate) fn run_screen(
                         // closes too.
                         let _ = actions.blocking_send(action);
                     }
+                    if let Some(action) = state.screen_action.take() {
+                        do_screen_action(screen, state, look, handover, clock, action)?;
+                    }
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
                 TerminalEvent::Mouse(mouse) => state.take_mouse(mouse),
@@ -84,6 +107,59 @@ pub(crate) fn run_screen(
             }
         }
     }
+}
+
+/// Does what a key asked of the screen itself.
+fn do_screen_action(
+    screen: &mut Screen,
+    state: &mut State,
+    look: &Look,
+    handover: &Handover,
+    clock: &impl Clock,
+    action: ScreenAction,
+) -> io::Result<()> {
+    match action {
+        ScreenAction::Pager => {
+            let width = usize::from(screen.size()?.width);
+            let lines = conversation_lines(
+                &state.items,
+                state.activity,
+                clock.now(),
+                width,
+                &look.theme,
+            );
+            let text = ansi_text(&lines, &look.theme);
+            terminal::give_back();
+            leave_interrupt_to_another_program(true);
+            let shown = pager::show(&handover.pager, &text);
+            leave_interrupt_to_another_program(false);
+            terminal::take_back(handover.mouse)?;
+            redraw_everything(screen)?;
+            if let Err(error) = shown {
+                state.items.push(Item::Notice {
+                    text: format!("The pager \"{}\" could not start: {error}.", handover.pager),
+                });
+            }
+        }
+        ScreenAction::Copy(text) => {
+            let out = screen.backend_mut();
+            out.write_all(copy_code(&text).as_bytes())?;
+            out.flush()?;
+        }
+        ScreenAction::Redraw => redraw_everything(screen)?,
+    }
+    Ok(())
+}
+
+/// Clears the terminal and makes the next frame draw every cell.
+///
+/// The library's own clear asks the terminal where its cursor is and waits for the answer on
+/// standard input, where it can take the user's keys or time out, so this clears without it.
+fn redraw_everything(screen: &mut Screen) -> io::Result<()> {
+    execute!(screen.backend_mut(), Clear(ClearType::All))?;
+    // Swapping once empties the frame the next one would be compared with.
+    screen.swap_buffers();
+    Ok(())
 }
 
 /// Waits up to `most` for input on the terminal. Fails once the terminal has hung up, as when

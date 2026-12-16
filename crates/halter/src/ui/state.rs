@@ -125,6 +125,17 @@ pub(crate) enum Action {
     Quit,
 }
 
+/// What a key asks of the screen itself, which the session has no part in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScreenAction {
+    /// Show the whole conversation in the user's pager.
+    Pager,
+    /// Put this text on the system clipboard.
+    Copy(String),
+    /// Draw every cell again, as after a command wrote over the screen.
+    Redraw,
+}
+
 /// What the session is doing, as far as the screen needs to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -148,6 +159,10 @@ pub(crate) struct State {
     pub(crate) meter: Option<MeterRow>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
+    /// What the last key asked of the screen itself, until the screen has done it.
+    pub(crate) screen_action: Option<ScreenAction>,
+    /// Whether the last key copied the latest reply, so the status line can say so.
+    pub(crate) copied: bool,
     /// The first line of the conversation shown, when the user has scrolled up, or none while
     /// the screen follows the newest line.
     pub(crate) scrolled_to: Option<usize>,
@@ -197,6 +212,8 @@ impl State {
             activity: Activity::Idle,
             meter: None,
             quit_armed: false,
+            screen_action: None,
+            copied: false,
             scrolled_to: None,
             last_view: ConversationView::default(),
             session_totals: None,
@@ -482,9 +499,22 @@ impl State {
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let quit_armed = std::mem::take(&mut self.quit_armed);
+        self.copied = false;
         match key.code {
             KeyCode::Char('c') if control => self.control_c(quit_armed),
             KeyCode::Char('d') if control => self.writing.is_empty().then_some(Action::Quit),
+            KeyCode::Char('t') if control => {
+                self.screen_action = Some(ScreenAction::Pager);
+                None
+            }
+            KeyCode::Char('y') if control => {
+                self.copy_latest_reply();
+                None
+            }
+            KeyCode::Char('l') if control => {
+                self.screen_action = Some(ScreenAction::Redraw);
+                None
+            }
             KeyCode::Char('j') if control => {
                 self.writing.insert_newline();
                 None
@@ -578,6 +608,21 @@ impl State {
         }
         self.quit_armed = true;
         None
+    }
+
+    /// Asks the screen to copy Halter's latest reply, when there is one.
+    fn copy_latest_reply(&mut self) {
+        let latest = self.items.iter().rev().find_map(|item| {
+            if let Item::Reply { text } = item {
+                Some(text.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(text) = latest {
+            self.screen_action = Some(ScreenAction::Copy(text));
+            self.copied = true;
+        }
     }
 
     /// Enter sends the text as a prompt when it is the user's turn and there is something to
@@ -868,6 +913,45 @@ mod tests {
 
         state.take_key(press(KeyCode::End));
         assert_eq!(state.writing.cursor(), (0, 3));
+    }
+
+    #[test]
+    fn control_y_copies_the_latest_reply_and_the_next_key_clears_the_note() {
+        let mut state = working();
+        state.take_event(reply(3, "00:02.000", "First answer.", 0));
+        state.take_event(turn_started(4, "00:02.010"));
+        state.take_event(reply(5, "00:03.000", "Second answer.", 0));
+
+        state.take_key(control('y'));
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Copy("Second answer.".to_owned()))
+        );
+        assert!(state.copied);
+        state.take_key(press(KeyCode::Char('a')));
+
+        assert!(!state.copied);
+    }
+
+    #[test]
+    fn control_y_with_no_reply_yet_copies_nothing() {
+        let mut state = working();
+
+        state.take_key(control('y'));
+
+        assert_eq!(state.screen_action, None);
+        assert!(!state.copied);
+    }
+
+    #[test]
+    fn control_t_asks_for_the_pager_and_control_l_for_a_redraw() {
+        let mut state = State::new();
+
+        assert_eq!(state.take_key(control('t')), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Pager));
+        assert_eq!(state.take_key(control('l')), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Redraw));
+        assert!(state.writing.is_empty());
     }
 
     #[test]
