@@ -21,7 +21,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::layout::{Spacing, View};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
-use crate::ui::theme::ThemeName;
+use crate::ui::theme::{ColourSupport, Theme, ThemeName};
 
 /// The rows a page key scrolls a page shown in place of the conversation by.
 const PAGE_ROWS: usize = 10;
@@ -213,8 +213,10 @@ pub(crate) struct State {
     last_view: ConversationView,
     /// How much of each step the conversation shows.
     pub(crate) view: View,
-    /// The theme the screen is drawn in.
+    /// The theme the user chose.
     pub(crate) theme: ThemeName,
+    /// How much colour the terminal shows, which can stand in the way of the chosen theme.
+    pub(crate) colour_support: ColourSupport,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
     /// The page shown in place of the conversation and the writing area, if any.
@@ -296,6 +298,7 @@ impl State {
             last_view: ConversationView::default(),
             view: View::default(),
             theme: ThemeName::default(),
+            colour_support: ColourSupport::default(),
             spacing: None,
             page: None,
             page_top: 0,
@@ -780,6 +783,12 @@ impl State {
             }
             SlashCommand::Theme(theme) => {
                 self.theme = theme;
+                if self.colours() != theme.colours() {
+                    self.note = Some(format!(
+                        "{} is kept, and shows on a terminal with more colours",
+                        theme.name()
+                    ));
+                }
                 self.screen_action = Some(ScreenAction::Remember(Setting::Theme(theme)));
             }
             SlashCommand::Help => self.open_page(Page::Keys),
@@ -1082,6 +1091,11 @@ impl State {
         self.spacing = settings.spacing;
         self.theme = settings.theme.unwrap_or_default();
         self.note = problem;
+    }
+
+    /// The colours the screen is drawn in: the chosen theme, as far as the terminal shows it.
+    pub(crate) fn colours(&self) -> Theme {
+        self.colour_support.colours(self.theme)
     }
 
     /// Whether the session has started a prompt yet.
@@ -2337,6 +2351,25 @@ mod tests {
             state.screen_action.take(),
             Some(ScreenAction::Remember(Setting::Theme(ThemeName::Light)))
         );
+    }
+
+    #[test]
+    fn a_theme_the_terminal_cannot_show_is_kept_and_the_note_says_so() {
+        let mut state = State::new();
+        state.colour_support = ColourSupport::Sixteen;
+        typed(&mut state, "/theme light");
+        state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(state.theme, ThemeName::Light);
+        assert_eq!(state.colours(), crate::ui::theme::TERMINAL);
+        assert_eq!(
+            state.note.as_deref(),
+            Some("light is kept, and shows on a terminal with more colours")
+        );
+
+        typed(&mut state, "/theme terminal");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(state.note, None);
     }
 
     #[test]

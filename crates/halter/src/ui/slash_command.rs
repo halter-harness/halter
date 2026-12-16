@@ -54,7 +54,7 @@ const COMMANDS: [Choice; 6] = [
     },
     Choice {
         label: "/theme",
-        about: "dark or light",
+        about: "dark, light or the terminal's own colours",
         then: Then::Fill("/theme "),
     },
     Choice {
@@ -108,7 +108,7 @@ const SPACINGS: [Choice; 2] = [
 ];
 
 /// The choices after `/theme`.
-const THEMES: [Choice; 2] = [
+const THEMES: [Choice; 3] = [
     Choice {
         label: "dark",
         about: "light text on dark ink",
@@ -118,6 +118,11 @@ const THEMES: [Choice; 2] = [
         label: "light",
         about: "dark text on a pale background",
         then: Then::Run(SlashCommand::Theme(ThemeName::Light)),
+    },
+    Choice {
+        label: "terminal",
+        about: "the terminal's own 16 colours, no fills",
+        then: Then::Run(SlashCommand::Theme(ThemeName::Terminal)),
     },
 ];
 

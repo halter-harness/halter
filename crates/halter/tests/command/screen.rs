@@ -143,6 +143,9 @@ impl OnTerminal {
         let mut command = scratch.halter(&args);
         let child = command
             .env("TERM", "xterm-256color")
+            // Every colour, as most terminals announce. With the terminal's own colours a blank
+            // cell matches an empty one, so the library skips writing it and words come apart.
+            .env("COLORTERM", "truecolor")
             .envs(env.iter().copied())
             .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
             .stdout(Stdio::from(pty.slave.try_clone().unwrap()))

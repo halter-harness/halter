@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use ratatui::backend::IntoCrossterm;
 use ratatui::crossterm::style::{Attribute, SetAttribute, SetBackgroundColor, SetForegroundColor};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
 use crate::ui::theme::Theme;
@@ -32,7 +32,13 @@ fn ansi_line(line: &Line, theme: &Theme) -> String {
         .iter()
         .map(|span| {
             let mut style = line.style.patch(span.style);
-            if style.bg.is_none() && style.fg == Some(theme.text) {
+            // The terminal's own colours print as no colour at all.
+            if style.bg == Some(Color::Reset) {
+                style.bg = None;
+            }
+            if style.fg == Some(Color::Reset)
+                || (style.bg.is_none() && style.fg == Some(theme.text))
+            {
                 style.fg = None;
             }
             (style, span.content.as_ref())
@@ -87,7 +93,7 @@ mod tests {
     use ratatui::text::Span;
 
     use super::*;
-    use crate::ui::theme::DARK;
+    use crate::ui::theme::{DARK, PLAIN};
 
     #[test]
     fn a_style_becomes_escape_codes_with_a_reset_after_the_text() {
@@ -106,6 +112,17 @@ mod tests {
             ansi_line(&line, &DARK),
             "\u{1b}[38;2;1;2;3m\u{1b}[48;2;4;5;6m\u{1b}[1mfix\u{1b}[0m plain"
         );
+    }
+
+    #[test]
+    fn the_terminals_own_colour_prints_no_code_and_its_padding_is_dropped() {
+        let reset = Style::new().fg(Color::Reset).bg(Color::Reset);
+        let line = Line::from(vec![
+            Span::styled("band", reset.add_modifier(Modifier::BOLD)),
+            Span::styled("    ", reset),
+        ]);
+
+        assert_eq!(ansi_line(&line, &PLAIN), "\u{1b}[1mband\u{1b}[0m");
     }
 
     #[test]
