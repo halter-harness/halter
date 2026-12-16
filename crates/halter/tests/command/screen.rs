@@ -327,6 +327,7 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
     ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
+    assert!(!printed.contains("with no prompt"), "{printed:?}");
     let lines = scratch.lines();
     assert!(matches!(
         &lines.last().unwrap().entry,

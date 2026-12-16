@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use nix::fcntl::OFlag;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::unistd::ttyname;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
@@ -123,14 +124,28 @@ pub(crate) fn give_back() {
 /// than a moment. What a full terminal cannot take is dropped.
 pub(crate) fn give_back_at_once(last_line: &str) {
     let _ = disable_raw_mode();
+    // The terminal is opened again by its name, so the handle has a non-blocking setting of its
+    // own and standard output, which other programs share, keeps its setting.
+    let Ok(name) = ttyname(io::stdout().as_fd()) else {
+        return;
+    };
     let flags = OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
     let Ok(mut terminal) = OpenOptions::new()
         .write(true)
         .custom_flags(flags.bits())
-        .open("/dev/tty")
+        .open(name)
     else {
         return;
     };
+    write_without_waiting(
+        &mut terminal,
+        at_once_bytes(last_line).as_bytes(),
+        PollTimeout::from(ROOM_WAIT_MILLISECONDS),
+    );
+}
+
+/// What leaving at once writes: the codes that put the terminal back, then the last line.
+fn at_once_bytes(last_line: &str) -> String {
     // The screen's last write may have stopped inside an escape code, and CAN ends it, so the
     // codes after it are read as written.
     let mut bytes = String::from("\u{18}");
@@ -144,14 +159,15 @@ pub(crate) fn give_back_at_once(last_line: &str) {
     bytes.push_str("halter: ");
     bytes.push_str(last_line);
     bytes.push('\n');
-    write_without_waiting(&mut terminal, bytes.as_bytes());
+    bytes
 }
 
 /// How long a write to a full terminal waits for room before the rest is dropped.
 const ROOM_WAIT_MILLISECONDS: u8 = 100;
 
-/// Writes `bytes` to `terminal`, waiting a moment at most each time it is full.
-fn write_without_waiting(terminal: &mut File, mut bytes: &[u8]) {
+/// Writes `bytes` to `terminal`, which doesn't block, waiting up to `room_wait` each time it is
+/// full. Whatever is left when the wait runs out, or the write fails, is dropped.
+fn write_without_waiting(terminal: &mut File, mut bytes: &[u8], room_wait: PollTimeout) {
     while !bytes.is_empty() {
         match terminal.write(bytes) {
             Ok(0) => return,
@@ -159,10 +175,7 @@ fn write_without_waiting(terminal: &mut File, mut bytes: &[u8]) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 let mut room = [PollFd::new(terminal.as_fd(), PollFlags::POLLOUT)];
-                if !matches!(
-                    poll(&mut room, PollTimeout::from(ROOM_WAIT_MILLISECONDS)),
-                    Ok(1..)
-                ) {
+                if !matches!(poll(&mut room, room_wait), Ok(1..)) {
                     return;
                 }
             }
@@ -179,4 +192,62 @@ fn restore_on_panic() {
         give_back();
         print_panic(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use nix::pty::openpty;
+    use nix::sys::termios::{SetArg, cfmakeraw, tcgetattr, tcsetattr};
+
+    use super::*;
+
+    /// A raw terminal and a handle to it that doesn't block, as leaving at once opens.
+    fn raw_terminal() -> (File, File) {
+        let pty = openpty(None, None).unwrap();
+        let mut settings = tcgetattr(&pty.slave).unwrap();
+        cfmakeraw(&mut settings);
+        tcsetattr(&pty.slave, SetArg::TCSANOW, &settings).unwrap();
+        let writer = OpenOptions::new()
+            .write(true)
+            .custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOCTTY).bits())
+            .open(ttyname(&pty.slave).unwrap())
+            .unwrap();
+        (File::from(pty.master), writer)
+    }
+
+    #[test]
+    fn leaving_at_once_ends_any_code_then_puts_the_terminal_back_then_says_why() {
+        let bytes = at_once_bytes("stopped at once");
+
+        assert!(bytes.starts_with('\u{18}'), "{bytes:?}");
+        let leave = bytes
+            .find("\u{1b}[?1049l")
+            .expect("leaves the alternate screen");
+        let mouse = bytes.find("\u{1b}[?1000l").expect("gives the mouse back");
+        let cursor = bytes.find("\u{1b}[?25h").expect("shows the cursor");
+        assert!(mouse < leave && leave < cursor, "{bytes:?}");
+        assert!(bytes.ends_with("halter: stopped at once\n"), "{bytes:?}");
+    }
+
+    #[test]
+    fn a_terminal_with_room_gets_every_byte() {
+        let (mut reader, mut writer) = raw_terminal();
+
+        write_without_waiting(&mut writer, b"all of it", PollTimeout::ZERO);
+
+        let mut read = [0; 9];
+        reader.read_exact(&mut read).unwrap();
+        assert_eq!(&read, b"all of it");
+    }
+
+    #[test]
+    fn a_full_terminal_drops_what_it_cannot_take_instead_of_waiting() {
+        let (_reader, mut writer) = raw_terminal();
+        let block = [b'x'; 1024];
+        while writer.write(&block).is_ok() {}
+
+        write_without_waiting(&mut writer, b"the rest", PollTimeout::ZERO);
+    }
 }
