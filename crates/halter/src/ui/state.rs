@@ -1041,10 +1041,11 @@ mod tests {
         state.take_event(output(9, "for another call\n"));
         assert_eq!(live_of(&state), ["one\n"]);
 
-        state.take_event(output(3, &"é".repeat(LIVE_BYTES)));
+        // Cutting at the limit would split a three-byte character, so the cut moves past it.
+        state.take_event(output(3, &"€".repeat(2000)));
         let live = live_of(&state)[0];
-        assert!(live.len() <= LIVE_BYTES, "{}", live.len());
-        assert!(live.ends_with('é') && !live.contains("one"));
+        assert_eq!(live.len(), LIVE_BYTES - 1);
+        assert!(live.chars().all(|character| character == '€'));
 
         state.take_event(crate::ui::sample::call_finished(
             4,
