@@ -2,15 +2,18 @@
 
 use std::path::Path;
 
-use halter_core::clock::SystemClock;
+use halter_core::clock::{Clock, SystemClock};
+use halter_core::manifest::ProfileDefaults;
 use halter_core::profile::Profile;
 use halter_core::session::{SessionSetup, start};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
+use crate::model_catalog;
 use crate::prompt_text::read_prompt;
 use crate::{RunArgs, build_info};
 
@@ -23,7 +26,8 @@ pub(crate) fn run(args: RunArgs) -> Outcome {
 
 fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let prompt = read_prompt(&args.prompt)?;
-    let profile = profile(&args.profile, args.model, args.base_url)?;
+    let today = utc_day(SystemClock.now());
+    let (profile, profile_defaults) = profile(&args.profile, args.model, args.base_url, &today)?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let setup = SessionSetup {
         profile,
@@ -34,6 +38,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         // A version 7 id starts with the time, so session folders list in the order they began.
         session_id: Uuid::now_v7().to_string(),
         clock: SystemClock,
+        profile_defaults,
     };
     Ok(run_session(
         || start(setup, prompt, model),
@@ -42,13 +47,15 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     ))
 }
 
-/// Reads the profile and applies the flags that replace its values. The session checks the
-/// result again before it starts.
+/// Reads the profile, applies the flags that replace its values and fills the prices and the
+/// context window it leaves out from the catalog of models as of `today` (`YYYY-MM-DD`), with
+/// what it filled for the record. The session checks the result again before it starts.
 pub(crate) fn profile(
     path: &Path,
     model: Option<String>,
     base_url: Option<String>,
-) -> Result<Profile, Outcome> {
+    today: &str,
+) -> Result<(Profile, Option<ProfileDefaults>), Outcome> {
     let text = std::fs::read_to_string(path).map_err(|error| {
         Outcome::CannotRun(format!(
             "cannot read the profile {}: {error}",
@@ -63,8 +70,65 @@ pub(crate) fn profile(
     if let Some(base_url) = base_url {
         profile.model.base_url = Some(base_url);
     }
+    let defaults = model_catalog::fill_from_built_in(&mut profile, today);
     profile
         .check()
         .map_err(|error| Outcome::CannotRun(error.to_string()))?;
-    Ok(profile)
+    Ok((profile, defaults))
+}
+
+/// The day `now` falls on in UTC, as `YYYY-MM-DD`.
+pub(crate) fn utc_day(now: Timestamp) -> String {
+    now.strftime("%Y-%m-%d").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes `text` as a profile in a fresh file named after `name`, and reads it as on
+    /// 16 December 2026.
+    fn read(name: &str, text: &str) -> (Profile, Option<ProfileDefaults>) {
+        let path = std::env::temp_dir().join(format!("halter-run-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let read = profile(&path, None, None, "2026-12-16");
+        std::fs::remove_file(&path).unwrap();
+        read.unwrap()
+    }
+
+    const CLAUDE: &str = "schema_version = 1\n[model]\nprovider = \"anthropic\"\n\
+                          id = \"claude-opus-5-5\"\napi_key_env = \"EXAMPLE_API_KEY\"\neffort = \"high\"\n";
+
+    #[test]
+    fn a_profile_with_only_the_model_gets_its_prices_and_window_from_the_catalog() {
+        let (profile, defaults) = read("bare", CLAUDE);
+
+        let prices = profile.price_usd_per_million_tokens.unwrap();
+        assert_eq!((prices.input, prices.output), (4.0, 20.0));
+        assert_eq!(profile.model.window_tokens, Some(1_000_000));
+        let defaults = defaults.unwrap();
+        assert_eq!(defaults.catalog_date, "2026-12-16");
+        assert_eq!(
+            defaults.filled,
+            ["price_usd_per_million_tokens", "model.window_tokens"]
+        );
+    }
+
+    #[test]
+    fn prices_the_profile_gives_are_kept() {
+        let text = format!(
+            "{CLAUDE}[price_usd_per_million_tokens]\n\
+             input = 1.0\noutput = 2.0\ncache_read = 0.1\ncache_write = 1.5\n"
+        );
+        let (profile, defaults) = read("priced", &text);
+
+        assert_eq!(profile.price_usd_per_million_tokens.unwrap().input, 1.0);
+        assert_eq!(defaults.unwrap().filled, ["model.window_tokens"]);
+    }
+
+    #[test]
+    fn the_day_is_the_utc_one() {
+        let now: Timestamp = "2026-12-16T23:30:00-08:00".parse().unwrap();
+        assert_eq!(utc_day(now), "2026-12-17");
+    }
 }

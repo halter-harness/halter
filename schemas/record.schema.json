@@ -844,6 +844,10 @@
           "description": "The profile as applied.",
           "$ref": "#/$defs/Profile"
         },
+        "profile_defaults": {
+          "description": "The settings the profile left out that Halter filled from a catalog of models, or none\nwhen it filled nothing. The profile above holds the values used.",
+          "$ref": "#/$defs/ProfileDefaults"
+        },
         "profile_sha256": {
           "description": "The SHA-256 of the profile as applied, in lowercase hex. Two sessions with the same hash\nran with the same settings.",
           "type": "string"
@@ -1217,6 +1221,33 @@
       "required": [
         "schema_version",
         "model"
+      ]
+    },
+    "ProfileDefaults": {
+      "description": "Settings a profile left out, which Halter filled from a catalog of models.",
+      "type": "object",
+      "properties": {
+        "catalog": {
+          "description": "The catalog, such as `models.dev, built into Halter`.",
+          "type": "string"
+        },
+        "catalog_date": {
+          "description": "The day the catalog was taken, as `YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "filled": {
+          "description": "The settings it filled, by their names in the profile, such as `model.window_tokens`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "catalog",
+        "catalog_date",
+        "filled"
       ]
     },
     "ProjectInstructions": {

@@ -7,6 +7,7 @@ mod exit;
 mod halter_home;
 mod meter;
 mod meter_line;
+mod model_catalog;
 mod output;
 mod private_process;
 mod prompt_text;

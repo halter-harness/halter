@@ -120,6 +120,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         halter: build(),
         session_id: SESSION.to_owned(),
         clock: clock(),
+        profile_defaults: None,
     }
 }
 
