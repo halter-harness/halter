@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -314,6 +315,17 @@ def test_a_pilot_asking_for_more_tasks_than_the_split_holds_is_refused(repositor
     assert "beta-bench has 2 dev tasks" in repository.refusal()
 
 
+def test_every_benchmark_short_of_tasks_is_named(repository: Repository):
+    repository.plan = repository.plan.replace(
+        'split = "dev"', 'split = "dev"\ntasks_per_benchmark = 4'
+    )
+
+    refusal = repository.refusal()
+
+    assert "alpha-bench has 3 dev tasks" in refusal
+    assert "beta-bench has 2 dev tasks" in refusal
+
+
 def test_a_held_out_plan_gets_the_held_out_tasks(repository: Repository):
     repository.plan = repository.plan.replace('split = "dev"', 'split = "held-out"')
 
@@ -338,6 +350,24 @@ def test_a_task_name_harbor_would_read_as_a_pattern_is_refused(repository: Repos
     assert "task name 'alpha/fi[v]e' reads as a pattern" in repository.refusal()
 
 
+def test_pattern_names_in_every_benchmark_are_named(repository: Repository):
+    repository.split["tasks"][2]["name"] = "alpha/fi*e"
+    repository.split["tasks"][5]["name"] = "beta/t?o"
+
+    refusal = repository.refusal()
+
+    assert "'alpha/fi*e'" in refusal
+    assert "'beta/t?o'" in refusal
+
+
+def test_a_missing_plan_is_refused(repository: Repository):
+    repository.write()
+    (repository.experiment / "plan.toml").unlink()
+
+    with pytest.raises(Refused, match="plan.toml: can't be read"):
+        write_job_files(repository.experiment, repository.task_folders, repository.builds, None)
+
+
 def test_a_plan_naming_a_missing_split_is_refused(repository: Repository):
     repository.plan = repository.plan.replace("example-pool.json", "other-pool.json")
 
@@ -353,6 +383,13 @@ def test_a_split_file_that_breaks_its_rules_is_refused(repository: Repository):
 def test_a_task_changed_after_the_split_was_drawn_is_refused(repository: Repository):
     instruction = repository.task_folders["alpha-bench"] / "one" / "instruction.md"
     instruction.write_text("A changed made-up instruction.\n")
+
+    assert "alpha/one differs from the split file's" in repository.refusal()
+
+
+@pytest.mark.parametrize("digit", ["0", "f"])
+def test_a_digest_on_either_side_of_the_tasks_is_refused(repository: Repository, digit: str):
+    repository.split["tasks"][1]["digest"] = "sha256:" + digit * 64
 
     assert "alpha/one differs from the split file's" in repository.refusal()
 
@@ -405,7 +442,9 @@ def test_a_missing_profile_is_refused(repository: Repository):
 
 def test_the_models_host_comes_from_the_profile():
     assert model_host({"model": {"base_url": "https://api.example.com/v1"}}) == "api.example.com"
-    assert model_host({"model": {"provider": "anthropic"}}) == "api.anthropic.com"
+    # Read from a file, as a profile is, so the provider is not the same string object.
+    anthropic = tomllib.loads('[model]\nprovider = "anthro' + 'pic"\n')
+    assert model_host(anthropic) == "api.anthropic.com"
     assert model_host({"model": {"provider": "openai-compatible"}}) is None
 
 
@@ -442,6 +481,20 @@ def test_a_reference_arm_runs_as_harbors_own_agent(repository: Repository):
         "kwargs": {"version": "9.9.9"},
     }
     assert candidate["import_path"] == "halter_harness.harbor_agent:HalterCandidate"
+
+
+def test_two_different_reference_harnesses_are_both_run(repository: Repository):
+    halter_arm = 'kind = "halter"\ncommit = "{}"\nprofile = "harbor/example-model.toml"\n'
+    reference = REFERENCE.split("\n", 2)[2]
+    repository.plan = repository.plan.replace(halter_arm.format(BASELINE_COMMIT), reference)
+    repository.plan = repository.plan.replace(
+        halter_arm.format(CANDIDATE_COMMIT), reference.replace("mini-swe-agent", "terminus-2")
+    )
+
+    repository.write()
+
+    agents = repository.job("alpha-bench")["agents"]
+    assert [agent["name"] for agent in agents] == ["mini-swe-agent", "terminus-2"]
 
 
 def test_a_reference_harness_harbor_lacks_is_refused(repository: Repository):
@@ -511,7 +564,12 @@ def test_a_broken_task_the_plan_does_not_run_is_left_alone(repository: Repositor
 def test_a_planned_task_harbor_cant_load_is_refused(repository: Repository):
     (repository.task_folders["alpha-bench"] / "one" / "instruction.md").unlink()
 
-    assert "Harbor can't load alpha/one" in repository.refusal()
+    (repository.task_folders["alpha-bench"] / "three" / "instruction.md").unlink()
+
+    refusal = repository.refusal()
+
+    assert "Harbor can't load alpha/one" in refusal
+    assert "Harbor can't load alpha/three" in refusal
 
 
 def test_a_version_1_plan_is_refused(repository: Repository):
