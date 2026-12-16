@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
-use ratatui_textarea::TextArea;
+use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
@@ -148,6 +148,8 @@ pub(crate) enum ScreenAction {
     Copy(String),
     /// Draw every cell again, as after a command wrote over the screen.
     Redraw,
+    /// Open this text in the user's editor, and give it back with `take_edited`.
+    Editor(String),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -203,6 +205,18 @@ pub(crate) struct State {
     calls: Vec<Call>,
     // The edit that is running, which its diff is worked out from once it ends.
     running_edit: Option<RunningEdit>,
+    // Every prompt and message sent from this screen, oldest first, for Up and Down.
+    sent: Vec<String>,
+    // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
+    recall: Option<Recall>,
+}
+
+/// Where Up and Down have got to among the texts sent before.
+struct Recall {
+    // The text of `sent` shown in the writing area.
+    index: usize,
+    // What was being written before the first Up, which Down past the newest brings back.
+    draft: String,
 }
 
 /// A tool call as the model wrote it.
@@ -232,6 +246,8 @@ impl State {
             meter: None,
             quit_armed: false,
             stop_armed: false,
+            sent: Vec::new(),
+            recall: None,
             waiting: Vec::new(),
             screen_action: None,
             note: None,
@@ -551,11 +567,27 @@ impl State {
                 self.screen_action = Some(ScreenAction::Redraw);
                 None
             }
+            KeyCode::Char('g') if control => {
+                self.screen_action = Some(ScreenAction::Editor(self.text()));
+                None
+            }
             KeyCode::Char('j') if control => {
                 self.writing.insert_newline();
                 None
             }
-            KeyCode::Enter if key.modifiers.is_empty() => self.send(),
+            KeyCode::Enter => self.enter(key.modifiers),
+            KeyCode::Up
+                if key.modifiers.is_empty() && self.on_first_row() && !self.sent.is_empty() =>
+            {
+                self.recall_earlier();
+                None
+            }
+            KeyCode::Down
+                if key.modifiers.is_empty() && self.on_last_row() && self.recall.is_some() =>
+            {
+                self.recall_later();
+                None
+            }
             KeyCode::PageUp => {
                 self.scroll_up(self.page());
                 None
@@ -571,7 +603,10 @@ impl State {
                 None
             }
             _ => {
-                self.writing.input(key);
+                if self.writing.input(key) {
+                    // Changed text is the user's own now, so Up and Down start afresh.
+                    self.recall = None;
+                }
                 None
             }
         }
@@ -625,6 +660,7 @@ impl State {
 
     /// Takes in pasted text as it is, line breaks included.
     pub(crate) fn take_paste(&mut self, text: &str) {
+        self.recall = None;
         self.writing
             .insert_str(text.replace("\r\n", "\n").replace('\r', "\n"));
     }
@@ -637,6 +673,7 @@ impl State {
         }
         if !self.writing.is_empty() {
             self.writing = TextArea::default();
+            self.recall = None;
             return None;
         }
         if quit_armed {
@@ -674,14 +711,93 @@ impl State {
         None
     }
 
+    /// Enter sends, unless Shift or Alt is held or the text ends in a backslash before the
+    /// cursor, which all start a new line instead: Ctrl+J is the one new-line key every
+    /// terminal sends, and these are the ones people try first.
+    fn enter(&mut self, modifiers: KeyModifiers) -> Option<Action> {
+        if modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) {
+            self.writing.insert_newline();
+            return None;
+        }
+        let DataCursor(row, column) = self.writing.cursor();
+        let before_cursor = column
+            .checked_sub(1)
+            .and_then(|before| self.writing.lines()[row].chars().nth(before));
+        if before_cursor == Some('\\') {
+            self.writing.delete_char();
+            self.writing.insert_newline();
+            return None;
+        }
+        self.send()
+    }
+
+    /// The text being written, its lines joined.
+    fn text(&self) -> String {
+        self.writing.lines().join("\n")
+    }
+
+    /// Puts `text` in the writing area in place of what was there, with the cursor at its end.
+    fn set_text(&mut self, text: &str) {
+        self.writing = TextArea::new(text.split('\n').map(str::to_owned).collect());
+        self.writing.move_cursor(CursorMove::Bottom);
+        self.writing.move_cursor(CursorMove::End);
+    }
+
+    /// Takes back the text the user's editor left, in place of what was written.
+    pub(crate) fn take_edited(&mut self, text: &str) {
+        self.recall = None;
+        self.set_text(text);
+    }
+
+    fn on_first_row(&self) -> bool {
+        self.writing.cursor().0 == 0
+    }
+
+    fn on_last_row(&self) -> bool {
+        self.writing.cursor().0 + 1 >= self.writing.lines().len()
+    }
+
+    /// Up on the first row shows the text sent before the one shown, keeping what was being
+    /// written for Down to bring back. The oldest stays when there is none before it.
+    fn recall_earlier(&mut self) {
+        let draft = self.text();
+        let newest = self.sent.len();
+        let recall = self.recall.get_or_insert(Recall {
+            index: newest,
+            draft,
+        });
+        recall.index = recall.index.saturating_sub(1);
+        let text = self.sent[recall.index].clone();
+        self.set_text(&text);
+    }
+
+    /// Down on the last row shows the text sent after the one shown, and past the newest, what
+    /// was being written before the first Up.
+    fn recall_later(&mut self) {
+        let Some(recall) = &mut self.recall else {
+            return;
+        };
+        recall.index += 1;
+        let text = if let Some(text) = self.sent.get(recall.index) {
+            text.clone()
+        } else {
+            let draft = std::mem::take(&mut recall.draft);
+            self.recall = None;
+            draft
+        };
+        self.set_text(&text);
+    }
+
     /// Enter sends the text: as a prompt when it is the user's turn, and else as a message
     /// that Halter reads after its current step.
     fn send(&mut self) -> Option<Action> {
-        let text = self.writing.lines().join("\n");
+        let text = self.text();
         if text.trim().is_empty() {
             return None;
         }
         self.writing = TextArea::default();
+        self.recall = None;
+        self.sent.push(text.clone());
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
                 text: text.clone(),
@@ -1331,6 +1447,191 @@ mod tests {
         state.take_event(prompt_ended(3, "00:02.000"));
 
         assert!(!state.stop_armed);
+    }
+
+    /// The text in the writing area, its lines joined.
+    fn written(state: &State) -> String {
+        state.writing.lines().join("\n")
+    }
+
+    /// A state where the user has sent each of `texts` in turn, while Halter works.
+    fn sent(texts: &[&str]) -> State {
+        let mut state = working();
+        for text in texts {
+            typed(&mut state, text);
+            state.take_key(press(KeyCode::Enter));
+        }
+        state
+    }
+
+    #[test]
+    fn shift_or_alt_with_enter_starts_a_new_line() {
+        for modifier in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            let mut state = State::new();
+            typed(&mut state, "one");
+
+            let action = state.take_key(key(KeyCode::Enter, modifier));
+            typed(&mut state, "two");
+
+            assert_eq!(action, None);
+            assert_eq!(written(&state), "one\ntwo");
+        }
+    }
+
+    #[test]
+    fn a_backslash_before_enter_becomes_a_new_line() {
+        let mut state = State::new();
+        typed(&mut state, "one\\");
+
+        let action = state.take_key(press(KeyCode::Enter));
+        typed(&mut state, "two");
+
+        assert_eq!(action, None);
+        assert_eq!(written(&state), "one\ntwo");
+    }
+
+    #[test]
+    fn a_backslash_away_from_the_cursor_is_sent_as_it_is() {
+        let mut state = State::new();
+        typed(&mut state, "a\\b");
+
+        let action = state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(action, Some(Action::Send("a\\b".to_owned())));
+    }
+
+    #[test]
+    fn up_brings_back_earlier_texts_and_down_returns_to_the_draft() {
+        let mut state = sent(&["first", "second"]);
+        typed(&mut state, "draft");
+
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "second");
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "first");
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "first", "the oldest stays");
+
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(written(&state), "second");
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(written(&state), "draft");
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(written(&state), "draft", "Down past the draft does nothing");
+    }
+
+    #[test]
+    fn up_and_down_move_inside_a_text_of_several_lines_first() {
+        let mut state = sent(&["earlier"]);
+        typed(&mut state, "one");
+        state.take_key(control('j'));
+        typed(&mut state, "two");
+
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(
+            written(&state),
+            "one\ntwo",
+            "Up from the second line moves up"
+        );
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "earlier");
+
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(written(&state), "one\ntwo");
+        assert_eq!(state.writing.cursor(), (1, 3), "the cursor is at the end");
+    }
+
+    #[test]
+    fn down_inside_a_text_brought_back_moves_the_cursor_and_keeps_the_text() {
+        let mut state = sent(&["a\nb"]);
+        state.take_key(press(KeyCode::Up));
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.writing.cursor().0, 0);
+
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(written(&state), "a\nb");
+        assert_eq!(state.writing.cursor().0, 1);
+
+        state.take_key(key(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(
+            written(&state),
+            "a\nb",
+            "Shift with Down brings nothing back"
+        );
+    }
+
+    #[test]
+    fn down_with_nothing_brought_back_moves_the_cursor() {
+        let mut state = State::new();
+        typed(&mut state, "one");
+        state.take_key(control('j'));
+        typed(&mut state, "two");
+        state.take_key(press(KeyCode::Up));
+
+        state.take_key(press(KeyCode::Down));
+
+        assert_eq!(state.writing.cursor().0, 1);
+    }
+
+    #[test]
+    fn a_text_brought_back_and_changed_stays_when_down_is_pressed() {
+        let changes: [fn(&mut State); 3] = [
+            |state| typed(state, " and more"),
+            |state| state.take_paste(" and more"),
+            |state| state.take_edited("first and more"),
+        ];
+        for change in changes {
+            let mut state = sent(&["first", "second"]);
+            state.take_key(press(KeyCode::Up));
+            state.take_key(press(KeyCode::Up));
+            change(&mut state);
+
+            state.take_key(press(KeyCode::Down));
+
+            assert_eq!(written(&state), "first and more");
+        }
+    }
+
+    #[test]
+    fn a_text_brought_back_and_sent_is_the_newest_after() {
+        let mut state = sent(&["first", "second"]);
+        state.take_key(press(KeyCode::Up));
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            Some(Action::Send("first".to_owned()))
+        );
+
+        state.take_key(press(KeyCode::Up));
+
+        assert_eq!(written(&state), "first");
+    }
+
+    #[test]
+    fn up_with_nothing_sent_moves_nothing() {
+        let mut state = State::new();
+        typed(&mut state, "draft");
+
+        state.take_key(press(KeyCode::Up));
+        state.take_key(press(KeyCode::Down));
+
+        assert_eq!(written(&state), "draft");
+    }
+
+    #[test]
+    fn control_g_asks_for_the_editor_and_its_text_comes_back_with_the_cursor_at_the_end() {
+        let mut state = State::new();
+        typed(&mut state, "fix the dates");
+
+        state.take_key(control('g'));
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Editor("fix the dates".to_owned()))
+        );
+        state.take_edited("fix the dates\nand the times");
+        typed(&mut state, ".");
+
+        assert_eq!(written(&state), "fix the dates\nand the times.");
     }
 
     #[test]

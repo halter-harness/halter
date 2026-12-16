@@ -1,18 +1,9 @@
 //! Shows text in the user's pager, where the terminal's own search and scrolling work.
-//!
-//! The pager runs in a process group of its own, which becomes the terminal's foreground group
-//! while it runs. So the keys that send signals, such as Ctrl-C, Ctrl-\ and Ctrl-Z, reach the
-//! pager and not Halter, whose session goes on working behind it.
 
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::BorrowedFd;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
 
-use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
-use nix::sys::termios::{SetArg, tcgetattr, tcsetattr};
-use nix::unistd::{Pid, getpgrp, tcsetpgrp};
+use crate::ui::foreground::{self, OpenProgram};
 
 /// The pager used when `PAGER` is not set: less, passing colour codes through.
 pub(crate) const DEFAULT_PAGER: &str = "less -R";
@@ -21,99 +12,28 @@ pub(crate) const DEFAULT_PAGER: &str = "less -R";
 /// through, since the text carries them.
 const LESS_OPTIONS: &str = "R";
 
-/// The pager that is open, if any, so another thread can end it.
-#[derive(Debug, Default)]
-pub(crate) struct OpenPager {
-    // The pager's process group while it runs, and 0 when none does.
-    group: AtomicI32,
-}
-
-impl OpenPager {
-    /// Ends the pager, if one is open, so the thread that waits for it goes on. Safe to call
-    /// from any thread at any time.
-    pub(crate) fn stop(&self) {
-        let group = self.group.load(Ordering::SeqCst);
-        if group != 0 {
-            // The group may have ended since it was read; then there is nothing left to stop.
-            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
-        }
-    }
-}
-
-/// Runs `pager` through the shell, as `PAGER` is meant to be read, with `text` on its standard
-/// input, and waits until the user closes it. `terminal` is the terminal it shows on, and
-/// `open` lets another thread end it.
+/// Runs `pager` through the shell with `text` on its standard input, and waits until the user
+/// closes it. `terminal` is the terminal it shows on, and `open` lets another thread end it.
 ///
-/// The caller gives the terminal back first and takes it again afterwards. The terminal's
-/// settings are put back as they were before the pager, whatever the pager left them as. A
-/// pager closed before it read all the text is no failure, and neither is one ended through
-/// `open`. Fails when the shell cannot be started, or says it could not find or run the pager.
+/// The caller gives the terminal back first and takes it again afterwards, and the terminal's
+/// settings come back as they were. A pager closed before it read all the text is no failure,
+/// and neither is one ended through `open`. Fails when the shell cannot be started, or says it
+/// could not find or run the pager.
 pub(crate) fn show(
     pager: &str,
     text: &str,
     terminal: BorrowedFd,
-    open: &OpenPager,
+    open: &OpenProgram,
 ) -> io::Result<()> {
-    let settings = tcgetattr(terminal).ok();
-    let mut command = Command::new("sh");
     // The shell itself passes over the keys that send signals, so it waits for the whole
     // pager even when that is a pipeline whose first part dies of Ctrl-C.
-    command
-        .arg("-c")
-        .arg(format!("trap '' INT QUIT TSTP\n{pager}"))
-        .stdin(Stdio::piped())
-        .process_group(0);
+    let mut command = foreground::shell_command(&format!("trap '' INT QUIT TSTP\n{pager}"));
     if std::env::var_os("LESS").is_none() {
         command.env("LESS", LESS_OPTIONS);
     }
-    let mut child = command.spawn()?;
-    let group = Pid::from_raw(child.id().cast_signed());
-    open.group.store(group.as_raw(), Ordering::SeqCst);
-    // A terminal that is not this process's own cannot be handed over, and then it sends this
-    // process no signals either, so the pager runs as it is.
-    let handed = tcsetpgrp(terminal, group).is_ok();
-    // The pager may have tried to read the terminal before it was its own, which stops it.
-    // Waking a group that is not stopped does nothing.
-    let _ = killpg(group, Signal::SIGCONT);
-    if let Some(mut input) = child.stdin.take() {
-        // The user may quit the pager before it has read everything, which ends the write with
-        // a broken pipe. What they saw is what they wanted.
-        let _ = input.write_all(text.as_bytes());
-    }
-    let status = child.wait();
-    open.group.store(0, Ordering::SeqCst);
-    if handed {
-        take_the_terminal_back(terminal)?;
-    }
-    if let Some(settings) = settings {
-        tcsetattr(terminal, SetArg::TCSANOW, &settings)?;
-    }
-    match status?.code() {
-        Some(NOT_FOUND) => Err(io::Error::other("the shell found no such command")),
-        Some(NOT_RUNNABLE) => Err(io::Error::other("the shell could not run it")),
-        _ => Ok(()),
-    }
+    let status = foreground::run(command, Some(text), terminal, open)?;
+    foreground::shell_failure(status).map_or(Ok(()), Err)
 }
-
-/// Makes this process's group the terminal's foreground group again.
-///
-/// A process outside the foreground group that sets the foreground group gets SIGTTOU, which
-/// stops it, so the signal is held back on this thread for the call.
-pub(crate) fn take_the_terminal_back(terminal: BorrowedFd) -> io::Result<()> {
-    let mut held = SigSet::empty();
-    held.add(Signal::SIGTTOU);
-    let mut before = SigSet::empty();
-    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&held), Some(&mut before))?;
-    let taken = tcsetpgrp(terminal, getpgrp());
-    pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&before), None)?;
-    Ok(taken?)
-}
-
-/// The status a POSIX shell exits with when the command is not found.
-const NOT_FOUND: i32 = 127;
-
-/// The status a POSIX shell exits with when the command was found but could not be run.
-const NOT_RUNNABLE: i32 = 126;
 
 #[cfg(test)]
 mod tests {
@@ -122,7 +42,7 @@ mod tests {
     use std::thread;
 
     use nix::pty::openpty;
-    use nix::sys::termios::LocalFlags;
+    use nix::sys::termios::{LocalFlags, tcgetattr};
 
     use super::*;
 
@@ -135,7 +55,7 @@ mod tests {
 
     fn show_on_a_terminal(pager: &str, text: &str) -> io::Result<()> {
         let terminal = openpty(None, None).unwrap();
-        show(pager, text, terminal.slave.as_fd(), &OpenPager::default())
+        show(pager, text, terminal.slave.as_fd(), &OpenProgram::default())
     }
 
     #[test]
@@ -187,7 +107,7 @@ mod tests {
             ),
             "text\n",
             terminal.slave.as_fd(),
-            &OpenPager::default(),
+            &OpenProgram::default(),
         )
         .unwrap();
 
@@ -231,7 +151,7 @@ mod tests {
         let folder = scratch_folder("stop");
         let ready = folder.join("ready");
         let terminal = openpty(None, None).unwrap();
-        let open = Arc::new(OpenPager::default());
+        let open = Arc::new(OpenProgram::default());
         let pager = format!(
             "cat > /dev/null; touch '{}'; exec tail -f /dev/null",
             ready.display()
