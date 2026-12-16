@@ -657,6 +657,17 @@ def test_a_comparison_can_run_its_sandboxes_on_modal(repository: Repository):
     assert config.n_concurrent_trials == 16
 
 
+def test_a_task_check_plan_can_run_its_sandboxes_on_modal(repository: Repository):
+    repository.plan = TASK_CHECKS.replace('sandbox = "docker"', 'sandbox = "modal"')
+
+    written = repository.write()
+
+    job = json.loads(written[0].path.read_text())
+    JobConfig.model_validate(job)
+    assert job["environment"] == {"type": "modal", "delete": True}
+    assert job["n_concurrent_trials"] == 16
+
+
 def test_the_command_prints_each_file_with_its_commands(
     repository: Repository, capsys: pytest.CaptureFixture[str]
 ):
