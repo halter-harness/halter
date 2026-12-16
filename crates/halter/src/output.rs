@@ -4,10 +4,12 @@ use std::io;
 
 use clap::ValueEnum;
 use halter_core::event::Line;
+use halter_core::meter::meter_rows;
 use halter_core::session::Event;
 use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use crate::meter_line::meter_line;
 use crate::text_log;
 
 /// How events are written.
@@ -33,11 +35,19 @@ struct MessageDelta<'a> {
 pub(crate) struct Printer<W> {
     form: OutputForm,
     out: W,
+    // The session's lines so far, which the plain log's meter line is worked out from.
+    lines: Vec<Line>,
 }
 
 impl<W: AsyncWrite + Unpin> Printer<W> {
-    pub(crate) fn new(form: OutputForm, out: W) -> Self {
-        Self { form, out }
+    /// A printer for a session whose record already holds `earlier`, which is empty for a new
+    /// session and every line before this process for a resumed one.
+    pub(crate) fn new(form: OutputForm, out: W, earlier: Vec<Line>) -> Self {
+        Self {
+            form,
+            out,
+            lines: earlier,
+        }
     }
 
     /// Writes one event and flushes it. An error means the reader has gone or the output
@@ -63,16 +73,30 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
                 bytes.push(b'\n');
                 bytes
             }
-            (OutputForm::Text, Event::Recorded(line)) => match text_log::render(line) {
-                Some(text) => text.into_bytes(),
-                None => return Ok(()),
-            },
+            (OutputForm::Text, Event::Recorded(line)) => {
+                self.lines.push(line.clone());
+                let text = text_log::render(line).unwrap_or_default() + &self.meter_line(line);
+                if text.is_empty() {
+                    return Ok(());
+                }
+                text.into_bytes()
+            }
             // The plain log shows a reply's text once it is whole, since a failed attempt's
             // text belongs to no reply.
             (OutputForm::Text, Event::MessageDelta { .. }) => return Ok(()),
         };
         self.out.write_all(&bytes).await?;
         self.out.flush().await
+    }
+}
+
+impl<W> Printer<W> {
+    /// The meter's line for `line` when it ends a model call, or nothing.
+    fn meter_line(&self, line: &Line) -> String {
+        match meter_rows(&self.lines).last() {
+            Some(row) if row.seq == line.seq => meter_line(row),
+            _ => String::new(),
+        }
     }
 }
 

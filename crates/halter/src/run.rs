@@ -38,6 +38,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     Ok(run_session(
         || start(setup, prompt, model),
         args.common.output,
+        Vec::new(),
     ))
 }
 

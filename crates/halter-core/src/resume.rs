@@ -56,6 +56,11 @@ impl StoppedSession {
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
+
+    /// Every complete line of the session's record, from line 0 on.
+    pub fn lines(&self) -> &[Line] {
+        &self.reopened.lines
+    }
 }
 
 /// Resumes a stopped session in a task of its own, with the model its manifest names.

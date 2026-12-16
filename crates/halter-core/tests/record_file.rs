@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::event::{Entry, Line, SCHEMA_VERSION};
 use halter_core::manifest::Manifest;
-use halter_core::record::{Record, RecordError};
+use halter_core::record::{Record, RecordError, read_lines};
 use jiff::Timestamp;
 
 const FIXTURE: &str = include_str!("fixtures/record.jsonl");
@@ -585,4 +585,66 @@ fn only_the_owner_can_read_a_session() {
     assert_eq!(mode(&folder), 0o700);
     assert_eq!(mode(&folder.join("record.jsonl")), 0o600);
     assert_eq!(mode(&folder.join("lock")), 0o600);
+}
+
+#[test]
+fn a_reader_reads_a_session_another_holder_is_writing() {
+    let scratch = Scratch::new();
+    let written = write_session(&scratch, 3);
+    let held = Record::open(scratch.sessions(), SESSION).unwrap();
+
+    assert_eq!(read_lines(scratch.sessions(), SESSION).unwrap(), written);
+    // The reader took no lock, so the holder keeps the session.
+    drop(held);
+    assert!(Record::open(scratch.sessions(), SESSION).is_ok());
+}
+
+#[test]
+fn a_reader_passes_over_a_torn_last_line_and_leaves_it_on_disk() {
+    for torn in [&br#"{"seq":4,"parent":3,"ts":"2027-01"#[..], b"\0\0\0\0\n"] {
+        let scratch = Scratch::new();
+        let written = write_session(&scratch, 3);
+        add_bytes(&scratch.record_file(), torn);
+        let before = fs::read(scratch.record_file()).unwrap();
+
+        assert_eq!(read_lines(scratch.sessions(), SESSION).unwrap(), written);
+        assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_reader_refuses_what_opening_refuses() {
+    let scratch = Scratch::new();
+    let error = read_lines(scratch.sessions(), "no-such-session").unwrap_err();
+    assert!(matches!(error, RecordError::NotFound { .. }), "got {error}");
+    let error = read_lines(scratch.sessions(), "../outside").unwrap_err();
+    assert!(matches!(error, RecordError::BadSessionId(_)), "got {error}");
+
+    write_session(&scratch, 3);
+    let mut text = fs::read_to_string(scratch.record_file()).unwrap();
+    text = text.replacen("\"turn_started\"", "\"no_such_line\"", 1);
+    fs::write(scratch.record_file(), text).unwrap();
+    let error = read_lines(scratch.sessions(), SESSION).unwrap_err();
+    assert!(matches!(error, RecordError::Damaged { .. }), "got {error}");
+}
+
+// A session makes its folder, then its file, then writes line 0, and a reader takes no lock that
+// would keep it out of those moments.
+#[test]
+fn a_reader_finds_a_session_that_has_not_written_line_0_not_started() {
+    let scratch = Scratch::new();
+    let folder = scratch.sessions().join(SESSION);
+    fs::create_dir_all(&folder).unwrap();
+    let error = read_lines(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::NotStarted { .. }),
+        "got {error}"
+    );
+
+    fs::write(scratch.record_file(), br#"{"seq":0,"parent":null,"#).unwrap();
+    let error = read_lines(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::NotStarted { .. }),
+        "got {error}"
+    );
 }

@@ -3,18 +3,21 @@
 
 use std::io;
 
+use halter_core::event::Line;
 use halter_core::session::{Command, SessionError, SessionHandle};
 
 use crate::exit::Outcome;
 use crate::output::{OutputForm, Printer};
 use crate::signals::{Request, Signals, exit_at_once};
 
-/// Starts a session with `start` and drives it until its prompt ends.
+/// Starts a session with `start` and drives it until its prompt ends. `earlier` holds the
+/// lines the record had before, so the plain log's meter counts from the session's start.
 ///
 /// Signals are listened for before the session starts, so none goes unheard.
 pub(crate) fn run_session(
     start: impl FnOnce() -> Result<SessionHandle, SessionError>,
     form: OutputForm,
+    earlier: Vec<Line>,
 ) -> Outcome {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -31,7 +34,14 @@ pub(crate) fn run_session(
             Err(problem) => return Outcome::CannotRun(problem),
         };
         match start() {
-            Ok(handle) => drive(handle, signals, form).await,
+            Ok(handle) => {
+                drive(
+                    handle,
+                    signals,
+                    Printer::new(form, tokio::io::stdout(), earlier),
+                )
+                .await
+            }
             Err(error) => error.into(),
         }
     });
@@ -48,8 +58,11 @@ pub(crate) fn run_session(
 /// prompt is cancelled, so it still ends with a complete record. A signal that comes while a
 /// write is stuck, as when nobody reads the pipe, also stops printing: the session waits for
 /// each event to be taken, so it could not see the cancel otherwise.
-async fn drive(mut handle: SessionHandle, mut signals: Signals, form: OutputForm) -> Outcome {
-    let mut printer = Printer::new(form, tokio::io::stdout());
+async fn drive(
+    mut handle: SessionHandle,
+    mut signals: Signals,
+    mut printer: Printer<tokio::io::Stdout>,
+) -> Outcome {
     let mut printing = true;
     loop {
         let event = tokio::select! {

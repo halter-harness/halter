@@ -69,6 +69,13 @@ pub enum RecordError {
         /// The folder that was looked for.
         folder: PathBuf,
     },
+    /// A reader found the session's folder but no complete line 0. The session may be starting
+    /// right now, or it stopped before it wrote one.
+    #[error("the session at {} has no complete line 0 yet", .folder.display())]
+    NotStarted {
+        /// The session's folder.
+        folder: PathBuf,
+    },
     /// Another process holds the session.
     #[error("the session at {} is in use by another process", .folder.display())]
     InUse {
@@ -304,6 +311,34 @@ impl Record {
             problem,
         }
     }
+}
+
+/// Reads a session's lines without opening it for writing, for a tool that only looks.
+///
+/// It takes no lock, so it works while the session runs, and it changes nothing on disk. Bytes
+/// after the last newline, and a last line that is not JSON at all, are passed over as a write
+/// in progress or cut short. A session that is still writing line 0 has a folder and no complete
+/// line, which is `NotStarted` rather than damage. Any other bad line, a field this build does
+/// not know, or a record in another format is an error, as for `Record::open`.
+pub fn read_lines(sessions_dir: &Path, session_id: &str) -> Result<Vec<Line>, RecordError> {
+    let folder = session_folder(sessions_dir, session_id)?;
+    if !folder.is_dir() {
+        return Err(RecordError::NotFound { folder });
+    }
+    let path = folder.join(RECORD_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) if bytes.contains(&b'\n') => bytes,
+        // A new session makes its folder, then its file, then writes line 0.
+        Ok(_) => return Err(RecordError::NotStarted { folder }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(RecordError::NotStarted { folder });
+        }
+        Err(error) => return Err(io_error("read", &path)(error)),
+    };
+    check_format_version(&bytes, &path)?;
+    let (lines, _) = parse_lines(&bytes, &path)?;
+    check_session_id(&lines, session_id, &path)?;
+    Ok(lines)
 }
 
 /// Turns a line into its bytes, newline included, once it is known to read back the same.
