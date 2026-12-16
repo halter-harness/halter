@@ -172,6 +172,9 @@ pub(crate) enum ScreenAction {
 pub(crate) struct CopyRow {
     /// The row on the screen.
     pub(crate) row: u16,
+    /// The column of the copy icon on that row, which a click must land on or beside, or none
+    /// when a click anywhere on the row copies.
+    pub(crate) column: Option<u16>,
     /// The text the click copies.
     pub(crate) text: String,
     /// What the text is, as the note after the copy names it.
@@ -866,7 +869,7 @@ impl State {
     /// Takes in a mouse event: the wheel scrolls.
     pub(crate) fn take_mouse(&mut self, mouse: MouseEvent) {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            self.click(mouse.row);
+            self.click(mouse.column, mouse.row);
             return;
         }
         if self.page.is_some() {
@@ -916,9 +919,13 @@ impl State {
         self.copy_rows = copy_rows;
     }
 
-    /// A left click on a row the screen drew as copyable sends its text to the clipboard.
-    fn click(&mut self, row: u16) {
-        if let Some(copy) = self.copy_rows.iter().find(|copy| copy.row == row) {
+    /// A left click on a copy icon, or a column beside it, sends its text to the clipboard,
+    /// as does one anywhere on a row whose whole width copies.
+    fn click(&mut self, column: u16, row: u16) {
+        let hit = |copy: &&CopyRow| {
+            copy.row == row && copy.column.is_none_or(|icon| column.abs_diff(icon) <= 1)
+        };
+        if let Some(copy) = self.copy_rows.iter().find(hit) {
             self.note = Some(format!("sent {} to the clipboard", copy.what));
             self.screen_action = Some(ScreenAction::Copy(copy.text.clone()));
         }

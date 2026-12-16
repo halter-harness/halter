@@ -87,6 +87,7 @@ fn stand_in(character: char) -> Option<char> {
         '·' => '.',
         '⌃' | '↑' => '^',
         '⇧' => 'S',
+        '⧉' => '#',
         _ => return None,
     };
     Some(plain)

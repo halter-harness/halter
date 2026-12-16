@@ -18,7 +18,7 @@ use crate::ui::item_lines::{
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
-use crate::ui::reply_text::COPY_LABEL;
+use crate::ui::reply_text::COPY_ICON;
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
 use crate::ui::status_page::{self, status_page_lines};
@@ -157,19 +157,28 @@ fn draw_everything(
     });
     let top = state.top_line();
     put_lines(buffer, conversation, &lines, top);
-    let label = Style::new().fg(theme.quiet).bg(theme.writing_fill);
     let copy_rows = copies
         .into_iter()
         .filter_map(|copy| {
             let row = shown_row(conversation, top, copy.row)?;
-            let column = copy.column.filter(|_| state.clicks);
-            if let Some(column) = column.and_then(|column| u16::try_from(column).ok()) {
-                buffer.set_string(column, row, COPY_LABEL, label);
+            let column = copy.column.and_then(|column| u16::try_from(column).ok());
+            if state.clicks
+                && let Some(column) = column
+            {
+                // The icon keeps the fill of the cell it is drawn on, as a code panel's.
+                let fill = buffer[(column, row)].bg;
+                buffer.set_string(
+                    column,
+                    row,
+                    COPY_ICON,
+                    Style::new().fg(theme.quiet).bg(fill),
+                );
             }
             Some(CopyRow {
                 row,
-                text: copy.code,
-                what: "the code block",
+                column,
+                text: copy.text,
+                what: copy.what,
             })
         })
         .collect();
@@ -236,6 +245,7 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
         .filter_map(|line| {
             Some(CopyRow {
                 row: shown_row(shown, state.page_top, line)?,
+                column: None,
                 text: facts.meter_command.clone(),
                 what: "the halter meter command",
             })
@@ -1648,6 +1658,46 @@ mod tests {
     }
 
     #[test]
+    fn the_icon_beside_a_prompt_a_reply_or_a_command_copies_it_in_any_view() {
+        let folder = Folder::new("icons");
+        let mut state = finished_run(&folder);
+        for view_keys in [0, 2] {
+            for _ in 0..view_keys {
+                state.take_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+            }
+            let screen = text(&drawn(&mut state, 100, 46, "00:50.000"));
+            for (words, copied, what) in [
+                ("fix the failing", "fix the failing date test", "the prompt"),
+                (
+                    "run the tests first",
+                    "I'll run the tests first to see what fails.",
+                    "the reply",
+                ),
+                (
+                    "pytest",
+                    "python3 -m pytest tests/test_dates.py",
+                    "the command",
+                ),
+            ] {
+                let (column, row) = icon_beside(&screen, words, true);
+                state.take_mouse(left_click_at(column - 1, row));
+                assert_eq!(
+                    state.screen_action.take(),
+                    Some(ScreenAction::Copy(copied.to_owned())),
+                    "{screen}"
+                );
+                assert_eq!(
+                    state.note.as_deref(),
+                    Some(format!("sent {what} to the clipboard").as_str())
+                );
+                // A click on the words themselves copies nothing.
+                state.take_mouse(left_click_at(8, row));
+                assert_eq!(state.screen_action, None);
+            }
+        }
+    }
+
+    #[test]
     fn a_finished_run_shows_each_command_its_result_and_the_edit_with_line_numbers() {
         let folder = Folder::new("done");
         let mut state = finished_run(&folder);
@@ -2026,7 +2076,7 @@ mod tests {
         let rows: Vec<&str> = end.lines().collect();
         // The page's last line sits above an empty row and the status line.
         assert!(rows[9].contains("halter meter 0193f2a1"), "{end}");
-        assert!(rows[11].contains("click it or ⌃Y to copy it"), "{end}");
+        assert!(rows[11].contains("click ⧉ or ⌃Y to copy it"), "{end}");
         assert_eq!(rows[12].trim(), "", "{end}");
 
         // A click on the command, where the scrolled page drew it, copies it.
@@ -2040,12 +2090,38 @@ mod tests {
     }
 
     fn left_click(row: u16) -> MouseEvent {
+        left_click_at(20, row)
+    }
+
+    fn left_click_at(column: u16, row: u16) -> MouseEvent {
         MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: 20,
+            column,
             row,
             modifiers: KeyModifiers::NONE,
         }
+    }
+
+    /// The row and column of the copy icon on the first row of `screen` that holds `words`
+    /// before an icon, counting columns in characters as the screen's cells are.
+    fn icon_beside(screen: &str, words: &str, last: bool) -> (u16, u16) {
+        let (row, line) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(words) && line.contains('⧉'))
+            .unwrap_or_else(|| panic!("no icon beside {words}:\n{screen}"));
+        let icons: Vec<usize> = line
+            .chars()
+            .enumerate()
+            .filter(|(_, character)| *character == '⧉')
+            .map(|(column, _)| column)
+            .collect();
+        let column = if last {
+            icons[icons.len() - 1]
+        } else {
+            icons[0]
+        };
+        (u16::try_from(column).unwrap(), u16::try_from(row).unwrap())
     }
 
     #[test]
@@ -2059,7 +2135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_code_block_keeps_its_tabs_and_without_the_mouse_shows_no_label() {
+    fn a_copied_code_block_keeps_its_tabs_and_without_the_mouse_shows_no_icon() {
         let mut state = State::new();
         state.take_event(prompt_started(1, "00:00.000", "show me"));
         state.take_event(reply(
@@ -2069,12 +2145,11 @@ mod tests {
             0,
         ));
         let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
-        let label = screen
-            .lines()
-            .position(|line| line.contains("make") && line.trim_end().ends_with("copy"))
-            .unwrap_or_else(|| panic!("{screen}"));
+        // The reply's first row is the block's label, so it has the reply's icon at the right
+        // and the block's inside the panel.
+        let (column, row) = icon_beside(&screen, "make", false);
 
-        state.take_mouse(left_click(u16::try_from(label).unwrap()));
+        state.take_mouse(left_click_at(column, row));
         assert_eq!(
             state.screen_action,
             Some(ScreenAction::Copy("all:\n\tcargo build".to_owned()))
@@ -2082,11 +2157,11 @@ mod tests {
 
         state.clicks = false;
         let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
-        assert!(!screen.contains("copy"), "{screen}");
+        assert!(!screen.contains('⧉'), "{screen}");
     }
 
     #[test]
-    fn a_click_on_a_code_blocks_label_copies_its_code_wherever_it_scrolled() {
+    fn a_click_on_a_code_blocks_icon_copies_its_code_wherever_it_scrolled() {
         let mut state = State::new();
         state.take_event(prompt_started(1, "00:00.000", "show me"));
         state.take_event(reply(
@@ -2096,15 +2171,13 @@ mod tests {
             0,
         ));
         let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
-        let label = screen
-            .lines()
-            .position(|line| line.contains("sh") && line.trim_end().ends_with("copy"))
-            .unwrap_or_else(|| panic!("{screen}"));
-        let label = u16::try_from(label).unwrap();
+        let (column, label) = icon_beside(&screen, "sh ", false);
 
-        state.take_mouse(left_click(label + 1));
+        state.take_mouse(left_click_at(column, label + 1));
         assert_eq!(state.screen_action, None);
-        state.take_mouse(left_click(label));
+        state.take_mouse(left_click_at(column - 3, label));
+        assert_eq!(state.screen_action, None);
+        state.take_mouse(left_click_at(column + 1, label));
         assert_eq!(
             state.screen_action,
             Some(ScreenAction::Copy("cargo test".to_owned()))

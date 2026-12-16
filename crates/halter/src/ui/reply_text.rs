@@ -30,17 +30,18 @@ struct Fence<'text> {
 pub(crate) struct CodeCopy {
     /// The row of the block's label, counted from the reply's first row.
     pub(crate) row: usize,
-    /// The column where the screen writes `copy` on that row, or none when the row has no
-    /// room for it.
+    /// The column where the screen draws the copy icon on that row, or none when the row has
+    /// no room for it.
     pub(crate) column: Option<usize>,
     /// The block's code: these lines of the text, counted from 0. The caller copies them from
     /// the text as written, since the rows show tabs as spaces.
     pub(crate) lines: Range<usize>,
 }
 
-/// The word the screen writes at the right of a code block's label row. Only the screen
-/// shows it, since a click there is what it offers.
-pub(crate) const COPY_LABEL: &str = "copy";
+/// The icon the screen draws where a click copies text, such as at the right of a code
+/// block's label row. Only the screen shows it, since a click there is what it offers. It is
+/// one column wide.
+pub(crate) const COPY_ICON: &str = "⧉";
 
 /// The rows of a reply's text, which has already been made harmless, at `width` columns,
 /// with the copy of each closed code block. A code block that is still open, as while a
@@ -53,12 +54,12 @@ pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> (Vec<Row>, 
     for (index, line) in text.split('\n').enumerate() {
         if let Some(open) = &mut fence {
             if closes(line, open) {
-                // The label row is a lead space, the language and the fill, so `copy` sits in
-                // the fill's last columns but one when it fits after the language.
+                // The label row is a lead space, the language and the fill, so the icon sits in
+                // the fill's last column but one when it fits after the language.
                 let room = width.saturating_sub(2 + display_width(open.language));
                 copies.push(CodeCopy {
                     row: rows.len(),
-                    column: (room > COPY_LABEL.len()).then(|| width - 1 - COPY_LABEL.len()),
+                    column: (room > 1).then(|| width - 2),
                     lines: index - open.lines.len()..index,
                 });
                 rows.extend(code_block_rows(open, Colours::ByLanguage, width, theme));
@@ -433,12 +434,12 @@ mod tests {
             [
                 CodeCopy {
                     row: 1,
-                    column: Some(35),
+                    column: Some(38),
                     lines: 2..3,
                 },
                 CodeCopy {
                     row: 5,
-                    column: Some(35),
+                    column: Some(38),
                     lines: 6..8,
                 },
             ]
@@ -449,10 +450,10 @@ mod tests {
 
     #[test]
     fn a_block_too_narrow_for_the_label_still_copies_from_its_row() {
-        let (_, copies) = reply_rows("```python\nx\n```", 12, &DARK);
+        let (_, copies) = reply_rows("```python\nx\n```", 9, &DARK);
         assert_eq!(copies[0].column, None);
 
-        let (_, copies) = reply_rows("```python\nx\n```", 13, &DARK);
+        let (_, copies) = reply_rows("```python\nx\n```", 10, &DARK);
         assert_eq!(copies[0].column, Some(8));
     }
 

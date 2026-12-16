@@ -2,14 +2,14 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
    ┃
-   ┃  show me a depth-first search
+   ┃  show me a depth-first search                                                                ⧉
    ┃
    │
-   ●  Iterative, with a stack
+   ●  Iterative, with a stack                                                                     ⧉
    │
    │  It avoids the recursion limit. graph maps each node to its neighbours.
    │
-   │   python                                                                            copy
+   │   python                                                                               ⧉
    │   def dfs(graph, start):
    │       seen = set()
    │       stack = [start]

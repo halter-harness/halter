@@ -35,19 +35,23 @@ pub(crate) struct Conversation {
     pub(crate) lines: Vec<Line<'static>>,
     /// For each item, the index of its first line.
     pub(crate) item_starts: Vec<usize>,
-    /// Each closed code block in a reply, with the line of its label.
-    pub(crate) copies: Vec<CodeBlock>,
+    /// Each piece of text a click copies: every prompt, reply and command, and each closed
+    /// code block in a reply.
+    pub(crate) copies: Vec<Copyable>,
 }
 
-/// A closed code block in the conversation, which a click on its label row copies.
+/// Text in the conversation that a click on its copy icon copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CodeBlock {
-    /// The line of the block's label.
+pub(crate) struct Copyable {
+    /// The line the icon is on.
     pub(crate) row: usize,
-    /// The column where the screen writes `copy` on that line, if it has room.
+    /// The column where the screen draws the icon on that line, or none when it has no room,
+    /// which leaves the whole line to click.
     pub(crate) column: Option<usize>,
-    /// The block's code as the reply wrote it.
-    pub(crate) code: String,
+    /// The text as it was written.
+    pub(crate) text: String,
+    /// What the text is, as the note after the copy names it.
+    pub(crate) what: &'static str,
 }
 
 /// The conversation's lines, oldest first, for a window `width` columns wide, in the view and
@@ -73,13 +77,21 @@ pub(crate) fn conversation_lines(
         } else if gap {
             lines.push(rail_row(theme));
         }
-        item_starts.push(lines.len());
+        let first = lines.len();
+        item_starts.push(first);
+        if let Some((text, what, below)) = copy_of(item, layout) {
+            copies.push(Copyable {
+                row: first + below,
+                column: (width > MARGIN).then(|| width - (MARGIN - 1)),
+                text: text.to_owned(),
+                what,
+            });
+        }
         match (layout.view, item) {
             (View::Outline, _) => lines.push(outline_line(item, now, width, theme)),
             (View::Folded | View::Full, Item::Reply { text }) => {
                 let (reply_lines, reply_copies) = reply(text, width, theme);
-                let first = lines.len();
-                copies.extend(reply_copies.into_iter().map(|block| CodeBlock {
+                copies.extend(reply_copies.into_iter().map(|block| Copyable {
                     row: first + block.row,
                     ..block
                 }));
@@ -100,6 +112,28 @@ pub(crate) fn conversation_lines(
         lines,
         item_starts,
         copies,
+    }
+}
+
+/// What a click on an item's own copy icon copies, with what it is and the line the icon is
+/// on, counted from the item's first: the prompt beside its first words, a reply beside its
+/// mark and a command beside its `$`. Other items have none.
+fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
+    match item {
+        Item::Prompt { text } => {
+            let below = match layout.view {
+                View::Outline => 0,
+                View::Folded | View::Full => usize::from(layout.spacing.padding()),
+            };
+            Some((text, "the prompt", below))
+        }
+        Item::Reply { text } => Some((text, "the reply", 0)),
+        Item::Command { command, .. } => Some((command, "the command", 0)),
+        Item::Edit { .. }
+        | Item::NotRun { .. }
+        | Item::Notice { .. }
+        | Item::Message { .. }
+        | Item::End { .. } => None,
     }
 }
 
@@ -218,7 +252,7 @@ fn band(text: &str, width: usize, spacing: Spacing, theme: &Theme) -> Vec<Line<'
 
 /// Halter's reply, lightly formatted: its mark on the first line and the rail beside the rest,
 /// with the copy of each closed code block in it.
-fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<CodeBlock>) {
+fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<Copyable>) {
     let reply_width = width
         .saturating_sub(TEXT_START + MARGIN)
         .clamp(1, REPLY_WIDTH);
@@ -228,10 +262,11 @@ fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<Co
     let written: Vec<&str> = text.split('\n').collect();
     let blocks = copies
         .into_iter()
-        .map(|copy| CodeBlock {
+        .map(|copy| Copyable {
             row: copy.row,
             column: copy.column.map(|column| TEXT_START + column),
-            code: written[copy.lines].join("\n"),
+            text: written[copy.lines].join("\n"),
+            what: "the code block",
         })
         .collect();
     let lines = rows
