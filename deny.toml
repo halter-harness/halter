@@ -8,6 +8,11 @@ all-features = true
 # Any crate with a known vulnerability, or one its authors no longer maintain, fails the job.
 unmaintained = "all"
 yanked = "deny"
+ignore = [
+    # bincode reads syntect's bundled grammars, which ship inside the binary, so it never
+    # reads anything from outside. syntect is the only crate that needs it.
+    { id = "RUSTSEC-2025-0141", reason = "bincode only reads syntect's grammars, built into the binary" },
+]
 
 [licenses]
 # Licences that let Halter ship under Apache 2.0. A new one is added here only after reading it.
