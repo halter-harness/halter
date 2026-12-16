@@ -56,6 +56,53 @@ pub(crate) const DARK: Theme = Theme {
     added_fill: rgb(0x17, 0x29, 0x1f),
 };
 
+/// The light theme: the dark one's voices made deep enough to read on a pale grey-green.
+pub(crate) const LIGHT: Theme = Theme {
+    background: rgb(0xf3, 0xf5, 0xf2),
+    text: rgb(0x1f, 0x28, 0x28),
+    quiet: rgb(0x3f, 0x4b, 0x49),
+    faint: rgb(0x56, 0x63, 0x60),
+    amber: rgb(0x8a, 0x4f, 0x00),
+    teal: rgb(0x0b, 0x66, 0x5b),
+    green: rgb(0x28, 0x68, 0x2c),
+    red: rgb(0xa8, 0x32, 0x1f),
+    sand: rgb(0x6b, 0x4f, 0x10),
+    rail: rgb(0xa9, 0xb6, 0xaf),
+    band_fill: rgb(0xf4, 0xe8, 0xcf),
+    writing_fill: rgb(0xe8, 0xec, 0xe8),
+    chosen_fill: rgb(0xdb, 0xe2, 0xdd),
+    removed_fill: rgb(0xf6, 0xdb, 0xd5),
+    added_fill: rgb(0xd9, 0xec, 0xd5),
+};
+
+/// Which of the themes the screen is drawn in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ThemeName {
+    /// Light text on dark ink.
+    #[default]
+    Dark,
+    /// Dark text on a pale background.
+    Light,
+}
+
+impl ThemeName {
+    /// The theme's colours.
+    pub(crate) fn colours(self) -> Theme {
+        match self {
+            ThemeName::Dark => DARK,
+            ThemeName::Light => LIGHT,
+        }
+    }
+
+    /// The name /theme and ui.toml use.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            ThemeName::Dark => "dark",
+            ThemeName::Light => "light",
+        }
+    }
+}
+
 const fn rgb(red: u8, green: u8, blue: u8) -> Color {
     Color::Rgb(red, green, blue)
 }
@@ -133,7 +180,12 @@ mod tests {
 
     #[test]
     fn every_text_colour_reads_on_every_fill_it_sits_on() {
-        let theme = DARK;
+        for theme in [DARK, LIGHT] {
+            text_reads_on_every_fill(theme);
+        }
+    }
+
+    fn text_reads_on_every_fill(theme: Theme) {
         let fills = [
             theme.background,
             theme.band_fill,
@@ -161,8 +213,10 @@ mod tests {
 
     #[test]
     fn the_chosen_rows_text_reads_on_its_fill() {
-        let theme = DARK;
-        for text in [theme.text, theme.quiet] {
+        for (theme, text) in [DARK, LIGHT]
+            .into_iter()
+            .flat_map(|theme| [(theme, theme.text), (theme, theme.quiet)])
+        {
             let ratio = contrast(text, theme.chosen_fill);
             assert!(
                 ratio >= 4.5,

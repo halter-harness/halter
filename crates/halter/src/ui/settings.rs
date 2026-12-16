@@ -8,6 +8,7 @@ use std::path::Path;
 use toml::{Table, Value};
 
 use crate::ui::layout::{Spacing, View};
+use crate::ui::theme::ThemeName;
 
 /// One setting the user chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,8 @@ pub(crate) enum Setting {
     View(View),
     /// The spacing from /spacing.
     Spacing(Spacing),
+    /// The theme from /theme.
+    Theme(ThemeName),
 }
 
 /// The settings kept from earlier sessions. One that is missing is left to the screen.
@@ -25,6 +28,8 @@ pub(crate) struct Settings {
     pub(crate) view: Option<View>,
     /// The spacing to use whatever the window's size.
     pub(crate) spacing: Option<Spacing>,
+    /// The theme to draw in.
+    pub(crate) theme: Option<ThemeName>,
 }
 
 /// The settings in the file at `path`. A file that doesn't exist holds none. A file that can't
@@ -51,9 +56,17 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     };
     let view = known("view", &VIEW_NAMES).map(|index| VIEWS[index]);
     let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
+    let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
     let problem = (!problems.is_empty())
         .then(|| format!("{} is not used: {}", path.display(), problems.join(" · ")));
-    (Settings { view, spacing }, problem)
+    (
+        Settings {
+            view,
+            spacing,
+            theme,
+        },
+        problem,
+    )
 }
 
 /// Keeps `setting` in the file at `path`, with the file's other keys and values, and creates
@@ -67,6 +80,7 @@ pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
     let (key, name) = match setting {
         Setting::View(view) => ("view", view.name()),
         Setting::Spacing(spacing) => ("spacing", spacing_name(spacing)),
+        Setting::Theme(theme) => ("theme", theme.name()),
     };
     table.insert(key.to_owned(), Value::String(name.to_owned()));
     write_whole(path, &table.to_string())
@@ -77,6 +91,8 @@ const VIEWS: [View; 3] = [View::Outline, View::Folded, View::Full];
 const VIEW_NAMES: [&str; 3] = ["outline", "folded", "full"];
 const SPACINGS: [Spacing; 2] = [Spacing::Roomy, Spacing::Compact];
 const SPACING_NAMES: [&str; 2] = ["roomy", "compact"];
+const THEMES: [ThemeName; 2] = [ThemeName::Dark, ThemeName::Light];
+const THEME_NAMES: [&str; 2] = ["dark", "light"];
 
 fn spacing_name(spacing: Spacing) -> &'static str {
     match spacing {
@@ -155,6 +171,7 @@ mod tests {
         remember(&path, Setting::View(View::Outline)).unwrap();
         remember(&path, Setting::Spacing(Spacing::Compact)).unwrap();
         remember(&path, Setting::View(View::Full)).unwrap();
+        remember(&path, Setting::Theme(ThemeName::Light)).unwrap();
 
         assert_eq!(
             read(&path),
@@ -162,6 +179,7 @@ mod tests {
                 Settings {
                     view: Some(View::Full),
                     spacing: Some(Spacing::Compact),
+                    theme: Some(ThemeName::Light),
                 },
                 None
             )
@@ -174,12 +192,12 @@ mod tests {
     fn remembering_keeps_what_else_the_file_holds() {
         let folder = folder("keeps");
         let path = folder.path().join("ui.toml");
-        fs::write(&path, "theme = \"light\"\nview = \"full\"\n").unwrap();
+        fs::write(&path, "colour = \"warm\"\nview = \"full\"\n").unwrap();
 
         remember(&path, Setting::Spacing(Spacing::Roomy)).unwrap();
 
         let table: Table = fs::read_to_string(&path).unwrap().parse().unwrap();
-        assert_eq!(table["theme"].as_str(), Some("light"));
+        assert_eq!(table["colour"].as_str(), Some("warm"));
         assert_eq!(table["view"].as_str(), Some("full"));
         assert_eq!(table["spacing"].as_str(), Some("roomy"));
     }
@@ -197,6 +215,7 @@ mod tests {
             Settings {
                 view: None,
                 spacing: Some(Spacing::Compact),
+                theme: None,
             }
         );
         let problem = problem.unwrap();

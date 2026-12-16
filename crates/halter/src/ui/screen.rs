@@ -66,21 +66,26 @@ pub(crate) struct Facts {
 
 /// How the screen looks: its colours and its names for keys.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Look {
+struct Look {
     /// The colours.
-    pub(crate) theme: Theme,
+    theme: Theme,
     /// The names of keys, as the keyboard labels them.
-    pub(crate) keys: KeyNames,
+    keys: KeyNames,
 }
 
-/// Draws the whole screen. `now` times a model call that has sent nothing back yet.
+/// Draws the whole screen in the state's theme, naming keys as `keys` does. `now` times a
+/// model call that has sent nothing back yet.
 pub(crate) fn draw(
     frame: &mut Frame,
     state: &mut State,
     facts: &Facts,
-    look: &Look,
+    keys: &KeyNames,
     now: Timestamp,
 ) {
+    let look = &Look {
+        theme: state.theme.colours(),
+        keys: *keys,
+    };
     let area = frame.area();
     let theme = &look.theme;
     let buffer = frame.buffer_mut();
@@ -754,7 +759,7 @@ mod tests {
         call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
-    use crate::ui::theme::DARK;
+    use crate::ui::theme::{DARK, LIGHT, ThemeName};
     use halter_core::sha256::sha256_hex;
     use serde_json::json;
 
@@ -787,7 +792,7 @@ mod tests {
         let mut terminal =
             Terminal::new(TestBackend::new(width, height)).expect("a test backend never fails");
         terminal
-            .draw(|frame| draw(frame, state, &facts(), &LOOK, at(now)))
+            .draw(|frame| draw(frame, state, &facts(), &LOOK.keys, at(now)))
             .expect("a test backend never fails");
         terminal.backend().buffer().clone()
     }
@@ -1043,7 +1048,7 @@ mod tests {
         unknown.window_known = false;
         unknown.prices_known = false;
         terminal
-            .draw(|frame| draw(frame, &mut state, &unknown, &LOOK, at("00:00.000")))
+            .draw(|frame| draw(frame, &mut state, &unknown, &LOOK.keys, at("00:00.000")))
             .expect("never fails");
         let last = text(terminal.backend().buffer())
             .lines()
@@ -1809,6 +1814,30 @@ mod tests {
         typed(&mut state, "?");
 
         assert_fixture("key-list", &drawn(&mut state, 100, 38, "00:50.000"));
+    }
+
+    #[test]
+    fn the_light_theme_draws_the_same_screen_in_its_own_colours() {
+        let mut state = finished();
+        state.theme = ThemeName::Light;
+
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+        assert_eq!(buffer[(0, 0)].bg, LIGHT.background);
+        assert_eq!(
+            text(&buffer),
+            text(&drawn(&mut finished(), 100, 38, "00:50.000"))
+        );
+        let colours: std::collections::HashSet<_> = buffer
+            .content()
+            .iter()
+            .flat_map(|cell| [cell.fg, cell.bg])
+            .collect();
+        assert!(
+            !colours.contains(&DARK.background),
+            "nothing is left in the dark colours"
+        );
+        assert!(colours.contains(&LIGHT.band_fill) && colours.contains(&LIGHT.teal));
     }
 
     #[test]
