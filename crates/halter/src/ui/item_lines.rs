@@ -35,6 +35,19 @@ pub(crate) struct Conversation {
     pub(crate) lines: Vec<Line<'static>>,
     /// For each item, the index of its first line.
     pub(crate) item_starts: Vec<usize>,
+    /// Each closed code block in a reply, with the line of its label.
+    pub(crate) copies: Vec<CodeBlock>,
+}
+
+/// A closed code block in the conversation, which a click on its label row copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeBlock {
+    /// The line of the block's label.
+    pub(crate) row: usize,
+    /// The column where the screen writes `copy` on that line, if it has room.
+    pub(crate) column: Option<usize>,
+    /// The block's code as the reply wrote it.
+    pub(crate) code: String,
 }
 
 /// The conversation's lines, oldest first, for a window `width` columns wide, in the view and
@@ -49,6 +62,7 @@ pub(crate) fn conversation_lines(
 ) -> Conversation {
     let mut lines = Vec::new();
     let mut item_starts = Vec::with_capacity(items.len());
+    let mut copies = Vec::new();
     // The outline and compact spacing leave out the empty rail rows between steps.
     let gap = layout.view != View::Outline && layout.spacing == Spacing::Roomy;
     for (index, item) in items.iter().enumerate() {
@@ -60,9 +74,18 @@ pub(crate) fn conversation_lines(
             lines.push(rail_row(theme));
         }
         item_starts.push(lines.len());
-        match layout.view {
-            View::Outline => lines.push(outline_line(item, now, width, theme)),
-            View::Folded | View::Full => {
+        match (layout.view, item) {
+            (View::Outline, _) => lines.push(outline_line(item, now, width, theme)),
+            (View::Folded | View::Full, Item::Reply { text }) => {
+                let (reply_lines, reply_copies) = reply(text, width, theme);
+                let first = lines.len();
+                copies.extend(reply_copies.into_iter().map(|block| CodeBlock {
+                    row: first + block.row,
+                    ..block
+                }));
+                lines.extend(reply_lines);
+            }
+            (View::Folded | View::Full, _) => {
                 lines.extend(item_lines(item, now, width, layout, theme));
             }
         }
@@ -73,7 +96,11 @@ pub(crate) fn conversation_lines(
         }
         lines.push(waiting_row(seconds_between(since, now), theme));
     }
-    Conversation { lines, item_starts }
+    Conversation {
+        lines,
+        item_starts,
+        copies,
+    }
 }
 
 /// The lines of one item in the folded or full view.
@@ -86,7 +113,7 @@ fn item_lines(
 ) -> Vec<Line<'static>> {
     match item {
         Item::Prompt { text } => band(text, width, layout.spacing, theme),
-        Item::Reply { text } => reply(text, width, theme),
+        Item::Reply { text } => reply(text, width, theme).0,
         Item::Command {
             command,
             started,
@@ -189,12 +216,25 @@ fn band(text: &str, width: usize, spacing: Spacing, theme: &Theme) -> Vec<Line<'
     lines
 }
 
-/// Halter's reply, lightly formatted: its mark on the first line and the rail beside the rest.
-fn reply(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+/// Halter's reply, lightly formatted: its mark on the first line and the rail beside the rest,
+/// with the copy of each closed code block in it.
+fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<CodeBlock>) {
     let reply_width = width
         .saturating_sub(TEXT_START + MARGIN)
         .clamp(1, REPLY_WIDTH);
-    reply_rows(&plain(text), reply_width, theme)
+    let (rows, copies) = reply_rows(&plain(text), reply_width, theme);
+    // `plain` keeps every line break, so the copies' line numbers point into the text as
+    // written, which is what a copy gives, tabs and all.
+    let written: Vec<&str> = text.split('\n').collect();
+    let blocks = copies
+        .into_iter()
+        .map(|copy| CodeBlock {
+            row: copy.row,
+            column: copy.column.map(|column| TEXT_START + column),
+            code: written[copy.lines].join("\n"),
+        })
+        .collect();
+    let lines = rows
         .into_iter()
         .enumerate()
         .map(|(index, row)| {
@@ -207,7 +247,8 @@ fn reply(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
             spans.extend(row);
             Line::from(spans)
         })
-        .collect()
+        .collect();
+    (lines, blocks)
 }
 
 /// An empty row with the rail through it, which keeps one prompt's steps together.

@@ -18,7 +18,7 @@
       The same table for any finished session:
       halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90
 
-
+      click it or ⌃Y to copy it
 
 
 

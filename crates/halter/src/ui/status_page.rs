@@ -2,6 +2,8 @@
 //! in the session, their totals, and whether the cache held.
 
 use halter_core::meter::{CallOutcome, MeterRow};
+use std::ops::Range;
+
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -31,16 +33,23 @@ pub(crate) struct Session<'a> {
     pub(crate) prompts: usize,
     /// The command that prints the same table for this session.
     pub(crate) meter_command: &'a str,
+    /// The key that copies the command.
+    pub(crate) copy_key: &'a str,
+    /// Whether a click reaches Halter, so the command can be clicked to copy it.
+    pub(crate) clicks: bool,
+    /// Whether the profile gives prices, without which no call has a cost.
+    pub(crate) prices_known: bool,
 }
 
-/// The status page for a window `width` columns wide. Columns that don't fit are left out
-/// from the right, so every number shown is whole.
+/// The status page for a window `width` columns wide, and the lines a click copies the
+/// command from. Columns that don't fit are left out from the right, so every number shown is
+/// whole.
 pub(crate) fn status_page_lines(
     session: &Session,
     rows: &[MeterRow],
     width: usize,
     theme: &Theme,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Range<usize>) {
     let numbers = turn_numbers(rows);
     let turns = numbers.last().copied().unwrap_or(0);
     let id8: String = session.id.chars().take(8).collect();
@@ -93,19 +102,41 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
-    lines.push(Line::default());
-    lines.push(Line::default());
     let words = width.saturating_sub(TEXT_START + MARGIN).max(1);
+    if !session.prices_known {
+        lines.push(Line::default());
+        let text = "No cost is shown, since the profile has no prices. Add a \
+                    [price_usd_per_million_tokens] table to it for the next session.";
+        for piece in wrap(text, words) {
+            lines.push(indented(vec![Span::styled(piece, faint)]));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::default());
     for text in wrap("The same table for any finished session:", words) {
         lines.push(indented(vec![Span::styled(text, faint)]));
     }
+    let command_start = lines.len();
     for text in wrap(session.meter_command, words) {
         lines.push(indented(vec![Span::styled(
             text,
             Style::new().fg(theme.text),
         )]));
     }
-    lines
+    let command_end = lines.len();
+    lines.push(Line::default());
+    let mut how = Vec::new();
+    if session.clicks {
+        how.push(Span::styled("click", Style::new().fg(theme.quiet)));
+        how.push(Span::styled(" it or ", faint));
+    }
+    how.push(Span::styled(
+        session.copy_key.to_owned(),
+        Style::new().fg(theme.quiet),
+    ));
+    how.push(Span::styled(" to copy it", faint));
+    lines.push(indented(how));
+    (lines, command_start..command_end)
 }
 
 /// Each row's turn, counted from 1 across the whole session. A call retried after a failed
@@ -269,6 +300,9 @@ mod tests {
         id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
         prompts: 2,
         meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+        copy_key: "⌃Y",
+        clicks: true,
+        prices_known: true,
     };
 
     fn row(prompt: u32, turn: u32, request: u32, cache_read: u32) -> MeterRow {
@@ -338,7 +372,7 @@ mod tests {
 
     #[test]
     fn each_call_is_a_row_numbered_by_its_turn_across_the_session() {
-        let lines = status_page_lines(&SESSION, &session_rows(), 100, &DARK);
+        let lines = status_page_lines(&SESSION, &session_rows(), 100, &DARK).0;
 
         assert_eq!(
             text(&lines)[..11],
@@ -371,12 +405,15 @@ mod tests {
             outcome: CallOutcome::Stopped,
             ..row(1, 2, 2_000, 1_000)
         };
-        let lines = text(&status_page_lines(
-            &SESSION,
-            &[failed_with_tokens, stopped_with_tokens],
-            100,
-            &DARK,
-        ));
+        let lines = text(
+            &status_page_lines(
+                &SESSION,
+                &[failed_with_tokens, stopped_with_tokens],
+                100,
+                &DARK,
+            )
+            .0,
+        );
 
         assert_eq!(
             lines[4..6],
@@ -394,7 +431,8 @@ mod tests {
             &[row(1, 1, 2_000, 1_000), row(1, 2, 2_000, 0)],
             100,
             &DARK,
-        );
+        )
+        .0;
 
         assert!(text(&lines)[5].contains(" 0% "), "{:?}", text(&lines));
     }
@@ -410,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_narrow_window_leaves_out_whole_columns_from_the_right() {
-        let lines = status_page_lines(&SESSION, &session_rows(), 60, &DARK);
+        let lines = status_page_lines(&SESSION, &session_rows(), 60, &DARK).0;
 
         assert_eq!(
             text(&lines)[2],
@@ -421,7 +459,7 @@ mod tests {
 
     #[test]
     fn the_note_says_how_many_calls_went_cold() {
-        let lines = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK));
+        let lines = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK).0);
         assert!(
             lines.contains(
                 &"      ● 1 call went cold, reading far less from the cache than the call before."
@@ -429,7 +467,7 @@ mod tests {
             )
         );
 
-        let warm = status_page_lines(&SESSION, &session_rows()[..3], 100, &DARK);
+        let warm = status_page_lines(&SESSION, &session_rows()[..3], 100, &DARK).0;
         assert!(
             text(&warm).contains(
                 &"      ● The cache is warm. No call went cold in this session.".to_owned()
@@ -437,15 +475,10 @@ mod tests {
         );
         assert_eq!(style_of(&warm, "●").fg, Some(DARK.green));
 
-        let never = text(&status_page_lines(
-            &SESSION,
-            &session_rows()[..1],
-            100,
-            &DARK,
-        ));
+        let never = text(&status_page_lines(&SESSION, &session_rows()[..1], 100, &DARK).0);
         assert!(never.contains(&"      ● No call has read from the cache yet.".to_owned()));
 
-        let none = text(&status_page_lines(&SESSION, &[], 100, &DARK));
+        let none = text(&status_page_lines(&SESSION, &[], 100, &DARK).0);
         assert!(none.contains(&"      ● No model call yet.".to_owned()));
         assert!(
             !none.iter().any(|line| line.trim_start().starts_with("all")),
@@ -456,7 +489,7 @@ mod tests {
     #[test]
     fn a_column_shows_only_when_all_of_it_fits() {
         let headings =
-            |width| text(&status_page_lines(&SESSION, &session_rows(), width, &DARK))[2].clone();
+            |width| text(&status_page_lines(&SESSION, &session_rows(), width, &DARK).0)[2].clone();
 
         assert!(headings(73).ends_with("context"), "{}", headings(73));
         assert!(headings(72).ends_with("cost"), "{}", headings(72));
@@ -466,12 +499,15 @@ mod tests {
 
     #[test]
     fn calls_that_read_nothing_before_any_read_all_show_none_yet() {
-        let lines = text(&status_page_lines(
-            &SESSION,
-            &[row(1, 1, 2_000, 0), row(1, 2, 2_100, 0)],
-            100,
-            &DARK,
-        ));
+        let lines = text(
+            &status_page_lines(
+                &SESSION,
+                &[row(1, 1, 2_000, 0), row(1, 2, 2_100, 0)],
+                100,
+                &DARK,
+            )
+            .0,
+        );
 
         assert!(
             lines[4].contains("none yet") && lines[5].contains("none yet"),
@@ -481,7 +517,8 @@ mod tests {
 
     #[test]
     fn the_note_and_the_command_wrap_inside_the_margins_of_a_narrow_window() {
-        let lines = text(&status_page_lines(&SESSION, &session_rows(), 40, &DARK));
+        let lines = text(&status_page_lines(&SESSION, &session_rows(), 40, &DARK).0);
+        let lines = &lines[..lines.len() - 2];
 
         let from_note = lines.iter().position(|line| line.contains('●')).unwrap();
         assert_eq!(
@@ -505,15 +542,56 @@ mod tests {
     }
 
     #[test]
-    fn the_page_ends_with_the_command_that_prints_the_same_table() {
-        let lines = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK));
+    fn the_page_ends_with_the_command_that_prints_the_same_table_and_how_to_copy_it() {
+        let (lines, command) = status_page_lines(&SESSION, &session_rows(), 100, &DARK);
+        let lines = text(&lines);
 
         assert_eq!(
-            lines[lines.len() - 2..],
+            lines[lines.len() - 4..],
             [
                 "      The same table for any finished session:",
                 "      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+                "",
+                "      click it or ⌃Y to copy it",
             ]
+        );
+        assert_eq!(command, lines.len() - 3..lines.len() - 2);
+    }
+
+    #[test]
+    fn without_the_mouse_only_the_key_is_offered() {
+        let keys_only = Session {
+            clicks: false,
+            ..SESSION
+        };
+        let lines = text(&status_page_lines(&keys_only, &session_rows(), 100, &DARK).0);
+
+        assert_eq!(lines[lines.len() - 1], "      ⌃Y to copy it");
+    }
+
+    #[test]
+    fn a_wrapped_command_can_be_clicked_on_every_line() {
+        let (lines, command) = status_page_lines(&SESSION, &session_rows(), 40, &DARK);
+
+        assert_eq!(command, lines.len() - 5..lines.len() - 2);
+    }
+
+    #[test]
+    fn a_profile_without_prices_says_why_no_cost_shows() {
+        let unpriced = Session {
+            prices_known: false,
+            ..SESSION
+        };
+        let priced = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK).0);
+        let lines = text(&status_page_lines(&unpriced, &session_rows(), 100, &DARK).0);
+
+        assert!(!priced.iter().any(|line| line.contains("no prices")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line
+                    .contains("No cost is shown, since the profile has no prices. Add a")),
+            "{lines:?}"
         );
     }
 }

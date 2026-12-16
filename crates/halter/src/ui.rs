@@ -366,6 +366,7 @@ async fn run_both(
         state.colour_support = colour_support;
         state.background = background;
         state.glyphs = glyphs;
+        state.clicks = mouse == Mouse::Taken;
         let ran = driver::run_screen(
             &mut screen,
             &mut state,
