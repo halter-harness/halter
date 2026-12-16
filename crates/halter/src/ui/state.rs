@@ -11,7 +11,9 @@ use halter_core::project_instructions::ProjectInstructions;
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::session::Event;
 use jiff::Timestamp;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+};
 use ratatui_textarea::TextArea;
 use serde_json::Value;
 
@@ -87,6 +89,18 @@ pub(crate) enum Item {
     },
 }
 
+/// How long the conversation was and how many rows showed it, at the last draw.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ConversationView {
+    /// The conversation's lines.
+    pub(crate) lines: usize,
+    /// The rows it had.
+    pub(crate) rows: usize,
+}
+
+/// Rows one turn of the mouse wheel scrolls.
+const WHEEL_ROWS: usize = 3;
+
 /// How a step ended.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StepEnd {
@@ -134,6 +148,13 @@ pub(crate) struct State {
     pub(crate) meter: Option<MeterRow>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
+    /// The first line of the conversation shown, when the user has scrolled up, or none while
+    /// the screen follows the newest line.
+    pub(crate) scrolled_to: Option<usize>,
+    // The conversation's lines and the rows it had at the last draw, which scrolling counts in.
+    last_view: ConversationView,
+    /// What the whole session had used at the end of its latest prompt.
+    pub(crate) session_totals: Option<Totals>,
     /// What became of the project's AGENTS.md, once the session has started.
     pub(crate) instructions: Option<ProjectInstructions>,
     // Whether the last item is a reply whose text is still streaming, with no reply line yet.
@@ -176,6 +197,9 @@ impl State {
             activity: Activity::Idle,
             meter: None,
             quit_armed: false,
+            scrolled_to: None,
+            last_view: ConversationView::default(),
+            session_totals: None,
             instructions: None,
             streaming: false,
             lines: Vec::new(),
@@ -271,8 +295,12 @@ impl State {
                 },
             ),
             Entry::PromptEnded {
-                end, prompt_totals, ..
+                end,
+                prompt_totals,
+                session_totals,
+                ..
             } => {
+                self.session_totals = Some(*session_totals);
                 let started = self.prompt_started.take().unwrap_or(line.ts);
                 self.items.push(Item::End {
                     end: end.clone(),
@@ -462,10 +490,70 @@ impl State {
                 None
             }
             KeyCode::Enter if key.modifiers.is_empty() => self.send(),
+            KeyCode::PageUp => {
+                self.scroll_up(self.page());
+                None
+            }
+            KeyCode::PageDown => {
+                self.scroll_down(self.page());
+                None
+            }
+            // End goes back to the newest line when scrolled up, and else to the end of the
+            // line being written.
+            KeyCode::End if self.scrolled_to.is_some() => {
+                self.scrolled_to = None;
+                None
+            }
             _ => {
                 self.writing.input(key);
                 None
             }
+        }
+    }
+
+    /// Takes in a mouse event: the wheel scrolls.
+    pub(crate) fn take_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.scroll_up(WHEEL_ROWS),
+            MouseEventKind::ScrollDown => self.scroll_down(WHEEL_ROWS),
+            _ => {}
+        }
+    }
+
+    /// A page of scrolling: the rows shown, less two so the reader keeps their place.
+    fn page(&self) -> usize {
+        self.last_view.rows.saturating_sub(2).max(1)
+    }
+
+    /// Takes in how long the conversation is and how many rows show it, as the screen is about
+    /// to draw it. A view scrolled to the newest page or past it, as after the window grew,
+    /// follows the newest line again.
+    pub(crate) fn set_view(&mut self, view: ConversationView) {
+        self.last_view = view;
+        let newest_top = self.newest_top();
+        self.scrolled_to = self.scrolled_to.filter(|top| *top < newest_top);
+    }
+
+    /// The first line the screen shows: where the user scrolled to, or the start of the newest
+    /// page.
+    pub(crate) fn top_line(&self) -> usize {
+        self.scrolled_to.unwrap_or_else(|| self.newest_top())
+    }
+
+    /// The first line shown when following the newest line.
+    fn newest_top(&self) -> usize {
+        self.last_view.lines.saturating_sub(self.last_view.rows)
+    }
+
+    fn scroll_up(&mut self, rows: usize) {
+        let top = self.top_line().saturating_sub(rows);
+        self.scrolled_to = (top < self.newest_top()).then_some(top);
+    }
+
+    fn scroll_down(&mut self, rows: usize) {
+        if let Some(top) = self.scrolled_to {
+            let top = top + rows;
+            self.scrolled_to = (top < self.newest_top()).then_some(top);
         }
     }
 
@@ -503,6 +591,8 @@ impl State {
             return None;
         }
         self.writing = TextArea::default();
+        // A new prompt is what the user wants to watch, wherever they had scrolled to.
+        self.scrolled_to = None;
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
@@ -647,6 +737,137 @@ mod tests {
         state.take_event(prompt_started(1, "00:00.000", "fix the failing date test"));
         state.take_event(turn_started(2, "00:00.010"));
         state
+    }
+
+    /// A state whose last draw showed 20 rows of a 100-line conversation.
+    fn long_conversation() -> State {
+        let mut state = State::new();
+        state.set_view(ConversationView {
+            lines: 100,
+            rows: 20,
+        });
+        state
+    }
+
+    fn wheel(kind: MouseEventKind) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: 10,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn page_up_and_page_down_move_a_page_less_two_rows_and_come_back_to_following() {
+        let mut state = long_conversation();
+
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.scrolled_to, Some(62));
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.scrolled_to, Some(44));
+        state.take_key(press(KeyCode::PageDown));
+        assert_eq!(state.scrolled_to, Some(62));
+        state.take_key(press(KeyCode::PageDown));
+
+        assert_eq!(state.scrolled_to, None);
+    }
+
+    #[test]
+    fn scrolling_up_stops_at_the_first_line() {
+        let mut state = long_conversation();
+
+        for _ in 0..10 {
+            state.take_key(press(KeyCode::PageUp));
+        }
+
+        assert_eq!(state.scrolled_to, Some(0));
+    }
+
+    #[test]
+    fn the_wheel_moves_three_rows_and_past_the_newest_line_follows_it_again() {
+        let mut state = long_conversation();
+
+        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+        assert_eq!(state.scrolled_to, Some(74));
+        state.take_mouse(wheel(MouseEventKind::ScrollDown));
+        assert_eq!(state.scrolled_to, Some(77));
+        state.take_mouse(wheel(MouseEventKind::ScrollDown));
+        assert_eq!(state.scrolled_to, None);
+        state.take_mouse(wheel(MouseEventKind::ScrollDown));
+        assert_eq!(state.scrolled_to, None);
+    }
+
+    #[test]
+    fn a_window_grown_past_the_scrolled_place_follows_the_newest_line_again() {
+        let mut state = long_conversation();
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.top_line(), 62);
+
+        state.set_view(ConversationView {
+            lines: 100,
+            rows: 30,
+        });
+        assert_eq!(state.scrolled_to, Some(62));
+        assert_eq!(state.top_line(), 62);
+        // At 38 rows the newest page starts at line 62, where the view already was.
+        state.set_view(ConversationView {
+            lines: 100,
+            rows: 38,
+        });
+        assert_eq!(state.scrolled_to, None);
+        state.set_view(ConversationView {
+            lines: 100,
+            rows: 45,
+        });
+
+        assert_eq!(state.scrolled_to, None);
+        assert_eq!(state.top_line(), 55);
+        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+        assert_eq!(state.scrolled_to, Some(52));
+    }
+
+    #[test]
+    fn a_conversation_that_fits_does_not_scroll() {
+        let mut state = State::new();
+        state.set_view(ConversationView {
+            lines: 20,
+            rows: 20,
+        });
+
+        state.take_key(press(KeyCode::PageUp));
+        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+
+        assert_eq!(state.scrolled_to, None);
+    }
+
+    #[test]
+    fn sending_a_prompt_goes_back_to_the_newest_line() {
+        let mut state = long_conversation();
+        state.take_key(press(KeyCode::PageUp));
+        typed(&mut state, "add a test");
+
+        let sent = state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(sent, Some(Action::Send("add a test".to_owned())));
+        assert_eq!(state.scrolled_to, None);
+    }
+
+    #[test]
+    fn end_goes_back_to_the_newest_line_and_else_to_the_end_of_the_text() {
+        let mut state = long_conversation();
+        typed(&mut state, "abc");
+        state.take_key(press(KeyCode::Left));
+        state.take_key(press(KeyCode::Left));
+        state.take_key(press(KeyCode::PageUp));
+
+        state.take_key(press(KeyCode::End));
+        assert_eq!(state.scrolled_to, None);
+        assert_eq!(state.writing.cursor(), (0, 1));
+
+        state.take_key(press(KeyCode::End));
+        assert_eq!(state.writing.cursor(), (0, 3));
     }
 
     #[test]

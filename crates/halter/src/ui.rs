@@ -3,6 +3,7 @@
 
 mod driver;
 mod edit_diff;
+mod exit_print;
 mod git_branch;
 mod item_lines;
 mod key_names;
@@ -14,13 +15,12 @@ mod step_lines;
 mod terminal;
 mod theme;
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 use std::thread;
 
-use halter_core::clock::SystemClock;
-use halter_core::event::Entry;
+use halter_core::clock::{Clock, SystemClock};
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -31,7 +31,8 @@ use crate::halter_home::{profile_path, sessions_dir};
 use crate::run::profile;
 use crate::signals::{Request, Signals, exit_at_once};
 use crate::ui::screen::{Facts, Look};
-use crate::ui::state::Action;
+use crate::ui::state::{Action, State};
+use crate::ui::terminal::Mouse;
 use crate::{OpenArgs, build_info};
 
 /// Opens a session on the full screen and runs it until the user quits or a signal ends it.
@@ -55,6 +56,12 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
+    let session_dir = args.session_dir;
+    let mouse = if args.no_mouse {
+        Mouse::LeftToTerminal
+    } else {
+        Mouse::Taken
+    };
     let facts = Facts {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         model: profile.model.id.clone(),
@@ -69,7 +76,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         profile,
         workspace,
         limits: args.caps.limits(),
-        sessions_dir: sessions_dir(args.session_dir).map_err(Outcome::CannotRun)?,
+        sessions_dir: sessions_dir(session_dir.clone()).map_err(Outcome::CannotRun)?,
         halter: build_info(),
         session_id: session_id.clone(),
         clock: SystemClock,
@@ -81,23 +88,58 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let outcome = runtime.block_on(async move {
         let signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
         let handle = open_session(setup, model).map_err(Outcome::from)?;
-        Ok::<_, Outcome>(run_both(handle, signals, facts).await)
+        Ok::<_, Outcome>(run_both(handle, signals, facts, mouse).await)
     });
     runtime.shutdown_background();
-    Ok(match outcome? {
-        Ok(Prompted::No) => Outcome::Shown("session closed with no prompt".to_owned()),
-        Ok(Prompted::Yes) => Outcome::Shown(format!(
-            "session closed; give it its next prompt with: halter resume {session_id} \"...\""
-        )),
-        Err(outcome) => outcome,
-    })
+    let state = match outcome? {
+        Ok(state) => state,
+        Err(outcome) => return Ok(outcome),
+    };
+    if !state.has_prompts() {
+        return Ok(Outcome::Shown("session closed with no prompt".to_owned()));
+    }
+    let width = ratatui::crossterm::terminal::size()
+        .map_or(PRINT_WIDTH, |(columns, _)| usize::from(columns));
+    let resume_command = resume_command(&session_id, session_dir.as_deref());
+    let session = exit_print::Session {
+        id: &session_id,
+        resume_command: &resume_command,
+    };
+    let print = exit_print::exit_print(&state, &session, SystemClock.now(), width, &theme::DARK);
+    let mut out = std::io::stdout().lock();
+    // A terminal that has gone since the screen closed cannot show the conversation, and the
+    // record still holds all of it.
+    let _ = out.write_all(print.as_bytes()).and_then(|()| out.flush());
+    Ok(Outcome::Shown("session closed".to_owned()))
 }
 
-/// Whether a session got a prompt before it closed, which decides how it can be carried on.
-enum Prompted {
-    No,
-    Yes,
+/// The command that gives the session its next prompt, with the sessions folder when it was
+/// not the default one.
+fn resume_command(session_id: &str, session_dir: Option<&Path>) -> String {
+    let mut command = format!("halter resume {session_id} \"...\"");
+    if let Some(folder) = session_dir {
+        command.push_str(" --session-dir ");
+        command.push_str(&shell_word(&folder.display().to_string()));
+    }
+    command
 }
+
+/// A word as a shell reads it back: as it is when it holds only plain characters, and else in
+/// single quotes.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "/._-+=:,@%".contains(character));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// The width the conversation is printed at when the terminal does not say its own.
+const PRINT_WIDTH: usize = 100;
 
 /// Refuses to open the screen without a terminal on both standard input and output, or on a
 /// terminal that cannot draw one.
@@ -121,13 +163,15 @@ fn with_home_as_tilde(path: &Path, home: Option<&Path>) -> String {
 }
 
 /// Runs the screen on a thread of its own and the session on this one, until the session has
-/// ended. Each signal closes the session; a second one exits at once.
+/// ended, and returns what the screen showed last. Each signal closes the session; a second
+/// one exits at once.
 async fn run_both(
     mut handle: OpenSessionHandle,
     mut signals: Signals,
     facts: Facts,
-) -> Result<Prompted, Outcome> {
-    let mut screen = terminal::take_over()
+    mouse: Mouse,
+) -> Result<State, Outcome> {
+    let mut screen = terminal::take_over(mouse)
         .map_err(|error| Outcome::CannotRun(format!("cannot set up the terminal: {error}")))?;
     let (events, screen_events) = std_mpsc::channel::<Event>();
     let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
@@ -136,8 +180,10 @@ async fn run_both(
         keys: key_names::this_machine(),
     };
     let screen_thread = thread::spawn(move || {
+        let mut state = State::new();
         let ran = driver::run_screen(
             &mut screen,
+            &mut state,
             &facts,
             &look,
             &SystemClock,
@@ -148,18 +194,12 @@ async fn run_both(
         // print to a terminal that has gone panics. `give_back` shows the cursor on every way
         // out, so the drop is skipped. The process ends soon after, which frees the memory.
         std::mem::forget(screen);
-        ran
+        ran.map(|()| state)
     });
-    let mut prompted = Prompted::No;
     loop {
         tokio::select! {
             event = handle.events.recv() => match event {
                 Some(event) => {
-                    if let Event::Recorded(line) = &event
-                        && matches!(line.entry, Entry::PromptStarted { .. })
-                    {
-                        prompted = Prompted::Yes;
-                    }
                     // The screen may have failed already, and then nobody draws the event.
                     let _ = events.send(event);
                 }
@@ -196,7 +236,7 @@ async fn run_both(
         (Ok(()), Ok(Err(error))) => Err(Outcome::Shown(format!(
             "session closed, since the terminal could no longer be used: {error}"
         ))),
-        (Ok(()), Ok(Ok(()))) => Ok(prompted),
+        (Ok(()), Ok(Ok(state))) => Ok(state),
     }
 }
 
@@ -210,6 +250,26 @@ mod tests {
         assert!(check_terminal(true, None).is_ok());
         assert!(check_terminal(false, Some("xterm-256color")).is_err());
         assert!(check_terminal(true, Some("dumb")).is_err());
+    }
+
+    #[test]
+    fn the_resume_command_names_a_sessions_folder_that_is_not_the_default() {
+        assert_eq!(
+            resume_command("0193f2a1", None),
+            "halter resume 0193f2a1 \"...\""
+        );
+        assert_eq!(
+            resume_command("0193f2a1", Some(Path::new("/tmp/my sessions"))),
+            "halter resume 0193f2a1 \"...\" --session-dir '/tmp/my sessions'"
+        );
+        assert_eq!(
+            resume_command("0193f2a1", Some(Path::new("runs/it's"))),
+            r#"halter resume 0193f2a1 "..." --session-dir 'runs/it'\''s'"#
+        );
+        assert_eq!(
+            resume_command("0193f2a1", Some(Path::new("runs-2.d/x"))),
+            "halter resume 0193f2a1 \"...\" --session-dir runs-2.d/x"
+        );
     }
 
     #[test]

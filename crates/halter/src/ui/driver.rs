@@ -25,20 +25,21 @@ const FRAME: Duration = Duration::from_millis(33);
 /// How often the counter of a model call that has sent nothing back moves on.
 const TICK: Duration = Duration::from_secs(1);
 
-/// Runs the screen until the session has ended, which is when `events` closes.
+/// Runs the screen until the session has ended, which is when `events` closes, and leaves in
+/// `state` what the screen showed last.
 ///
 /// Keys go to the state, and what they ask of the session goes to `actions`. The screen never
 /// waits on the session, and the session never waits on the screen. Returns the error of a
 /// terminal that failed, as one that was closed does.
 pub(crate) fn run_screen(
     screen: &mut Screen,
+    state: &mut State,
     facts: &Facts,
     look: &Look,
     clock: &impl Clock,
     events: &Receiver<Event>,
     actions: &Sender<Action>,
 ) -> io::Result<()> {
-    let mut state = State::new();
     let mut changed = true;
     let mut last_frame = None;
     loop {
@@ -57,7 +58,7 @@ pub(crate) fn run_screen(
         let ticking = state.counting() && since_frame >= TICK;
         if (changed || ticking) && since_frame >= FRAME {
             execute!(screen.backend_mut(), BeginSynchronizedUpdate)?;
-            screen.draw(|frame| draw(frame, &mut state, facts, look, now))?;
+            screen.draw(|frame| draw(frame, state, facts, look, now))?;
             execute!(screen.backend_mut(), EndSynchronizedUpdate)?;
             changed = false;
             last_frame = Some(now);
@@ -76,10 +77,10 @@ pub(crate) fn run_screen(
                     }
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
+                TerminalEvent::Mouse(mouse) => state.take_mouse(mouse),
                 TerminalEvent::Resize(..)
                 | TerminalEvent::FocusGained
-                | TerminalEvent::FocusLost
-                | TerminalEvent::Mouse(_) => {}
+                | TerminalEvent::FocusLost => {}
             }
         }
     }

@@ -5,7 +5,9 @@ use std::panic;
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use ratatui::crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -14,14 +16,29 @@ use ratatui::crossterm::{cursor, execute};
 /// The terminal, drawn on through standard output.
 pub(crate) type Screen = Terminal<CrosstermBackend<Stdout>>;
 
-/// Switches to the alternate screen in raw mode with pasted text marked, and makes a panic put
-/// the terminal back before its message is printed.
+/// Who gets the mouse while the screen is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mouse {
+    /// Halter takes it, so the wheel scrolls the conversation. Dragging then selects text only
+    /// while the terminal's own bypass key is held.
+    Taken,
+    /// The terminal keeps it, so dragging selects text and the wheel does what the terminal
+    /// makes of it.
+    LeftToTerminal,
+}
+
+/// Switches to the alternate screen in raw mode with pasted text marked and the mouse taken as
+/// asked, and makes a panic put the terminal back before its message is printed.
 ///
 /// On failure the terminal is put back before the error is returned.
-pub(crate) fn take_over() -> io::Result<Screen> {
+pub(crate) fn take_over(mouse: Mouse) -> io::Result<Screen> {
     restore_on_panic();
     let taken = enable_raw_mode()
         .and_then(|()| execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste))
+        .and_then(|()| match mouse {
+            Mouse::Taken => execute!(io::stdout(), EnableMouseCapture),
+            Mouse::LeftToTerminal => Ok(()),
+        })
         .and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout())));
     if taken.is_err() {
         give_back();
@@ -29,8 +46,8 @@ pub(crate) fn take_over() -> io::Result<Screen> {
     taken
 }
 
-/// Puts the terminal back as it was found: leaves the alternate screen, turns raw mode off,
-/// stops marking pasted text and shows the cursor.
+/// Puts the terminal back as it was found: gives the mouse back, leaves the alternate screen,
+/// turns raw mode off, stops marking pasted text and shows the cursor.
 ///
 /// Every way out calls this: a quit, a panic, and the signals that end Halter. It is safe to
 /// call more than once and from any thread, and it carries on past a step that fails, since a
@@ -38,6 +55,7 @@ pub(crate) fn take_over() -> io::Result<Screen> {
 pub(crate) fn give_back() {
     let mut out = io::stdout();
     // Each step is tried even when one before it failed, so as much as possible is undone.
+    let _ = execute!(out, DisableMouseCapture);
     let _ = execute!(out, DisableBracketedPaste);
     let _ = execute!(out, LeaveAlternateScreen);
     let _ = execute!(out, cursor::Show);
