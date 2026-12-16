@@ -142,19 +142,13 @@ fn prices(cost: &Value, today: &str) -> Option<Prices> {
     let input = cost.pointer("/text/input")?;
     let output = cost.pointer("/text/output")?;
     let base_input = number(input, "price")?;
+    let read = input.pointer("/cache/read").and_then(Value::as_f64);
+    let write = input.pointer("/cache/write").and_then(cache_write);
     let mut prices = Prices {
         input: base_input,
         output: number(output, "price")?.max(number(output, "reasoning").unwrap_or(0.0)),
-        // Without a cache price, cached input is counted as fresh input, which it never
-        // costs more than.
-        cache_read: input
-            .pointer("/cache/read")
-            .and_then(Value::as_f64)
-            .unwrap_or(base_input),
-        cache_write: input
-            .pointer("/cache/write")
-            .and_then(cache_write)
-            .unwrap_or(base_input),
+        cache_read: read.unwrap_or(base_input),
+        cache_write: write.unwrap_or(base_input),
     };
     for (side, entry) in [("input", input), ("output", output)] {
         for over in entry
@@ -165,6 +159,14 @@ fn prices(cost: &Value, today: &str) -> Option<Prices> {
         {
             take_override(&mut prices, side, over, today);
         }
+    }
+    // Without a cache price, cached input is counted as fresh input at its highest tier,
+    // which it never costs more than.
+    if read.is_none() {
+        prices.cache_read = prices.cache_read.max(prices.input);
+    }
+    if write.is_none() {
+        prices.cache_write = prices.cache_write.max(prices.input);
     }
     let factor = cost
         .get("multipliers")
@@ -306,7 +308,9 @@ fn matches(condition: &Value, actual: &Value) -> Truth {
     }
 }
 
-/// Whether `today` is within a date condition's bounds, each written as `YYYY-MM-DD`.
+/// Whether a date condition's bounds, each written as `YYYY-MM-DD`, hold for every call of a
+/// session started `today`. Prices are fixed when a session starts and kept when it is resumed,
+/// so a bound that holds today but can lapse, or that can start to hold later, may hold.
 fn date(bounds: &Value, today: &str) -> Truth {
     let Some(bounds) = bounds.as_object() else {
         return Truth::Maybe;
@@ -317,14 +321,21 @@ fn date(bounds: &Value, today: &str) -> Truth {
             let Some(day) = day.as_str() else {
                 return Truth::Maybe;
             };
-            let holds = match bound.as_str() {
+            let holds_today = match bound.as_str() {
                 "gte" => today >= day,
                 "gt" => today > day,
                 "lte" => today <= day,
                 "lt" => today < day,
                 _ => return Truth::Maybe,
             };
-            if holds { Truth::Yes } else { Truth::No }
+            let lower_bound = matches!(bound.as_str(), "gte" | "gt");
+            // A lower bound, once reached, holds for good; an upper bound, once passed, never
+            // holds again. The other two can change while a session lasts.
+            match (lower_bound, holds_today) {
+                (true, true) => Truth::Yes,
+                (false, false) => Truth::No,
+                (true, false) | (false, true) => Truth::Maybe,
+            }
         })
         .fold(Truth::Yes, both)
 }
@@ -430,6 +441,41 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_with_its_own_window_still_gets_prices() {
+        let mut claude = claude();
+        claude.model.window_tokens = Some(200_000);
+
+        let defaults = fill_from_built_in(&mut claude, TODAY);
+
+        assert_eq!(claude.model.window_tokens, Some(200_000));
+        assert_eq!(
+            claude.price_usd_per_million_tokens.map(|p| p.input),
+            Some(4.0)
+        );
+        assert_eq!(
+            defaults.map(|defaults| defaults.filled),
+            Some(vec!["price_usd_per_million_tokens".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_negative_factor_or_price_is_ignored() {
+        let cost = r#"{"text": {"input": {"price": 1,
+                "overrides": [{"when": {"batch": {"equals": false}}, "price": -5}]},
+            "output": {"price": 2}},
+            "multipliers": [{"when": {"batch": {"equals": false}}, "factor": -1}]}"#;
+
+        assert_eq!(prices_of(cost, TODAY).map(|p| p.input), Some(1.0));
+        assert_eq!(
+            prices_of(
+                r#"{"text": {"input": {"price": -1}, "output": {"price": 2}}}"#,
+                TODAY
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn deepseek_is_priced_at_its_peak_hours_so_a_cap_never_under_counts() {
         let mut flash = deepseek("https://api.deepseek.com");
 
@@ -491,12 +537,31 @@ mod tests {
     }
 
     #[test]
-    fn a_dated_price_change_counts_from_its_day() {
-        let cost = r#"{"text": {"input": {"price": 1}, "output": {"price": 2}},
-            "multipliers": [{"when": {"date": {"gte": "2027-01-01"}}, "factor": {"text": 2}}]}"#;
+    fn a_dated_price_change_counts_for_any_day_the_session_may_reach() {
+        let multiplier = |when: &str, factor: f64| {
+            let cost = format!(
+                r#"{{"text": {{"input": {{"price": 1}}, "output": {{"price": 2}}}},
+                "multipliers": [{{"when": {{"date": {when}}}, "factor": {{"text": {factor}}}}}]}}"#
+            );
+            prices_of(&cost, "2026-12-31").map(|p| p.input)
+        };
 
-        assert_eq!(prices_of(cost, "2026-12-31").map(|p| p.input), Some(1.0));
-        assert_eq!(prices_of(cost, "2027-01-01").map(|p| p.output), Some(4.0));
+        // A rise from tomorrow, or one that has started, counts already.
+        assert_eq!(multiplier(r#"{"gte": "2027-01-01"}"#, 2.0), Some(2.0));
+        assert_eq!(multiplier(r#"{"gt": "2026-12-30"}"#, 2.0), Some(2.0));
+        // A discount that has started counts, and one that has not yet started doesn't.
+        assert_eq!(multiplier(r#"{"gte": "2026-12-31"}"#, 0.5), Some(0.5));
+        assert_eq!(multiplier(r#"{"gte": "2027-01-01"}"#, 0.5), Some(1.0));
+        // A discount that ends tomorrow may end mid-session, and one that ended is gone.
+        assert_eq!(multiplier(r#"{"lt": "2027-01-01"}"#, 0.5), Some(1.0));
+        assert_eq!(multiplier(r#"{"lte": "2026-12-30"}"#, 2.0), Some(1.0));
+        // A rise that lasts past today counts.
+        assert_eq!(multiplier(r#"{"lte": "2027-01-01"}"#, 2.0), Some(2.0));
+        // Each bound's edge: a lower bound reached today holds, an upper one passed is gone.
+        assert_eq!(multiplier(r#"{"gt": "2026-12-30"}"#, 0.5), Some(0.5));
+        assert_eq!(multiplier(r#"{"gt": "2026-12-31"}"#, 0.5), Some(1.0));
+        assert_eq!(multiplier(r#"{"lt": "2026-12-31"}"#, 2.0), Some(1.0));
+        assert_eq!(multiplier(r#"{"lt": "2026-12-30"}"#, 2.0), Some(1.0));
     }
 
     #[test]
@@ -528,7 +593,7 @@ mod tests {
         assert_eq!(input(r#"{"region": {"in": ["eu", "global"]}}"#), Some(0.5));
         assert_eq!(input(r#"{"service_tier": {"equals": "flex"}}"#), Some(1.0));
         assert_eq!(
-            input(r#"{"any": [{"batch": {"equals": true}}, {"date": {"lt": "2027-01-01"}}]}"#),
+            input(r#"{"any": [{"batch": {"equals": true}}, {"date": {"gte": "2026-01-01"}}]}"#),
             Some(0.5)
         );
         assert_eq!(
@@ -537,6 +602,16 @@ mod tests {
         );
         // A discount that rests on something unknown is never counted on.
         assert_eq!(input(r#"{"holiday": {"equals": "CN"}}"#), Some(1.0));
+        assert_eq!(input(r#"{"not": {"batch": {"equals": true}}}"#), Some(0.5));
+        assert_eq!(
+            input(r#"{"all": [{"batch": {"equals": false}}, {"region": {"equals": "global"}}]}"#),
+            Some(0.5)
+        );
+        // A rise that surely doesn't apply is left out.
+        let rise = r#"{"text": {"input": {"price": 1}, "output": {"price": 1}},
+            "multipliers": [{"when": {"any": [{"batch": {"equals": true}},
+                {"region": {"equals": "eu"}}]}, "factor": 2}]}"#;
+        assert_eq!(prices_of(rise, TODAY).map(|p| p.input), Some(1.0));
     }
 
     #[test]
@@ -557,6 +632,17 @@ mod tests {
                 cache_write: 3.0,
             })
         );
+    }
+
+    #[test]
+    fn cached_input_without_its_own_price_costs_the_highest_input_tier() {
+        let cost = r#"{"text": {
+            "input": {"price": 30,
+                "overrides": [{"when": {"context": {"gt": 272000}}, "price": 60}]},
+            "output": {"price": 180}}}"#;
+
+        let prices = prices_of(cost, TODAY).unwrap();
+        assert_eq!((prices.cache_read, prices.cache_write), (60.0, 60.0));
     }
 
     #[test]
