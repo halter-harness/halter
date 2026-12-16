@@ -36,7 +36,7 @@ pub(crate) fn print_last_line(line: &str) {
 }
 
 /// How a command ended.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Outcome {
     /// The prompt ran and ended for this reason.
     Ended(EndReason),

@@ -424,7 +424,8 @@ fn a_signal_ends_halter_while_a_terminal_that_stopped_reading_holds_the_print() 
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGTERM).unwrap();
     let ended = finish(child);
 
-    assert_eq!(ended.status.code(), Some(130));
+    // The session had closed before the signal, so it ends as a closed session does.
+    assert_eq!(ended.status.code(), Some(0));
     let settings = tcgetattr(&terminal).unwrap();
     assert!(
         settings
