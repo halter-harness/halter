@@ -131,8 +131,13 @@ fn turn_numbers(rows: &[MeterRow]) -> Vec<usize> {
 fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String, Style)> {
     let quiet = Style::new().fg(theme.quiet);
     let empty = || (String::new(), quiet);
-    let from_cache = match (row.usage, row.cache_read_share, row.outcome) {
-        (Some(_), Some(share), _) => match row.cold {
+    // A call that didn't end in a reply says so in place of its cache share, so a retried
+    // turn never reads as two replies.
+    let from_cache = match (row.outcome, row.cache_read_share) {
+        (CallOutcome::Failed, _) => ("failed".to_owned(), Style::new().fg(theme.red)),
+        (CallOutcome::Stopped, _) => ("stopped".to_owned(), quiet),
+        (CallOutcome::Reply, None) => empty(),
+        (CallOutcome::Reply, Some(share)) => match row.cold {
             Some(_) => (
                 format!("{} cold", percent(share)),
                 Style::new().fg(theme.red),
@@ -140,9 +145,6 @@ fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String,
             None if share <= 0.0 && !cache_read_before => ("none yet".to_owned(), quiet),
             None => (percent(share), Style::new().fg(theme.green)),
         },
-        (Some(_), None, _) | (None, _, CallOutcome::Reply) => empty(),
-        (None, _, CallOutcome::Failed) => ("failed".to_owned(), Style::new().fg(theme.red)),
-        (None, _, CallOutcome::Stopped) => ("stopped".to_owned(), quiet),
     };
     vec![
         row.request_tokens
@@ -357,6 +359,32 @@ mod tests {
         assert_eq!(style_of(&lines, "13% cold").fg, Some(DARK.red));
         assert_eq!(style_of(&lines, "failed").fg, Some(DARK.red));
         assert_eq!(style_of(&lines, "82%").fg, Some(DARK.green));
+    }
+
+    #[test]
+    fn a_failed_or_stopped_call_with_tokens_says_so_and_keeps_its_numbers() {
+        let failed_with_tokens = MeterRow {
+            outcome: CallOutcome::Failed,
+            ..row(1, 1, 2_000, 1_000)
+        };
+        let stopped_with_tokens = MeterRow {
+            outcome: CallOutcome::Stopped,
+            ..row(1, 2, 2_000, 1_000)
+        };
+        let lines = text(&status_page_lines(
+            &SESSION,
+            &[failed_with_tokens, stopped_with_tokens],
+            100,
+            &DARK,
+        ));
+
+        assert_eq!(
+            lines[4..6],
+            [
+                "         1       2,000       failed        150     $0.0004        0.2%",
+                "         2       2,000      stopped        150     $0.0004        0.2%",
+            ]
+        );
     }
 
     #[test]
