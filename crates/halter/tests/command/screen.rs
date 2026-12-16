@@ -327,6 +327,7 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
     ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
+    assert!(!printed.contains("with no prompt"), "{printed:?}");
     let lines = scratch.lines();
     assert!(matches!(
         &lines.last().unwrap().entry,
@@ -397,6 +398,41 @@ fn a_terminal_with_a_plain_locale_gets_only_ascii() {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert!(written.is_ascii(), "{written:?}");
     assert!(printed_after_the_screen(&written).contains("The dates are fixed."));
+}
+
+#[test]
+fn a_signal_ends_halter_while_a_terminal_that_stopped_reading_holds_the_print() {
+    // Far more than a terminal holds unread, which is about 16 KiB on Linux and less on macOS.
+    let reply = (1..=1_000)
+        .map(|line| format!("Line {line} of a reply too long to print."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let server = ModelServer::start(vec![text(&reply)]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("write a thousand lines\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press("\u{4}");
+
+    // Nothing reads the terminal once the screen is left, so printing the conversation stops
+    // part way.
+    halter.written.wait_for(LEAVE_ALTERNATE_SCREEN);
+    let OnTerminal {
+        child, terminal, ..
+    } = halter;
+    kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGTERM).unwrap();
+    let ended = finish(child);
+
+    // The session had closed before the signal, so it ends as a closed session does.
+    assert_eq!(ended.status.code(), Some(0));
+    let settings = tcgetattr(&terminal).unwrap();
+    assert!(
+        settings
+            .local_flags
+            .contains(LocalFlags::ICANON | LocalFlags::ECHO),
+        "the terminal is still in raw mode"
+    );
 }
 
 #[test]

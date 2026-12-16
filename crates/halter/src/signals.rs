@@ -77,9 +77,12 @@ impl Signals {
     }
 }
 
+/// The last line after a second signal.
+pub(crate) const STOPPED_AT_ONCE: &str = "stopped at once; the record ends where the session was";
+
 /// Exits with the status of a cancel, leaving the record where the session was, as after a
 /// crash. Each command's watchdog stops its process group once this process has gone.
 pub(crate) fn exit_at_once() -> ! {
-    print_last_line("stopped at once; the record ends where the session was");
+    print_last_line(STOPPED_AT_ONCE);
     process::exit(CANCELLED.into());
 }

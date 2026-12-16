@@ -1,10 +1,15 @@
 //! Takes the terminal over for the screen, and gives it back the same way on every way out.
 
-use std::io::{self, Stdout, Write};
-use std::os::fd::AsFd;
+use std::fs::{File, OpenOptions};
+use std::io::{self, IsTerminal, Stdout, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic;
 use std::time::Duration;
 
+use nix::fcntl::OFlag;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::unistd::ttyname;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
@@ -15,7 +20,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use ratatui::crossterm::{cursor, execute};
+use ratatui::crossterm::{Command, cursor, execute};
 
 use crate::ui::background::{self, Shade};
 
@@ -110,6 +115,90 @@ pub(crate) fn give_back() {
     let _ = disable_raw_mode();
 }
 
+/// Puts the terminal back as far as it can without waiting on it, then writes Halter's
+/// `last_line` to standard error, for leaving at once.
+///
+/// A terminal that has stopped reading holds the screen's own writes, and anything written
+/// behind them through standard output would wait for ever. So this turns raw mode off, which
+/// is a setting and not output, and writes through handles of its own that never wait more
+/// than a moment. What a full terminal cannot take is dropped.
+pub(crate) fn give_back_at_once(last_line: &str) {
+    let _ = disable_raw_mode();
+    write_to_terminal_without_waiting(io::stdout().as_fd(), &give_back_codes());
+    let line = format!("halter: {last_line}\n");
+    if io::stderr().is_terminal() {
+        write_to_terminal_without_waiting(io::stderr().as_fd(), &line);
+    } else {
+        // A file or a pipe takes the line at once, as it always has.
+        let _ = io::stderr().write_all(line.as_bytes());
+    }
+}
+
+/// Writes `text` to the terminal on `output` through a handle of its own that doesn't block,
+/// so the setting of `output`, which other programs share, stays as it is. Nothing is written
+/// when the terminal can't be opened again by its name.
+fn write_to_terminal_without_waiting(output: BorrowedFd, text: &str) {
+    let Ok(name) = ttyname(output) else {
+        return;
+    };
+    let flags = OFlag::O_NONBLOCK | OFlag::O_NOCTTY;
+    if let Ok(mut terminal) = OpenOptions::new()
+        .write(true)
+        .custom_flags(flags.bits())
+        .open(name)
+    {
+        write_without_waiting(
+            &mut terminal,
+            text.as_bytes(),
+            PollTimeout::from(ROOM_WAIT_MILLISECONDS),
+        );
+    }
+}
+
+/// The codes that put the terminal back, after one that ends any code the screen's last write
+/// left half written.
+fn give_back_codes() -> String {
+    // CAN ends an escape code part way, so the codes after it are read as written.
+    let mut codes = String::from("\u{18}");
+    // Writing into a string cannot fail.
+    let _ = DisableMouseCapture.write_ansi(&mut codes);
+    let _ = DisableBracketedPaste.write_ansi(&mut codes);
+    let _ = DisableFocusChange.write_ansi(&mut codes);
+    let _ = PopKeyboardEnhancementFlags.write_ansi(&mut codes);
+    let _ = LeaveAlternateScreen.write_ansi(&mut codes);
+    let _ = cursor::Show.write_ansi(&mut codes);
+    codes
+}
+
+/// How long a write to a full terminal waits for room each time.
+const ROOM_WAIT_MILLISECONDS: u8 = 100;
+
+/// How many times a write to a full terminal waits for room before the rest is dropped. Another
+/// thread blocked in a write to the same terminal can keep it full, room or not, so the waits
+/// are counted and not only timed.
+const ROOM_WAITS: usize = 3;
+
+/// Writes `bytes` to `terminal`, which doesn't block, waiting up to `room_wait` each time it is
+/// full, and a few times at most. Whatever is left then, or when the write fails, is dropped.
+fn write_without_waiting(terminal: &mut File, mut bytes: &[u8], room_wait: PollTimeout) {
+    let mut waits_left = ROOM_WAITS;
+    while !bytes.is_empty() {
+        match terminal.write(bytes) {
+            Ok(0) => return,
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let mut room = [PollFd::new(terminal.as_fd(), PollFlags::POLLOUT)];
+                if waits_left == 0 || !matches!(poll(&mut room, room_wait), Ok(1..)) {
+                    return;
+                }
+                waits_left -= 1;
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 /// Makes a panic put the terminal back before the panic's own message is printed, so the
 /// message lands on the normal screen and the terminal is usable afterwards.
 fn restore_on_panic() {
@@ -118,4 +207,63 @@ fn restore_on_panic() {
         give_back();
         print_panic(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use nix::pty::openpty;
+    use nix::sys::termios::{SetArg, cfmakeraw, tcgetattr, tcsetattr};
+
+    use super::*;
+
+    /// A raw terminal and a handle to it that doesn't block, as leaving at once opens.
+    fn raw_terminal() -> (File, File) {
+        let pty = openpty(None, None).unwrap();
+        let mut settings = tcgetattr(&pty.slave).unwrap();
+        cfmakeraw(&mut settings);
+        tcsetattr(&pty.slave, SetArg::TCSANOW, &settings).unwrap();
+        let writer = OpenOptions::new()
+            .write(true)
+            .custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOCTTY).bits())
+            .open(ttyname(&pty.slave).unwrap())
+            .unwrap();
+        (File::from(pty.master), writer)
+    }
+
+    #[test]
+    fn leaving_at_once_ends_any_code_then_puts_the_terminal_back() {
+        let bytes = give_back_codes();
+
+        assert!(bytes.starts_with('\u{18}'), "{bytes:?}");
+        let leave = bytes
+            .find("\u{1b}[?1049l")
+            .expect("leaves the alternate screen");
+        let mouse = bytes.find("\u{1b}[?1000l").expect("gives the mouse back");
+        let cursor = bytes.find("\u{1b}[?25h").expect("shows the cursor");
+        assert!(mouse < leave && leave < cursor, "{bytes:?}");
+    }
+
+    #[test]
+    fn a_terminal_with_room_gets_every_byte() {
+        let (mut reader, mut writer) = raw_terminal();
+
+        write_without_waiting(&mut writer, b"all of it", PollTimeout::ZERO);
+
+        let mut read = [0; 9];
+        reader.read_exact(&mut read).unwrap();
+        assert_eq!(&read, b"all of it");
+    }
+
+    #[test]
+    fn a_full_terminal_drops_what_it_cannot_take_instead_of_waiting() {
+        let (_reader, mut writer) = raw_terminal();
+        let block = [b'x'; 1024];
+        while writer.write(&block).is_ok() {}
+        // A terminal with less room than a block left can still take single bytes.
+        while writer.write(b"x").is_ok() {}
+
+        write_without_waiting(&mut writer, b"the rest", PollTimeout::ZERO);
+    }
 }

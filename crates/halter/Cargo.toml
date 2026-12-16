@@ -19,7 +19,7 @@ clap.workspace = true
 halter-core = { path = "../halter-core" }
 halter-models = { path = "../halter-models" }
 jiff.workspace = true
-nix = { workspace = true, features = ["poll", "process", "signal", "term"] }
+nix = { workspace = true, features = ["fs", "poll", "process", "signal", "term"] }
 ratatui.workspace = true
 ratatui-textarea.workspace = true
 serde.workspace = true
