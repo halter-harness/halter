@@ -154,10 +154,6 @@ fn version_line() -> String {
     format!("{} (commit {COMMIT}{dirty})", env!("CARGO_PKG_VERSION"))
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "the command writes its last line straight to the terminal"
-)]
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let outcome = match private_process::make_private() {
@@ -170,7 +166,7 @@ fn main() -> ExitCode {
         },
     };
     let (status, last_line) = outcome.status_and_last_line();
-    eprintln!("halter: {last_line}");
+    exit::print_last_line(&last_line);
     ExitCode::from(status)
 }
 

@@ -218,6 +218,9 @@ impl State {
             return None;
         }
         self.writing = TextArea::default();
+        // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
+        // before its first line comes back.
+        self.activity = Activity::Working;
         Some(Action::Send(text))
     }
 
@@ -371,6 +374,17 @@ mod tests {
     }
 
     #[test]
+    fn keys_pressed_before_a_sent_prompt_comes_back_act_on_that_prompt() {
+        let mut state = State::new();
+        typed(&mut state, "fix it");
+        state.take_key(press(KeyCode::Enter));
+        typed(&mut state, "and more");
+
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(state.take_key(control('c')), Some(Action::Cancel));
+    }
+
+    #[test]
     fn enter_sends_nothing_while_halter_works_or_when_nothing_is_written() {
         let mut empty = State::new();
         typed(&mut empty, "  ");
@@ -414,6 +428,49 @@ mod tests {
         assert_eq!(state.take_key(control('d')), None);
         state.take_key(press(KeyCode::Backspace));
         assert_eq!(state.take_key(control('d')), Some(Action::Quit));
+    }
+
+    #[test]
+    fn the_letters_of_the_control_keys_type_as_letters_without_control() {
+        let mut state = State::new();
+        typed(&mut state, "djc");
+
+        assert_eq!(state.writing.lines(), ["djc"]);
+        assert!(!state.quit_armed);
+    }
+
+    #[test]
+    fn enter_with_shift_or_option_starts_a_new_line_instead_of_sending() {
+        let mut state = State::new();
+        typed(&mut state, "one");
+        assert_eq!(
+            state.take_key(key(KeyCode::Enter, KeyModifiers::SHIFT)),
+            None
+        );
+        typed(&mut state, "two");
+        assert_eq!(state.take_key(key(KeyCode::Enter, KeyModifiers::ALT)), None);
+
+        assert_eq!(state.writing.lines(), ["one", "two", ""]);
+    }
+
+    #[test]
+    fn text_after_a_whole_reply_starts_a_new_reply() {
+        let mut state = working();
+        state.take_event(reply(3, "00:02.000", "First.", 0));
+        state.take_event(turn_started(4, "00:02.100"));
+        state.take_event(delta("Second"));
+
+        assert_eq!(
+            state.items[1..],
+            [
+                Item::Reply {
+                    text: "First.".to_owned()
+                },
+                Item::Reply {
+                    text: "Second".to_owned()
+                }
+            ]
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::process;
 
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-use crate::exit::CANCELLED;
+use crate::exit::{CANCELLED, print_last_line};
 
 /// Listens for SIGINT and SIGTERM from when it is made until it is dropped.
 ///
@@ -79,11 +79,7 @@ impl Signals {
 
 /// Exits with the status of a cancel, leaving the record where the session was, as after a
 /// crash. Each command's watchdog stops its process group once this process has gone.
-#[expect(
-    clippy::print_stderr,
-    reason = "the command writes its last line straight to the terminal"
-)]
 pub(crate) fn exit_at_once() -> ! {
-    eprintln!("halter: stopped at once; the record ends where the session was");
+    print_last_line("stopped at once; the record ends where the session was");
     process::exit(CANCELLED.into());
 }

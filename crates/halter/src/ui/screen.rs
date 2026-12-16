@@ -510,13 +510,33 @@ mod tests {
         rows.join("\n") + "\n"
     }
 
+    /// Where the screen has fills, one character a cell: `b` for the prompt's band, `w` for the
+    /// writing area, `c` for the cursor and a space for none.
+    fn fills(buffer: &Buffer) -> String {
+        let area = buffer.area;
+        let mut rows = Vec::new();
+        for y in 0..area.height {
+            let row: String = (0..area.width)
+                .map(|x| match buffer[(x, y)].bg {
+                    fill if fill == DARK.band_fill => 'b',
+                    fill if fill == DARK.writing_fill => 'w',
+                    fill if fill == DARK.text => 'c',
+                    fill if fill == DARK.background => ' ',
+                    _ => '?',
+                })
+                .collect();
+            rows.push(row.trim_end().to_owned());
+        }
+        rows.join("\n") + "\n"
+    }
+
     /// Compares the screen's text with a fixture, or rewrites the fixture when `HALTER_BLESS` is
     /// set.
     fn assert_fixture(name: &str, buffer: &Buffer) {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/screen")
             .join(format!("{name}.txt"));
-        let got = text(buffer);
+        let got = format!("{}--- fills\n{}", text(buffer), fills(buffer));
         if std::env::var_os("HALTER_BLESS").is_some() {
             std::fs::create_dir_all(path.parent().expect("the path has a folder"))
                 .expect("the fixtures folder is writable");
@@ -750,6 +770,48 @@ mod tests {
                 .starts_with("   ⌃C stop  ")
         );
         assert!(working.contains("Halter is working. You can write the next prompt now."));
+    }
+
+    #[test]
+    fn a_second_prompt_starts_a_new_rope_after_an_empty_row() {
+        let mut state = finished();
+        state.take_event(prompt_started(5, "01:00.000", "now leap years"));
+        let buffer = drawn(&mut state, 100, 38, "01:00.500");
+        assert_fixture("second-prompt", &buffer);
+    }
+
+    #[test]
+    fn the_smallest_usable_window_draws_the_whole_screen() {
+        let mut state = finished();
+        let screen = text(&drawn(&mut state, 40, 12, "00:50.000"));
+        assert!(screen.contains("◆ halter"), "{screen}");
+        for (width, height) in [(39, 12), (40, 11)] {
+            let small = text(&drawn(&mut state, width, height, "00:50.000"));
+            assert!(
+                small.starts_with("Make the window bigger"),
+                "{width} by {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_start_table_keeps_its_notes_while_two_columns_of_them_fit() {
+        assert!(Table::fitting(52).notes, "a note column of 5");
+        assert!(!Table::fitting(51).notes);
+        assert_eq!(Table::fitting(200).right, TABLE_RIGHT);
+        assert_eq!(Table::fitting(60).right, 56);
+    }
+
+    #[test]
+    fn the_header_drops_the_model_when_it_does_not_fit_with_a_gap_of_two() {
+        let left = "   ◆ halter   ~/code/dates · main";
+        let fits = display_width(left) + 2 + display_width("deepseek-flash") + MARGIN;
+        let width_of = |line: &Line| line.spans.iter().map(Span::width).sum::<usize>();
+        let wide = header(&facts(), fits, &DARK);
+        assert_eq!(width_of(&wide), fits - MARGIN);
+        assert!(wide.to_string().ends_with("  deepseek-flash"));
+        let narrow = header(&facts(), fits - 1, &DARK);
+        assert_eq!(narrow.to_string(), left);
     }
 
     #[test]

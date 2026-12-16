@@ -3,15 +3,14 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Child, Output, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-use std::time::Duration;
 
 use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish};
 use halter_core::event::{EndReason, Entry};
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::pty::{Winsize, openpty};
 use nix::sys::signal::{Signal, kill};
 use nix::sys::termios::{LocalFlags, tcgetattr};
@@ -29,33 +28,13 @@ const SHOW_CURSOR: &str = "\u{1b}[?25h";
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
 
-/// What halter has written to its terminal so far, read by a thread of its own.
+/// What halter has written to its terminal so far, read through the terminal's other end.
 struct Written {
-    chunks: Receiver<Vec<u8>>,
+    screen: File,
     seen: Vec<u8>,
 }
 
 impl Written {
-    /// Starts reading the terminal through its other end.
-    fn read_from(mut screen: File) -> Written {
-        let (sender, chunks) = mpsc::channel();
-        // The read ends with an error once every copy of the terminal's own end is closed. A
-        // process started meanwhile by another test may hold a copy for a while, so nothing
-        // waits for that.
-        thread::spawn(move || {
-            let mut chunk = [0; 4096];
-            while let Ok(count @ 1..) = screen.read(&mut chunk) {
-                if sender.send(chunk[..count].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        Written {
-            chunks,
-            seen: Vec::new(),
-        }
-    }
-
     /// Waits until halter has written `wanted`.
     fn wait_for(&mut self, wanted: &str) {
         self.wait_until(wanted, || false);
@@ -65,14 +44,16 @@ impl Written {
     /// output instead of hanging.
     fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
         while !(self.text().contains(wanted) || done()) {
-            let chunk = self.chunks.recv_timeout(Duration::from_secs(3));
-            let chunk = chunk.unwrap_or_else(|_| {
-                panic!(
-                    "halter did not get to {wanted:?} within 3 seconds: {:?}",
-                    self.text()
-                )
-            });
-            self.seen.extend(chunk);
+            let mut ready = [PollFd::new(self.screen.as_fd(), PollFlags::POLLIN)];
+            let count = poll(&mut ready, PollTimeout::from(3_000_u16)).unwrap();
+            assert!(
+                count > 0,
+                "halter did not get to {wanted:?} within 3 seconds: {:?}",
+                self.text()
+            );
+            let mut chunk = [0; 4096];
+            let read = self.screen.read(&mut chunk).unwrap();
+            self.seen.extend(&chunk[..read]);
         }
     }
 
@@ -92,6 +73,12 @@ struct OnTerminal {
 
 impl OnTerminal {
     fn start(scratch: &Scratch) -> OnTerminal {
+        let profile = scratch.path().join("profile.toml");
+        OnTerminal::start_with(scratch, &["--profile", profile.to_str().unwrap()])
+    }
+
+    /// Starts halter with `flags` and this folder's sessions folder.
+    fn start_with(scratch: &Scratch, flags: &[&str]) -> OnTerminal {
         let size = Winsize {
             ws_row: 38,
             ws_col: 100,
@@ -99,14 +86,12 @@ impl OnTerminal {
             ws_ypixel: 0,
         };
         let pty = openpty(&size, None).unwrap();
-        let profile = scratch.path().join("profile.toml");
+        // Halter must not get a copy of the other end, or closing it would close nothing.
+        fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
         let sessions = scratch.sessions();
-        let mut command = scratch.halter(&[
-            "--profile",
-            profile.to_str().unwrap(),
-            "--session-dir",
-            sessions.to_str().unwrap(),
-        ]);
+        let mut args = vec!["--session-dir", sessions.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let mut command = scratch.halter(&args);
         let child = command
             .env("TERM", "xterm-256color")
             .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
@@ -118,7 +103,10 @@ impl OnTerminal {
             child,
             terminal: pty.slave,
             keyboard: File::from(pty.master.try_clone().unwrap()),
-            written: Written::read_from(File::from(pty.master)),
+            written: Written {
+                screen: File::from(pty.master),
+                seen: Vec::new(),
+            },
         }
     }
 
@@ -173,7 +161,15 @@ fn assert_terminal_given_back(written: &str) {
 fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::new(&server.base_url);
-    let mut halter = OnTerminal::start(&scratch);
+    // With no --profile, the profile comes from Halter's home folder.
+    let home = scratch.path().join("home/.halter");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::copy(
+        scratch.path().join("profile.toml"),
+        home.join("profile.toml"),
+    )
+    .unwrap();
+    let mut halter = OnTerminal::start_with(&scratch, &[]);
 
     halter.written.wait_for("Say what you want done");
     halter.press("fix the dates\r");
@@ -189,7 +185,7 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
     assert_terminal_given_back(&written);
     let session = scratch.session_id();
     assert!(
-        written.contains(&format!("halter resume {session}")),
+        written.contains(&format!("halter resume {session} \"...\"")),
         "{written:?}"
     );
     let lines = scratch.lines();
@@ -214,6 +210,10 @@ fn a_terminate_signal_gives_the_terminal_back() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_terminal_given_back(&written);
+    assert!(
+        written.contains("session closed with no prompt"),
+        "{written:?}"
+    );
 }
 
 #[test]
@@ -228,4 +228,53 @@ fn a_hang_up_gives_the_terminal_back() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_terminal_given_back(&written);
+}
+
+#[test]
+fn a_hang_up_after_the_window_has_gone_still_closes_the_session_cleanly() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+
+    // Closing the terminal's other end is what closing its window does: every read and write
+    // on halter's end fails from then on.
+    let OnTerminal {
+        child,
+        terminal,
+        keyboard,
+        written,
+    } = halter;
+    drop(keyboard);
+    drop(written);
+    kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGHUP).unwrap();
+    let ended = finish(child);
+    drop(terminal);
+
+    assert_eq!(ended.status.code(), Some(0));
+    assert!(matches!(
+        scratch.lines().last().unwrap().entry,
+        Entry::SessionStarted(_)
+    ));
+}
+
+#[test]
+fn input_that_is_not_a_terminal_is_refused_even_with_a_terminal_for_output() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let pty = openpty(None, None).unwrap();
+    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+    let child = scratch
+        .halter(&[])
+        .env("TERM", "xterm-256color")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(pty.slave))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let ended = finish(child);
+
+    assert_eq!(ended.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&ended.stderr).contains("for scripts, use halter run"));
 }

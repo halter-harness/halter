@@ -226,13 +226,11 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             if !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
             }
-            for piece in pieces(word, width) {
-                if display_width(&piece) == width {
-                    lines.push(piece);
-                } else {
-                    line = piece;
-                }
-            }
+            // Every piece but the last fills a line. The last one starts the next line, which
+            // later words may join.
+            let mut pieces = pieces(word, width);
+            line = pieces.pop().unwrap_or_default();
+            lines.extend(pieces);
         }
         lines.push(line);
     }
@@ -273,8 +271,15 @@ mod tests {
     }
 
     #[test]
+    fn wide_characters_that_leave_a_column_free_are_all_kept() {
+        assert_eq!(wrap("一二三四五六", 5), ["一二", "三四", "五六"]);
+        assert_eq!(wrap("a一二 b", 4), ["a一", "二 b"]);
+    }
+
+    #[test]
     fn tabs_become_spaces_to_the_next_stop_and_escapes_are_shown() {
         assert_eq!(plain("a\tb\n\tc"), "a       b\n        c");
+        assert_eq!(plain("a\tb\tc"), "a       b       c");
         assert_eq!(plain("\u{1b}[2Jgone"), "\\u{1b}[2Jgone");
     }
 

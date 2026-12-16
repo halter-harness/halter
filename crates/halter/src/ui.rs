@@ -18,6 +18,7 @@ use std::sync::mpsc as std_mpsc;
 use std::thread;
 
 use halter_core::clock::SystemClock;
+use halter_core::event::Entry;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -82,11 +83,18 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     });
     runtime.shutdown_background();
     Ok(match outcome? {
-        Ok(()) => Outcome::Shown(format!(
-            "session closed; carry it on with: halter resume {session_id}"
+        Ok(Prompted::No) => Outcome::Shown("session closed with no prompt".to_owned()),
+        Ok(Prompted::Yes) => Outcome::Shown(format!(
+            "session closed; give it its next prompt with: halter resume {session_id} \"...\""
         )),
         Err(outcome) => outcome,
     })
+}
+
+/// Whether a session got a prompt before it closed, which decides how it can be carried on.
+enum Prompted {
+    No,
+    Yes,
 }
 
 /// Refuses to open the screen without a terminal on both standard input and output, or on a
@@ -116,7 +124,7 @@ async fn run_both(
     mut handle: OpenSessionHandle,
     mut signals: Signals,
     facts: Facts,
-) -> Result<(), Outcome> {
+) -> Result<Prompted, Outcome> {
     let mut screen = terminal::take_over()
         .map_err(|error| Outcome::CannotRun(format!("cannot set up the terminal: {error}")))?;
     let (events, screen_events) = std_mpsc::channel::<Event>();
@@ -126,20 +134,33 @@ async fn run_both(
         keys: key_names::this_machine(),
     };
     let screen_thread = thread::spawn(move || {
-        driver::run_screen(
+        let ran = driver::run_screen(
             &mut screen,
             &facts,
             &look,
             &SystemClock,
             &screen_events,
             &screen_actions,
-        )
+        );
+        // Dropping the library's terminal shows the cursor and prints when that fails, and a
+        // print to a terminal that has gone panics. `give_back` shows the cursor on every way
+        // out, so the drop is skipped. The process ends soon after, which frees the memory.
+        std::mem::forget(screen);
+        ran
     });
+    let mut prompted = Prompted::No;
     loop {
         tokio::select! {
             event = handle.events.recv() => match event {
-                // The screen may have failed already, and then nobody draws the event.
-                Some(event) => { let _ = events.send(event); }
+                Some(event) => {
+                    if let Event::Recorded(line) = &event
+                        && matches!(line.entry, Entry::PromptStarted { .. })
+                    {
+                        prompted = Prompted::Yes;
+                    }
+                    // The screen may have failed already, and then nobody draws the event.
+                    let _ = events.send(event);
+                }
                 None => break,
             },
             action = actions.recv() => {
@@ -168,10 +189,12 @@ async fn run_both(
     match (finished, screen) {
         (Err(error), _) => Err(error.into()),
         (Ok(()), Err(_)) => Err(Outcome::Bug("the screen's thread panicked".to_owned())),
-        (Ok(()), Ok(Err(error))) => {
-            Err(Outcome::CannotRun(format!("the terminal failed: {error}")))
-        }
-        (Ok(()), Ok(Ok(()))) => Ok(()),
+        // A terminal that fails has most often gone, as when its window was closed. The
+        // session closed as it does on a hang-up, so this is no failure of the session.
+        (Ok(()), Ok(Err(error))) => Err(Outcome::Shown(format!(
+            "session closed, since the terminal could no longer be used: {error}"
+        ))),
+        (Ok(()), Ok(Ok(()))) => Ok(prompted),
     }
 }
 

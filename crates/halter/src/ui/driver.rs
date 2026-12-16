@@ -2,11 +2,14 @@
 //! ask for, and redraws when something changed.
 
 use std::io;
+use std::os::fd::AsFd;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::session::Event;
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use ratatui::crossterm::event::{self, Event as TerminalEvent};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
@@ -59,7 +62,10 @@ pub(crate) fn run_screen(
             changed = false;
             last_frame = Some(now);
         }
-        if event::poll(FRAME)? {
+        wait_for_the_terminal(FRAME)?;
+        // Keys that came are read, and so is a change of the window's size, which comes as a
+        // signal and not as input.
+        while event::poll(Duration::ZERO)? {
             changed = true;
             match event::read()? {
                 TerminalEvent::Key(key) => {
@@ -77,6 +83,32 @@ pub(crate) fn run_screen(
             }
         }
     }
+}
+
+/// Waits up to `most` for input on the terminal. Fails once the terminal has hung up, as when
+/// its window was closed.
+///
+/// The terminal library reads a hung-up terminal over and over without returning, so this
+/// checks first, and the library is only asked once there is something to read.
+fn wait_for_the_terminal(most: Duration) -> io::Result<()> {
+    let input = io::stdin();
+    let mut watched = [PollFd::new(input.as_fd(), PollFlags::POLLIN)];
+    let timeout = PollTimeout::try_from(most).unwrap_or(PollTimeout::MAX);
+    match poll(&mut watched, timeout) {
+        Ok(_) | Err(Errno::EINTR) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let hung_up = PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL;
+    if watched[0]
+        .revents()
+        .is_some_and(|events| events.intersects(hung_up))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "the terminal has hung up",
+        ));
+    }
+    Ok(())
 }
 
 /// The time from `then` to `now`, or none when the clock went back.
