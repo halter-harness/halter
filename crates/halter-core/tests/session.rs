@@ -576,6 +576,7 @@ async fn the_values_filled_into_the_profile_are_named_in_line_0() {
         catalog: "a made-up catalog".to_owned(),
         catalog_date: "2027-01-09".to_owned(),
         filled: vec!["model.window_tokens".to_owned()],
+        download_failed: None,
     };
     let mut setup = setup(&scratch, limits(), &clock());
     setup.profile_defaults = Some(defaults.clone());

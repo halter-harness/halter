@@ -15,15 +15,58 @@ use serde_json::Value;
 const BUILT_IN: &str = include_str!("../data/models-dev.json");
 
 /// The day the built-in catalog was taken from models.dev.
-const BUILT_IN_DATE: &str = "2026-12-16";
+pub(crate) const BUILT_IN_DATE: &str = "2026-12-16";
 
 /// The built-in catalog's name in the record.
 const BUILT_IN_NAME: &str = "models.dev, built into Halter";
 
-/// Fills what `profile` leaves out from the built-in catalog, as of `today` (`YYYY-MM-DD`),
-/// and says what it filled for the record, or none when it filled nothing.
-pub(crate) fn fill_from_built_in(profile: &mut Profile, today: &str) -> Option<ProfileDefaults> {
-    let filled = fill(profile, BUILT_IN, today);
+/// One provider's models from a catalog, with where and when the catalog was taken.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProviderList {
+    /// The provider's models by id, as models.dev serves them.
+    pub(crate) models: Value,
+    /// The catalog's name in the record.
+    pub(crate) catalog: String,
+    /// The day the catalog was taken, as `YYYY-MM-DD`.
+    pub(crate) date: String,
+    /// Why a newer catalog could not be had, when it couldn't.
+    pub(crate) download_failed: Option<String>,
+}
+
+/// `provider`'s models in the catalog built into Halter. A provider it lacks has none.
+pub(crate) fn built_in(provider: &str) -> ProviderList {
+    let models = serde_json::from_str::<Value>(BUILT_IN)
+        .ok()
+        .and_then(|catalog| catalog.pointer(&format!("/{provider}/models")).cloned())
+        .unwrap_or(Value::Null);
+    ProviderList {
+        models,
+        catalog: BUILT_IN_NAME.to_owned(),
+        date: BUILT_IN_DATE.to_owned(),
+        download_failed: None,
+    }
+}
+
+/// The catalog provider to ask for what `profile` leaves out, or none when it leaves nothing
+/// out or Halter doesn't know whose server it talks to.
+pub(crate) fn provider_to_ask(profile: &Profile) -> Option<&'static str> {
+    let wants =
+        profile.price_usd_per_million_tokens.is_none() || profile.model.window_tokens.is_none();
+    if wants {
+        catalog_provider(profile)
+    } else {
+        None
+    }
+}
+
+/// Fills what `profile` leaves out from `list`, as of `today` (`YYYY-MM-DD`), and says what it
+/// filled for the record, or none when it filled nothing.
+pub(crate) fn fill_from(
+    profile: &mut Profile,
+    list: &ProviderList,
+    today: &str,
+) -> Option<ProfileDefaults> {
+    let filled = fill(profile, &list.models, today);
     let names: Vec<String> = [
         (filled.prices, "price_usd_per_million_tokens"),
         (filled.window_tokens, "model.window_tokens"),
@@ -33,9 +76,10 @@ pub(crate) fn fill_from_built_in(profile: &mut Profile, today: &str) -> Option<P
     .map(|(_, name)| name.to_owned())
     .collect();
     (!names.is_empty()).then(|| ProfileDefaults {
-        catalog: BUILT_IN_NAME.to_owned(),
-        catalog_date: BUILT_IN_DATE.to_owned(),
+        catalog: list.catalog.clone(),
+        catalog_date: list.date.clone(),
         filled: names,
+        download_failed: list.download_failed.clone(),
     })
 }
 
@@ -57,24 +101,14 @@ pub(crate) struct Filled {
     pub(crate) window_tokens: bool,
 }
 
-/// Fills the prices and the context window that `profile` leaves out from `catalog`, as of
-/// `today` (`YYYY-MM-DD`). Says which it filled: nothing when the profile already has both,
-/// or the catalog doesn't know its model. A catalog that isn't valid JSON fills nothing.
-pub(crate) fn fill(profile: &mut Profile, catalog: &str, today: &str) -> Filled {
+/// Fills the prices and the context window that `profile` leaves out from `models`, one
+/// provider's models by id, as of `today` (`YYYY-MM-DD`). Says which it filled: nothing when
+/// the profile already has both, or `models` doesn't hold its model.
+fn fill(profile: &mut Profile, models: &Value, today: &str) -> Filled {
     let wants_prices = profile.price_usd_per_million_tokens.is_none();
     let wants_window = profile.model.window_tokens.is_none();
-    if !wants_prices && !wants_window {
-        return Filled::default();
-    }
-    let Some(provider) = catalog_provider(profile) else {
-        return Filled::default();
-    };
-    let Ok(catalog) = serde_json::from_str::<Value>(catalog) else {
-        return Filled::default();
-    };
-    let Some(facts) = catalog
-        .pointer(&format!("/{provider}/models"))
-        .and_then(|models| models.get(&profile.model.id))
+    let Some(facts) = models
+        .get(&profile.model.id)
         .map(|model| model_facts(model, today))
     else {
         return Filled::default();
@@ -94,7 +128,7 @@ pub(crate) fn fill(profile: &mut Profile, catalog: &str, today: &str) -> Filled 
 /// The models.dev provider that serves the profile's model: Anthropic for the Anthropic API,
 /// and for an OpenAI-compatible server, the provider whose server it is. A server Halter
 /// doesn't know, such as one on the user's own machine, has none.
-pub(crate) fn catalog_provider(profile: &Profile) -> Option<&'static str> {
+fn catalog_provider(profile: &Profile) -> Option<&'static str> {
     match profile.model.provider {
         Provider::Anthropic => Some("anthropic"),
         Provider::OpenaiCompatible => {
@@ -380,6 +414,12 @@ mod tests {
         )
     }
 
+    /// Fills what `profile` leaves out from the built-in catalog, as a session would.
+    fn fill_from_built_in(profile: &mut Profile, today: &str) -> Option<ProfileDefaults> {
+        let provider = provider_to_ask(profile)?;
+        fill_from(profile, &built_in(provider), today)
+    }
+
     fn deepseek(base_url: &str) -> Profile {
         profile(&format!(
             "[model]\nprovider = \"openai-compatible\"\nid = \"deepseek-flash\"\nbase_url = \"{base_url}\"\n"
@@ -412,6 +452,7 @@ mod tests {
                     "price_usd_per_million_tokens".to_owned(),
                     "model.window_tokens".to_owned()
                 ],
+                download_failed: None,
             })
         );
     }
@@ -507,6 +548,25 @@ mod tests {
     }
 
     #[test]
+    fn the_record_names_the_catalog_and_any_failed_download() {
+        let mut claude = claude();
+        let list = ProviderList {
+            download_failed: Some("the server could not be reached".to_owned()),
+            ..built_in("anthropic")
+        };
+
+        let defaults = fill_from(&mut claude, &list, TODAY).unwrap();
+
+        assert_eq!(defaults.catalog, "models.dev, built into Halter");
+        assert_eq!(defaults.catalog_date, BUILT_IN_DATE);
+        assert_eq!(
+            defaults.download_failed.as_deref(),
+            Some("the server could not be reached")
+        );
+        assert_eq!(provider_to_ask(&claude), None);
+    }
+
+    #[test]
     fn the_host_is_read_from_the_url_whatever_its_path_port_or_case() {
         assert_eq!(
             catalog_provider(&deepseek("https://API.DeepSeek.com:443/v1")),
@@ -523,10 +583,11 @@ mod tests {
     }
 
     /// A catalog with one model, `m` from provider `anthropic`, whose cost is `cost`.
-    fn one_model(cost: &str) -> String {
-        format!(
-            r#"{{"anthropic": {{"models": {{"m": {{"cost": {cost}, "limit": {{"context": 1000}}}}}}}}}}"#
-        )
+    fn one_model(cost: &str) -> Value {
+        serde_json::from_str(&format!(
+            r#"{{"m": {{"cost": {cost}, "limit": {{"context": 1000}}}}}}"#
+        ))
+        .unwrap()
     }
 
     fn prices_of(cost: &str, today: &str) -> Option<Prices> {
@@ -646,13 +707,16 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_that_is_not_json_or_has_no_text_prices_fills_nothing_of_them() {
+    fn a_model_with_no_text_prices_gets_only_its_window() {
         let mut model = claude();
-        assert_eq!(fill(&mut model, "not json", TODAY), Filled::default());
+        assert_eq!(fill(&mut model, &Value::Null, TODAY), Filled::default());
 
-        let audio_only = r#"{"anthropic": {"models": {"claude-opus-5-5": {
-            "cost": {"audio": {"input": {"price": 1}}}, "limit": {"context": 5}}}}}"#;
-        let filled = fill(&mut model, audio_only, TODAY);
+        let audio_only: Value = serde_json::from_str(
+            r#"{"claude-opus-5-5": {
+            "cost": {"audio": {"input": {"price": 1}}}, "limit": {"context": 5}}}"#,
+        )
+        .unwrap();
+        let filled = fill(&mut model, &audio_only, TODAY);
         assert_eq!(
             filled,
             Filled {

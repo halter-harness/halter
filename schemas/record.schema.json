@@ -1235,6 +1235,10 @@
           "description": "The day the catalog was taken, as `YYYY-MM-DD`.",
           "type": "string"
         },
+        "download_failed": {
+          "description": "Why a newer catalog could not be downloaded, when Halter tried and failed.",
+          "type": "string"
+        },
         "filled": {
           "description": "The settings it filled, by their names in the profile, such as `model.window_tokens`.",
           "type": "array",

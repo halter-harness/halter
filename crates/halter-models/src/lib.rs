@@ -4,6 +4,7 @@
 
 mod anthropic;
 mod client;
+mod download;
 mod error_response;
 mod openai_compatible;
 mod setup_error;
@@ -13,5 +14,6 @@ mod tool_call_ids;
 mod turn_requests;
 
 pub use anthropic::AnthropicModel;
+pub use download::{DownloadError, download_text};
 pub use openai_compatible::OpenaiCompatibleModel;
 pub use setup_error::SetupError;

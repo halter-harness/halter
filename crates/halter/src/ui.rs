@@ -46,6 +46,7 @@ use uuid::Uuid;
 use crate::adapter::Adapter;
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
+use crate::price_list;
 use crate::run::{profile, utc_day};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
@@ -76,8 +77,14 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
             .and_then(|term| term.to_str()),
     )?;
     let profile_file = profile_path(args.profile).map_err(Outcome::CannotRun)?;
-    let today = utc_day(SystemClock.now());
-    let (profile, profile_defaults) = profile(&profile_file, args.model, args.base_url, &today)?;
+    let now = SystemClock.now();
+    let (profile, profile_defaults) = profile(
+        &profile_file,
+        args.model,
+        args.base_url,
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
