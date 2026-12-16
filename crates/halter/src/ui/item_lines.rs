@@ -313,31 +313,48 @@ fn spaces_for_tabs(line: &str) -> String {
 }
 
 /// Breaks text into lines no wider than `width` columns, at spaces where it can, keeping the
-/// text's own line breaks.
+/// text's own line breaks. A line's leading spaces, such as code's indentation, start each
+/// line it wraps to, up to just under half the width.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split(' ') {
-            let gap = usize::from(!line.is_empty());
-            if display_width(&line) + gap + display_width(word) <= width {
-                if gap == 1 {
-                    line.push(' ');
-                }
-                line.push_str(word);
-                continue;
-            }
-            if !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-            }
-            // Every piece but the last fills a line. The last one starts the next line, which
-            // later words may join.
-            let mut pieces = pieces(word, width);
-            line = pieces.pop().unwrap_or_default();
-            lines.extend(pieces);
-        }
-        lines.push(line);
+        let words = paragraph.trim_start_matches(' ');
+        // Capped below half the width, so a long line still has room, and a deeper line never
+        // starts left of a shallower one.
+        let indent = " ".repeat((paragraph.len() - words.len()).min(width.saturating_sub(1) / 2));
+        let room = width - indent.len();
+        lines.extend(
+            wrap_words(words, room)
+                .into_iter()
+                .map(|line| format!("{indent}{line}")),
+        );
     }
+    lines
+}
+
+/// Breaks one line of text with no leading spaces into lines no wider than `width` columns.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ') {
+        let gap = usize::from(!line.is_empty());
+        if display_width(&line) + gap + display_width(word) <= width {
+            if gap == 1 {
+                line.push(' ');
+            }
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        // Every piece but the last fills a line. The last one starts the next line, which
+        // later words may join.
+        let mut pieces = pieces(word, width);
+        line = pieces.pop().unwrap_or_default();
+        lines.extend(pieces);
+    }
+    lines.push(line);
     lines
 }
 
@@ -367,6 +384,31 @@ mod tests {
     #[test]
     fn text_wraps_at_spaces_and_keeps_its_own_breaks() {
         assert_eq!(wrap("one two three\nfour", 7), ["one two", "three", "four"]);
+    }
+
+    #[test]
+    fn indentation_is_kept_and_starts_each_wrapped_line() {
+        assert_eq!(
+            wrap(
+                "def visit(u):\n    order.append(u.name)\n        a b c d e f g",
+                20
+            ),
+            [
+                "def visit(u):",
+                "    order.append(u.n",
+                "    ame)",
+                "        a b c d e f",
+                "        g"
+            ]
+        );
+    }
+
+    #[test]
+    fn indentation_stops_just_under_half_the_width() {
+        assert_eq!(
+            wrap("   a\n    b\n        c", 10),
+            ["   a", "    b", "    c"]
+        );
     }
 
     #[test]
