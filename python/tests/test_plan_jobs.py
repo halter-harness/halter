@@ -640,10 +640,32 @@ def test_a_task_check_plan_gets_one_job_per_dataset_with_the_check_agents(
     assert job["agents"] == [{"name": "nop"}, {"name": "oracle"}]
     assert job["datasets"] == [{"name": "example/beta", "version": "2.0"}]
     assert job["n_samples"] == 2
-    assert job["n_concurrent_trials"] == 2
+    assert job["n_concurrent_trials"] == 14
     assert job["environment"] == {"type": "docker", "delete": True}
     assert "--plugin" not in written[1].run
     assert "--plugin" not in written[1].resume
+
+
+def test_a_comparison_can_run_its_sandboxes_on_modal(repository: Repository):
+    repository.plan = repository.plan.replace('sandbox = "daytona"', 'sandbox = "modal"')
+
+    written = repository.write()
+
+    config = JobConfig.model_validate(json.loads(written[0].path.read_text()))
+    assert config.environment.type is not None
+    assert config.environment.type.value == "modal"
+    assert config.n_concurrent_trials == 16
+
+
+def test_a_task_check_plan_can_run_its_sandboxes_on_modal(repository: Repository):
+    repository.plan = TASK_CHECKS.replace('sandbox = "docker"', 'sandbox = "modal"')
+
+    written = repository.write()
+
+    job = json.loads(written[0].path.read_text())
+    JobConfig.model_validate(job)
+    assert job["environment"] == {"type": "modal", "delete": True}
+    assert job["n_concurrent_trials"] == 16
 
 
 def test_the_command_prints_each_file_with_its_commands(
