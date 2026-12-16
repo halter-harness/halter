@@ -27,6 +27,7 @@ use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
+use crate::tool::live_output::{LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
@@ -37,6 +38,10 @@ const EVENT_BUFFER: usize = 64;
 
 /// How many commands wait for the loop before a sender waits.
 const COMMAND_BUFFER: usize = 8;
+
+/// How many pieces of a running command's output wait for the session to pass them on before
+/// more are dropped. The session takes them between its other steps, so a few are enough.
+const LIVE_OUTPUT_ROOM: usize = 16;
 
 /// Everything a new session needs besides its prompt and its model.
 #[derive(Debug, Clone)]
@@ -75,6 +80,20 @@ pub enum Event {
         attempt: u32,
         /// The new text.
         text: String,
+    },
+    /// Output from a running command as it arrives, for watching only.
+    ///
+    /// It is never recorded: the call's `tool_call_finished` line holds what the model reads. A
+    /// piece never ends part way through a character. When the client falls behind, pieces are
+    /// dropped rather than holding the command up, and the next piece that arrives says how
+    /// many bytes were skipped.
+    ToolOutput {
+        /// The `seq` of the call's `tool_call_started` line.
+        call_seq: u64,
+        /// The output that arrived.
+        text: String,
+        /// How many bytes of output were dropped just before this piece.
+        bytes_skipped: u64,
     },
 }
 
@@ -497,6 +516,26 @@ impl Log {
         }
     }
 
+    /// Passes a piece of a running command's output to the client if it has room now and no
+    /// event is queued ahead of it. Otherwise the piece is dropped. Returns the bytes dropped
+    /// since the last piece that got through, which `skipped` held before this one.
+    fn pass_live(&mut self, call_seq: u64, piece: Piece, skipped: u64) -> u64 {
+        let bytes_skipped = skipped + piece.bytes_skipped;
+        let dropped = bytes_skipped + piece.text.len() as u64;
+        if !self.unsent.is_empty() {
+            return dropped;
+        }
+        let event = Event::ToolOutput {
+            call_seq,
+            text: piece.text,
+            bytes_skipped,
+        };
+        match self.events.try_send(event) {
+            Ok(()) => 0,
+            Err(_) => dropped,
+        }
+    }
+
     /// Passes the oldest queued event once the client has room, and never resolves while
     /// none is queued. Dropping it part way loses no event.
     async fn send_one(&mut self) {
@@ -843,12 +882,17 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .last()
             .expect("the call's tool_call_started line was just written")
             .seq;
-        let running = self.shell.run(command, seq, limit, &self.clock, cancel);
+        let (live, mut pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
+        let running = self
+            .shell
+            .run(command, seq, limit, &self.clock, cancel, live);
         tokio::pin!(running);
+        let mut skipped = 0;
         let run = loop {
             tokio::select! {
                 biased;
                 run = &mut running => break run,
+                Some(piece) = pieces.recv() => skipped = self.log.pass_live(seq, piece, skipped),
                 arrival = self.inbox.next() => match arrival {
                     Arrival::Cancel => {
                         if let Some(stop) = stop.take() {
@@ -864,6 +908,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 () = self.log.send_one() => {}
             }
         };
+        // The last pieces were sent as the command ended, before its result line is written.
+        while let Ok(piece) = pieces.try_recv() {
+            skipped = self.log.pass_live(seq, piece, skipped);
+        }
         if stop.is_none() && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
         }

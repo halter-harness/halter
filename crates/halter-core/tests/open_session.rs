@@ -240,7 +240,7 @@ impl Opened {
                             return line.entry;
                         }
                     }
-                    Event::MessageDelta { .. } => {}
+                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => {}
                 }
             }
         })

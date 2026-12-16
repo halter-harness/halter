@@ -102,6 +102,8 @@ impl State {
                 }
                 self.streaming = true;
             }
+            // The screen draws a command once its result line arrives.
+            Event::ToolOutput { .. } => {}
         }
     }
 

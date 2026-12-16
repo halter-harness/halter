@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::event::ToolStatus;
+use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
 };
@@ -213,6 +214,8 @@ impl Shell {
     ///   `seq` is the record number of the call's `tool_call_started` line. A file that cannot
     ///   be written leaves the result as it would be without it, and the line says so. The
     ///   file is closed before this returns.
+    /// - Every byte of output also goes to `live` as it is read, and its last piece is passed
+    ///   on before this returns. `live` never holds the command up.
     pub async fn run(
         &mut self,
         command: &str,
@@ -220,6 +223,7 @@ impl Shell {
         limit: TimeLimit,
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
+        mut live: LiveOutput,
     ) -> ShellRun {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
@@ -228,7 +232,7 @@ impl Shell {
         let (ending, capped) = match self.start(command) {
             Ok(running) => {
                 let (ending, capped, still_open) =
-                    running.finish(limit, clock, cancel, saver).await;
+                    running.finish(limit, clock, cancel, saver, &mut live).await;
                 if let Some(output) = still_open {
                     self.leftover_output.spawn(discard(output));
                 }
@@ -236,6 +240,7 @@ impl Shell {
             }
             Err(ending) => (ending, Capped::default()),
         };
+        live.finish();
         // The clock can be stepped back while a command runs. A time that went backwards
         // counts as no time.
         let duration = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
@@ -329,11 +334,12 @@ impl Running {
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
         saver: OutputSaver,
+        live: &mut LiveOutput,
     ) -> (Ending, Capped, Option<Receiver>) {
         let mut cap = OutputCap::new(saver);
         let mut reading = Reading::Open;
         let ending = {
-            let mut read = pin!(read_into(&mut self.output, &mut cap));
+            let mut read = pin!(read_into(&mut self.output, &mut cap, live));
             let mut time_up = pin!(clock.sleep(limit.duration()));
             let mut cancel = pin!(cancel);
             let stop = loop {
@@ -441,14 +447,22 @@ where
     }
 }
 
-/// Reads the pipe into the cap until every process holding its other end has closed it.
-async fn read_into(pipe: &mut Receiver, cap: &mut OutputCap) -> io::Result<()> {
+/// Reads the pipe into the cap and the live output until every process holding its other end
+/// has closed it.
+async fn read_into(
+    pipe: &mut Receiver,
+    cap: &mut OutputCap,
+    live: &mut LiveOutput,
+) -> io::Result<()> {
     // On the heap, so the future that holds it stays small.
     let mut buffer = vec![0; 8 * 1024];
     loop {
         match pipe.read(&mut buffer).await {
             Ok(0) => return Ok(()),
-            Ok(count) => cap.push(&buffer[..count]),
+            Ok(count) => {
+                cap.push(&buffer[..count]);
+                live.push(&buffer[..count]);
+            }
             Err(error) => return Err(error),
         }
     }
@@ -733,7 +747,7 @@ fn left_out_line(left_out: u64, saved: &Saved) -> String {
 }
 
 /// Where the last whole character of `bytes` ends, so a cut there splits no character.
-fn whole_chars_end(bytes: &[u8]) -> usize {
+pub(crate) fn whole_chars_end(bytes: &[u8]) -> usize {
     let lead = bytes
         .iter()
         .rposition(|&byte| !is_continuation(byte))
@@ -1087,9 +1101,13 @@ mod tests {
         // closes the output within the bound.
         watchdog.kill_again();
         let stopped = tokio::time::timeout(Duration::from_secs(1), async {
-            read_into(&mut output, &mut cap_with_no_room())
-                .await
-                .unwrap();
+            read_into(
+                &mut output,
+                &mut cap_with_no_room(),
+                &mut LiveOutput::channel(1).0,
+            )
+            .await
+            .unwrap();
             (
                 bash.wait().await.unwrap(),
                 watchdog.process.wait().await.unwrap(),
@@ -1129,7 +1147,9 @@ mod tests {
         let mut output = Receiver::from_owned_fd(output.into()).unwrap();
         let mut cap = cap_with_no_room();
         let stopped = tokio::time::timeout(Duration::from_secs(3), async {
-            read_into(&mut output, &mut cap).await.unwrap();
+            read_into(&mut output, &mut cap, &mut LiveOutput::channel(1).0)
+                .await
+                .unwrap();
             bash.wait().await.unwrap()
         })
         .await;
