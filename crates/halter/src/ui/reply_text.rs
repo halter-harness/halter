@@ -101,10 +101,13 @@ fn text_rows(line: &str, width: usize, theme: &Theme) -> Vec<Row> {
         return wrap_styled(&[(words.to_owned(), bold)], width, "", "");
     }
     let words = line.trim_start_matches(' ');
-    let indent = &line[..line.len() - words.len()];
+    // Indentation is capped below half the width, so a long line still has room. A list's
+    // mark always follows it, and the rows after hang under the item's words up to the cap.
+    let most = width.saturating_sub(1) / 2;
+    let indent = &line[..(line.len() - words.len()).min(most)];
     if let Some((mark, rest)) = list_item(words) {
         let first = format!("{indent}{mark}");
-        let hanging = " ".repeat(display_width(&first));
+        let hanging = " ".repeat(display_width(&first).min(most));
         return wrap_styled(&inline(rest, theme), width, &first, &hanging);
     }
     wrap_styled(&inline(words, theme), width, indent, indent)
@@ -145,14 +148,8 @@ fn inline(words: &str, theme: &Theme) -> Vec<(String, Style)> {
     let mut rest = words;
     let mut written = String::new();
     while !rest.is_empty() {
-        let found = if let Some(after) = rest.strip_prefix('`') {
-            after.find('`').map(|end| {
-                (
-                    &after[..end],
-                    &after[end + 1..],
-                    Style::new().fg(theme.sand),
-                )
-            })
+        let found = if rest.starts_with('`') {
+            code_span(rest).map(|(inside, after)| (inside, after, Style::new().fg(theme.sand)))
         } else if let Some(after) = rest.strip_prefix("**") {
             after.find("**").filter(|end| *end > 0).map(|end| {
                 (
@@ -182,26 +179,47 @@ fn inline(words: &str, theme: &Theme) -> Vec<(String, Style)> {
     runs
 }
 
-/// Styled runs broken into rows no wider than `width` columns, at spaces where it can. The
-/// first row starts with `first` and the rest with `hanging`, each capped below half the
-/// width so a long line still has room.
-fn wrap_styled(runs: &[(String, Style)], width: usize, first: &str, hanging: &str) -> Vec<Row> {
-    let cap = |prefix: &str| -> String {
-        let most = width.saturating_sub(1) / 2;
-        if display_width(prefix) <= most {
-            prefix.to_owned()
-        } else {
-            " ".repeat(most)
+/// The inside of the inline code that `text` starts with, and the text after it. The code
+/// opens with a run of backticks and closes at the next run of the same length, so code that
+/// holds a backtick can be written between two. One space just inside each end is dropped
+/// when both are there.
+fn code_span(text: &str) -> Option<(&str, &str)> {
+    let ticks = text
+        .chars()
+        .take_while(|character| *character == '`')
+        .count();
+    let after_open = &text[ticks..];
+    let mut searched = 0;
+    while let Some(start) = after_open[searched..].find('`') {
+        let start = searched + start;
+        let run = after_open[start..]
+            .chars()
+            .take_while(|character| *character == '`')
+            .count();
+        if run == ticks {
+            let inside = &after_open[..start];
+            let inside = inside
+                .strip_prefix(' ')
+                .and_then(|trimmed| trimmed.strip_suffix(' '))
+                .filter(|trimmed| !trimmed.is_empty())
+                .unwrap_or(inside);
+            return Some((inside, &after_open[start + run..]));
         }
-    };
-    let (first, hanging) = (cap(first), cap(hanging));
+        searched = start + run;
+    }
+    None
+}
+
+/// Styled runs broken into rows no wider than `width` columns, at spaces where it can. The
+/// first row starts with `first` and the rest with `hanging`.
+fn wrap_styled(runs: &[(String, Style)], width: usize, first: &str, hanging: &str) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut row: Row = vec![Span::raw(first.clone())];
-    let mut used = display_width(&first);
+    let mut row: Row = vec![Span::raw(first.to_owned())];
+    let mut used = display_width(first);
     let mut at_start = true;
     let next_row = |row: &mut Row, used: &mut usize, rows: &mut Vec<Row>| {
-        rows.push(std::mem::replace(row, vec![Span::raw(hanging.clone())]));
-        *used = display_width(&hanging);
+        rows.push(std::mem::replace(row, vec![Span::raw(hanging.to_owned())]));
+        *used = display_width(hanging);
     };
     for (text, style) in runs {
         for (index, word) in text.split(' ').enumerate() {
@@ -345,6 +363,23 @@ mod tests {
                 .contains(Modifier::BOLD)
         );
         assert_eq!(style_of(&rows, "here.").fg, Some(DARK.text));
+    }
+
+    #[test]
+    fn inline_code_between_double_backticks_can_hold_a_backtick() {
+        let rows = reply_rows("Use ``x`y`` or `` `z` `` here", 40, &DARK);
+
+        assert_eq!(text(&rows), ["Use x`y or `z` here"]);
+        assert_eq!(style_of(&rows, "x`y").fg, Some(DARK.sand));
+        assert_eq!(style_of(&rows, "`z`").fg, Some(DARK.sand));
+    }
+
+    #[test]
+    fn a_list_keeps_its_mark_in_a_narrow_row() {
+        assert_eq!(
+            text(&reply_rows("   1. step\n      - x", 11, &DARK)),
+            ["   1. step", "     • x"]
+        );
     }
 
     #[test]
