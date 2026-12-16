@@ -555,6 +555,26 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_icon_goes_below_a_command_that_fills_its_line() {
+        let command_lines = |width| {
+            let (lines, command) = status_page_lines(&SESSION, &session_rows(), width, &DARK);
+            text(&lines)[command].to_vec()
+        };
+
+        assert_eq!(
+            command_lines(60),
+            ["      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90  ⧉"]
+        );
+        assert_eq!(
+            command_lines(59),
+            [
+                "      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+                "      ⧉"
+            ]
+        );
+    }
+
+    #[test]
     fn the_page_ends_with_the_command_that_prints_the_same_table_and_how_to_copy_it() {
         let (lines, command) = status_page_lines(&SESSION, &session_rows(), 100, &DARK);
         let lines = text(&lines);
