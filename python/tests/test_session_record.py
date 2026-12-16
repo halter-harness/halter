@@ -90,6 +90,7 @@ def test_a_command_that_is_not_text_or_not_the_shells_is_left_out(tmp_path: Path
     lines.append({"type": "tool_call_started", "name": "shell", "input": {"command": 7}})
     lines.append({"type": "tool_call_started", "name": "shell", "input": "ls"})
     lines.append({"type": "tool_call_started", "name": "write", "input": {"command": "ls"}})
+    lines.append({"type": "tool_call_started", "name": "edit", "input": {"command": "ls"}})
     record = read_ok(write_record(tmp_path, lines))
     assert record.commands == ("pytest -q",)
 

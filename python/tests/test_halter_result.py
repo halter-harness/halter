@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from made_up_experiment import (
     BASELINE_COMMIT,
     CANDIDATE_COMMIT,
     COMMIT_OF_ARM,
+    DEV_TASKS,
     PROFILE_PATH,
     RECORDED_PROFILE,
     git,
@@ -335,6 +337,33 @@ def test_a_baseline_above_95_percent_is_warned_of(tmp_path: Path) -> None:
     assert counted(make_repo(tmp_path / "b"), write_jobs(tmp_path / "b", OUTCOMES)).warnings == ()
 
 
+def baseline_missing_one_try(root: Path, tries: int) -> Counted:
+    """Count a run where every try passes but one of the baseline's on one task."""
+    experiment = make_repo(root, plan_toml(tries_per_task=str(tries)))
+    outcomes: dict[tuple[str, str], list[int | str]] = {
+        (task, arm): [1] * tries for _, task in DEV_TASKS for arm in ("baseline", "candidate")
+    }
+    outcomes[("a1", "baseline")] = [0] + [1] * (tries - 1)
+    return counted(experiment, write_jobs(root, outcomes))
+
+
+def test_the_warning_starts_just_above_95_percent(tmp_path: Path) -> None:
+    # Five tasks: one at 3 of 4 is 95% exactly, one at 4 of 5 is 96%.
+    assert baseline_missing_one_try(tmp_path / "four", 4).warnings == ()
+    assert baseline_missing_one_try(tmp_path / "five", 5).warnings == (
+        "the baseline scores 96.0%, which leaves little room to show a gain",
+    )
+
+
+def test_a_warning_is_printed_after_the_result_is_written(tmp_path: Path, capsys: Any) -> None:
+    experiment = make_repo(tmp_path)
+    assert main([str(experiment), *map(str, write_jobs(tmp_path, {}))]) == 0
+    assert (
+        "warning: the baseline scores 100.0%, which leaves little room to show a gain"
+        in capsys.readouterr().err
+    )
+
+
 def test_a_hub_url_is_kept_with_its_job_and_an_unknown_job_is_refused(tmp_path: Path) -> None:
     experiment = make_repo(tmp_path)
     jobs = write_jobs(tmp_path, {})
@@ -614,3 +643,144 @@ def test_a_result_that_cant_be_written_says_why_and_leaves_nothing(tmp_path: Pat
         "Out of range float values are not JSON compliant: nan"
     )
     assert list(tmp_path.iterdir()) == []
+
+
+def test_an_arm_that_lost_every_try_has_no_build_to_name(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    outcomes: dict[tuple[str, str], list[int | str]] = {
+        (task, "candidate"): ["ApiOverloadedError"] * 2 for _, task in DEV_TASKS
+    }
+    jobs = write_jobs(tmp_path, outcomes)
+    for job in jobs:
+        for record in job.glob("*__candidate-*/agent/halter/s1/record.jsonl"):
+            record.unlink()
+    found = refused(experiment, jobs)
+    assert "candidate: the arm's records carry 0 profile hashes, not one" in found
+    assert "candidate: the arm's records name 0 Halter versions, not one" in found
+
+
+def test_each_arm_is_judged_void_on_its_own_tries(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {("b2", "candidate"): ["ApiOverloadedError"] * 2})
+    for record in jobs[1].glob("b2__candidate-*/agent/halter/s1/record.jsonl"):
+        record.unlink()
+    assert refused(experiment, jobs) == (
+        "the run is void: the candidate lost 2 of its 10 planned tries, more than 1 in 20"
+    )
+
+
+def test_a_record_of_an_earlier_commit_than_planned_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    replace_record(jobs[0], "a2__candidate-1", record_lines(BASELINE_COMMIT))
+    found = refused(experiment, jobs)
+    assert (
+        f"candidate: a2__candidate-1 ran commit {BASELINE_COMMIT}, the plan {CANDIDATE_COMMIT}"
+        in (found)
+    )
+
+
+def test_a_reference_baseline_still_reads_the_candidates_profile(tmp_path: Path) -> None:
+    plan = plan_toml().replace(
+        f'[baseline]\nkind = "halter"\ncommit = "{BASELINE_COMMIT}"\nprofile = "{PROFILE_PATH}"\n',
+        '[baseline]\nkind = "reference"\nagent = "other-agent"\nversion = "1"\nmodel = "m"\n',
+    )
+    experiment = make_repo(tmp_path, plan)
+    (experiment.parent.parent / PROFILE_PATH).unlink()
+    git(experiment.parent.parent, "commit", "-qam", "Drop the profile")
+    git(experiment.parent.parent, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert "the candidate's profile" in refused(experiment, [])
+
+
+@pytest.mark.parametrize(
+    "failure", [OSError("no git here"), subprocess.TimeoutExpired(["git"], 60)]
+)
+def test_git_that_cant_run_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    experiment = make_repo(tmp_path)
+
+    def fail(*_arguments: object, **_options: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert refused(experiment, []).startswith("git could not be run: ")
+
+
+@pytest.mark.parametrize("planned_model", ["a-model", "z-model"])
+def test_another_harness_on_a_model_either_side_of_the_plans_is_refused(
+    tmp_path: Path, planned_model: str
+) -> None:
+    plan = reference_plan().replace(
+        'model = "example-model-1"\n\n', f'model = "{planned_model}"\n\n', 1
+    )
+    found = refused(make_repo(tmp_path, plan), reference_jobs(tmp_path))
+    assert "candidate: a1__candidate-0 ran model example-model-1" in found
+
+
+def test_a_lost_try_of_another_harness_does_not_hide_a_later_wrong_version(
+    tmp_path: Path,
+) -> None:
+    experiment = make_repo(tmp_path, reference_plan())
+    jobs = reference_jobs(tmp_path)
+    lost = jobs[0] / "a1__candidate-0" / "result.json"
+    document = json.loads(lost.read_text())
+    document["verifier_result"] = None
+    document["exception_info"] = {
+        "exception_type": "ApiOverloadedError",
+        "exception_message": "made up",
+        "exception_traceback": "",
+        "occurred_at": document["started_at"],
+    }
+    lost.write_text(json.dumps(document))
+    later = jobs[1] / "b2__candidate-1" / "result.json"
+    document = json.loads(later.read_text())
+    document["agent_info"]["version"] = "0.2.0"
+    later.write_text(json.dumps(document))
+    assert "candidate: b2__candidate-1 ran version 0.2.0 of the agent" in refused(experiment, jobs)
+
+
+def test_a_profile_on_main_that_is_not_toml_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    repo = experiment.parent.parent
+    (repo / PROFILE_PATH).write_text("model = [")
+    merge_to_main(repo)
+    assert f"the baseline's profile {PROFILE_PATH} can't be read: " in refused(experiment, [])
+
+
+def test_no_jobs_name_no_harbor_version(tmp_path: Path) -> None:
+    assert "the jobs ran Harbor versions , not one" in refused(make_repo(tmp_path), [])
+
+
+def test_git_killed_by_a_signal_is_not_taken_for_a_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    experiment = make_repo(tmp_path)
+
+    def killed(arguments: list[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(arguments, -9, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", killed)
+    assert "can't be read from origin/main (fetch first?)" in refused(experiment, [])
+
+
+def test_a_result_that_fails_to_write_exits_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = [str(job) for job in write_jobs(tmp_path, {})]
+
+    def full_disk(*_arguments: object) -> None:
+        raise OSError("made-up full disk")
+
+    monkeypatch.setattr(os, "link", full_disk)
+    assert main([str(experiment), *jobs]) == 1
+    assert "could not be written: made-up full disk" in capsys.readouterr().err
+    assert not (experiment / "result.json").exists()
+
+
+def test_the_result_is_written_with_two_space_indents(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    assert main([str(experiment), *map(str, write_jobs(tmp_path, {}))]) == 0
+    text = (experiment / "result.json").read_text()
+    assert text == json.dumps(json.loads(text), indent=2) + "\n"

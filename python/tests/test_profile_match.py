@@ -106,3 +106,28 @@ def test_a_table_against_a_plain_value_differs() -> None:
 def test_false_and_true_differ() -> None:
     assert profile_differences({"flag": False}, {"flag": True}) == ["flag"]
     assert profile_differences({"flag": True}, {"flag": True}) == []
+
+
+def test_an_empty_context_table_takes_the_binarys_whole_number_shares() -> None:
+    planned = profile_file()
+    planned["model"]["window_tokens"] = 123_457
+    planned["context"] = {}
+    # The binary divides whole numbers and drops the remainder: 80% is 98,765 and 10% 12,345.
+    assert profile_as_applied(planned)["context"] == {
+        "clear_at_tokens": 98_765,
+        "keep_results": 10,
+        "clear_at_least_tokens": 12_345,
+    }
+
+
+def test_two_different_texts_differ_whichever_sorts_first() -> None:
+    recorded = copy.deepcopy(RECORDED_PROFILE)
+    recorded["model"]["id"] = "example-model-2"
+    assert profile_differences(recorded, profile_file()) == ["model.id"]
+    recorded["model"]["id"] = "example-model-0"
+    assert profile_differences(recorded, profile_file()) == ["model.id"]
+
+
+def test_true_and_false_differ_whichever_is_recorded() -> None:
+    assert profile_differences({"flag": True}, {"flag": False}) == ["flag"]
+    assert profile_differences({"flag": False}, {"flag": True}) == ["flag"]
