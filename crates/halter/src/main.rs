@@ -42,7 +42,8 @@ struct Cli {
     open: OpenArgs,
 }
 
-/// What `halter` with no command takes: the flags of `halter run`, with the profile optional.
+/// What `halter` with no command takes: the flags of `halter run` with the profile optional, and
+/// one for the mouse.
 #[derive(Args)]
 struct OpenArgs {
     /// The profile to use [default: `$HALTER_HOME/profile.toml`, or `~/.halter/profile.toml`]
@@ -60,6 +61,10 @@ struct OpenArgs {
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
     session_dir: Option<PathBuf>,
+    /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
+    /// scrolls the conversation.
+    #[arg(long)]
+    no_mouse: bool,
     #[command(flatten)]
     caps: CapArgs,
 }

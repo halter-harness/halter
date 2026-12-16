@@ -26,6 +26,16 @@ const ENTER_ALTERNATE_SCREEN: &str = "\u{1b}[?1049h";
 /// Shows the cursor.
 const SHOW_CURSOR: &str = "\u{1b}[?25h";
 
+/// Takes the mouse, so the wheel comes to halter. The other mouse modes come with it.
+const TAKE_MOUSE: &str = "\u{1b}[?1000h";
+
+/// Gives the mouse back to the terminal.
+const GIVE_MOUSE_BACK: &str = "\u{1b}[?1000l";
+
+/// One turn of the mouse wheel away from the user, as a terminal reports it once the mouse is
+/// taken.
+const WHEEL_UP: &str = "\u{1b}[<64;10;10M";
+
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
 
@@ -167,17 +177,41 @@ enum Last {
     Keys(&'static str),
 }
 
-/// Checks that the last thing halter did to the screen was to leave the alternate screen and
-/// show the cursor.
+/// Checks that the last things halter did to the screen were to give the mouse back, leave
+/// the alternate screen and show the cursor.
 fn assert_terminal_given_back(written: &str) {
     let entered = written
         .rfind(ENTER_ALTERNATE_SCREEN)
         .expect("the screen was taken over");
+    let mouse_taken = written.rfind(TAKE_MOUSE).expect("the mouse was taken");
+    let mouse_back = written
+        .rfind(GIVE_MOUSE_BACK)
+        .expect("the mouse was given back");
     let left = written
         .rfind(LEAVE_ALTERNATE_SCREEN)
         .expect("the alternate screen was left");
     let shown = written.rfind(SHOW_CURSOR).expect("the cursor was shown");
-    assert!(entered < left && left < shown, "{written:?}");
+    assert!(
+        entered < mouse_taken && mouse_taken < mouse_back && mouse_back < left && left < shown,
+        "{written:?}"
+    );
+}
+
+/// What halter wrote after it gave the terminal back, with the escape codes for colours taken
+/// out.
+fn printed_after_the_screen(written: &str) -> String {
+    let shown = written.rfind(SHOW_CURSOR).expect("the cursor was shown");
+    let mut out = String::new();
+    let mut in_escape = false;
+    for character in written[shown + SHOW_CURSOR.len()..].chars() {
+        match (in_escape, character) {
+            (false, '\u{1b}') => in_escape = true,
+            (false, other) => out.push(other),
+            (true, 'm') => in_escape = false,
+            (true, _) => {}
+        }
+    }
+    out
 }
 
 #[test]
@@ -205,11 +239,17 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_terminal_given_back(&written);
+    let printed = printed_after_the_screen(&written);
     let session = scratch.session_id();
-    assert!(
-        written.contains(&format!("halter resume {session} \"...\"")),
-        "{written:?}"
-    );
+    for wanted in [
+        "fix the dates",
+        "The dates are fixed.",
+        &format!("Session {} · 1 prompt · 1 turn", &session[..8]),
+        &format!("Carry on with  halter resume {session}"),
+        "halter: session closed",
+    ] {
+        assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
+    }
     let lines = scratch.lines();
     assert!(matches!(
         &lines.last().unwrap().entry,
@@ -218,6 +258,52 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
             ..
         }
     ));
+}
+
+#[test]
+fn the_mouse_wheel_scrolls_back_through_a_long_reply() {
+    let reply = (1..=60)
+        .map(|line| format!("Line {line} of the reply."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let server = ModelServer::start(vec![text(&reply)]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("write sixty lines\r");
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+
+    halter.press(WHEEL_UP);
+    halter.written.wait_for("scrolled up");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    // The print holds the whole conversation, however little of it fitted on the screen.
+    let printed = printed_after_the_screen(&written);
+    for wanted in ["Line 1 of the reply.", "Line 60 of the reply."] {
+        assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
+    }
+}
+
+#[test]
+fn with_no_mouse_the_mouse_stays_with_the_terminal() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with(
+        &scratch,
+        &["--profile", profile.to_str().unwrap(), "--no-mouse"],
+    );
+
+    halter.written.wait_for("Say what you want done");
+    let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(!written.contains(TAKE_MOUSE), "{written:?}");
+    assert!(written.contains(LEAVE_ALTERNATE_SCREEN), "{written:?}");
 }
 
 #[test]

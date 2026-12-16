@@ -16,7 +16,7 @@ use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration,
 };
 use crate::ui::key_names::KeyNames;
-use crate::ui::state::{Activity, State};
+use crate::ui::state::{Activity, ConversationView, State};
 use crate::ui::theme::{Theme, marks};
 
 /// The smallest window the screen can be used in. A smaller one shows only a request for a
@@ -98,7 +98,11 @@ pub(crate) fn draw(
     } else {
         start_lines(facts, state.instructions.as_ref(), width, look)
     };
-    put_tail(buffer, conversation, &lines);
+    state.last_view = ConversationView {
+        lines: lines.len(),
+        rows: usize::from(conversation.height),
+    };
+    put_lines(buffer, conversation, &lines, state.scrolled_to);
     draw_writing(frame, state, writing_top, writing_rows, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
@@ -109,10 +113,12 @@ fn put(buffer: &mut Buffer, area: Rect, row: u16, line: &Line) {
     buffer.set_line(0, row, line, area.width);
 }
 
-/// Writes the last lines that fit into `area`, so the newest line stays in sight.
-fn put_tail(buffer: &mut Buffer, area: Rect, lines: &[Line]) {
-    let shown = lines.len().saturating_sub(usize::from(area.height));
-    for (row, line) in (area.y..).zip(&lines[shown..]) {
+/// Writes into `area` the lines from `scrolled_to` on, or the last lines that fit while the
+/// screen follows the newest line. A view scrolled past the newest page shows that page.
+fn put_lines(buffer: &mut Buffer, area: Rect, lines: &[Line], scrolled_to: Option<usize>) {
+    let newest_top = lines.len().saturating_sub(usize::from(area.height));
+    let top = scrolled_to.map_or(newest_top, |top| top.min(newest_top));
+    for (row, line) in (area.y..area.bottom()).zip(&lines[top..]) {
         buffer.set_line(0, row, line, area.width);
     }
 }
@@ -360,6 +366,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     let keys = &look.keys;
     let hints = if state.quit_armed {
         format!("{} again to quit", keys.stop)
+    } else if state.scrolled_to.is_some() {
+        format!("scrolled up · {} back to the newest", keys.newest)
     } else {
         match state.activity {
             Activity::Idle => format!(
@@ -481,6 +489,7 @@ mod tests {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
     use ratatui::style::Color;
 
     use super::*;
@@ -1075,9 +1084,20 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_run_shows_each_command_its_result_and_the_edit_with_line_numbers() {
-        let folder = Folder::new("done");
-        let mut state = run_up_to_the_second_test(&folder);
+    fn a_run_scrolled_up_a_page_shows_earlier_steps_and_how_to_get_back() {
+        let folder = Folder::new("scrolled");
+        let mut state = finished_run(&folder);
+        drawn(&mut state, 100, 38, "00:50.000");
+
+        state.take_key(KeyEvent::from(KeyCode::PageUp));
+
+        assert!(state.scrolled_to.is_some());
+        assert_fixture("run-scrolled", &drawn(&mut state, 100, 38, "00:50.000"));
+    }
+
+    /// The run up to the second test, with that test passed and the prompt ended.
+    fn finished_run(folder: &Folder) -> State {
+        let mut state = run_up_to_the_second_test(folder);
         for event in [
             call_finished(
                 13,
@@ -1100,6 +1120,13 @@ mod tests {
         ] {
             state.take_event(event);
         }
+        state
+    }
+
+    #[test]
+    fn a_finished_run_shows_each_command_its_result_and_the_edit_with_line_numbers() {
+        let folder = Folder::new("done");
+        let mut state = finished_run(&folder);
         assert!(!state.counting());
         assert_fixture("run-done", &drawn(&mut state, 100, 46, "00:50.000"));
     }
