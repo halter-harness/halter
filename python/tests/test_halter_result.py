@@ -321,10 +321,20 @@ def test_a_hub_url_is_kept_with_its_job_and_an_unknown_job_is_refused(tmp_path: 
     )
 
 
-def test_a_malformed_hub_url_is_a_usage_error(tmp_path: Path) -> None:
+@pytest.mark.parametrize("pair", ["no-equals-sign", "=https://hub.example.com/1", "job-bench-a="])
+def test_a_malformed_hub_url_is_a_usage_error(tmp_path: Path, pair: str) -> None:
     with pytest.raises(SystemExit) as stopped:
-        main([str(tmp_path), str(tmp_path), "--hub-url", "no-equals-sign"])
+        main([str(tmp_path), str(tmp_path), "--hub-url", pair])
     assert stopped.value.code == 2
+
+
+def test_a_hub_url_given_on_the_command_line_is_written(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = [str(job) for job in write_jobs(tmp_path, {})]
+    url = "https://hub.example.com/jobs/a"
+    assert main([str(experiment), *jobs, "--hub-url", f"job-bench-a={url}"]) == 0
+    result = json.loads((experiment / "result.json").read_text())
+    assert result["harbor"]["jobs"][0]["hub_url"] == url
 
 
 def test_refusals_are_printed_and_nothing_is_written(tmp_path: Path, capsys: Any) -> None:
@@ -470,6 +480,10 @@ def test_a_command_naming_the_benchmarks_own_dataset_is_a_fetch(tmp_path: Path) 
     )
     replace_record(
         jobs[0], "a2__baseline-0", record_lines(BASELINE_COMMIT, command=clone.format("bench-b"))
+    )
+    # A bench-b task naming bench-a's dataset fetched nothing of its own.
+    replace_record(
+        jobs[1], "b1__baseline-0", record_lines(BASELINE_COMMIT, command=clone.format("bench-a"))
     )
     result = counted(experiment, jobs).document
     assert result["arms"]["baseline"]["source_fetches"] == 1
