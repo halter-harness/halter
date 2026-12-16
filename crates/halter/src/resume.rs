@@ -29,8 +29,10 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         halter: build_info(),
         clock: SystemClock,
     };
+    let earlier = stopped.lines().to_vec();
     Ok(run_session(
         || resume_session(stopped, setup, prompt, model),
         args.common.output,
+        earlier,
     ))
 }

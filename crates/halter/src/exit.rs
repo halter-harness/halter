@@ -36,6 +36,8 @@ pub(crate) enum Outcome {
     RecordFailed(String),
     /// Halter reached a state it says cannot happen.
     Bug(String),
+    /// A command that runs no prompt printed what was asked, summed up in the line given.
+    Shown(String),
 }
 
 impl Outcome {
@@ -49,6 +51,7 @@ impl Outcome {
             Outcome::CannotRun(problem) => (CANNOT_RUN, problem.clone()),
             Outcome::RecordFailed(problem) => (RECORD_FAILED, problem.clone()),
             Outcome::Bug(problem) => (BUG, format!("a bug in Halter: {problem}")),
+            Outcome::Shown(summary) => (COMPLETED, summary.clone()),
         }
     }
 }
@@ -63,19 +66,26 @@ impl From<SessionError> for Outcome {
             | SessionError::PromptUnfinished { .. }
             | SessionError::NoPrompt => Outcome::CannotRun(text),
             SessionError::RecordDoesNotFit { .. } => Outcome::RecordFailed(text),
-            SessionError::Record(record) => match record {
-                RecordError::BadSessionId(_)
-                | RecordError::AlreadyExists { .. }
-                | RecordError::NotFound { .. }
-                | RecordError::InUse { .. } => Outcome::CannotRun(text),
-                RecordError::Io { .. }
-                | RecordError::Unwritable { .. }
-                | RecordError::Stopped { .. }
-                | RecordError::Damaged { .. }
-                | RecordError::UnknownField { .. }
-                | RecordError::OtherFormat { .. } => Outcome::RecordFailed(text),
-            },
+            SessionError::Record(record) => record.into(),
             SessionError::Context(_) | SessionError::Stopped => Outcome::Bug(text),
+        }
+    }
+}
+
+impl From<RecordError> for Outcome {
+    fn from(error: RecordError) -> Outcome {
+        let text = error.to_string();
+        match error {
+            RecordError::BadSessionId(_)
+            | RecordError::AlreadyExists { .. }
+            | RecordError::NotFound { .. }
+            | RecordError::InUse { .. } => Outcome::CannotRun(text),
+            RecordError::Io { .. }
+            | RecordError::Unwritable { .. }
+            | RecordError::Stopped { .. }
+            | RecordError::Damaged { .. }
+            | RecordError::UnknownField { .. }
+            | RecordError::OtherFormat { .. } => Outcome::RecordFailed(text),
         }
     }
 }

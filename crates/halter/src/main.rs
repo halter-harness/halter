@@ -4,6 +4,8 @@
 mod adapter;
 mod drive;
 mod exit;
+mod meter;
+mod meter_line;
 mod output;
 mod private_process;
 mod prompt_text;
@@ -43,6 +45,18 @@ enum Command {
     Run(RunArgs),
     /// Carry on a session, or give it its next prompt.
     Resume(ResumeArgs),
+    /// Show what each model call of a session used and cost, and whether the cache held.
+    Meter(MeterArgs),
+}
+
+/// What `halter meter` takes.
+#[derive(Args)]
+struct MeterArgs {
+    /// The session to show. It may still be running.
+    session_id: String,
+    /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
+    #[arg(long, value_name = "DIR")]
+    session_dir: Option<PathBuf>,
 }
 
 /// What `halter resume` takes.
@@ -115,6 +129,7 @@ fn main() -> ExitCode {
         Ok(()) => match command {
             Command::Run(args) => run::run(args),
             Command::Resume(args) => resume::resume(args),
+            Command::Meter(args) => meter::meter(args),
         },
     };
     let (status, last_line) = outcome.status_and_last_line();

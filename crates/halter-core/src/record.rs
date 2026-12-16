@@ -306,6 +306,32 @@ impl Record {
     }
 }
 
+/// Reads a session's lines without opening it for writing, for a tool that only looks.
+///
+/// It takes no lock, so it works while the session runs, and it changes nothing on disk. Bytes
+/// after the last newline, and a last line that is not JSON at all, are passed over as a write
+/// in progress or cut short. Any other bad line, a field this build does not know, or a record
+/// in another format is an error, as for `Record::open`.
+pub fn read_lines(sessions_dir: &Path, session_id: &str) -> Result<Vec<Line>, RecordError> {
+    let folder = session_folder(sessions_dir, session_id)?;
+    if !folder.is_dir() {
+        return Err(RecordError::NotFound { folder });
+    }
+    let path = folder.join(RECORD_FILE);
+    let bytes = std::fs::read(&path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => RecordError::Damaged {
+            path: path.clone(),
+            line: 0,
+            problem: NO_LINE_0.to_owned(),
+        },
+        _ => io_error("read", &path)(error),
+    })?;
+    check_format_version(&bytes, &path)?;
+    let (lines, _) = parse_lines(&bytes, &path)?;
+    check_session_id(&lines, session_id, &path)?;
+    Ok(lines)
+}
+
 /// Turns a line into its bytes, newline included, once it is known to read back the same.
 fn encode_line(line: &Line) -> Result<Vec<u8>, &'static str> {
     // Serializing fails only for a map whose keys are not strings, and the record's types
