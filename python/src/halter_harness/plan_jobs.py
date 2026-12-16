@@ -92,7 +92,8 @@ def write_job_files(
     The experiment's folder sits in the experiments folder, whose parent is the repository. The
     files go to `out`, by default `job-files/<experiment>` in the repository, and a file left
     from an earlier write is written over. Raises Refused when the plan, the split, a profile, a
-    build or a task folder doesn't fit, and then writes nothing.
+    build or a task folder doesn't fit, and then writes nothing. A write that fails is refused
+    too, and names the files of the set written before it.
     """
     experiments_dir = experiment.parent
     repository = experiments_dir.parent
@@ -109,19 +110,27 @@ def write_job_files(
     else:
         jobs = [task_check_job(run, d["name"], d["version"]) for d in plan["datasets"]]
         plugin_flags = ()
+    names = [job["job_name"] for job in jobs]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise Refused("\n".join(f"two jobs of the plan would both be named {n}" for n in repeated))
     folder = out or repository / "job-files" / experiment.name
-    folder.mkdir(parents=True, exist_ok=True)
     written = []
-    for job in jobs:
-        path = folder / f"{job['job_name']}.json"
-        path.write_text(json.dumps(job, indent=2) + "\n")
-        written.append(
-            WrittenJob(
-                path=path,
-                run=run_command(path, plugin_flags),
-                resume=resume_command(run.jobs_dir / job["job_name"], plugin_flags),
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for job in jobs:
+            path = folder / f"{job['job_name']}.json"
+            path.write_text(json.dumps(job, indent=2) + "\n")
+            written.append(
+                WrittenJob(
+                    path=path,
+                    run=run_command(path, plugin_flags),
+                    resume=resume_command(run.jobs_dir / job["job_name"], plugin_flags),
+                )
             )
-        )
+    except OSError as error:
+        done = "".join(f"\n{job.path} was written before it" for job in written)
+        raise Refused(f"{folder}: a job file can't be written: {error}{done}") from None
     return written
 
 
@@ -151,21 +160,28 @@ def longest_limit(folder: Path, tasks: list[dict[str, Any]]) -> float | list[str
     seen: set[str] = set()
     problems = []
     for task_file in sorted(folder.glob(f"*/{TASK_FILE}")):
+        # Only the planned tasks are loaded, so a broken task the plan doesn't run can't
+        # refuse it. A task.toml that can't be read names no task, and a planned task left
+        # unfound that way is reported as missing.
+        try:
+            name = tomllib.loads(task_file.read_text()).get("task", {}).get("name")
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        if name not in wanted:
+            continue
+        seen.add(name)
         try:
             task = Task(task_file.parent, disable_verification=True)
         except (OSError, ValueError, ValidationError) as error:
-            problems.append(f"{task_file.parent}: Harbor can't load the task: {error}")
+            problems.append(f"{task_file.parent}: Harbor can't load {name}: {error}")
             continue
-        if task.name not in wanted:
-            continue
-        seen.add(task.name)
         content_hash, _ = Packager.compute_content_hash(task_file.parent)
-        if f"sha256:{content_hash}" != wanted[task.name]:
-            problems.append(f"{task_file.parent}: {task.name} differs from the split file's")
+        if f"sha256:{content_hash}" != wanted[name]:
+            problems.append(f"{task_file.parent}: {name} differs from the split file's")
         elif task.config.agent.timeout_sec is None:
-            problems.append(f"{task_file.parent}: {task.name} names no agent time limit")
+            problems.append(f"{task_file.parent}: {name} names no agent time limit")
         else:
-            limits[task.name] = task.config.agent.timeout_sec
+            limits[name] = task.config.agent.timeout_sec
     problems += [f"{folder}: holds no folder for {name}" for name in wanted if name not in seen]
     return problems or max(limits.values())
 
@@ -223,7 +239,11 @@ def _comparison_jobs(
         for name in ("baseline", "candidate")
     ]
     baseline, candidate = arms
-    if isinstance(baseline, ReferenceArm) and baseline == candidate:
+    if (
+        isinstance(baseline, ReferenceArm)
+        and isinstance(candidate, ReferenceArm)
+        and baseline.agent == candidate.agent
+    ):
         # The eval tool and Harbor's resume tell the arms apart by the agent's name.
         problems.append("baseline and candidate are the same reference harness")
     tasks = _benchmark_tasks(plan, split, split_path, task_folders, problems)
@@ -289,6 +309,10 @@ def _arm(
     if arm["kind"] == "reference":
         if arm["agent"] not in {agent.value for agent in AgentName}:
             problems.append(f"{name}: Harbor has no agent named {arm['agent']!r}")
+            return None
+        # Harbor's model names put the provider first, as in example-provider/example-model-1.
+        if arm["model"] != model_id and not arm["model"].endswith(f"/{model_id}"):
+            problems.append(f"{name}: model {arm['model']!r} is not the plan's {model_id!r}")
             return None
         return ReferenceArm(agent=arm["agent"], version=arm["version"], model=arm["model"])
     return _halter_arm(arm, name, model_id, repository, builds, problems)

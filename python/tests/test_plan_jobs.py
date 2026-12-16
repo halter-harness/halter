@@ -286,11 +286,11 @@ def test_the_commands_run_and_resume_each_job_in_phoenix(repository: Repository)
     assert named == list(RESUMED_CLASSES)
 
 
-def test_every_lost_class_is_resumed_and_no_graded_one():
-    assert {"AgentAuthenticationError", "VerifierTimeoutError", "ApiRateLimitError"} <= set(
-        RESUMED_CLASSES
-    )
-    for kept in ("NonZeroAgentExitCodeError", "AgentTimeoutError", "CancelledError"):
+def test_every_lost_and_cancelled_class_is_resumed_and_no_graded_one():
+    resumed = {"AgentAuthenticationError", "VerifierTimeoutError", "ApiRateLimitError"}
+    # Naming any class replaces Harbor's default, which is to run cancelled trials again.
+    assert resumed | {"CancelledError"} <= set(RESUMED_CLASSES)
+    for kept in ("NonZeroAgentExitCodeError", "AgentTimeoutError", "ContextWindowExceededError"):
         assert kept not in RESUMED_CLASSES
 
 
@@ -454,13 +454,64 @@ def test_a_reference_harness_harbor_lacks_is_refused(repository: Repository):
     assert "Harbor has no agent named 'made-up-agent'" in repository.refusal()
 
 
-def test_one_reference_harness_as_both_arms_is_refused(repository: Repository):
+def test_one_reference_harness_as_both_arms_is_refused_whatever_its_version(
+    repository: Repository,
+):
     halter_arm = 'kind = "halter"\ncommit = "{}"\nprofile = "harbor/example-model.toml"\n'
     reference = REFERENCE.split("\n", 2)[2]
     repository.plan = repository.plan.replace(halter_arm.format(BASELINE_COMMIT), reference)
-    repository.plan = repository.plan.replace(halter_arm.format(CANDIDATE_COMMIT), reference)
+    repository.plan = repository.plan.replace(
+        halter_arm.format(CANDIDATE_COMMIT), reference.replace("9.9.9", "10.0.0")
+    )
 
     assert "the same reference harness" in repository.refusal()
+
+
+def test_a_reference_arm_on_another_model_is_refused(repository: Repository):
+    repository.plan = repository.plan.replace(
+        f'[baseline]\nkind = "halter"\ncommit = "{BASELINE_COMMIT}"\n'
+        'profile = "harbor/example-model.toml"\n',
+        REFERENCE.replace("example-provider/example-model-1", "example-provider/example-model-10"),
+    )
+
+    assert "is not the plan's 'example-model-1'" in repository.refusal()
+
+
+def test_two_jobs_with_one_name_are_refused(repository: Repository):
+    repository.plan = TASK_CHECKS.replace(
+        'version = "2.0"',
+        'version = "2.0"\n\n[[datasets]]\nname = "example/alpha"\nversion = "2.0"',
+    )
+
+    assert "two jobs of the plan would both be named" in repository.refusal()
+
+
+def test_a_job_file_that_cant_be_written_is_refused(repository: Repository):
+    repository.out.parent.mkdir()
+    repository.out.write_text("a file where the folder should be")
+
+    with pytest.raises(Refused, match="a job file can't be written"):
+        repository.write()
+
+
+def test_a_broken_task_the_plan_does_not_run_is_left_alone(repository: Repository):
+    broken = repository.task_folders["alpha-bench"] / "broken"
+    broken.mkdir()
+    (broken / "task.toml").write_text("not [ toml")
+    unknown = repository.task_folders["alpha-bench"] / "unknown"
+    unknown.mkdir()
+    # Harbor can't load a task with no instruction.
+    (unknown / "task.toml").write_text('[task]\nname = "alpha/unknown"\n')
+
+    repository.write()
+
+    assert repository.job("alpha-bench")["agents"][0]["kwargs"]["max_seconds"] == 11400
+
+
+def test_a_planned_task_harbor_cant_load_is_refused(repository: Repository):
+    (repository.task_folders["alpha-bench"] / "one" / "instruction.md").unlink()
+
+    assert "Harbor can't load alpha/one" in repository.refusal()
 
 
 def test_a_version_1_plan_is_refused(repository: Repository):

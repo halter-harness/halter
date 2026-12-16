@@ -49,13 +49,14 @@ RETRIED_CLASSES = tuple(
     )
 )
 
-# Every lost class that Harbor itself names, for the one resume a job may get. Harbor's resume
-# runs only cancelled trials again unless it is told which others to remove first.
+# The trials the one resume a job may get runs again: every lost class that Harbor itself names,
+# and the cancelled trials of a job that was stopped. Harbor's resume runs only cancelled trials
+# again by default, and naming any class replaces that default, so cancelled is named too.
 RESUMED_CLASSES = tuple(
     sorted(
         name
         for name, counted in COUNTED_FOR_CLASS.items()
-        if counted is Counted.LOST and name in ERROR_POLICIES
+        if counted in (Counted.LOST, Counted.UNFINISHED) and name in ERROR_POLICIES
     )
 )
 
@@ -138,7 +139,7 @@ def run_command(job_file: Path, plugin_flags: tuple[str, ...]) -> list[str]:
 
 
 def resume_command(job_folder: Path, plugin_flags: tuple[str, ...]) -> list[str]:
-    """The command that runs a job's lost trials again, each lost class named."""
+    """The command that runs a job's lost and cancelled trials again, each class named."""
     removed = [flag for name in RESUMED_CLASSES for flag in ("--filter-error-type", name)]
     return ["harbor", "job", "resume", "--job-path", str(job_folder), *removed, *plugin_flags]
 
