@@ -121,7 +121,7 @@ pub(crate) fn run_screen(
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
                 TerminalEvent::Mouse(mouse) => {
-                    state.take_mouse(mouse);
+                    state.take_mouse(mouse, clock.now());
                     if let Some(action) = state.screen_action.take() {
                         do_screen_action(screen, state, facts, handover, clock, action)?;
                     }

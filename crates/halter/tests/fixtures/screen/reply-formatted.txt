@@ -5,7 +5,7 @@
    ┃  show me a depth-first search                                                                ⧉
    ┃
    │
-   ●  Iterative, with a stack                                                                     ⧉
+   ●  Iterative, with a stack                                                                  ⧉
    │
    │  It avoids the recursion limit. graph maps each node to its neighbours.
    │
