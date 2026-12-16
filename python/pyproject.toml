@@ -17,6 +17,9 @@ halter-draw-tasks = "halter_harness.draw_tasks:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
+mutation = [
+    "cosmic-ray>=8.9",
+]
 
 [build-system]
 requires = ["hatchling"]

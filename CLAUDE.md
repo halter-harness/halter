@@ -14,7 +14,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 - One Rust test: `cargo test -p <crate> <test_name>`
 - One Python test file: `cd python && uv run pytest tests/<file>.py`
 - Fix formatting: `cargo fmt --all`, and `cd python && uv run ruff format .`
-- Show breaks the tests would miss: `scripts/mutants.sh`. If `cargo mutants` is missing, `cargo install cargo-mutants --locked` takes about a minute.
+- Show breaks the tests would miss: `scripts/mutants.sh`. It breaks changed Rust with cargo-mutants and changed Python with Cosmic Ray, which uv installs itself. If `cargo mutants` is missing, `cargo install cargo-mutants --locked` takes about a minute.
 
 ## Layout
 
