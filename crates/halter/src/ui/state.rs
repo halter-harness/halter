@@ -1204,6 +1204,25 @@ mod tests {
     }
 
     #[test]
+    fn the_same_message_sent_twice_is_recorded_once_for_each_line() {
+        let mut state = working();
+        for _ in 0..2 {
+            typed(&mut state, "again");
+            state.take_key(press(KeyCode::Enter));
+        }
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "again"}),
+        ));
+
+        state.take_event(turn_started(4, "00:03.000"));
+
+        assert_eq!(state.waiting.len(), 1, "the second has no line yet");
+    }
+
+    #[test]
     fn a_message_not_yet_recorded_is_not_placed_by_the_next_call() {
         let mut state = working();
         typed(&mut state, "and the linter");

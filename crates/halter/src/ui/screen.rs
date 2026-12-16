@@ -1173,6 +1173,11 @@ mod tests {
         assert_fixture("run-queued", &buffer);
         let row = writing_rows(&buffer)[0];
         assert_eq!(colour_at(&buffer, 3, row).0, DARK.red);
+        assert_eq!(
+            colour_at(&buffer, 3, 37).0,
+            DARK.amber,
+            "the stop hint stands out"
+        );
     }
 
     #[test]
@@ -1228,6 +1233,50 @@ mod tests {
         assert!(drawn_text.contains("↳  two "), "{drawn_text}");
         assert!(drawn_text.contains("↳  and 2 more"), "{drawn_text}");
         assert!(!drawn_text.contains("↳  three"), "{drawn_text}");
+        assert!(drawn_text.contains("Add another message"), "{drawn_text}");
+        let buffer = drawn(&mut state, 100, 38, "00:01.000");
+        assert_eq!(
+            colour_at(&buffer, 3, 37).0,
+            DARK.faint,
+            "hints are quiet with nothing to decide"
+        );
+    }
+
+    #[test]
+    fn a_long_message_is_cut_and_its_wait_ends_at_the_right_margin() {
+        let mut state = waiting();
+        for character in
+            "check every date format the module accepts, including the odd ones".chars()
+        {
+            state.take_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+
+        let drawn_text = text(&drawn(&mut state, 80, 24, "00:01.000"));
+
+        let row = drawn_text
+            .lines()
+            .find(|row| row.contains('↳'))
+            .expect("the message has a row");
+        assert_eq!(
+            row,
+            "   ↳  check every date format the…  waiting · Halter reads it after this step"
+        );
+    }
+
+    #[test]
+    fn waiting_messages_give_way_in_the_smallest_window() {
+        let mut state = waiting();
+        for message in ["one", "two", "three"] {
+            for character in message.chars() {
+                state.take_key(KeyEvent::from(KeyCode::Char(character)));
+            }
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+        }
+
+        let drawn_text = text(&drawn(&mut state, 60, 12, "00:01.000"));
+
+        assert_eq!(drawn_text.matches('↳').count(), 1, "{drawn_text}");
     }
 
     #[test]
