@@ -15,6 +15,7 @@ mod key_names;
 mod layout;
 mod outline_lines;
 mod pager;
+mod reply_text;
 #[cfg(test)]
 mod sample;
 mod screen;

@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use crate::text_log::shown;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::outline_lines;
+use crate::ui::reply_text::reply_rows;
 use crate::ui::state::{Activity, Item, seconds_between};
 use crate::ui::step_lines::{
     Run, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
@@ -188,26 +189,23 @@ fn band(text: &str, width: usize, spacing: Spacing, theme: &Theme) -> Vec<Line<'
     lines
 }
 
-/// Halter's reply: its mark on the first line and the rail beside the rest.
+/// Halter's reply, lightly formatted: its mark on the first line and the rail beside the rest.
 fn reply(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let reply_width = width
         .saturating_sub(TEXT_START + MARGIN)
         .clamp(1, REPLY_WIDTH);
-    wrap(&plain(text), reply_width)
+    reply_rows(&plain(text), reply_width, theme)
         .into_iter()
         .enumerate()
-        .map(|(index, words)| {
+        .map(|(index, row)| {
             let mark = if index == 0 {
                 Span::styled(marks::REPLY, Style::new().fg(theme.teal))
             } else {
                 Span::styled(marks::RAIL, Style::new().fg(theme.rail))
             };
-            Line::from(vec![
-                Span::raw(" ".repeat(MARGIN)),
-                mark,
-                Span::raw("  "),
-                Span::styled(words, Style::new().fg(theme.text)),
-            ])
+            let mut spans = vec![Span::raw(" ".repeat(MARGIN)), mark, Span::raw("  ")];
+            spans.extend(row);
+            Line::from(spans)
         })
         .collect()
 }

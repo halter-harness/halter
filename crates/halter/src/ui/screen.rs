@@ -1839,4 +1839,30 @@ mod tests {
             &drawn(&mut state, 100, 20, "00:50.000"),
         );
     }
+
+    #[test]
+    fn a_reply_shows_its_headings_lists_and_code_formatted() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(
+            1,
+            "00:00.000",
+            "show me a depth-first search",
+        ));
+        state.take_event(turn_started(2, "00:00.010"));
+        state.take_event(reply(
+            3,
+            "00:04.000",
+            "## Iterative, with a stack\n\nIt avoids the recursion limit. `graph` maps each \
+             node to its neighbours.\n\n```python\ndef dfs(graph, start):\n    seen = set()\n    \
+             stack = [start]\n```\n\n- **Mark on push** to keep the stack small.\n- Push the \
+             neighbours reversed for the same order.",
+            3000,
+        ));
+        state.take_event(prompt_ended(4, "00:42.000"));
+
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+        assert_fixture("reply-formatted", &buffer);
+    }
 }
