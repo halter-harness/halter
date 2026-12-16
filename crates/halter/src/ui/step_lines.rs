@@ -508,6 +508,7 @@ mod tests {
         let folded = diff_lines(&diff, View::Folded, 100, &crate::ui::theme::DARK);
         let full = diff_lines(&diff, View::Full, 100, &crate::ui::theme::DARK);
         assert_eq!(folded.len(), 31, "30 rows and the note of the rest");
+        assert_eq!(folded.last().unwrap().to_string(), "   │  … 10 more lines");
         assert_eq!(full.len(), 40);
     }
 

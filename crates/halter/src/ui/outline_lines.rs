@@ -232,8 +232,10 @@ mod tests {
         )
         .to_string();
 
-        assert!(line.contains(marks::FOLDED), "{line}");
-        assert!(line.ends_with("✓ ok · 0.8 s"), "{line}");
+        assert!(
+            line.contains("x…  ✓ ok · 0.8 s"),
+            "two columns part them: {line}"
+        );
         assert_eq!(line.chars().count(), 60 - MARGIN);
     }
 
@@ -272,5 +274,33 @@ mod tests {
         let line = reply_line("Fixed.\nAll 6 tests pass.", 60, &DARK).to_string();
 
         assert_eq!(line.trim_end(), "   ●  Fixed.…");
+    }
+
+    #[test]
+    fn a_window_too_narrow_for_both_keeps_only_the_result() {
+        let line = command_line(
+            "make",
+            at("00"),
+            Some(&ended(Some(0), ToolStatus::Completed)),
+            at("05"),
+            20,
+            &DARK,
+        )
+        .to_string();
+
+        assert_eq!(line, "   $  ✓ ok · 0.8 s");
+    }
+
+    #[test]
+    fn notices_and_messages_show_their_mark_and_first_line() {
+        let notice = note_line(marks::NOTICE, "Cleared 4 old results\nmore", 60, &DARK);
+        let message = note_line(marks::MESSAGE, "also run the linter", 60, &DARK);
+
+        assert_eq!(
+            notice.to_string().trim_end(),
+            "   !  Cleared 4 old results…"
+        );
+        assert_eq!(message.to_string().trim_end(), "   ↳  also run the linter");
+        assert_eq!(notice.spans[1].style.fg, Some(DARK.amber));
     }
 }

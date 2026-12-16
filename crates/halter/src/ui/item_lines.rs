@@ -394,4 +394,34 @@ mod tests {
         assert_eq!(duration(185), "3 min 5 s");
         assert_eq!(dollars(0.004_12), "$0.0041");
     }
+
+    #[test]
+    fn a_prompt_as_wide_as_its_band_fits_on_one_outline_row() {
+        let theme = &crate::ui::theme::DARK;
+        let layout = Layout {
+            view: View::Outline,
+            spacing: Spacing::Roomy,
+        };
+        let row = |text: &str| {
+            let items = [Item::Prompt {
+                text: text.to_owned(),
+            }];
+            conversation_lines(
+                &items,
+                Activity::Idle,
+                Timestamp::UNIX_EPOCH,
+                100,
+                layout,
+                theme,
+            )
+            .lines[0]
+                .to_string()
+        };
+        // A window of 100 leaves 88 columns for the words, between the margins, the bar and
+        // the space at the band's end.
+        let fits = "w".repeat(88);
+
+        assert!(row(&fits).contains(&fits));
+        assert!(row(&"w".repeat(89)).contains(marks::FOLDED));
+    }
 }
