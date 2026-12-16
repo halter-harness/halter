@@ -354,7 +354,7 @@ fn the_checked_in_record_gets_a_row_for_every_attempt() {
             (8, 1, 2, CallOutcome::Reply),
             (13, 1, 3, CallOutcome::Reply),
             (17, 2, 1, CallOutcome::Failed),
-            (18, 2, 1, CallOutcome::Stopped),
+            (19, 2, 1, CallOutcome::Stopped),
         ]
     );
 }

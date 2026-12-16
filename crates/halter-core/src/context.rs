@@ -45,7 +45,13 @@ pub enum ContextError {
 /// - The history is the chain of lines found by walking `parent` back from the last line.
 /// - `system`, `tools`, the output limit and the effort come from line 0, never from the build
 ///   that is running, so a resumed session sends what it sent before.
-/// - Each prompt becomes a user message. Each complete reply, one that stopped as `end_turn`
+/// - Each prompt becomes a user message, and so does each message the user added while a
+///   prompt ran. Such a message goes after the reply of the turn it arrived in and after that
+///   reply's results, even when its line sits between a call and its result, so the history
+///   keeps every result right after its call and each request still only adds to the end of
+///   the last one. A message whose turn ended with no complete reply goes in before whatever
+///   comes next.
+/// - Each complete reply, one that stopped as `end_turn`
 ///   or `tool_use` with text or a tool call in it, becomes an assistant message, followed by
 ///   one message holding a result for every tool call it made, in the order of the calls. A
 ///   reply that was cut off or refused is left out, and so is one with no text and no call,
@@ -119,6 +125,11 @@ fn chain(lines: &[Line]) -> Result<Vec<&Line>, ContextError> {
 struct Messages {
     done: Vec<Message>,
     open: Vec<OpenCall>,
+    /// Whether a turn has started whose reply and results are not all in yet. A message the
+    /// user adds then waits for them.
+    in_turn: bool,
+    /// Messages from the user that wait for the current turn's reply and results.
+    waiting: Vec<String>,
 }
 
 struct OpenCall {
@@ -131,8 +142,17 @@ impl Messages {
         match &line.entry {
             Entry::PromptStarted { text, .. } => {
                 self.close_reply()?;
+                self.end_turn();
                 self.done.push(Message::User { text: text.clone() });
             }
+            Entry::UserMessage { text, .. } => {
+                if self.in_turn {
+                    self.waiting.push(text.clone());
+                } else {
+                    self.done.push(Message::User { text: text.clone() });
+                }
+            }
+            Entry::TurnStarted { .. } => self.in_turn = true,
             Entry::AssistantMessage {
                 stop,
                 blocks,
@@ -151,6 +171,9 @@ impl Messages {
                         provider_content: provider_content.clone(),
                     });
                 }
+                if self.open.is_empty() {
+                    self.end_turn();
+                }
             }
             Entry::ToolCallFinished {
                 call_id,
@@ -159,7 +182,6 @@ impl Messages {
                 ..
             } => self.answer(line.seq, call_id, *status, output)?,
             Entry::SessionStarted(_)
-            | Entry::TurnStarted { .. }
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
             | Entry::ToolCallStarted { .. }
@@ -190,7 +212,18 @@ impl Messages {
             output: output.to_owned(),
             is_error: status != ToolStatus::Completed,
         });
+        if self.open.iter().all(|call| call.result.is_some()) {
+            self.close_reply()?;
+            self.end_turn();
+        }
         Ok(())
+    }
+
+    /// Ends the current turn: the messages that waited for its reply and results follow them.
+    fn end_turn(&mut self) {
+        self.in_turn = false;
+        self.done
+            .extend(self.waiting.drain(..).map(|text| Message::User { text }));
     }
 
     /// Puts the results of the last reply's calls into one message, once every call has one.
@@ -211,6 +244,8 @@ impl Messages {
 
     fn finish(mut self) -> Result<Vec<Message>, ContextError> {
         self.close_reply()?;
+        // The next request starts a new turn, so the messages that waited go in now.
+        self.end_turn();
         Ok(self.done)
     }
 }

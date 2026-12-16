@@ -54,7 +54,8 @@ pub enum ManifestError {
 }
 
 impl Manifest {
-    /// Builds a new headless session's manifest, with this build's prompt and tools.
+    /// Builds a new session's manifest, with this build's prompt and tools. Its mode is
+    /// headless; a session that stays open sets `mode` afterwards.
     ///
     /// The profile is checked again, since a flag may have replaced one of its values, and its
     /// hash is taken as it is now.
@@ -101,6 +102,8 @@ pub(crate) fn check_cost_cap(profile: &Profile, limits: &Limits) -> Result<(), M
 pub enum Mode {
     /// Nobody is watching: the session runs to its end on its own.
     Headless,
+    /// A person is at the terminal: the session stays open and takes prompts one after another.
+    Interactive,
 }
 
 /// Which build of Halter wrote a line.

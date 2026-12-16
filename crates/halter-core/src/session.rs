@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::event::{EndReason, Entry, Line, ToolStatus};
 use crate::limits::{Limits, Used};
-use crate::manifest::{BuildInfo, Manifest, ManifestError};
+use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode};
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
@@ -23,7 +24,7 @@ use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
-use crate::tool::shell::{Ending, Shell, TimeLimit};
+use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
 
@@ -73,12 +74,24 @@ pub enum Event {
     },
 }
 
-/// What a client may ask of a running session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a client may ask of a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// Add a message from the user.
+    ///
+    /// While a prompt runs, it is written to the record at once as a `user_message` line, and
+    /// the model sees it at the prompt's next model call, after the results of the calls running
+    /// when it came. A prompt that would end as completed with such a message unseen takes one
+    /// more turn instead. A session that stays open starts its next prompt with a message that
+    /// comes while no prompt runs.
+    Message(String),
     /// End the prompt now. A model call is dropped, a running command is stopped and its call
     /// ends as cancelled, the calls after it end as not run, and the prompt ends as cancelled.
+    /// A cancel that comes while no prompt runs is dropped.
     Cancel,
+    /// End the session: a running prompt is cancelled first. For a one-prompt session this is
+    /// the same as a cancel.
+    Close,
 }
 
 /// Why a session could not start or carry on.
@@ -178,6 +191,51 @@ impl Drop for SessionHandle {
     }
 }
 
+/// A session that stays open and takes prompts one after another.
+///
+/// Dropping it stops the session at once, as dropping a `SessionHandle` does.
+#[derive(Debug)]
+pub struct OpenSessionHandle {
+    /// Everything the session does, in order, over all its prompts. It closes once the session
+    /// has ended.
+    pub events: Receiver<Event>,
+    /// Where a client sends prompts, messages, cancels and the close.
+    pub commands: Sender<Command>,
+    // Taken only by `finish`, which consumes the handle.
+    task: Option<JoinHandle<Result<(), SessionError>>>,
+}
+
+impl OpenSessionHandle {
+    /// Waits for the session to end, after a `Close` or once every sender of commands is gone.
+    ///
+    /// Events not yet read are dropped, so read them first. An `Err` means the session stopped
+    /// part way, and the record ends where it stopped.
+    ///
+    /// # Panics
+    ///
+    /// When the session's task panicked, which is a bug in Halter, the panic carries on here.
+    pub async fn finish(mut self) -> Result<(), SessionError> {
+        self.events.close();
+        let task = self
+            .task
+            .take()
+            .expect("the task is taken only here, and this consumes the handle");
+        match task.await {
+            Ok(result) => result,
+            Err(error) if error.is_panic() => resume_unwind(error.into_panic()),
+            Err(_) => Err(SessionError::Stopped),
+        }
+    }
+}
+
+impl Drop for OpenSessionHandle {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
 /// Starts a new session and runs its first prompt in a task of its own.
 ///
 /// A caller can rely on this:
@@ -201,6 +259,53 @@ where
     C: Clock + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
+    let (parts, first_line) = create(setup, Mode::Headless, model)?;
+    Ok(spawn(parts, move |mut session| async move {
+        session.announce(first_line).await;
+        session.run_prompt(1, prompt).await
+    }))
+}
+
+/// Starts a new session that stays open, in a task of its own. It waits for its first prompt.
+///
+/// A caller can rely on this:
+/// - Line 0 says the session is interactive. When this returns `Ok`, the session's folder and
+///   line 0 are on disk, and anything wrong with the setup is an `Err` before anything is
+///   created.
+/// - A `Message` while no prompt runs starts the next prompt with its text. Each prompt writes
+///   the lines a one-prompt session writes, from `prompt_started` to `prompt_ended`, so the
+///   record reads like a run and its resumes, without `session_resumed` lines.
+/// - A `Cancel` while no prompt runs is dropped, so a late one cannot cancel the next prompt.
+/// - `Close` ends the session once a running prompt has ended as cancelled, and so does the
+///   last sender of commands going away while no prompt runs.
+/// - Everything `start` promises about events, tool calls and messages holds for every prompt.
+///
+/// # Panics
+///
+/// When called outside a Tokio runtime, as `tokio::spawn` does.
+pub fn open<C, M>(setup: SessionSetup<C>, model: M) -> Result<OpenSessionHandle, SessionError>
+where
+    C: Clock + 'static,
+    M: ModelClient + Send + Sync + 'static,
+{
+    let (parts, first_line) = create(setup, Mode::Interactive, model)?;
+    let (events, commands, task) = spawn_task(parts, move |mut session| async move {
+        session.announce(first_line).await;
+        session.serve().await
+    });
+    Ok(OpenSessionHandle {
+        events,
+        commands,
+        task: Some(task),
+    })
+}
+
+/// Checks a new session's setup and creates its folder and line 0, in the given mode.
+fn create<C: Clock, M>(
+    setup: SessionSetup<C>,
+    mode: Mode,
+    model: M,
+) -> Result<(Parts<C, M>, Line), SessionError> {
     let workspace = workspace_folder(&setup.workspace)?;
     let Some(workspace_text) = workspace.to_str() else {
         return Err(SessionError::Workspace {
@@ -211,13 +316,14 @@ where
     let workspace_text = workspace_text.to_owned();
     let prices = setup.profile.price_usd_per_million_tokens;
     let hidden_env: Vec<String> = setup.profile.model.api_key_env.iter().cloned().collect();
-    let manifest = Manifest::new(
+    let mut manifest = Manifest::new(
         setup.session_id.clone(),
         setup.halter,
         setup.profile,
         setup.limits,
         workspace_text,
     )?;
+    manifest.mode = mode;
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
         record,
@@ -230,10 +336,7 @@ where
         clock: setup.clock,
         model,
     };
-    Ok(spawn(parts, move |mut session| async move {
-        session.announce(first_line).await;
-        session.run_prompt(1, prompt).await
-    }))
+    Ok((parts, first_line))
 }
 
 /// What a session's task is made from, for a new session or a resumed one.
@@ -251,7 +354,7 @@ pub(crate) struct Parts<C, M> {
     pub(crate) model: M,
 }
 
-/// Starts a session's task, which runs `body` on the session, and returns its handle.
+/// Starts a one-prompt session's task, which runs `body` on the session, and returns its handle.
 pub(crate) fn spawn<C, M, F, Fut>(parts: Parts<C, M>, body: F) -> SessionHandle
 where
     C: Clock + 'static,
@@ -259,11 +362,35 @@ where
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<EndReason, SessionError>> + Send + 'static,
 {
+    let (events, commands, task) = spawn_task(parts, body);
+    SessionHandle {
+        events,
+        commands,
+        task: Some(task),
+    }
+}
+
+/// Starts a session's task, which runs `body` on the session, and returns the two ends a
+/// client holds and the task.
+fn spawn_task<C, M, F, Fut, T>(
+    parts: Parts<C, M>,
+    body: F,
+) -> (Receiver<Event>, Sender<Command>, JoinHandle<T>)
+where
+    C: Clock + 'static,
+    M: ModelClient + Send + Sync + 'static,
+    F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
     let (events, events_receiver) = mpsc::channel(EVENT_BUFFER);
     let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let session = Session {
-        record: parts.record,
-        lines: parts.lines,
+        log: Log {
+            record: parts.record,
+            lines: parts.lines,
+            events,
+        },
         id: parts.id,
         shell: Shell::new(parts.workspace.clone(), parts.hidden_env),
         workspace: parts.workspace,
@@ -271,20 +398,18 @@ where
         prices: parts.prices,
         clock: parts.clock,
         model: parts.model,
-        events,
-        cancel: CancelSignal {
+        inbox: Inbox {
             commands,
             open: true,
+            held: Vec::new(),
+            cancel_waiting: false,
+            closing: false,
         },
         prompt: 0,
         prompt_started: Timestamp::UNIX_EPOCH,
     };
     let task = tokio::spawn(body(session));
-    SessionHandle {
-        events: events_receiver,
-        commands: commands_sender,
-        task: Some(task),
-    }
+    (events_receiver, commands_sender, task)
 }
 
 /// The workspace as an absolute path with no links in it, once it is known to be a folder.
@@ -304,9 +429,7 @@ pub(crate) fn workspace_folder(given: &Path) -> Result<PathBuf, SessionError> {
 
 /// One session's state while its task runs.
 pub(crate) struct Session<C, M> {
-    record: Record,
-    // Every line written so far, so each request is built from the record alone.
-    lines: Vec<Line>,
+    log: Log,
     id: String,
     shell: Shell,
     workspace: PathBuf,
@@ -314,10 +437,35 @@ pub(crate) struct Session<C, M> {
     prices: Option<Prices>,
     clock: C,
     model: M,
-    events: Sender<Event>,
-    cancel: CancelSignal,
+    inbox: Inbox,
     prompt: u32,
     prompt_started: Timestamp,
+}
+
+/// The record, the lines written to it, and the client the lines go to.
+///
+/// It is apart from the rest of the session so a line can be written while a model call or a
+/// command, which hold other parts of the session, is still running.
+struct Log {
+    record: Record,
+    // Every line written so far, so each request is built from the record alone.
+    lines: Vec<Line>,
+    events: Sender<Event>,
+}
+
+impl Log {
+    /// Writes a line to the record, then passes it to the client.
+    async fn write(&mut self, clock: &impl Clock, entry: Entry) -> Result<(), SessionError> {
+        let line = self.record.append(clock.now(), entry)?;
+        self.announce(line).await;
+        Ok(())
+    }
+
+    /// Keeps a line that is already on disk and passes it to the client.
+    async fn announce(&mut self, line: Line) {
+        self.lines.push(line.clone());
+        send(&self.events, Event::Recorded(line)).await;
+    }
 }
 
 /// How one model call ended, retries included.
@@ -340,10 +488,20 @@ enum AttemptEnd {
 }
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
+    /// Takes prompts one after another until the session is closed.
+    async fn serve(&mut self) -> Result<(), SessionError> {
+        while let Some(text) = self.inbox.next_prompt().await {
+            self.run_prompt(self.prompt + 1, text).await?;
+        }
+        Ok(())
+    }
+
     /// Runs the prompt with this number until something ends it, and returns why it ended.
     async fn run_prompt(&mut self, number: u32, text: String) -> Result<EndReason, SessionError> {
         self.prompt = number;
         self.prompt_started = self.clock.now();
+        // A cancel taken in while the last prompt ran, after its last step, was meant for it.
+        self.inbox.cancel_waiting = false;
         self.write(Entry::PromptStarted {
             prompt: self.prompt,
             text,
@@ -455,7 +613,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
     /// reason the prompt ends, or none when the model is waiting for the tools' results.
     async fn run_turn(&mut self, turn: u32) -> Result<Option<EndReason>, SessionError> {
-        let request = build_request(&self.lines)?;
+        // Messages that came between steps go into this request rather than the next one.
+        self.write_messages().await?;
+        let request = build_request(&self.log.lines)?;
         self.write(Entry::TurnStarted {
             turn,
             request_sha256: request_sha256(&request),
@@ -488,6 +648,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             return Ok(cut_short);
         }
         if calls.is_empty() {
+            self.write_messages().await?;
+            // No prompt ends as completed with a message the model has not seen.
+            if self.message_unseen() {
+                return Ok(None);
+            }
             return Ok(Some(EndReason::Completed));
         }
         self.run_calls(calls).await
@@ -498,7 +663,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn run_calls(&mut self, calls: Vec<Call>) -> Result<Option<EndReason>, SessionError> {
         let mut ends = None;
         for call in calls {
-            if ends.is_none() && self.cancel.is_waiting() {
+            self.write_messages().await?;
+            if ends.is_none() && self.inbox.take_cancel() {
                 ends = Some(EndReason::Cancelled);
             }
             if ends.is_none() && self.limits.time_left(self.prompt_time()).is_zero() {
@@ -552,10 +718,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         } else {
             TimeLimit::Command(limit)
         };
-        let run = self
-            .shell
-            .run(command, limit, &self.clock, self.cancel.cancelled())
-            .await;
+        let run = self.run_command(command, limit).await?;
         let ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),
@@ -575,6 +738,43 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
         .await?;
         Ok(ends)
+    }
+
+    /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
+    /// written at once.
+    async fn run_command(
+        &mut self,
+        command: &str,
+        limit: TimeLimit,
+    ) -> Result<ShellRun, SessionError> {
+        let (stop, stopped) = oneshot::channel::<()>();
+        // Only a sent stop cancels the command; the sender going away does not.
+        let cancel = async move {
+            if stopped.await.is_err() {
+                pending::<()>().await;
+            }
+        };
+        let mut stop = Some(stop);
+        let running = self.shell.run(command, limit, &self.clock, cancel);
+        tokio::pin!(running);
+        Ok(loop {
+            tokio::select! {
+                biased;
+                run = &mut running => break run,
+                arrival = self.inbox.next() => match arrival {
+                    Arrival::Cancel => {
+                        if let Some(stop) = stop.take() {
+                            // The receiver lives in the command's future, which is still here.
+                            let _ = stop.send(());
+                        }
+                    }
+                    Arrival::Message(text) => {
+                        let entry = Entry::UserMessage { prompt: self.prompt, text };
+                        self.log.write(&self.clock, entry).await?;
+                    }
+                },
+            }
+        })
     }
 
     /// Plans an edit, writes its intent line with both hashes, then makes it. An edit that
@@ -637,7 +837,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     ) -> Result<CallOutcome, SessionError> {
         let mut attempt = 1;
         loop {
-            let Attempt { ended, usage } = self.call_once(request, turn, attempt).await;
+            let Attempt { ended, usage } = self.call_once(request, turn, attempt).await?;
             let failure = match ended {
                 AttemptEnd::Done(Ok(reply)) => return Ok(CallOutcome::Reply(reply)),
                 AttemptEnd::Done(Err(failure)) => failure,
@@ -675,12 +875,20 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(CallOutcome::Ended(reason));
             }
             if let Some(wait) = wait {
-                tokio::select! {
-                    biased;
-                    () = self.cancel.cancelled() => {
-                        return Ok(CallOutcome::Ended(EndReason::Cancelled));
+                let waited = self.clock.sleep(wait);
+                tokio::pin!(waited);
+                loop {
+                    tokio::select! {
+                        biased;
+                        arrival = self.inbox.next() => match arrival {
+                            Arrival::Cancel => return Ok(CallOutcome::Ended(EndReason::Cancelled)),
+                            Arrival::Message(text) => {
+                                let entry = Entry::UserMessage { prompt: self.prompt, text };
+                                self.log.write(&self.clock, entry).await?;
+                            }
+                        },
+                        () = &mut waited => break,
                     }
-                    () = self.clock.sleep(wait) => {}
                 }
             }
             attempt += 1;
@@ -720,8 +928,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// Makes one model call, passing its text on as it arrives, unless the prompt is cancelled
     /// or its time runs out first. Either way the attempt carries the token counts the call
-    /// reported, since the provider bills a call cut off part way too.
-    async fn call_once(&mut self, request: &ModelRequest, turn: u32, attempt: u32) -> Attempt {
+    /// reported, since the provider bills a call cut off part way too. A message that comes
+    /// during the call is written at once.
+    async fn call_once(
+        &mut self,
+        request: &ModelRequest,
+        turn: u32,
+        attempt: u32,
+    ) -> Result<Attempt, SessionError> {
         let time_left = self.limits.time_left(self.prompt_time());
         let out_of_time = self.clock.sleep(time_left);
         let (sink, mut deltas) = DeltaSink::channel();
@@ -730,35 +944,43 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let ended = loop {
             tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => break AttemptEnd::Cancelled,
+                arrival = self.inbox.next() => match arrival {
+                    Arrival::Cancel => break AttemptEnd::Cancelled,
+                    Arrival::Message(text) => self.inbox.held.push(text),
+                },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
                 Some(text) = deltas.recv() => {
-                    // A client that has fallen behind holds up the stream, but not a cancel.
-                    tokio::select! {
-                        biased;
-                        () = self.cancel.cancelled() => break AttemptEnd::Cancelled,
-                        () = send(&self.events, Event::MessageDelta { turn, attempt, text }) => {}
+                    let delta = Event::MessageDelta { turn, attempt, text };
+                    if pass_on(&mut self.inbox, &self.log.events, delta).await == Passed::Cancelled {
+                        break AttemptEnd::Cancelled;
                     }
                 }
                 result = &mut call => {
                     // Text pushed just before the reply came back is still waiting.
                     while let Ok(text) = deltas.try_recv() {
-                        send(&self.events, Event::MessageDelta { turn, attempt, text }).await;
+                        send(&self.log.events, Event::MessageDelta { turn, attempt, text }).await;
                     }
                     break AttemptEnd::Done(result);
                 }
             }
+            for text in self.inbox.held.drain(..) {
+                let entry = Entry::UserMessage {
+                    prompt: self.prompt,
+                    text,
+                };
+                self.log.write(&self.clock, entry).await?;
+            }
         };
-        Attempt {
+        Ok(Attempt {
             ended,
             usage: sink.usage_seen(),
-        }
+        })
     }
 
     /// Writes `prompt_ended` with the totals counted from the record.
     async fn end_prompt(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
         let (prompt_totals, session_totals) =
-            prompt_and_session_totals(&self.lines, self.prices.as_ref());
+            prompt_and_session_totals(&self.log.lines, self.prices.as_ref());
         self.write(Entry::PromptEnded {
             prompt: self.prompt,
             end: end.clone(),
@@ -772,7 +994,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// What the prompt and the session have used, counted from the record, so a resumed prompt
     /// keeps the turns it used before.
     fn used(&self) -> Used {
-        let (prompt, session) = prompt_and_session_totals(&self.lines, self.prices.as_ref());
+        let (prompt, session) = prompt_and_session_totals(&self.log.lines, self.prices.as_ref());
         Used {
             prompt_turns: prompt.turns,
             prompt_time: self.prompt_time(),
@@ -791,15 +1013,59 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// Writes a line to the record, then passes it to the client.
     async fn write(&mut self, entry: Entry) -> Result<(), SessionError> {
-        let line = self.record.append(self.clock.now(), entry)?;
-        self.announce(line).await;
-        Ok(())
+        self.log.write(&self.clock, entry).await
     }
 
     /// Keeps a line that is already on disk and passes it to the client.
     async fn announce(&mut self, line: Line) {
-        self.lines.push(line.clone());
-        send(&self.events, Event::Recorded(line)).await;
+        self.log.announce(line).await;
+    }
+
+    /// Writes a `user_message` line for each message that came and is not written yet.
+    async fn write_messages(&mut self) -> Result<(), SessionError> {
+        for text in self.inbox.take_messages() {
+            self.write(Entry::UserMessage {
+                prompt: self.prompt,
+                text,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Whether a message was written after the last model call started, so the model has not
+    /// seen it.
+    fn message_unseen(&self) -> bool {
+        self.log
+            .lines
+            .iter()
+            .rev()
+            .take_while(|line| !matches!(line.entry, Entry::TurnStarted { .. }))
+            .any(|line| matches!(line.entry, Entry::UserMessage { .. }))
+    }
+}
+
+/// Whether an event reached the client or a cancel came first.
+#[derive(PartialEq, Eq)]
+enum Passed {
+    Sent,
+    Cancelled,
+}
+
+/// Passes an event to a client that may have fallen behind. A client that has fallen behind
+/// holds up the stream, but not a cancel; a message that comes meanwhile is held to be written.
+async fn pass_on(inbox: &mut Inbox, events: &Sender<Event>, event: Event) -> Passed {
+    let sent = send(events, event);
+    tokio::pin!(sent);
+    loop {
+        tokio::select! {
+            biased;
+            arrival = inbox.next() => match arrival {
+                Arrival::Cancel => return Passed::Cancelled,
+                Arrival::Message(text) => inbox.held.push(text),
+            },
+            () = &mut sent => return Passed::Sent,
+        }
     }
 }
 
@@ -810,30 +1076,80 @@ async fn send(events: &Sender<Event>, event: Event) {
     let _ = events.send(event).await;
 }
 
-/// The commands channel, read only for cancels.
-struct CancelSignal {
+/// The commands channel, as the loop reads it.
+struct Inbox {
     commands: Receiver<Command>,
-    // False once every sender is gone, after which no cancel can come.
+    // False once every sender is gone, after which no command can come.
     open: bool,
+    /// Messages taken from the channel that are not written yet.
+    held: Vec<String>,
+    /// A cancel, or a close, taken from the channel and not acted on yet.
+    cancel_waiting: bool,
+    /// Whether a close has come, so the session ends once its prompt has.
+    closing: bool,
 }
 
-impl CancelSignal {
-    /// Resolves when a cancel arrives, and never once no cancel can come.
-    async fn cancelled(&mut self) {
+/// What can come in while a prompt runs.
+enum Arrival {
+    Cancel,
+    Message(String),
+}
+
+impl Inbox {
+    /// Resolves with the next cancel or message while a prompt runs, and never once no command
+    /// can come. A close counts as a cancel.
+    async fn next(&mut self) -> Arrival {
+        if self.take_cancel() {
+            return Arrival::Cancel;
+        }
         while self.open {
             match self.commands.recv().await {
-                Some(Command::Cancel) => return,
+                Some(command) => return self.arrival(command),
                 None => self.open = false,
             }
         }
-        pending::<()>().await;
+        pending().await
     }
 
-    /// Whether a cancel has arrived and not been acted on.
-    fn is_waiting(&mut self) -> bool {
-        match self.commands.try_recv() {
-            Ok(Command::Cancel) => true,
-            Err(_) => false,
+    /// Takes every command already in the channel, and returns every message not written yet.
+    /// A cancel among them waits for `take_cancel`.
+    fn take_messages(&mut self) -> Vec<String> {
+        let mut messages = std::mem::take(&mut self.held);
+        while let Ok(command) = self.commands.try_recv() {
+            match self.arrival(command) {
+                Arrival::Message(text) => messages.push(text),
+                Arrival::Cancel => self.cancel_waiting = true,
+            }
+        }
+        messages
+    }
+
+    /// Whether a cancel has been taken in and not acted on. It counts as acted on now.
+    fn take_cancel(&mut self) -> bool {
+        std::mem::take(&mut self.cancel_waiting)
+    }
+
+    /// Waits, while no prompt runs, for the next prompt's text. Returns none once the session
+    /// is to end: after a close, or once every sender is gone. A cancel is dropped.
+    async fn next_prompt(&mut self) -> Option<String> {
+        while self.open && !self.closing {
+            match self.commands.recv().await {
+                Some(Command::Message(text)) => return Some(text),
+                Some(Command::Cancel) => {}
+                Some(Command::Close) | None => return None,
+            }
+        }
+        None
+    }
+
+    fn arrival(&mut self, command: Command) -> Arrival {
+        match command {
+            Command::Message(text) => Arrival::Message(text),
+            Command::Cancel => Arrival::Cancel,
+            Command::Close => {
+                self.closing = true;
+                Arrival::Cancel
+            }
         }
     }
 }
