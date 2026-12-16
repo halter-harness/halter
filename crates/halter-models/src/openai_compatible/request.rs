@@ -111,7 +111,57 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::turn_requests::turn_requests;
     use halter_core::model::{Effort, ProviderContent};
+
+    /// The bytes a value is sent as. Two values can be equal and still be sent as different
+    /// bytes, and the cache reads bytes.
+    fn sent(value: &Value) -> String {
+        value.to_string()
+    }
+
+    /// Whether `after`'s messages start with every byte of `before`'s. The last message of
+    /// `before` may have grown, since two user messages in a row are sent as one text.
+    fn starts_with(after: &[Value], before: &[Value]) -> bool {
+        let Some((last, earlier)) = before.split_last() else {
+            return true;
+        };
+        let Some(grown_last) = after.get(earlier.len()) else {
+            return false;
+        };
+        let same_start = earlier
+            .iter()
+            .zip(after)
+            .all(|(one, other)| sent(one) == sent(other));
+        let last_kept = sent(last) == sent(grown_last)
+            || last["role"] == "user"
+                && grown_last["role"] == "user"
+                && grown_last["content"]
+                    .as_str()
+                    .zip(last["content"].as_str())
+                    .is_some_and(|(grown, kept)| grown.starts_with(kept));
+        same_start && last_kept
+    }
+
+    // The cache is read up to the first byte that differs, so a change to an earlier part makes
+    // every later turn pay for the whole history again.
+    #[test]
+    fn each_turns_body_starts_with_everything_the_turn_before_sent() {
+        let bodies: Vec<Value> = turn_requests()
+            .iter()
+            .map(|request| body("example-flash", request))
+            .collect();
+        assert_eq!(bodies.len(), 7);
+
+        for pair in bodies.windows(2) {
+            let (before, after) = (&pair[0], &pair[1]);
+            assert_eq!(before["tools"].to_string(), after["tools"].to_string());
+            let earlier = before["messages"].as_array().expect("a body has messages");
+            let later = after["messages"].as_array().expect("a body has messages");
+            assert!(later.len() > earlier.len() || later != earlier);
+            assert!(starts_with(later, earlier), "{before}\n{after}");
+        }
+    }
 
     fn ask(text: &str) -> Message {
         Message::User {
