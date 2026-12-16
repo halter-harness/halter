@@ -492,12 +492,16 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
 
     halter.written.wait_for("Say what you want done");
     halter.press("/view outline\r");
-    // Only the cells that changed are written, so the status line comes in pieces, and the
-    // key names differ on a Mac.
-    halter.written.wait_for("outline · ");
+    // Only the cells that changed are written, so the status line's words come in pieces that
+    // differ from one machine to the next. The setting is saved before the screen redraws, so
+    // the redraw that follows is the moment to look for the file.
+    let ui_toml = scratch.path().join("home/.halter/ui.toml");
+    halter
+        .written
+        .wait_until("ui.toml to be saved", || ui_toml.exists());
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let kept = std::fs::read_to_string(scratch.path().join("home/.halter/ui.toml")).unwrap();
+    let kept = std::fs::read_to_string(&ui_toml).unwrap();
     assert_eq!(kept, "view = \"outline\"\n");
 
     let mut again = OnTerminal::start(&scratch);
