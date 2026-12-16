@@ -775,7 +775,12 @@ mod tests {
     #[test]
     fn a_second_prompt_starts_a_new_rope_after_an_empty_row() {
         let mut state = finished();
-        state.take_event(prompt_started(5, "01:00.000", "now leap years"));
+        state.take_event(prompt_started(
+            5,
+            "01:00.000",
+            "now make leap years work too: 29 February is a real day in 2028 but not in 2027, \
+             and the check should say why when it refuses a date",
+        ));
         let buffer = drawn(&mut state, 100, 38, "01:00.500");
         assert_fixture("second-prompt", &buffer);
     }
@@ -812,6 +817,94 @@ mod tests {
         assert!(wide.to_string().ends_with("  deepseek-flash"));
         let narrow = header(&facts(), fits - 1, &DARK);
         assert_eq!(narrow.to_string(), left);
+    }
+
+    #[test]
+    fn a_long_conversation_shows_its_newest_lines_above_an_empty_row() {
+        let mut state = waiting();
+        let long: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+        state.take_event(delta(&long.join("\n")));
+        let buffer = drawn(&mut state, 100, 38, "00:01.000");
+        let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
+        let first_writing_row = usize::from(writing_rows(&buffer)[0]);
+
+        assert_eq!(
+            rows[first_writing_row - 1],
+            "",
+            "the row above the writing area"
+        );
+        assert_eq!(rows[first_writing_row - 2], "   │  line 60");
+        assert_eq!(
+            rows[3],
+            format!("   │  line {}", 60 - (first_writing_row - 2 - 3))
+        );
+    }
+
+    #[test]
+    fn the_writing_area_wraps_its_text_at_the_right_margin_less_one() {
+        let mut state = finished();
+        state.take_paste(&"x".repeat(90));
+        assert_eq!(
+            writing_rows(&drawn(&mut state, 100, 38, "00:50.000")).len(),
+            3
+        );
+        state.take_paste("x");
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        assert_eq!(writing_rows(&buffer).len(), 4);
+        let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
+        let top = usize::from(writing_rows(&buffer)[0]);
+        assert_eq!(rows[top + 1], format!("   ┃  {}", "x".repeat(90)));
+        assert_eq!(rows[top + 2], "   ┃  x");
+    }
+
+    #[test]
+    fn text_past_a_full_writing_area_stays_off_its_padding_rows() {
+        let mut state = finished();
+        let lines: Vec<String> = (1..=30).map(|n| format!("draft {n}")).collect();
+        state.take_paste(&lines.join("\n"));
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        let rows: Vec<String> = text(&buffer).lines().map(str::to_owned).collect();
+        let panel = writing_rows(&buffer);
+
+        assert_eq!(rows[usize::from(panel[0])], "   ┃");
+        assert_eq!(
+            rows[usize::from(*panel.last().expect("the panel has rows"))],
+            "   ┃"
+        );
+        assert_eq!(rows[usize::from(panel[panel.len() - 2])], "   ┃  draft 30");
+    }
+
+    #[test]
+    fn a_long_value_in_a_table_without_notes_is_cut_a_column_before_the_edge() {
+        let mut long = facts();
+        long.model = "a-model-with-a-very-long-name-indeed".to_owned();
+        let table = Table::fitting(44);
+        let row = table.row("model", &long.model, "", &DARK).to_string();
+
+        assert_eq!(row, "       model       │ a-model-with-a-very ");
+        assert_eq!(display_width(&row), table.right + 1);
+    }
+
+    #[test]
+    fn the_status_line_keeps_the_meter_and_drops_the_hints_when_both_do_not_fit() {
+        let state = finished();
+        let hints = "   return send · ⌃J new line · ⌃D quit";
+        let meter = "context ━━━━━━━━ 2%   cache 96%   $0.0041";
+        let both = display_width(hints) + 2 + display_width(meter) + MARGIN;
+        let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+
+        assert_eq!(line(both), format!("{hints}  {meter}"));
+        assert_eq!(line(both - 1).trim_start(), meter);
+        assert_eq!(display_width(&line(both - 1)), both - 1 - MARGIN);
+        let alone = MARGIN + display_width(meter) + MARGIN;
+        assert_eq!(line(alone).trim_start(), meter);
+        assert_eq!(line(alone - 1), hints);
+    }
+
+    #[test]
+    fn the_meter_starts_with_its_first_part() {
+        let spans = meter_spans(None, &facts(), &DARK);
+        assert_eq!(spans[0].content, "context ");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! ask for, and redraws when something changed.
 
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -62,7 +62,7 @@ pub(crate) fn run_screen(
             changed = false;
             last_frame = Some(now);
         }
-        wait_for_the_terminal(FRAME)?;
+        wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
         // Keys that came are read, and so is a change of the window's size, which comes as a
         // signal and not as input.
         while event::poll(Duration::ZERO)? {
@@ -90,9 +90,8 @@ pub(crate) fn run_screen(
 ///
 /// The terminal library reads a hung-up terminal over and over without returning, so this
 /// checks first, and the library is only asked once there is something to read.
-fn wait_for_the_terminal(most: Duration) -> io::Result<()> {
-    let input = io::stdin();
-    let mut watched = [PollFd::new(input.as_fd(), PollFlags::POLLIN)];
+fn wait_for_the_terminal(input: BorrowedFd, most: Duration) -> io::Result<()> {
+    let mut watched = [PollFd::new(input, PollFlags::POLLIN)];
     let timeout = PollTimeout::try_from(most).unwrap_or(PollTimeout::MAX);
     match poll(&mut watched, timeout) {
         Ok(_) | Err(Errno::EINTR) => {}
@@ -114,4 +113,39 @@ fn wait_for_the_terminal(most: Duration) -> io::Result<()> {
 /// The time from `then` to `now`, or none when the clock went back.
 fn since(then: jiff::Timestamp, now: jiff::Timestamp) -> Duration {
     Duration::try_from(now.duration_since(then)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::Write;
+
+    use nix::pty::openpty;
+
+    use super::*;
+
+    #[test]
+    fn a_terminal_whose_window_has_gone_is_reported() {
+        let pty = openpty(None, None).expect("the machine has pseudo-terminals");
+        drop(pty.master);
+
+        let waited = wait_for_the_terminal(pty.slave.as_fd(), Duration::ZERO);
+
+        assert_eq!(
+            waited.map_err(|error| error.kind()),
+            Err(io::ErrorKind::BrokenPipe)
+        );
+    }
+
+    #[test]
+    fn a_terminal_that_is_still_there_is_fine_with_or_without_input() {
+        let pty = openpty(None, None).expect("the machine has pseudo-terminals");
+        assert!(wait_for_the_terminal(pty.slave.as_fd(), Duration::ZERO).is_ok());
+
+        let mut keyboard = File::from(pty.master);
+        keyboard
+            .write_all(b"x\n")
+            .expect("the terminal takes input");
+        assert!(wait_for_the_terminal(pty.slave.as_fd(), Duration::ZERO).is_ok());
+    }
 }
