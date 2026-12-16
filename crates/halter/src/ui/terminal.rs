@@ -5,6 +5,7 @@ use std::io::{self, IsTerminal, Stdout, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::panic;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nix::fcntl::OFlag;
@@ -24,6 +25,10 @@ use ratatui::crossterm::terminal::{
 use ratatui::crossterm::{Command, cursor, execute};
 
 use crate::ui::background::{self, Shade};
+
+/// Whether Halter has taken the alternate screen and not yet given it back, so its last frame
+/// is still there to wipe.
+static ON_ALTERNATE_SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// The terminal, drawn on through standard output.
 pub(crate) type Screen = Terminal<CrosstermBackend<Stdout>>;
@@ -63,6 +68,8 @@ pub(crate) fn take_back(mouse: Mouse) -> io::Result<()> {
     // cannot pass over the request.
     let keys_told_apart =
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES);
+    // Set before the screen is taken, so a way out part way through still wipes what was drawn.
+    ON_ALTERNATE_SCREEN.store(true, Ordering::SeqCst);
     enable_raw_mode()
         .and_then(|()| {
             execute!(
@@ -110,10 +117,8 @@ pub(crate) fn give_back() {
     // second call comes after the alternate screen is left, where a shell that runs a program
     // has already taken its own settings off.
     let _ = execute!(out, PopKeyboardEnhancementFlags);
-    // A terminal set to draw the alternate screen on the normal one, as tmux can be, would
-    // keep the last frame above whatever comes next, so the frame is wiped first.
-    let _ = execute!(out, ResetColor, Clear(ClearType::All), cursor::MoveTo(0, 0));
-    let _ = execute!(out, LeaveAlternateScreen);
+    let _ =
+        out.write_all(leave_codes(ON_ALTERNATE_SCREEN.swap(false, Ordering::SeqCst)).as_bytes());
     let _ = execute!(out, cursor::Show);
     let _ = out.flush();
     let _ = disable_raw_mode();
@@ -169,11 +174,32 @@ fn give_back_codes() -> String {
     let _ = DisableBracketedPaste.write_ansi(&mut codes);
     let _ = DisableFocusChange.write_ansi(&mut codes);
     let _ = PopKeyboardEnhancementFlags.write_ansi(&mut codes);
-    let _ = ResetColor.write_ansi(&mut codes);
-    let _ = Clear(ClearType::All).write_ansi(&mut codes);
-    let _ = cursor::MoveTo(0, 0).write_ansi(&mut codes);
-    let _ = LeaveAlternateScreen.write_ansi(&mut codes);
+    codes.push_str(&leave_codes(
+        ON_ALTERNATE_SCREEN.swap(false, Ordering::SeqCst),
+    ));
     let _ = cursor::Show.write_ansi(&mut codes);
+    codes
+}
+
+/// The codes that leave the alternate screen, wiping it first when `on_alternate_screen`.
+///
+/// A terminal set to draw the alternate screen on the normal one, as tmux can be, would keep the
+/// last frame above whatever comes next. The wipe takes every line below the top one, then the
+/// top one: such a terminal can save a clear of the whole screen into its scrollback, and does
+/// not save these. Once the screen
+/// has been left, a wipe would take the normal screen's text, such as the printed conversation,
+/// so it comes only while Halter still holds the alternate screen.
+fn leave_codes(on_alternate_screen: bool) -> String {
+    let mut codes = String::new();
+    // Writing into a string cannot fail.
+    if on_alternate_screen {
+        let _ = ResetColor.write_ansi(&mut codes);
+        let _ = cursor::MoveTo(0, 1).write_ansi(&mut codes);
+        let _ = Clear(ClearType::FromCursorDown).write_ansi(&mut codes);
+        let _ = cursor::MoveTo(0, 0).write_ansi(&mut codes);
+        let _ = Clear(ClearType::CurrentLine).write_ansi(&mut codes);
+    }
+    let _ = LeaveAlternateScreen.write_ansi(&mut codes);
     codes
 }
 
@@ -249,9 +275,16 @@ mod tests {
             .expect("leaves the alternate screen");
         let mouse = bytes.find("\u{1b}[?1000l").expect("gives the mouse back");
         let cursor = bytes.find("\u{1b}[?25h").expect("shows the cursor");
-        let cleared = bytes.find("\u{1b}[2J").expect("clears the screen");
         assert!(mouse < leave && leave < cursor, "{bytes:?}");
-        assert!(cleared < leave, "{bytes:?}");
+    }
+
+    #[test]
+    fn the_alternate_screen_is_wiped_from_the_top_only_while_halter_holds_it() {
+        assert_eq!(
+            leave_codes(true),
+            "\u{1b}[0m\u{1b}[2;1H\u{1b}[J\u{1b}[1;1H\u{1b}[2K\u{1b}[?1049l"
+        );
+        assert_eq!(leave_codes(false), "\u{1b}[?1049l");
     }
 
     #[test]

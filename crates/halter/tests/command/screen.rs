@@ -45,6 +45,9 @@ const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
+/// Wipes every line of the screen below the top one, then the top one.
+const WIPE_SCREEN: &str = "\u{1b}[2;1H\u{1b}[J\u{1b}[1;1H\u{1b}[2K";
+
 /// Ends a frame the terminal shows all at once.
 const END_FRAME: &str = "\u{1b}[?2026l";
 
@@ -273,8 +276,8 @@ fn assert_terminal_given_back(written: &str) {
     // Wiped after the last frame, so a terminal that draws the alternate screen on the normal
     // one keeps nothing of it.
     let cleared = written[..left]
-        .rfind(CLEAR_SCREEN)
-        .expect("the screen was cleared");
+        .rfind(WIPE_SCREEN)
+        .expect("the screen was wiped");
     assert!(last_frame < cleared, "{written:?}");
     assert!(
         entered < keys_apart
