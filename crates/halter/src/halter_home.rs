@@ -1,0 +1,83 @@
+//! Halter's home folder, `$HALTER_HOME` or else `~/.halter`, and the files Halter keeps there.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// The sessions folder for this command: the flag, else `sessions` in Halter's home folder.
+pub(crate) fn sessions_dir(flag: Option<PathBuf>) -> Result<PathBuf, String> {
+    match flag {
+        Some(folder) => Ok(folder),
+        None => Ok(halter_home()
+            .map_err(|unset| format!("{unset}, so give --session-dir"))?
+            .join("sessions")),
+    }
+}
+
+/// The profile for this command: the flag, else `profile.toml` in Halter's home folder.
+pub(crate) fn profile_path(flag: Option<PathBuf>) -> Result<PathBuf, String> {
+    match flag {
+        Some(file) => Ok(file),
+        None => Ok(halter_home()
+            .map_err(|unset| format!("{unset}, so give --profile"))?
+            .join("profile.toml")),
+    }
+}
+
+/// Halter's home folder, from the environment.
+fn halter_home() -> Result<PathBuf, String> {
+    choose(std::env::var_os("HALTER_HOME"), std::env::var_os("HOME"))
+}
+
+fn choose(halter_home: Option<OsString>, home: Option<OsString>) -> Result<PathBuf, String> {
+    // An empty variable counts as unset, as a shell's `HALTER_HOME= halter run` means.
+    let set = |value: Option<OsString>| value.filter(|value| !value.is_empty());
+    if let Some(halter_home) = set(halter_home) {
+        return Ok(PathBuf::from(halter_home));
+    }
+    match set(home) {
+        Some(home) => Ok(PathBuf::from(home).join(".halter")),
+        None => Err("neither HALTER_HOME nor HOME is set".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the chooser takes each variable as an Option"
+    )]
+    fn some(text: &str) -> Option<OsString> {
+        Some(text.into())
+    }
+
+    #[test]
+    fn a_flag_wins_over_the_home_folder() {
+        assert_eq!(
+            sessions_dir(Some("/flag".into())),
+            Ok(PathBuf::from("/flag"))
+        );
+        assert_eq!(
+            profile_path(Some("/flag.toml".into())),
+            Ok(PathBuf::from("/flag.toml"))
+        );
+    }
+
+    #[test]
+    fn halter_home_wins_over_home() {
+        let chosen = choose(some("/halter"), some("/home/a"));
+        assert_eq!(chosen, Ok(PathBuf::from("/halter")));
+    }
+
+    #[test]
+    fn home_gives_the_dot_folder_and_an_empty_halter_home_is_unset() {
+        let chosen = choose(some(""), some("/home/a"));
+        assert_eq!(chosen, Ok(PathBuf::from("/home/a/.halter")));
+    }
+
+    #[test]
+    fn no_home_at_all_is_refused() {
+        assert!(choose(None, some("")).is_err());
+    }
+}

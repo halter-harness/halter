@@ -125,7 +125,7 @@ fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
 /// Text from a command or the model as it is safe to print to a terminal: control characters
 /// other than newline and tab are written as escapes, so output cannot move the cursor, clear
 /// the screen or set the clipboard.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_control() && c != '\n' && c != '\t' {

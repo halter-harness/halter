@@ -6,8 +6,8 @@ use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session}
 use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::exit::Outcome;
+use crate::halter_home::sessions_dir;
 use crate::prompt_text::read_prompt;
-use crate::sessions_dir::sessions_dir;
 use crate::{ResumeArgs, build_info};
 
 /// Resumes a session with the model its record names, and says how the prompt ended.
@@ -19,7 +19,7 @@ pub(crate) fn resume(args: ResumeArgs) -> Outcome {
 
 fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let prompt = args.prompt.as_deref().map(read_prompt).transpose()?;
-    let limits = args.common.limits();
+    let limits = args.common.caps.limits();
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
     // The model and its endpoint come from the record, so the session carries on as it began.

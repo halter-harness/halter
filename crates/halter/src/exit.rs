@@ -1,5 +1,7 @@
 //! How a command ended, as an exit status and the one last line on standard error.
 
+use std::io::{self, Write};
+
 use halter_core::event::EndReason;
 use halter_core::record::RecordError;
 use halter_core::session::SessionError;
@@ -24,6 +26,14 @@ const BUG: u8 = 101;
 
 /// The prompt was cancelled, the status a shell gives a process stopped by Ctrl-C.
 pub(crate) const CANCELLED: u8 = 130;
+
+/// Writes Halter's last line to standard error.
+///
+/// A terminal that has gone, as after a hang-up, cannot show the line, so a failed write is
+/// ignored rather than turned into a panic.
+pub(crate) fn print_last_line(line: &str) {
+    let _ = writeln!(io::stderr(), "halter: {line}");
+}
 
 /// How a command ended.
 #[derive(Debug)]
