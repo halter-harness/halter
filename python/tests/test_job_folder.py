@@ -17,7 +17,12 @@ from harbor.models.trial.error_policy import ERROR_POLICIES
 from harbor.models.trial.result import AgentInfo, ExceptionInfo, ModelInfo, TrialResult
 from harbor.models.verifier.result import VerifierResult
 
-from halter_harness.error_classes import COUNTED_FOR_CLASS, GRADER_CRASH, Counted
+from halter_harness.error_classes import (
+    COUNTED_FOR_CLASS,
+    GRADER_CRASH,
+    GRADER_GAVE_NO_REWARD,
+    Counted,
+)
 from halter_harness.job_folder import Job, JobRefused, Tokens, Trial, read_job
 
 START = datetime(2027, 1, 10, 9, 0, tzinfo=UTC)
@@ -203,9 +208,33 @@ def test_a_crash_is_a_graded_try_with_the_grader_reward(tmp_path: Path, reward: 
     assert trial.exception_class == "NonZeroAgentExitCodeError"
 
 
+@pytest.mark.parametrize("rewards", [None, {}])
+def test_a_graded_ending_whose_grader_wrote_nothing_is_a_lost_try(
+    tmp_path: Path, rewards: dict[str, float | int] | None
+):
+    trial = read_one(tmp_path, MadeUpTrial(rewards=rewards, exception="AgentTimeoutError"))
+    assert (trial.reward, trial.lost_class) == (None, GRADER_GAVE_NO_REWARD)
+    assert trial.exception_class == "AgentTimeoutError"
+
+
+def test_a_graded_ending_with_other_numbers_but_no_reward_is_refused(tmp_path: Path):
+    trials = [MadeUpTrial(rewards={"tests_passed": 1}, exception="AgentTimeoutError")]
+    assert "the grader wrote no number named 'reward'" in reasons_for(tmp_path, trials)
+
+
 def test_a_crashed_grader_minus_one_is_a_lost_try(tmp_path: Path):
     trial = read_one(tmp_path, MadeUpTrial(rewards={"reward": -1}))
     assert (trial.reward, trial.lost_class) == (None, GRADER_CRASH)
+
+
+@pytest.mark.parametrize(
+    ("written", "counted"), [(1.0, (1, None)), (0.0, (0, None)), (-1.0, (None, GRADER_CRASH))]
+)
+def test_a_reward_written_as_a_float_counts_like_the_whole_number(
+    tmp_path: Path, written: float, counted: tuple[int | None, str | None]
+):
+    trial = read_one(tmp_path, MadeUpTrial(rewards={"reward": written}))
+    assert (trial.reward, trial.lost_class) == counted
 
 
 def test_the_number_named_reward_decides_among_several(tmp_path: Path):
@@ -217,14 +246,14 @@ def test_a_trial_without_token_counts_has_none(tmp_path: Path):
     assert read_one(tmp_path, MadeUpTrial(tokens=None)).harbor_tokens is None
 
 
-@pytest.mark.parametrize("reward", [0.5, 2, -0.5])
+@pytest.mark.parametrize("reward", [0.5, 2, -0.5, -2])
 def test_a_reward_that_is_not_pass_or_fail_is_refused(tmp_path: Path, reward: float):
     reasons = reasons_for(tmp_path, [MadeUpTrial(rewards={"reward": reward})])
     assert f"reward {reward} is neither pass, fail nor a crashed grader's -1" in reasons
 
 
-@pytest.mark.parametrize("rewards", [None, {"tests_passed": 1}])
-def test_a_graded_trial_without_a_reward_is_refused(
+@pytest.mark.parametrize("rewards", [None, {}, {"tests_passed": 1}])
+def test_a_trial_with_no_error_and_no_reward_is_refused(
     tmp_path: Path, rewards: dict[str, float | int] | None
 ):
     reasons = reasons_for(tmp_path, [MadeUpTrial(rewards=rewards)])

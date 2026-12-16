@@ -23,6 +23,11 @@ class Counted(StrEnum):
 # passes on as a valid reward.
 GRADER_CRASH = "GraderCrash"
 
+# The eval tool's own class for a trial whose agent ended with a graded class and whose grader
+# then wrote nothing. Harbor keeps only a trial's first exception, so the grader's own failure,
+# such as a timeout on a solution that hangs, is not in the trial's result.
+GRADER_GAVE_NO_REWARD = "GraderGaveNoReward"
+
 COUNTED_FOR_CLASS: dict[str, Counted] = {
     # The agent ended in a way that is its own doing: the work is graded as it stands.
     "NonZeroAgentExitCodeError": Counted.GRADED,
@@ -90,6 +95,7 @@ COUNTED_FOR_CLASS: dict[str, Counted] = {
     "RewardFileEmptyError": Counted.LOST,
     "VerifierOutputParseError": Counted.LOST,
     GRADER_CRASH: Counted.LOST,
+    GRADER_GAVE_NO_REWARD: Counted.LOST,
     # Harbor counts a cancelled trial as lost. Here the job is read only after it has run.
     "CancelledError": Counted.UNFINISHED,
 }

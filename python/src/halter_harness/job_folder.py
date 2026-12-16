@@ -16,7 +16,12 @@ from harbor.models.job.result import JobResult
 from harbor.models.trial.result import TrialResult
 from pydantic import ValidationError
 
-from halter_harness.error_classes import COUNTED_FOR_CLASS, GRADER_CRASH, Counted
+from halter_harness.error_classes import (
+    COUNTED_FOR_CLASS,
+    GRADER_CRASH,
+    GRADER_GAVE_NO_REWARD,
+    Counted,
+)
 
 RESULT_FILENAME = "result.json"
 
@@ -186,13 +191,22 @@ def _outcome(result: TrialResult) -> _Outcome | str:
             return f"ended with {exception_class}, so the job has not finished"
         if counted is Counted.LOST:
             return _Outcome(reward=None, lost_class=exception_class)
+        if not _rewards(result):
+            return _Outcome(reward=None, lost_class=GRADER_GAVE_NO_REWARD)
     return _graded_outcome(result)
+
+
+def _rewards(result: TrialResult) -> dict[str, float | int]:
+    """Every number the grader wrote, empty when it wrote none."""
+    if result.verifier_result is None or result.verifier_result.rewards is None:
+        return {}
+    return result.verifier_result.rewards
 
 
 def _graded_outcome(result: TrialResult) -> _Outcome | str:
     """Read the reward of a trial whose grade counts."""
-    rewards = result.verifier_result.rewards if result.verifier_result else None
-    if not rewards or REWARD_KEY not in rewards:
+    rewards = _rewards(result)
+    if REWARD_KEY not in rewards:
         return f"the grader wrote no number named {REWARD_KEY!r}"
     reward = rewards[REWARD_KEY]
     if reward == -1:
