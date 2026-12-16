@@ -626,11 +626,25 @@ fn a_reader_refuses_what_opening_refuses() {
     fs::write(scratch.record_file(), text).unwrap();
     let error = read_lines(scratch.sessions(), SESSION).unwrap_err();
     assert!(matches!(error, RecordError::Damaged { .. }), "got {error}");
+}
 
-    fs::remove_file(scratch.record_file()).unwrap();
+// A session makes its folder, then its file, then writes line 0, and a reader takes no lock that
+// would keep it out of those moments.
+#[test]
+fn a_reader_finds_a_session_that_has_not_written_line_0_not_started() {
+    let scratch = Scratch::new();
+    let folder = scratch.sessions().join(SESSION);
+    fs::create_dir_all(&folder).unwrap();
     let error = read_lines(scratch.sessions(), SESSION).unwrap_err();
     assert!(
-        matches!(error, RecordError::Damaged { line: 0, .. }),
+        matches!(error, RecordError::NotStarted { .. }),
+        "got {error}"
+    );
+
+    fs::write(scratch.record_file(), br#"{"seq":0,"parent":null,"#).unwrap();
+    let error = read_lines(scratch.sessions(), SESSION).unwrap_err();
+    assert!(
+        matches!(error, RecordError::NotStarted { .. }),
         "got {error}"
     );
 }

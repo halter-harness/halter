@@ -79,6 +79,7 @@ impl From<RecordError> for Outcome {
             RecordError::BadSessionId(_)
             | RecordError::AlreadyExists { .. }
             | RecordError::NotFound { .. }
+            | RecordError::NotStarted { .. }
             | RecordError::InUse { .. } => Outcome::CannotRun(text),
             RecordError::Io { .. }
             | RecordError::Unwritable { .. }
