@@ -43,7 +43,7 @@
    ┃    Say what you want done next
    ┃
 
-   return send · ⌃J new line · ⌃D quit                  context ━━━━━━━━ 2%   cache 96%   $0.0164
+   return send · ⌃J new line · / commands · ? keys      context ━━━━━━━━ 2%   cache 96%   $0.0164
 --- fills
 
 

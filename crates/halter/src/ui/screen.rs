@@ -15,8 +15,10 @@ use crate::text_log::shown;
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, plain,
 };
+use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, State};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, marks};
@@ -90,17 +92,26 @@ pub(crate) fn draw(
     }
     let width = usize::from(area.width);
     put(buffer, area, 1, &header(facts, width, theme));
-    let spacing = Spacing::for_rows(area.height);
+    if state.key_list_open {
+        draw_key_list(frame, state, facts, look);
+        return;
+    }
+    let spacing = state
+        .spacing
+        .unwrap_or_else(|| Spacing::for_rows(area.height));
     let pad = spacing.padding();
     let writing_rows = writing_rows(state, area, spacing);
     // The writing area sits above an empty row, when there is room for one, and the status
     // line.
     let writing_top = area.height - 1 - pad - writing_rows;
-    // Messages waiting to be read sit above the writing area, with an empty row between.
+    // The command list sits above the writing area, with an empty row between.
+    let list_top = draw_command_list(frame.buffer_mut(), state, writing_top, pad, look);
+    let buffer = frame.buffer_mut();
+    // Messages waiting to be read sit above that, with an empty row between.
     let unread = waiting_lines(state, width, look);
-    let room = writing_top.saturating_sub(HEADER_ROWS + 3);
+    let room = list_top.saturating_sub(HEADER_ROWS + 3);
     let unread_rows = u16::try_from(unread.len()).unwrap_or(u16::MAX).min(room);
-    let unread_top = writing_top - unread_rows - u16::from(unread_rows > 0) * pad;
+    let unread_top = list_top - unread_rows - u16::from(unread_rows > 0) * pad;
     for (row, line) in (unread_top..).zip(unread.iter().take(usize::from(unread_rows))) {
         put(buffer, area, row, line);
     }
@@ -125,6 +136,102 @@ pub(crate) fn draw(
     draw_writing(frame, state, writing_top, writing_rows, pad, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
+}
+
+/// The key list in place of the conversation and the writing area, with how the list reads
+/// on the other kind of keyboard at its foot.
+fn draw_key_list(frame: &mut Frame, state: &mut State, facts: &Facts, look: &Look) {
+    let area = frame.area();
+    let width = usize::from(area.width);
+    let buffer = frame.buffer_mut();
+    let lines = key_list_lines(width, &look.keys, &look.theme);
+    let foot = area.height - 3;
+    let list = Rect::new(
+        0,
+        HEADER_ROWS + 1,
+        area.width,
+        foot.saturating_sub(HEADER_ROWS + 2),
+    );
+    let rows = usize::from(list.height);
+    state.key_list_top = state.key_list_top.min(lines.len().saturating_sub(rows));
+    state.key_list_fits = lines.len() <= rows;
+    put_lines(buffer, list, &lines, state.key_list_top);
+    let elsewhere = cut(
+        look.keys.elsewhere,
+        width.saturating_sub(TEXT_START + MARGIN),
+    );
+    let elsewhere = Line::from(vec![
+        Span::raw(" ".repeat(TEXT_START)),
+        Span::styled(elsewhere, Style::new().fg(look.theme.faint)),
+    ]);
+    put(buffer, area, foot, &elsewhere);
+    let status = status_line(state, facts, width, look);
+    put(buffer, area, area.height - 1, &status);
+}
+
+/// The columns a command list row gives its label.
+const LABEL_WIDTH: usize = 11;
+
+/// Draws the command list above the writing area, when the text being written has choices,
+/// and says the row the list starts at, or `writing_top` when nothing is listed. The list
+/// shows as many rows as fit above the conversation's few rows, the chosen one among them.
+fn draw_command_list(
+    buffer: &mut Buffer,
+    state: &State,
+    writing_top: u16,
+    pad: u16,
+    look: &Look,
+) -> u16 {
+    let (choices, chosen) = state.command_list();
+    let room = usize::from(writing_top.saturating_sub(HEADER_ROWS + 3 + 3 * pad));
+    let shown = choices.len().min(room);
+    if shown == 0 {
+        return writing_top;
+    }
+    let first = (chosen + 1).saturating_sub(shown);
+    let rows = u16::try_from(shown).unwrap_or(0) + 2 * pad;
+    let top = writing_top - pad - rows;
+    let width = buffer.area.width;
+    let margin = u16::try_from(MARGIN).unwrap_or(0);
+    let panel = Rect::new(margin, top, width.saturating_sub(2 * margin), rows);
+    let theme = &look.theme;
+    buffer.set_style(panel, Style::new().bg(theme.writing_fill));
+    for (row, (index, choice)) in
+        (top + pad..).zip(choices.iter().enumerate().skip(first).take(shown))
+    {
+        let picked = index == chosen;
+        let fill = if picked {
+            theme.chosen_fill
+        } else {
+            theme.writing_fill
+        };
+        buffer.set_style(
+            Rect::new(panel.x, row, panel.width, 1),
+            Style::new().bg(fill),
+        );
+        let line = choice_line(choice, picked, usize::from(width), theme);
+        buffer.set_line(margin, row, &line, panel.width);
+    }
+    top
+}
+
+/// One row of the command list: its label, and what it does cut to fit.
+fn choice_line(choice: &Choice, picked: bool, width: usize, theme: &Theme) -> Line<'static> {
+    let label = Style::new().fg(theme.text);
+    let (label, about) = if picked {
+        (
+            label.add_modifier(Modifier::BOLD),
+            Style::new().fg(theme.text),
+        )
+    } else {
+        (label, Style::new().fg(theme.quiet))
+    };
+    let room = width.saturating_sub(TEXT_START + LABEL_WIDTH + 2 * MARGIN);
+    Line::from(vec![
+        Span::raw(" ".repeat(TEXT_START - MARGIN)),
+        Span::styled(format!("{:<LABEL_WIDTH$}", choice.label), label),
+        Span::styled(cut(choice.about, room.max(1)), about),
+    ])
 }
 
 /// Writes one line at a row, clipped to the window.
@@ -331,6 +438,8 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
     let area = frame.area();
     let fill = Style::new().bg(theme.writing_fill);
     let bar = match state.activity {
+        // A command runs on the screen and not in the session, so its bar is neither colour.
+        _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
         Activity::Waiting(_) | Activity::Working if state.stop_armed => theme.red,
         Activity::Waiting(_) | Activity::Working => theme.amber,
@@ -435,6 +544,14 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         format!("{} again to stop{stays}", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
+    } else if state.key_list_open && !state.key_list_fits {
+        format!("{} closes · ↑ ↓ {} scroll", keys.escape, keys.page)
+    } else if state.key_list_open {
+        format!("{} closes", keys.escape)
+    } else if !state.command_list().0.is_empty() {
+        format!("↑ ↓ choose · {} run · {} close", keys.send, keys.escape)
+    } else if state.typing_command() {
+        format!("{} run · {} clear", keys.send, keys.escape)
     } else if state.scrolled_to.is_some() {
         format!("scrolled up · {} back to the newest", keys.newest)
     } else if state.view != View::Folded {
@@ -456,12 +573,12 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     } else {
         match state.activity {
             Activity::Idle => format!(
-                "{} send · {} new line · {} quit",
-                keys.send, keys.new_line, keys.quit
+                "{} send · {} new line · / commands · ? keys",
+                keys.send, keys.new_line
             ),
             Activity::Waiting(_) | Activity::Working => format!(
-                "{} message · {} {} stop",
-                keys.send, keys.escape, keys.escape
+                "{} {} stop · {} adds a message · ? keys",
+                keys.escape, keys.escape, keys.send
             ),
         }
     };
@@ -477,11 +594,12 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     let meter = meter_spans(state.meter.as_ref(), facts, theme);
     let meter_width: usize = meter.iter().map(Span::width).sum();
     // When both don't fit with a gap of two, the meter stays, since it shows what nothing
-    // else does, and the hints are behind a key anyway.
+    // else does, and the hints are behind a key anyway. A note says what the last key did,
+    // which nothing else shows, so it stays in the meter's place.
     let mut spans = vec![Span::raw(" ".repeat(MARGIN))];
     if MARGIN + hints.width() + 2 + meter_width + MARGIN <= width {
         spans.push(hints);
-    } else if MARGIN + meter_width + MARGIN > width {
+    } else if state.note.is_some() || MARGIN + meter_width + MARGIN > width {
         spans.push(hints);
         return Line::from(spans);
     }
@@ -659,8 +777,8 @@ mod tests {
     }
 
     /// Where the screen has fills, one character a cell: `b` for the prompt's band, `w` for the
-    /// writing area, `r` and `a` for removed and added lines, `c` for the cursor and a space
-    /// for none.
+    /// writing area, `h` for a list's chosen row, `r` and `a` for removed and added lines, `c`
+    /// for the cursor and a space for none.
     fn fills(buffer: &Buffer) -> String {
         let area = buffer.area;
         let mut rows = Vec::new();
@@ -669,6 +787,7 @@ mod tests {
                 .map(|x| match buffer[(x, y)].bg {
                     fill if fill == DARK.band_fill => 'b',
                     fill if fill == DARK.writing_fill => 'w',
+                    fill if fill == DARK.chosen_fill => 'h',
                     fill if fill == DARK.removed_fill => 'r',
                     fill if fill == DARK.added_fill => 'a',
                     fill if fill == DARK.text => 'c',
@@ -926,7 +1045,7 @@ mod tests {
             idle.lines()
                 .last()
                 .unwrap_or_default()
-                .starts_with("   return send · ⌃J new line · ⌃D quit")
+                .starts_with("   return send · ⌃J new line · / commands · ? keys")
         );
         state.quit_armed = true;
         let armed = text(&drawn(&mut state, 100, 38, "00:50.000"));
@@ -944,7 +1063,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap_or_default()
-                .starts_with("   return message · esc esc stop  ")
+                .starts_with("   esc esc stop · return adds a message · ? keys  ")
         );
         assert!(working.contains("Add a message. Halter reads it after this step."));
         busy.take_key(KeyEvent::from(KeyCode::Esc));
@@ -1074,7 +1193,7 @@ mod tests {
     #[test]
     fn the_status_line_keeps_the_meter_and_drops_the_hints_when_both_do_not_fit() {
         let state = finished();
-        let hints = "   return send · ⌃J new line · ⌃D quit";
+        let hints = "   return send · ⌃J new line · / commands · ? keys";
         let meter = "context ━━━━━━━━ 2%   cache 96%   $0.0041";
         let both = display_width(hints) + 2 + display_width(meter) + MARGIN;
         let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
@@ -1593,5 +1712,131 @@ mod tests {
         };
         assert_eq!(colour_at(&buffer, 3, row_of("$")).0, DARK.teal);
         assert_eq!(colour_at(&buffer, 3, row_of("!")).0, DARK.amber);
+    }
+
+    fn typed(state: &mut State, text: &str) {
+        for character in text.chars() {
+            state.take_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+    }
+
+    #[test]
+    fn a_slash_lists_the_commands_above_a_grey_bar() {
+        let mut state = finished();
+        typed(&mut state, "/");
+
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+        assert_fixture("command-list", &buffer);
+        let writing_row = (0..38)
+            .rev()
+            .find(|row| buffer[(3, *row)].symbol() == marks::BAR)
+            .expect("the writing area has its bar");
+        assert_eq!(colour_at(&buffer, 3, writing_row).0, DARK.faint);
+    }
+
+    #[test]
+    fn the_list_after_a_command_shows_its_choices_with_the_chosen_one_filled() {
+        let mut state = finished();
+        typed(&mut state, "/view ");
+        state.take_key(KeyEvent::from(KeyCode::Down));
+
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+        let screen = text(&buffer);
+
+        let row = screen
+            .lines()
+            .position(|line| line.trim_start().starts_with("folded"))
+            .expect("the view's choices are listed");
+        assert_eq!(
+            colour_at(&buffer, 10, u16::try_from(row).unwrap()).1,
+            DARK.chosen_fill
+        );
+        assert!(
+            screen.contains("↑ ↓ choose · return run · esc close"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_command_shows_why_in_the_status_line() {
+        let mut state = finished();
+        typed(&mut state, "/nope");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+
+        let screen = text(&drawn(&mut state, 100, 38, "00:50.000"));
+
+        assert!(
+            screen
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .starts_with("   /nope is not a command · a space first sends it as words"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn the_key_list_takes_the_place_of_the_conversation() {
+        let mut state = finished();
+        typed(&mut state, "?");
+
+        assert_fixture("key-list", &drawn(&mut state, 100, 38, "00:50.000"));
+    }
+
+    #[test]
+    fn a_chosen_spacing_wins_over_the_windows_size() {
+        let writing_rows = |state: &mut State| {
+            let buffer = drawn(state, 100, 38, "00:50.000");
+            fills(&buffer)
+                .lines()
+                .filter(|row| row.contains('w'))
+                .count()
+        };
+        let mut state = finished();
+        assert_eq!(writing_rows(&mut state), 3);
+
+        state.spacing = Some(Spacing::Compact);
+
+        assert_eq!(writing_rows(&mut state), 1);
+    }
+
+    #[test]
+    fn a_short_window_scrolls_the_key_list_to_its_end() {
+        let mut state = finished();
+        typed(&mut state, "?");
+        let top = text(&drawn(&mut state, 80, 24, "00:50.000"));
+        assert!(!top.contains("/quit"), "{top}");
+        assert!(top.contains("esc closes · ↑ ↓ fn↑ fn↓ scroll"), "{top}");
+
+        for _ in 0..5 {
+            state.take_key(KeyEvent::from(KeyCode::PageDown));
+        }
+
+        assert_fixture("key-list-short", &drawn(&mut state, 80, 24, "00:50.000"));
+    }
+
+    #[test]
+    fn a_list_with_too_little_room_shows_the_rows_around_the_chosen_one() {
+        let mut state = finished();
+        state.spacing = Some(Spacing::Roomy);
+        typed(&mut state, "/");
+        state.take_key(KeyEvent::from(KeyCode::Down));
+
+        assert_fixture(
+            "command-list-short",
+            &drawn(&mut state, 60, 17, "00:50.000"),
+        );
+    }
+
+    #[test]
+    fn a_compact_screen_lists_the_commands_with_no_empty_rows() {
+        let mut state = finished();
+        typed(&mut state, "/");
+
+        assert_fixture(
+            "command-list-compact",
+            &drawn(&mut state, 100, 20, "00:50.000"),
+        );
     }
 }

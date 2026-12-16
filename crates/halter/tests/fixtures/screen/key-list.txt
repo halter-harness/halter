@@ -1,0 +1,77 @@
+
+   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+
+
+      Keys
+
+      Writing                                      Reading
+
+      return         send                          ⌃O             change the view: outline,
+      ⌃J             new line                                     folded or full
+      ⇧return        new line, where the terminal  trackpad       scroll
+                     reports it                    fn↑ fn↓        scroll a page
+      ↑ ↓            earlier prompts               fn→            back to the newest line
+      ⌃G             write in your editor          ⌃T             the conversation in your pager
+      /              commands                      ⌃Y             copy the latest reply
+                                                   ⌃L             redraw the screen
+      While Halter works                           ?              this list
+
+      return         add a message                 Leaving
+      esc esc        stop the run
+      ⌃C             stop the run at once          ⌃D             quit when nothing is typed
+                                                   ⌃C ⌃C          quit when nothing runs or is
+                                                                  typed
+                                                   /quit          quit
+
+
+
+
+
+
+
+
+
+
+
+      Keys are named for your keyboard. On Linux the same list reads enter, ctrl+j and pgup.
+
+   esc closes                                           context ━━━━━━━━ 2%   cache 96%   $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

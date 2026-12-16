@@ -35,7 +35,7 @@
    ┃    Say what you want done
    ┃
 
-   return send · ⌃J new line · ⌃D quit                              context ━━━━━━━━ 0%   $0.0000
+   return send · ⌃J new line · / commands · ? keys                  context ━━━━━━━━ 0%   $0.0000
 --- fills
 
 

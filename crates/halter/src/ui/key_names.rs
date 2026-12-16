@@ -21,6 +21,20 @@ pub(crate) struct KeyNames {
     /// The key that goes back to the newest line: End, which a Mac without one sends as fn
     /// with the right arrow.
     pub(crate) newest: &'static str,
+    /// Shift with the send key, which starts a new line where the terminal reports it.
+    pub(crate) shift_send: &'static str,
+    /// Control with G, which opens the user's editor.
+    pub(crate) editor: &'static str,
+    /// Control with T, which opens the pager.
+    pub(crate) pager: &'static str,
+    /// Control with Y, which copies the latest reply.
+    pub(crate) copy: &'static str,
+    /// Control with L, which redraws the screen.
+    pub(crate) redraw: &'static str,
+    /// What scrolls by a few rows: a Mac's trackpad, or a mouse's wheel.
+    pub(crate) wheel: &'static str,
+    /// How the key list reads on the other kind of keyboard.
+    pub(crate) elsewhere: &'static str,
 }
 
 /// A Mac's labels. Its keyboard says return, and its system fonts have the ⌃ sign.
@@ -33,6 +47,13 @@ pub(crate) const MAC: KeyNames = KeyNames {
     view: "⌃O",
     page: "fn↑ fn↓",
     escape: "esc",
+    shift_send: "⇧return",
+    editor: "⌃G",
+    pager: "⌃T",
+    copy: "⌃Y",
+    redraw: "⌃L",
+    wheel: "trackpad",
+    elsewhere: "Keys are named for your keyboard. On Linux the same list reads enter, ctrl+j and pgup.",
 };
 
 /// The labels elsewhere, in plain letters that every font has.
@@ -45,6 +66,13 @@ pub(crate) const OTHER: KeyNames = KeyNames {
     view: "ctrl+o",
     page: "pgup pgdn",
     escape: "esc",
+    shift_send: "shift+enter",
+    editor: "ctrl+g",
+    pager: "ctrl+t",
+    copy: "ctrl+y",
+    redraw: "ctrl+l",
+    wheel: "wheel",
+    elsewhere: "Keys are named for your keyboard. On a Mac the same list reads return, ⌃J and fn↑ fn↓.",
 };
 
 /// The labels for the machine Halter was built for.

@@ -35,7 +35,7 @@
    ┃    Add a message. Halter reads it after this step.
    ┃
 
-   return message · esc esc stop                        context ━━━━━━━━ 2%   cache 96%   $0.0123
+   esc esc stop · return adds a message · ? keys        context ━━━━━━━━ 2%   cache 96%   $0.0123
 --- fills
 
 

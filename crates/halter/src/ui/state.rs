@@ -18,7 +18,11 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
-use crate::ui::layout::View;
+use crate::ui::layout::{Spacing, View};
+use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
+
+/// The rows a page key scrolls the key list by.
+const KEY_LIST_PAGE: usize = 10;
 
 /// The most of a running command's output kept for the screen, which shows only its newest
 /// lines.
@@ -165,6 +169,10 @@ pub(crate) enum Activity {
 }
 
 /// Everything the screen draws.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate fact about the screen, and no two of them form a state machine"
+)]
 pub(crate) struct State {
     /// The conversation so far.
     pub(crate) items: Vec<Item>,
@@ -192,6 +200,17 @@ pub(crate) struct State {
     last_view: ConversationView,
     /// How much of each step the conversation shows.
     pub(crate) view: View,
+    /// The spacing the user chose with /spacing, or none to fit it to the window.
+    pub(crate) spacing: Option<Spacing>,
+    /// Whether the key list is shown in place of the conversation.
+    pub(crate) key_list_open: bool,
+    /// The first line of the key list shown, for a window too short to show all of it. The
+    /// screen keeps it within the list as it draws.
+    pub(crate) key_list_top: usize,
+    /// Whether the whole key list fitted at the last draw.
+    pub(crate) key_list_fits: bool,
+    // The row of the command list that Enter picks.
+    chosen: usize,
     // Where each item started among the lines at the last draw.
     item_starts: Vec<usize>,
     // The item to keep at the top after the view changed while scrolled up.
@@ -261,6 +280,11 @@ impl State {
             scrolled_to: None,
             last_view: ConversationView::default(),
             view: View::default(),
+            spacing: None,
+            key_list_open: false,
+            key_list_top: 0,
+            key_list_fits: true,
+            chosen: 0,
             item_starts: Vec::new(),
             keep_at_top: None,
             session_totals: None,
@@ -558,10 +582,37 @@ impl State {
             return None;
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.key_list_open && !self.key_in_key_list(key.code, control) {
+            return None;
+        }
         let quit_armed = std::mem::take(&mut self.quit_armed);
         let stop_armed = std::mem::take(&mut self.stop_armed);
         self.note = None;
+        let text = self.text();
+        let typed_command = slash_command::is_command(&text);
+        let choices = slash_command::choices(&text);
+        let new_line = key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
         match key.code {
+            KeyCode::Esc if typed_command => {
+                self.clear_writing();
+                None
+            }
+            KeyCode::Enter if typed_command && !new_line => self.run_typed(&text, &choices),
+            KeyCode::Up if !choices.is_empty() => {
+                self.chosen = self.chosen(&choices).saturating_sub(1);
+                None
+            }
+            KeyCode::Down if !choices.is_empty() => {
+                // Kept within the list when read, as the list may shrink before then.
+                self.chosen = self.chosen(&choices) + 1;
+                None
+            }
+            KeyCode::Char('?') if text.is_empty() => {
+                self.open_key_list();
+                None
+            }
             KeyCode::Esc => self.escape(stop_armed),
             KeyCode::Char('c') if control => self.control_c(quit_armed),
             KeyCode::Char('d') if control => self.writing.is_empty().then_some(Action::Quit),
@@ -574,7 +625,7 @@ impl State {
                 None
             }
             KeyCode::Char('o') if control => {
-                self.next_view();
+                self.change_view(self.view.next());
                 None
             }
             KeyCode::Char('l') if control => {
@@ -619,16 +670,114 @@ impl State {
             }
             _ => {
                 if self.writing.input(key) {
-                    // Changed text is the user's own now, so Up and Down start afresh.
+                    // Changed text is the user's own now, so Up and Down start afresh, and the
+                    // command list starts again from its top row.
                     self.recall = None;
+                    self.chosen = 0;
                 }
                 None
             }
         }
     }
 
+    /// Takes a key while the key list is shown: Esc, Enter, q and ? close it, the arrows and
+    /// the page keys scroll it, Ctrl+C and Ctrl+D close it and then do what they always do,
+    /// and other keys do nothing. Says whether the key goes on to the usual handling.
+    fn key_in_key_list(&mut self, code: KeyCode, control: bool) -> bool {
+        match code {
+            KeyCode::Char('c' | 'd') if control => {
+                self.key_list_open = false;
+                return true;
+            }
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => {
+                self.key_list_open = false;
+            }
+            KeyCode::Up => self.key_list_top = self.key_list_top.saturating_sub(1),
+            KeyCode::Down => self.key_list_top += 1,
+            KeyCode::PageUp => {
+                self.key_list_top = self.key_list_top.saturating_sub(KEY_LIST_PAGE);
+            }
+            KeyCode::PageDown => self.key_list_top += KEY_LIST_PAGE,
+            _ => {}
+        }
+        false
+    }
+
+    /// Shows the key list from its top.
+    fn open_key_list(&mut self) {
+        self.key_list_open = true;
+        self.key_list_top = 0;
+    }
+
+    /// The command list's chosen row, kept within the rows it has now.
+    fn chosen(&self, choices: &[Choice]) -> usize {
+        self.chosen.min(choices.len().saturating_sub(1))
+    }
+
+    /// Whether the text being written is a command, which Enter runs on the screen.
+    pub(crate) fn typing_command(&self) -> bool {
+        slash_command::is_command(&self.text())
+    }
+
+    /// The rows of the command list for what is written, and which one is chosen.
+    pub(crate) fn command_list(&self) -> (Vec<Choice>, usize) {
+        let choices = slash_command::choices(&self.text());
+        let chosen = self.chosen(&choices);
+        (choices, chosen)
+    }
+
+    /// Enter on a command: the chosen row of the list when there is one, and else the command
+    /// as typed. A command that takes a choice puts its name in the writing area so its
+    /// choices are listed. A command that can't run stays written, with a note on why.
+    fn run_typed(&mut self, text: &str, choices: &[Choice]) -> Option<Action> {
+        let command = match choices.get(self.chosen(choices)).map(|choice| choice.then) {
+            Some(Then::Fill(name)) => {
+                self.set_text(name);
+                return None;
+            }
+            Some(Then::Run(command)) => command,
+            None => match slash_command::parse(text) {
+                Ok(command) => command,
+                Err(why) => {
+                    self.note = Some(why);
+                    return None;
+                }
+            },
+        };
+        self.clear_writing();
+        self.run_command(command)
+    }
+
+    /// Does what a command asks.
+    fn run_command(&mut self, command: SlashCommand) -> Option<Action> {
+        match command {
+            SlashCommand::View(view) => self.change_view(view),
+            SlashCommand::Spacing(spacing) => self.spacing = Some(spacing),
+            SlashCommand::Help => self.open_key_list(),
+            SlashCommand::Quit => return Some(Action::Quit),
+        }
+        None
+    }
+
+    /// Empties the writing area.
+    fn clear_writing(&mut self) {
+        self.writing = TextArea::default();
+        self.recall = None;
+        self.chosen = 0;
+    }
+
     /// Takes in a mouse event: the wheel scrolls.
     pub(crate) fn take_mouse(&mut self, mouse: MouseEvent) {
+        if self.key_list_open {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    self.key_list_top = self.key_list_top.saturating_sub(WHEEL_ROWS);
+                }
+                MouseEventKind::ScrollDown => self.key_list_top += WHEEL_ROWS,
+                _ => {}
+            }
+            return;
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll_up(WHEEL_ROWS),
             MouseEventKind::ScrollDown => self.scroll_down(WHEEL_ROWS),
@@ -650,10 +799,10 @@ impl State {
         self.scrolled_to = self.scrolled_to.filter(|top| *top < newest_top);
     }
 
-    /// Steps to the next view. A reader scrolled up keeps the item at the top of the screen
-    /// there, once the screen has drawn the new view.
-    fn next_view(&mut self) {
-        self.view = self.view.next();
+    /// Shows another view. A reader scrolled up keeps the item at the top of the screen there,
+    /// once the screen has drawn the new view.
+    fn change_view(&mut self, view: View) {
+        self.view = view;
         self.keep_at_top = self.scrolled_to.map(|top| {
             self.item_starts
                 .partition_point(|start| *start <= top)
@@ -697,6 +846,7 @@ impl State {
     /// Takes in pasted text as it is, line breaks included.
     pub(crate) fn take_paste(&mut self, text: &str) {
         self.recall = None;
+        self.chosen = 0;
         self.writing
             .insert_str(text.replace("\r\n", "\n").replace('\r', "\n"));
     }
@@ -708,8 +858,7 @@ impl State {
             return Some(Action::Cancel);
         }
         if !self.writing.is_empty() {
-            self.writing = TextArea::default();
-            self.recall = None;
+            self.clear_writing();
             return None;
         }
         if quit_armed {
@@ -775,6 +924,7 @@ impl State {
     /// Puts `text` in the writing area in place of what was there, with the cursor at its end.
     fn set_text(&mut self, text: &str) {
         self.writing = TextArea::new(text.split('\n').map(str::to_owned).collect());
+        self.chosen = 0;
         self.writing.move_cursor(CursorMove::Bottom);
         self.writing.move_cursor(CursorMove::End);
     }
@@ -831,8 +981,7 @@ impl State {
         if text.trim().is_empty() {
             return None;
         }
-        self.writing = TextArea::default();
-        self.recall = None;
+        self.clear_writing();
         self.sent.push(text.clone());
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
@@ -2087,5 +2236,207 @@ mod tests {
             state.items.last(),
             Some(Item::Notice { text }) if text == "Cleared 2 old tool results to make room."
         ));
+    }
+
+    #[test]
+    fn a_slash_lists_the_commands_and_enter_runs_the_chosen_one() {
+        let mut state = State::new();
+        typed(&mut state, "/");
+        let (choices, chosen) = state.command_list();
+        assert_eq!(choices.len(), 4);
+        assert_eq!(chosen, 0);
+
+        state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+
+        assert!(state.key_list_open);
+        assert!(state.writing.is_empty());
+        assert!(state.sent.is_empty(), "a command is not sent to Halter");
+    }
+
+    #[test]
+    fn up_and_down_stay_within_the_list_and_typing_starts_it_again_from_the_top() {
+        let mut state = State::new();
+        typed(&mut state, "/");
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.command_list().1, 0);
+        for _ in 0..6 {
+            state.take_key(press(KeyCode::Down));
+        }
+        assert_eq!(state.command_list().1, 3);
+
+        typed(&mut state, "v");
+
+        assert_eq!(state.command_list().1, 0);
+    }
+
+    #[test]
+    fn enter_on_a_command_that_takes_a_choice_lists_its_choices() {
+        let mut state = State::new();
+        typed(&mut state, "/v");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(state.text(), "/view ");
+        let labels: Vec<&str> = state.command_list().0.iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["outline", "folded", "full"]);
+
+        state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(state.view, View::Full);
+        assert!(state.writing.is_empty());
+    }
+
+    #[test]
+    fn a_command_typed_in_full_runs_with_its_choice() {
+        let mut state = State::new();
+        typed(&mut state, "/spacing compact");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(state.spacing, Some(Spacing::Compact));
+
+        typed(&mut state, "/view outline");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(state.view, View::Outline);
+    }
+
+    #[test]
+    fn slash_quit_quits_even_while_halter_works() {
+        let mut state = working();
+        typed(&mut state, "/q");
+
+        assert_eq!(state.take_key(press(KeyCode::Enter)), Some(Action::Quit));
+    }
+
+    #[test]
+    fn a_wrong_command_stays_written_with_a_note_on_why() {
+        let mut state = State::new();
+        typed(&mut state, "/usr/bin is missing");
+
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(state.text(), "/usr/bin is missing");
+        assert_eq!(
+            state.note.as_deref(),
+            Some("/usr/bin is not a command · a space first sends it as words")
+        );
+    }
+
+    #[test]
+    fn a_space_before_the_slash_sends_the_text_as_words() {
+        let mut state = State::new();
+        typed(&mut state, " /usr/bin is missing");
+
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            Some(Action::Send(" /usr/bin is missing".to_owned()))
+        );
+    }
+
+    #[test]
+    fn esc_clears_a_command_and_leaves_the_run_going() {
+        let mut state = working();
+        typed(&mut state, "/vi");
+
+        assert_eq!(state.take_key(press(KeyCode::Esc)), None);
+
+        assert!(state.writing.is_empty());
+        assert!(!state.stop_armed);
+    }
+
+    #[test]
+    fn up_goes_to_earlier_prompts_again_once_the_command_is_gone() {
+        let mut state = State::new();
+        typed(&mut state, "first");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(prompt_ended(4, "00:01.000"));
+        typed(&mut state, "/");
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.text(), "/");
+
+        state.take_key(press(KeyCode::Esc));
+        state.take_key(press(KeyCode::Up));
+
+        assert_eq!(state.text(), "first");
+    }
+
+    #[test]
+    fn a_question_mark_shows_the_key_list_only_when_nothing_is_written() {
+        let mut state = State::new();
+        typed(&mut state, "why");
+        typed(&mut state, "?");
+        assert!(!state.key_list_open);
+        assert_eq!(state.text(), "why?");
+
+        state.take_key(control('c'));
+        typed(&mut state, "?");
+
+        assert!(state.key_list_open);
+        assert!(state.writing.is_empty());
+    }
+
+    #[test]
+    fn the_key_list_takes_no_typing_and_esc_closes_it() {
+        let mut state = State::new();
+        typed(&mut state, "?");
+        typed(&mut state, "abc");
+        assert!(state.key_list_open);
+        assert!(state.writing.is_empty());
+
+        state.take_key(press(KeyCode::Esc));
+
+        assert!(!state.key_list_open);
+    }
+
+    #[test]
+    fn control_c_over_the_key_list_closes_it_and_stops_the_run() {
+        let mut state = working();
+        typed(&mut state, "?");
+
+        assert_eq!(state.take_key(control('c')), Some(Action::Cancel));
+        assert!(!state.key_list_open);
+    }
+
+    #[test]
+    fn shift_enter_in_a_command_starts_a_new_line_instead_of_running_it() {
+        let mut state = State::new();
+        typed(&mut state, "/quit");
+
+        assert_eq!(
+            state.take_key(key(KeyCode::Enter, KeyModifiers::SHIFT)),
+            None
+        );
+        assert_eq!(state.text(), "/quit\n");
+    }
+
+    #[test]
+    fn the_wheel_and_the_arrows_scroll_the_key_list() {
+        let mut state = State::new();
+        typed(&mut state, "?");
+        state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::PageDown));
+        assert_eq!(state.key_list_top, 11);
+        state.take_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(state.key_list_top, 11 - WHEEL_ROWS);
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.key_list_top, 10 - WHEEL_ROWS);
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.key_list_top, 0);
+        state.take_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(state.key_list_top, WHEEL_ROWS);
+
+        state.take_key(press(KeyCode::Esc));
+        typed(&mut state, "?");
+
+        assert_eq!(state.key_list_top, 0);
     }
 }
