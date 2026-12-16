@@ -122,6 +122,7 @@ mod tests {
     use std::thread;
 
     use nix::pty::openpty;
+    use nix::sys::termios::LocalFlags;
 
     use super::*;
 
@@ -191,7 +192,10 @@ mod tests {
         .unwrap();
 
         let after = tcgetattr(terminal.slave.as_fd()).unwrap();
-        assert_eq!(after.local_flags, before.local_flags);
+        // macOS sets PENDIN itself when a terminal goes back to lines, to show typed input
+        // again, so that one flag is the kernel's and not the settings put back.
+        let ours = |flags: LocalFlags| flags - LocalFlags::PENDIN;
+        assert_eq!(ours(after.local_flags), ours(before.local_flags));
         assert_eq!(after.input_flags, before.input_flags);
     }
 
