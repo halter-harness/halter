@@ -66,6 +66,31 @@
       ]
     },
     {
+      "description": "The user added a message while a prompt ran. It is written when it arrives, and the\nmodel sees it at the prompt's next model call, after the results of the calls running\nwhen it came.",
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "description": "The prompt that was running.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "text": {
+          "description": "What the user wrote.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "user_message"
+        }
+      },
+      "required": [
+        "type",
+        "prompt",
+        "text"
+      ]
+    },
+    {
       "description": "A model call is about to be made.",
       "type": "object",
       "properties": {
@@ -802,6 +827,11 @@
           "description": "Nobody is watching: the session runs to its end on its own.",
           "type": "string",
           "const": "headless"
+        },
+        {
+          "description": "A person is at the terminal: the session stays open and takes prompts one after another.",
+          "type": "string",
+          "const": "interactive"
         }
       ]
     },

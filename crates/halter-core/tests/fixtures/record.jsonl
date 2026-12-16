@@ -16,5 +16,6 @@
 {"seq":15,"parent":14,"ts":"2027-01-10T09:05:00.000Z","type":"prompt_started","prompt":2,"text":"now add a test for a leap year"}
 {"seq":16,"parent":15,"ts":"2027-01-10T09:05:00.010Z","type":"turn_started","turn":1,"request_sha256":"e8f9a6a42cea861030819261ed8e72a57e964ef9286a256d64bfe65099a87519"}
 {"seq":17,"parent":16,"ts":"2027-01-10T09:05:00.900Z","type":"model_call_failed","turn":1,"attempt":1,"failure":{"kind":"connection_lost"},"retry_in_ms":1000,"usage":{"input_tokens":500,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":20},"cost_usd":0.00029}
-{"seq":18,"parent":17,"ts":"2027-01-10T09:05:02.400Z","type":"model_call_stopped","turn":1,"attempt":2,"usage":null,"cost_usd":null}
-{"seq":19,"parent":18,"ts":"2027-01-10T09:05:02.410Z","type":"prompt_ended","prompt":2,"reason":"cancelled","prompt_totals":{"turns":0,"usage":{"input_tokens":500,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":20},"cost_usd":0.00029},"session_totals":{"turns":3,"usage":{"input_tokens":3800,"cache_read_tokens":5400,"cache_write_tokens":0,"output_tokens":260},"cost_usd":0.00269}}
+{"seq":18,"parent":17,"ts":"2027-01-10T09:05:01.500Z","type":"user_message","prompt":2,"text":"and one for the last day of February"}
+{"seq":19,"parent":18,"ts":"2027-01-10T09:05:02.400Z","type":"model_call_stopped","turn":1,"attempt":2,"usage":null,"cost_usd":null}
+{"seq":20,"parent":19,"ts":"2027-01-10T09:05:02.410Z","type":"prompt_ended","prompt":2,"reason":"cancelled","prompt_totals":{"turns":0,"usage":{"input_tokens":500,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":20},"cost_usd":0.00029},"session_totals":{"turns":3,"usage":{"input_tokens":3800,"cache_read_tokens":5400,"cache_write_tokens":0,"output_tokens":260},"cost_usd":0.00269}}

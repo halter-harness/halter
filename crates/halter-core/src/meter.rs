@@ -118,6 +118,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
                 ..
             } => (*turn, CallOutcome::Stopped, *usage, *cost_usd),
             Entry::SessionStarted(_)
+            | Entry::UserMessage { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::SessionResumed { .. }

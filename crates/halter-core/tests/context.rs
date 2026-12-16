@@ -428,3 +428,160 @@ fn the_hash_changes_with_any_part_of_the_request() {
         assert_ne!(request_sha256(&changed), hash);
     }
 }
+
+fn turn(number: u32) -> Entry {
+    Entry::TurnStarted {
+        turn: number,
+        request_sha256: "0".repeat(64),
+    }
+}
+
+fn message(text: &str) -> Entry {
+    Entry::UserMessage {
+        prompt: 1,
+        text: text.to_owned(),
+    }
+}
+
+fn started(call_id: &str) -> Entry {
+    Entry::ToolCallStarted {
+        call_id: call_id.to_owned(),
+        name: "shell".to_owned(),
+        input: json!({"command": "ls"}),
+        before_sha256: None,
+        after_sha256: None,
+    }
+}
+
+/// The messages of the request built from `lines`, after the first prompt's.
+fn messages_after_prompt(lines: &[Line]) -> Vec<Message> {
+    build_request(lines)
+        .expect("the lines make a request")
+        .messages
+        .split_off(1)
+}
+
+#[test]
+fn a_message_written_while_a_command_ran_follows_the_results_of_its_reply() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    let asked = reply(StopReason::ToolUse, vec![call("call_1"), call("call_2")]);
+    push(&mut lines, asked.clone());
+    push(&mut lines, started("call_1"));
+    push(&mut lines, message("use the new date type"));
+    push(&mut lines, finished("call_1", ToolStatus::Completed, "a"));
+    push(&mut lines, started("call_2"));
+    push(&mut lines, finished("call_2", ToolStatus::Completed, "b"));
+
+    assert_eq!(
+        messages_after_prompt(&lines),
+        [
+            assistant_of(&asked),
+            Message::ToolResults {
+                results: vec![result("call_1", "a", false), result("call_2", "b", false)],
+            },
+            user("use the new date type"),
+        ]
+    );
+}
+
+#[test]
+fn a_message_written_during_a_model_call_follows_that_reply_and_its_results() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, message("and leap years"));
+    let asked = reply(StopReason::ToolUse, vec![call("call_1")]);
+    push(&mut lines, asked.clone());
+    push(&mut lines, started("call_1"));
+    push(&mut lines, finished("call_1", ToolStatus::Completed, "a"));
+
+    assert_eq!(
+        messages_after_prompt(&lines),
+        [
+            assistant_of(&asked),
+            Message::ToolResults {
+                results: vec![result("call_1", "a", false)],
+            },
+            user("and leap years"),
+        ]
+    );
+}
+
+#[test]
+fn a_message_written_during_the_last_model_call_follows_its_answer() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, message("and leap years"));
+    let answer = reply(StopReason::EndTurn, vec![say("done")]);
+    push(&mut lines, answer.clone());
+
+    assert_eq!(
+        messages_after_prompt(&lines),
+        [assistant_of(&answer), user("and leap years")]
+    );
+}
+
+#[test]
+fn a_message_from_a_turn_with_no_reply_comes_before_the_next_prompt() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, message("and leap years"));
+    push(
+        &mut lines,
+        Entry::ModelCallStopped {
+            turn: 1,
+            attempt: 1,
+            usage: None,
+            cost_usd: None,
+        },
+    );
+    push(&mut lines, prompt(2, "carry on"));
+
+    assert_eq!(
+        messages_after_prompt(&lines),
+        [user("and leap years"), user("carry on")]
+    );
+}
+
+#[test]
+fn a_message_from_a_turn_with_no_reply_comes_before_the_turn_that_takes_its_place() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, message("and leap years"));
+    // The harness stopped during the call, and a resume calls the model for the turn again.
+    push(&mut lines, turn(1));
+    let before = build_request(&lines).unwrap().messages;
+    let answer = reply(StopReason::EndTurn, vec![say("done")]);
+    push(&mut lines, answer.clone());
+    let after = build_request(&lines).unwrap().messages;
+
+    assert_eq!(before.last(), Some(&user("and leap years")));
+    assert_eq!(after[..before.len()], before[..]);
+    assert_eq!(after.last(), Some(&assistant_of(&answer)));
+}
+
+#[test]
+fn a_message_mid_run_only_adds_to_the_end_of_the_last_request() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, reply(StopReason::ToolUse, vec![call("call_1")]));
+    push(&mut lines, started("call_1"));
+    push(&mut lines, message("and leap years"));
+    push(&mut lines, finished("call_1", ToolStatus::Completed, "a"));
+    let before = build_request(&lines).unwrap().messages;
+    push(&mut lines, turn(2));
+    push(&mut lines, message("one more thing"));
+    push(&mut lines, reply(StopReason::ToolUse, vec![call("call_2")]));
+    push(&mut lines, started("call_2"));
+    push(&mut lines, finished("call_2", ToolStatus::Completed, "b"));
+    let after = build_request(&lines).unwrap().messages;
+
+    assert_eq!(after[..before.len()], before[..]);
+    assert_eq!(after.last(), Some(&user("one more thing")));
+}
+
+fn say(text: &str) -> Block {
+    Block::Text {
+        text: text.to_owned(),
+    }
+}

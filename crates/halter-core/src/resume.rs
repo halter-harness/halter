@@ -190,11 +190,19 @@ pub(crate) struct InDoubt {
 /// The record must hold line 0. A prompt is taken only once the last prompt has ended, and a
 /// resume with no prompt needs an unfinished prompt to carry on.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
+    let message_unseen = message_unseen(lines);
     // A process that took over and stopped again leaves only its `session_resumed` line, which
-    // changes nothing about where the session is.
+    // changes nothing about where the session is. A user's message can sit anywhere in a
+    // prompt, even between a call and its result, and moves the loop on only where a prompt
+    // would end, so it is set aside here.
     let lines: Vec<Line> = lines
         .iter()
-        .filter(|line| !matches!(line.entry, Entry::SessionResumed { .. }))
+        .filter(|line| {
+            !matches!(
+                line.entry,
+                Entry::SessionResumed { .. } | Entry::UserMessage { .. }
+            )
+        })
         .cloned()
         .collect();
     let lines = lines.as_slice();
@@ -222,11 +230,21 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     if prompt.is_some() {
         return Err(SessionError::PromptUnfinished { prompt: number });
     }
-    step_in_prompt(number, &lines[start..])
+    step_in_prompt(number, &lines[start..], message_unseen)
+}
+
+/// Whether a user's message was written after the last model call started, so the model has
+/// not seen it.
+fn message_unseen(lines: &[Line]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .take_while(|line| !matches!(line.entry, Entry::TurnStarted { .. }))
+        .any(|line| matches!(line.entry, Entry::UserMessage { .. }))
 }
 
 /// The next step inside an unfinished prompt, from its lines, `prompt_started` first.
-fn step_in_prompt(prompt: u32, lines: &[Line]) -> Result<Step, SessionError> {
+fn step_in_prompt(prompt: u32, lines: &[Line], message_unseen: bool) -> Result<Step, SessionError> {
     let last_turn = lines.iter().enumerate().rev().find_map(|(at, line)| {
         let Entry::TurnStarted { turn, .. } = line.entry else {
             return None;
@@ -256,6 +274,13 @@ fn step_in_prompt(prompt: u32, lines: &[Line]) -> Result<Step, SessionError> {
         return Ok(Step::EndPrompt { prompt, end });
     }
     let reply_calls = calls(blocks);
+    // As in the loop, no prompt ends as completed with a message the model has not seen.
+    if reply_calls.is_empty() && message_unseen {
+        return Ok(Step::CallModel {
+            prompt,
+            turn: turn + 1,
+        });
+    }
     if reply_calls.is_empty() {
         return Ok(Step::EndPrompt {
             prompt,
@@ -279,6 +304,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line]) -> Step {
         Entry::ModelCallStopped { .. } => Some(None),
         Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }
+        | Entry::UserMessage { .. }
         | Entry::TurnStarted { .. }
         | Entry::AssistantMessage { .. }
         | Entry::ToolCallStarted { .. }
@@ -697,6 +723,49 @@ mod tests {
                 "{stop:?} gave {got:?}"
             );
         }
+    }
+
+    fn message() -> Entry {
+        Entry::UserMessage {
+            prompt: 1,
+            text: "also check leap years".to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_answer_with_a_message_it_has_not_seen_takes_another_turn() {
+        let answer = || reply(StopReason::EndTurn, &[]);
+        assert!(matches!(
+            step(vec![prompt(1), turn(1), message(), answer()]),
+            Step::CallModel { turn: 2, .. }
+        ));
+        assert!(matches!(
+            step(vec![prompt(1), turn(1), answer(), message()]),
+            Step::CallModel { turn: 2, .. }
+        ));
+        // A message from before the last model call was seen by it.
+        assert!(matches!(
+            step(vec![prompt(1), message(), turn(1), answer()]),
+            Step::EndPrompt {
+                end: EndReason::Completed,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_message_between_a_call_and_its_result_does_not_upset_the_pairing() {
+        let entries = vec![
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["a", "b"]),
+            intent("a"),
+            message(),
+            result("a"),
+            message(),
+            intent("b"),
+        ];
+        assert_eq!(open_calls(step(entries)), (Some("b".to_owned()), vec![]));
     }
 
     #[test]

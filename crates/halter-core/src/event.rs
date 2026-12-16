@@ -50,6 +50,15 @@ pub enum Entry {
         /// What the user asked.
         text: String,
     },
+    /// The user added a message while a prompt ran. It is written when it arrives, and the
+    /// model sees it at the prompt's next model call, after the results of the calls running
+    /// when it came.
+    UserMessage {
+        /// The prompt that was running.
+        prompt: u32,
+        /// What the user wrote.
+        text: String,
+    },
     /// A model call is about to be made.
     TurnStarted {
         /// The turn's number in its prompt, counted from 1.
