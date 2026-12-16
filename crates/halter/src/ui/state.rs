@@ -2424,6 +2424,15 @@ mod tests {
         assert_eq!(state.key_list_top, 11 - WHEEL_ROWS);
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.key_list_top, 10 - WHEEL_ROWS);
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.key_list_top, 0);
+        state.take_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(state.key_list_top, WHEEL_ROWS);
 
         state.take_key(press(KeyCode::Esc));
         typed(&mut state, "?");

@@ -1825,7 +1825,18 @@ mod tests {
 
         assert_fixture(
             "command-list-short",
-            &drawn(&mut state, 60, 16, "00:50.000"),
+            &drawn(&mut state, 60, 17, "00:50.000"),
+        );
+    }
+
+    #[test]
+    fn a_compact_screen_lists_the_commands_with_no_empty_rows() {
+        let mut state = finished();
+        typed(&mut state, "/");
+
+        assert_fixture(
+            "command-list-compact",
+            &drawn(&mut state, 100, 20, "00:50.000"),
         );
     }
 }
