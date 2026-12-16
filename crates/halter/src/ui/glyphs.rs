@@ -40,7 +40,6 @@ impl Glyphs {
     pub(crate) fn text(self, text: String) -> String {
         match self {
             Glyphs::Unicode => text,
-            Glyphs::Plain if text.is_ascii() => text,
             Glyphs::Plain => text
                 .chars()
                 .map(|character| {
@@ -81,7 +80,7 @@ fn stand_in(character: char) -> char {
         '±' => '%',
         '↳' | '→' => '>',
         '←' => '<',
-        '✓' => 'v',
+        '✓' | '↓' => 'v',
         '✗' => 'x',
         '…' | '⋯' => '~',
         '−' | '─' | '╸' => '-',
@@ -90,7 +89,6 @@ fn stand_in(character: char) -> char {
         '┬' | '┼' | '┴' | '├' | '┤' | '┌' | '┐' | '└' | '┘' => '+',
         '·' => '.',
         '⌃' | '↑' => '^',
-        '↓' => 'v',
         '⇧' => 'S',
         _ => '?',
     }
@@ -149,6 +147,11 @@ mod tests {
             "\u{1b}[1m* done . 2 s\u{1b}[0m"
         );
         assert_eq!(Glyphs::Plain.text("日本".to_owned()), "??");
+        // The start screen's table and the Mac's key names.
+        assert_eq!(
+            Glyphs::Plain.text("┌┬┐├┼┤└┴┘ ⌃↑↓⇧←→".to_owned()),
+            "+++++++++ ^^vS<>"
+        );
         assert_eq!(Glyphs::Unicode.text("● done".to_owned()), "● done");
     }
 
@@ -159,7 +162,11 @@ mod tests {
 
         Glyphs::Plain.cells(&mut buffer);
 
-        let symbols: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        let symbols: String = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
         assert_eq!(symbols, "|? *x   ");
         let mut untouched = Buffer::empty(Rect::new(0, 0, 2, 1));
         untouched.set_string(0, 0, "●", ratatui::style::Style::new());
