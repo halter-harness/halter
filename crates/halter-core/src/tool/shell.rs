@@ -22,6 +22,10 @@ use crate::event::ToolStatus;
 /// How much of the start and of the end of a command's output is kept.
 const KEPT_BYTES: usize = 8 * 1024;
 
+/// The line the model sees in place of the middle of a long output, with `{bytes}` standing for
+/// how many bytes were left out. It is fixed text the model sees, so the prompt changelog lists it.
+pub(crate) const LEFT_OUT_LINE: &str = "[{bytes} bytes left out]";
+
 /// How long a stopped command gets to exit after the polite signal, before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -605,8 +609,9 @@ impl OutputCap {
             let left_out = self.total - (head.len() + tail.len()) as u64;
             Capped {
                 text: format!(
-                    "{}\n[{left_out} bytes left out]\n{}",
+                    "{}\n{}\n{}",
                     String::from_utf8_lossy(head),
+                    LEFT_OUT_LINE.replace("{bytes}", &left_out.to_string()),
                     String::from_utf8_lossy(tail)
                 ),
                 bytes_left_out: left_out,
