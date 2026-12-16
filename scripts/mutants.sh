@@ -93,11 +93,13 @@ python_half() {
 
   # The git filter skips every break outside the lines changed since the merge base. The
   # merge base, not BASE, so that lines main changed since this branch left it are not counted.
+  # The time limit is per break and covers the whole test command. It sits well above the
+  # suite's one-minute budget, so a slow machine never turns a missed break into a caught one.
   local config="$scratch/cosmic-ray.toml" session="$scratch/session.sqlite"
   printf '%s\n' \
     '[cosmic-ray]' \
     'module-path = "src/halter_harness"' \
-    'timeout = 30.0' \
+    'timeout = 180.0' \
     'excluded-modules = []' \
     'test-command = "python -m pytest -x -q -p no:cacheprovider"' \
     '' \
