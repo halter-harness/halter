@@ -152,7 +152,12 @@ impl Messages {
                     self.done.push(Message::User { text: text.clone() });
                 }
             }
-            Entry::TurnStarted { .. } => self.in_turn = true,
+            Entry::TurnStarted { .. } => {
+                // A turn that got no reply, as when the harness stopped during its call, has
+                // still ended: the messages that waited for it come before the new one.
+                self.end_turn();
+                self.in_turn = true;
+            }
             Entry::AssistantMessage {
                 stop,
                 blocks,

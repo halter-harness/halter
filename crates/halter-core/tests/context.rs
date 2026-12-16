@@ -543,6 +543,23 @@ fn a_message_from_a_turn_with_no_reply_comes_before_the_next_prompt() {
 }
 
 #[test]
+fn a_message_from_a_turn_with_no_reply_comes_before_the_turn_that_takes_its_place() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, message("and leap years"));
+    // The harness stopped during the call, and a resume calls the model for the turn again.
+    push(&mut lines, turn(1));
+    let before = build_request(&lines).unwrap().messages;
+    let answer = reply(StopReason::EndTurn, vec![say("done")]);
+    push(&mut lines, answer.clone());
+    let after = build_request(&lines).unwrap().messages;
+
+    assert_eq!(before.last(), Some(&user("and leap years")));
+    assert_eq!(after[..before.len()], before[..]);
+    assert_eq!(after.last(), Some(&assistant_of(&answer)));
+}
+
+#[test]
 fn a_message_mid_run_only_adds_to_the_end_of_the_last_request() {
     let mut lines = first_prompt();
     push(&mut lines, turn(1));

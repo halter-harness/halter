@@ -1,6 +1,7 @@
 //! A session: the loop that sends the conversation to the model, runs the tools it asks for and
 //! writes every step to the record, until something ends the prompt.
 
+use std::collections::VecDeque;
 use std::future::{Future, pending};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
@@ -208,13 +209,17 @@ pub struct OpenSessionHandle {
 impl OpenSessionHandle {
     /// Waits for the session to end, after a `Close` or once every sender of commands is gone.
     ///
-    /// Events not yet read are dropped, so read them first. An `Err` means the session stopped
-    /// part way, and the record ends where it stopped.
+    /// The handle's own sender goes first, so with no other sender left the session ends once
+    /// its running prompt has. Events not yet read are dropped, so read them first. An `Err`
+    /// means the session stopped part way, and the record ends where it stopped.
     ///
     /// # Panics
     ///
     /// When the session's task panicked, which is a bug in Halter, the panic carries on here.
     pub async fn finish(mut self) -> Result<(), SessionError> {
+        // A sender to a channel nobody reads takes the place of the handle's own, which is
+        // dropped here.
+        drop(std::mem::replace(&mut self.commands, mpsc::channel(1).0));
         self.events.close();
         let task = self
             .task
@@ -390,6 +395,7 @@ where
             record: parts.record,
             lines: parts.lines,
             events,
+            unsent: VecDeque::new(),
         },
         id: parts.id,
         shell: Shell::new(parts.workspace.clone(), parts.hidden_env),
@@ -401,7 +407,6 @@ where
         inbox: Inbox {
             commands,
             open: true,
-            held: Vec::new(),
             cancel_waiting: false,
             closing: false,
         },
@@ -451,6 +456,9 @@ struct Log {
     // Every line written so far, so each request is built from the record alone.
     lines: Vec<Line>,
     events: Sender<Event>,
+    /// Events not yet passed to the client, oldest first. A step that runs while the client
+    /// is behind leaves its events here, so a slow client never holds up a command or a cancel.
+    unsent: VecDeque<Event>,
 }
 
 impl Log {
@@ -461,10 +469,44 @@ impl Log {
         Ok(())
     }
 
-    /// Keeps a line that is already on disk and passes it to the client.
+    /// Writes a line to the record and queues its event, without waiting for the client.
+    fn write_now(&mut self, clock: &impl Clock, entry: Entry) -> Result<(), SessionError> {
+        let line = self.record.append(clock.now(), entry)?;
+        self.lines.push(line.clone());
+        self.unsent.push_back(Event::Recorded(line));
+        Ok(())
+    }
+
+    /// Keeps a line that is already on disk and passes it to the client, after every event
+    /// queued before it.
     async fn announce(&mut self, line: Line) {
         self.lines.push(line.clone());
-        send(&self.events, Event::Recorded(line)).await;
+        self.unsent.push_back(Event::Recorded(line));
+        self.flush().await;
+    }
+
+    /// Passes every queued event to the client, waiting while its buffer is full.
+    async fn flush(&mut self) {
+        while let Some(event) = self.unsent.pop_front() {
+            send(&self.events, event).await;
+        }
+    }
+
+    /// Passes the oldest queued event once the client has room, and never resolves while
+    /// none is queued. Dropping it part way loses no event.
+    async fn send_one(&mut self) {
+        if self.unsent.is_empty() {
+            return pending().await;
+        }
+        match self.events.reserve().await {
+            Ok(room) => {
+                if let Some(event) = self.unsent.pop_front() {
+                    room.send(event);
+                }
+            }
+            // The client has stopped listening. The record on disk still has every line.
+            Err(_) => self.unsent.clear(),
+        }
     }
 }
 
@@ -741,7 +783,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     }
 
     /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
-    /// written at once.
+    /// written at once. A cancel the command ended too soon to see is left for the next step.
     async fn run_command(
         &mut self,
         command: &str,
@@ -757,7 +799,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let mut stop = Some(stop);
         let running = self.shell.run(command, limit, &self.clock, cancel);
         tokio::pin!(running);
-        Ok(loop {
+        let run = loop {
             tokio::select! {
                 biased;
                 run = &mut running => break run,
@@ -770,11 +812,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     }
                     Arrival::Message(text) => {
                         let entry = Entry::UserMessage { prompt: self.prompt, text };
-                        self.log.write(&self.clock, entry).await?;
+                        self.log.write_now(&self.clock, entry)?;
                     }
                 },
+                () = self.log.send_one() => {}
             }
-        })
+        };
+        if stop.is_none() && !matches!(run.ending, Ending::Cancelled) {
+            self.inbox.cancel_waiting = true;
+        }
+        Ok(run)
     }
 
     /// Plans an edit, writes its intent line with both hashes, then makes it. An edit that
@@ -884,10 +931,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                             Arrival::Cancel => return Ok(CallOutcome::Ended(EndReason::Cancelled)),
                             Arrival::Message(text) => {
                                 let entry = Entry::UserMessage { prompt: self.prompt, text };
-                                self.log.write(&self.clock, entry).await?;
+                                self.log.write_now(&self.clock, entry)?;
                             }
                         },
                         () = &mut waited => break,
+                        () = self.log.send_one() => {}
                     }
                 }
             }
@@ -946,29 +994,23 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 biased;
                 arrival = self.inbox.next() => match arrival {
                     Arrival::Cancel => break AttemptEnd::Cancelled,
-                    Arrival::Message(text) => self.inbox.held.push(text),
+                    Arrival::Message(text) => {
+                        let entry = Entry::UserMessage { prompt: self.prompt, text };
+                        self.log.write_now(&self.clock, entry)?;
+                    }
                 },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
                 Some(text) = deltas.recv() => {
-                    let delta = Event::MessageDelta { turn, attempt, text };
-                    if pass_on(&mut self.inbox, &self.log.events, delta).await == Passed::Cancelled {
-                        break AttemptEnd::Cancelled;
-                    }
+                    self.log.unsent.push_back(Event::MessageDelta { turn, attempt, text });
                 }
                 result = &mut call => {
                     // Text pushed just before the reply came back is still waiting.
                     while let Ok(text) = deltas.try_recv() {
-                        send(&self.log.events, Event::MessageDelta { turn, attempt, text }).await;
+                        self.log.unsent.push_back(Event::MessageDelta { turn, attempt, text });
                     }
                     break AttemptEnd::Done(result);
                 }
-            }
-            for text in self.inbox.held.drain(..) {
-                let entry = Entry::UserMessage {
-                    prompt: self.prompt,
-                    text,
-                };
-                self.log.write(&self.clock, entry).await?;
+                () = self.log.send_one() => {}
             }
         };
         Ok(Attempt {
@@ -977,8 +1019,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
     }
 
-    /// Writes `prompt_ended` with the totals counted from the record.
+    /// Writes `prompt_ended` with the totals counted from the record. A message that came and
+    /// is not written yet is written first, so the next prompt reads it.
     async fn end_prompt(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
+        self.write_messages().await?;
         let (prompt_totals, session_totals) =
             prompt_and_session_totals(&self.log.lines, self.prices.as_ref());
         self.write(Entry::PromptEnded {
@@ -1045,30 +1089,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     }
 }
 
-/// Whether an event reached the client or a cancel came first.
-#[derive(PartialEq, Eq)]
-enum Passed {
-    Sent,
-    Cancelled,
-}
-
-/// Passes an event to a client that may have fallen behind. A client that has fallen behind
-/// holds up the stream, but not a cancel; a message that comes meanwhile is held to be written.
-async fn pass_on(inbox: &mut Inbox, events: &Sender<Event>, event: Event) -> Passed {
-    let sent = send(events, event);
-    tokio::pin!(sent);
-    loop {
-        tokio::select! {
-            biased;
-            arrival = inbox.next() => match arrival {
-                Arrival::Cancel => return Passed::Cancelled,
-                Arrival::Message(text) => inbox.held.push(text),
-            },
-            () = &mut sent => return Passed::Sent,
-        }
-    }
-}
-
 /// Passes an event to the client, waiting while its buffer is full.
 async fn send(events: &Sender<Event>, event: Event) {
     // The send fails only once the client has stopped listening. The record on disk still gets
@@ -1081,8 +1101,6 @@ struct Inbox {
     commands: Receiver<Command>,
     // False once every sender is gone, after which no command can come.
     open: bool,
-    /// Messages taken from the channel that are not written yet.
-    held: Vec<String>,
     /// A cancel, or a close, taken from the channel and not acted on yet.
     cancel_waiting: bool,
     /// Whether a close has come, so the session ends once its prompt has.
@@ -1111,10 +1129,10 @@ impl Inbox {
         pending().await
     }
 
-    /// Takes every command already in the channel, and returns every message not written yet.
-    /// A cancel among them waits for `take_cancel`.
+    /// Takes every command already in the channel, and returns the messages among them. A
+    /// cancel among them waits for `take_cancel`.
     fn take_messages(&mut self) -> Vec<String> {
-        let mut messages = std::mem::take(&mut self.held);
+        let mut messages = Vec::new();
         while let Ok(command) = self.commands.try_recv() {
             match self.arrival(command) {
                 Arrival::Message(text) => messages.push(text),

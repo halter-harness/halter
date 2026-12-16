@@ -721,3 +721,197 @@ async fn dropping_the_handle_stops_the_session_and_frees_its_record() {
         "the record is still locked after the handle was dropped"
     );
 }
+
+/// The session's event buffer holds 64 events. A reply with this many pieces of text, plus its
+/// own line and its call's first line, fills the buffer once the client stops reading after
+/// `turn_started`.
+const TEXT_TO_FILL_THE_BUFFER: usize = 62;
+
+/// A reply that streams `TEXT_TO_FILL_THE_BUFFER` pieces of text, then asks for one command.
+fn filling_reply(command: &str) -> Result<ModelReply, ModelFailure> {
+    let mut blocks: Vec<Block> = (0..TEXT_TO_FILL_THE_BUFFER)
+        .map(|n| Block::Text {
+            text: format!("piece {n} "),
+        })
+        .collect();
+    blocks.push(Block::ToolCall {
+        id: "call_1".to_owned(),
+        name: "shell".to_owned(),
+        input: json!({"command": command}),
+    });
+    reply(StopReason::ToolUse, blocks)
+}
+
+/// A command that holds the named pipe `held` open for writing while it runs, so a reader sees
+/// the pipe close once the command is stopped. It writes to `ready` once it holds the pipe.
+fn holding_command(held: &std::path::Path, ready: &std::path::Path) -> String {
+    format!(
+        "exec 3> '{}'; echo > '{}'; exec sleep 30",
+        held.display(),
+        ready.display()
+    )
+}
+
+#[tokio::test]
+async fn a_client_that_stopped_reading_holds_up_no_message_or_cancel_mid_command() {
+    let scratch = Scratch::new();
+    let (held, ready) = (scratch.pipe("held"), scratch.pipe("ready"));
+    let model = ScriptedModel::new(vec![filling_reply(&holding_command(&held, &ready))]);
+    let mut session = Opened::new(&scratch, model);
+    let stopped = written(&held);
+
+    session
+        .send(Command::Message("list the files".to_owned()))
+        .await;
+    session
+        .until(|entry| matches!(entry, Entry::TurnStarted { .. }))
+        .await;
+    written(&ready).await;
+    assert_eq!(session.handle.events.len(), 64, "the buffer is full");
+    session.send(Command::Message(MESSAGE.to_owned())).await;
+    session.send(Command::Cancel).await;
+    // The command's pipe closes while the client still reads nothing.
+    stopped.await;
+
+    assert_eq!(session.prompt_end().await, EndReason::Cancelled);
+    let lines = session.close().await;
+    let kinds = kinds(&lines);
+    let at = |kind: &str| kinds.iter().position(|k| k == kind).unwrap();
+    assert!(at("tool_call_started") < at("user_message"));
+    assert!(at("user_message") < at("tool_call_finished"));
+}
+
+/// Resolves once the record on disk holds a line of this kind. The session runs on the same
+/// thread, so each look lets it go on.
+async fn on_disk(scratch: &Scratch, kind: &str) {
+    let wanted = format!("\"type\":\"{kind}\"");
+    within_patience(async {
+        while !fs::read_to_string(scratch.record_path())
+            .unwrap_or_default()
+            .contains(&wanted)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_that_comes_as_a_cap_ends_the_prompt_is_kept_for_the_next_prompt() {
+    let scratch = Scratch::new();
+    let mut session_setup = setup(&scratch);
+    session_setup.limits.max_turns = 1;
+    let model = ScriptedModel::new(vec![filling_reply("true"), done("leap years too")]);
+    let mut session = Opened {
+        handle: open(session_setup, model.clone()).unwrap(),
+        lines: Vec::new(),
+    };
+
+    session
+        .send(Command::Message("list the files".to_owned()))
+        .await;
+    session
+        .until(|entry| matches!(entry, Entry::TurnStarted { .. }))
+        .await;
+    // The full buffer holds the session at the command's result, after its last step.
+    on_disk(&scratch, "tool_call_finished").await;
+    session.send(Command::Message(MESSAGE.to_owned())).await;
+    assert_eq!(session.prompt_end().await, EndReason::TurnCap);
+    session
+        .send(Command::Message("second prompt".to_owned()))
+        .await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    let lines = session.close().await;
+
+    let prompts: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::PromptStarted { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts, ["list the files", "second prompt"]);
+    let second = &model.requests()[1].messages;
+    assert_eq!(
+        second[second.len() - 2..],
+        [user(MESSAGE), user("second prompt")]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_that_comes_after_the_last_step_is_not_kept_for_the_next_prompt() {
+    let scratch = Scratch::new();
+    let mut answer: Vec<Block> = (0..70).map(|n| say(&format!("piece {n} "))).collect();
+    answer.push(say("done"));
+    let model = ScriptedModel::new(vec![reply(StopReason::EndTurn, answer), done("second")]);
+    let mut session = Opened::new(&scratch, model);
+
+    session
+        .send(Command::Message("first prompt".to_owned()))
+        .await;
+    // The client reads nothing, so the session waits to pass on the answer after writing it.
+    on_disk(&scratch, "assistant_message").await;
+    session.send(Command::Cancel).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session
+        .send(Command::Message("second prompt".to_owned()))
+        .await;
+
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+}
+
+fn say(text: &str) -> Block {
+    Block::Text {
+        text: text.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_message_during_a_retry_wait_is_recorded_and_read_by_a_later_turn() {
+    let scratch = Scratch::new();
+    let session_setup = setup(&scratch);
+    let clock = session_setup.clock.clone();
+    let wait = Duration::from_secs(5);
+    let model = ScriptedModel::new(vec![
+        Err(ModelFailure::RateLimited {
+            retry_after_ms: Some(5_000),
+        }),
+        done("first"),
+        done("leap years too"),
+    ]);
+    let mut session = Opened {
+        handle: open(session_setup, model.clone()).unwrap(),
+        lines: Vec::new(),
+    };
+
+    session
+        .send(Command::Message("check the dates".to_owned()))
+        .await;
+    session
+        .until(|entry| matches!(entry, Entry::ModelCallFailed { .. }))
+        .await;
+    session.send(Command::Message(MESSAGE.to_owned())).await;
+    session.until(is_user_message).await;
+    within_patience(clock.advance_through_sleep(wait)).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0], requests[1], "the retry sends the same request");
+    assert_eq!(requests[2].messages.last(), Some(&user(MESSAGE)));
+}
+
+#[tokio::test]
+async fn finish_with_no_close_ends_the_session_once_no_other_sender_is_left() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![done("first")]);
+    let mut session = Opened::new(&scratch, model);
+    session
+        .send(Command::Message("first prompt".to_owned()))
+        .await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+
+    within_patience(session.handle.finish()).await.unwrap();
+}
