@@ -5,6 +5,10 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::thread::JoinHandle;
+
+use nix::sys::statvfs::statvfs;
 
 /// The session folder's subfolder that holds the saved outputs.
 pub const OUTPUTS_FOLDER: &str = "outputs";
@@ -50,6 +54,10 @@ impl OutputFolder {
     /// save more than a new one. A folder that cannot be listed counts as full, for the same
     /// reason.
     pub fn new(session_folder: &Path, limits: OutputLimits) -> OutputFolder {
+        // Commands run in the workspace, so the path they are given must not depend on the
+        // folder Halter was started in. A path that cannot be made absolute is already so.
+        let session_folder =
+            std::path::absolute(session_folder).unwrap_or_else(|_| session_folder.to_owned());
         let folder = session_folder.join(OUTPUTS_FOLDER);
         let used = bytes_in(&folder).unwrap_or(limits.per_session);
         OutputFolder {
@@ -77,10 +85,9 @@ impl OutputFolder {
             keep_in_memory: 0,
             room,
             total: 0,
+            sent: 0,
             pending: Vec::new(),
-            file: None,
-            created: false,
-            saved: 0,
+            writer: None,
             failure: None,
         }
     }
@@ -111,8 +118,9 @@ fn bytes_in(folder: &Path) -> io::Result<u64> {
 /// Writes one command's output to `<seq>.txt` once it is longer than the part the model is
 /// shown, and holds no more than that part in memory before then.
 ///
-/// Writes go to the operating system's cache with no flush: the record, not this file, is the
-/// truth about the session.
+/// The file is written by a thread of its own, so a slow disk never holds up reading the
+/// command's output, its time limit or a cancel. Writes go to the operating system's cache with
+/// no flush: the record, not this file, is the truth about the session.
 #[derive(Debug)]
 pub(crate) struct OutputSaver {
     folder: PathBuf,
@@ -123,14 +131,36 @@ pub(crate) struct OutputSaver {
     room: u64,
     /// How many bytes of output came, saved or not.
     total: u64,
+    /// How many bytes went to the writer.
+    sent: u64,
     /// The output so far, until it is long enough to need a file.
     pending: Vec<u8>,
-    file: Option<File>,
-    /// True once this saver made the file, so only a file it made is ever removed.
-    created: bool,
-    saved: u64,
+    writer: Option<Writer>,
     failure: Option<NotSaved>,
 }
+
+/// The thread that writes the file, and the queue that feeds it.
+#[derive(Debug)]
+struct Writer {
+    queue: SyncSender<Vec<u8>>,
+    thread: JoinHandle<Written>,
+}
+
+/// What the writer thread did.
+#[derive(Debug)]
+struct Written {
+    /// True once it made the file, so only a file it made is ever removed.
+    created: bool,
+    bytes: u64,
+    error: Option<String>,
+}
+
+/// How many pieces of output, of up to 8 KiB each, wait for the writer before the disk counts as
+/// too slow. 2 MiB of output in memory at most.
+const QUEUE_PIECES: usize = 256;
+
+/// Free space kept on the disk after the file, so the record's next lines still fit.
+const SPACE_KEPT_FREE: u64 = 64 * 1024 * 1024;
 
 impl OutputSaver {
     /// Sets how many bytes the model is shown whole, so a shorter output makes no file.
@@ -139,91 +169,162 @@ impl OutputSaver {
         self
     }
 
-    /// Takes the next bytes of the output.
+    /// Takes the next bytes of the output. It never waits for the disk.
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.total += bytes.len() as u64;
         if self.failure.is_some() {
             return;
         }
-        if self.file.is_none() {
+        if self.writer.is_none() {
             self.pending.extend_from_slice(bytes);
             if self.pending.len() <= self.keep_in_memory {
                 return;
             }
-            let pending = std::mem::take(&mut self.pending);
-            match self.open() {
-                Ok(file) => {
-                    self.file = Some(file);
-                    self.created = true;
-                }
+            match self.start_writer() {
+                Ok(writer) => self.writer = Some(writer),
                 Err(failure) => {
                     self.failure = Some(failure);
                     return;
                 }
             }
-            self.write(&pending);
+            let pending = std::mem::take(&mut self.pending);
+            self.send(&pending);
         } else {
-            self.write(bytes);
+            self.send(bytes);
         }
     }
 
-    /// Writes what fits in the room left, and remembers a failed write.
-    fn write(&mut self, bytes: &[u8]) {
-        let room = usize::try_from(self.room - self.saved).unwrap_or(usize::MAX);
+    /// Hands the writer what fits in the room left.
+    fn send(&mut self, bytes: &[u8]) {
+        let room = usize::try_from(self.room - self.sent).unwrap_or(usize::MAX);
         let fits = &bytes[..bytes.len().min(room)];
-        let Some(file) = self.file.as_mut() else {
+        if fits.is_empty() {
+            return;
+        }
+        let Some(writer) = self.writer.as_ref() else {
             return;
         };
-        match file.write_all(fits) {
-            Ok(()) => self.saved += fits.len() as u64,
-            Err(error) => {
-                self.failure = Some(NotSaved::WriteFailed(error.to_string()));
-                self.file = None;
-            }
+        match writer.queue.try_send(fits.to_vec()) {
+            Ok(()) => self.sent += fits.len() as u64,
+            Err(TrySendError::Full(_)) => self.failure = Some(NotSaved::DiskTooSlow),
+            // The writer stopped on an error, which `finish` reads from it.
+            Err(TrySendError::Disconnected(_)) => {}
         }
     }
 
-    /// Creates the folder if needed and the file, which must not exist yet.
-    fn open(&self) -> Result<File, NotSaved> {
+    /// Starts the writer thread, once the limits and the free space leave room for a file.
+    fn start_writer(&mut self) -> Result<Writer, NotSaved> {
         if self.room == 0 {
             return Err(NotSaved::SessionLimitReached);
         }
-        let failed = |error: io::Error| NotSaved::WriteFailed(error.to_string());
-        match DirBuilder::new().mode(PRIVATE_FOLDER).create(&self.folder) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(failed(error)),
+        let free = free_space(&self.folder).map_err(NotSaved::WriteFailed)?;
+        self.room = self.room.min(free.saturating_sub(SPACE_KEPT_FREE));
+        if self.room == 0 {
+            return Err(NotSaved::DiskNearlyFull);
         }
-        // A new file only: an existing name, or a link a command left there, is not written
-        // through.
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(PRIVATE_FILE)
-            .open(self.folder.join(file_name(self.seq)))
-            .map_err(failed)
+        let (queue, pieces) = sync_channel(QUEUE_PIECES);
+        let path = self.folder.join(file_name(self.seq));
+        let folder = self.folder.clone();
+        let thread = std::thread::Builder::new()
+            .name("halter-output-file".to_owned())
+            .spawn(move || write_file(&folder, &path, &pieces))
+            .map_err(|error| NotSaved::WriteFailed(error.to_string()))?;
+        Ok(Writer { queue, thread })
     }
 
-    /// Closes the file and says what was saved.
+    /// Waits for the writer to close the file and says what was saved.
+    ///
+    /// The command has ended by now, so a slow disk can delay only the result, never the
+    /// command's time limit.
     pub(crate) fn finish(self) -> Saved {
-        if let Some(failure) = self.failure {
+        let Some(writer) = self.writer else {
+            return match self.failure {
+                Some(failure) => Saved::Not(failure),
+                None => Saved::NoNeed,
+            };
+        };
+        // Closing the queue tells the writer the output has ended.
+        drop(writer.queue);
+        let written = writer.thread.join().unwrap_or(Written {
+            created: false,
+            bytes: 0,
+            error: Some("the writer stopped part way".to_owned()),
+        });
+        let failure = self.failure.or(written.error.map(NotSaved::WriteFailed));
+        if let Some(failure) = failure {
             // A file that failed part way would read as the whole output, so it goes. If it
             // cannot be removed, the line still tells the model not to trust it. A name that
             // was already taken is left alone: this saver did not make it.
-            if self.created {
+            if written.created {
                 let _ = fs::remove_file(self.folder.join(file_name(self.seq)));
             }
             return Saved::Not(failure);
         }
-        if self.file.is_none() {
-            return Saved::NoNeed;
-        }
         Saved::File {
             name: file_name(self.seq),
-            bytes: self.saved,
-            whole: self.saved == self.total,
+            bytes: written.bytes,
+            whole: written.bytes == self.total,
         }
     }
+}
+
+/// How many bytes are free for this user on the disk that holds `folder`, or its session folder
+/// when it does not exist yet.
+fn free_space(folder: &Path) -> Result<u64, String> {
+    let existing = if folder.exists() {
+        folder
+    } else {
+        folder.parent().unwrap_or(folder)
+    };
+    let stats = statvfs(existing).map_err(|error| error.to_string())?;
+    Ok(widened(stats.blocks_available()).saturating_mul(widened(stats.fragment_size())))
+}
+
+/// A count of a platform's own integer type as a u64. The types differ between Linux and macOS,
+/// and a u64 holds each of them.
+fn widened<T: Into<u64>>(count: T) -> u64 {
+    count.into()
+}
+
+/// The writer thread: makes the file and writes each piece until the queue closes.
+fn write_file(folder: &Path, path: &Path, pieces: &Receiver<Vec<u8>>) -> Written {
+    let mut written = Written {
+        created: false,
+        bytes: 0,
+        error: None,
+    };
+    let mut file = match open(folder, path) {
+        Ok(file) => file,
+        Err(error) => {
+            written.error = Some(error.to_string());
+            return written;
+        }
+    };
+    written.created = true;
+    for piece in pieces {
+        if let Err(error) = file.write_all(&piece) {
+            written.error = Some(error.to_string());
+            return written;
+        }
+        written.bytes += piece.len() as u64;
+    }
+    written
+}
+
+/// Creates the folder if needed and the file, which must not exist yet.
+fn open(folder: &Path, path: &Path) -> io::Result<File> {
+    match DirBuilder::new().mode(PRIVATE_FOLDER).create(folder) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    // A new file only: an existing name, or a link a command left there, is not written
+    // through.
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PRIVATE_FILE)
+        .open(path)
 }
 
 /// The file name for the command whose `tool_call_started` line has record number `seq`. A
@@ -237,6 +338,10 @@ fn file_name(seq: u64) -> String {
 pub(crate) enum NotSaved {
     /// The session's files already hold its limit.
     SessionLimitReached,
+    /// The disk has too little free space left to save output and still write the record.
+    DiskNearlyFull,
+    /// The disk could not keep up with the output.
+    DiskTooSlow,
     /// The folder or the file could not be made or written, for this reason.
     WriteFailed(String),
 }
@@ -265,5 +370,19 @@ impl Saved {
             Saved::File { bytes, .. } => *bytes,
             Saved::NoNeed | Saved::Not(_) => 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Commands run in the workspace, so a relative path would point them at the wrong place.
+    #[test]
+    fn a_relative_session_folder_gives_commands_an_absolute_path() {
+        let folder = OutputFolder::new(Path::new("sessions/example"), OutputLimits::DEFAULT);
+
+        assert!(folder.path().is_absolute(), "{}", folder.path().display());
+        assert!(folder.path().ends_with("sessions/example/outputs"));
     }
 }

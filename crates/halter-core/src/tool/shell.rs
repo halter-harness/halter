@@ -45,6 +45,12 @@ pub(crate) const LEFT_OUT_NOT_SAVED_LINE: &str =
 /// The reason given when the session's files already hold its limit.
 pub(crate) const SESSION_LIMIT_REASON: &str = "the session's limit for saved output is reached";
 
+/// The reason given when the disk is nearly full.
+pub(crate) const DISK_NEARLY_FULL_REASON: &str = "the disk is nearly full";
+
+/// The reason given when the disk could not keep up with the output.
+pub(crate) const DISK_TOO_SLOW_REASON: &str = "the disk could not keep up with the output";
+
 /// How long a stopped command gets to exit after the polite signal, before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -708,6 +714,12 @@ fn left_out_line(left_out: u64, saved: &Saved) -> String {
             .replace("{file}", name),
         Saved::Not(NotSaved::SessionLimitReached) => {
             with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", SESSION_LIMIT_REASON)
+        }
+        Saved::Not(NotSaved::DiskNearlyFull) => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", DISK_NEARLY_FULL_REASON)
+        }
+        Saved::Not(NotSaved::DiskTooSlow) => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", DISK_TOO_SLOW_REASON)
         }
         Saved::Not(NotSaved::WriteFailed(reason)) => {
             with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", reason)

@@ -27,6 +27,8 @@ bytes were left out, which left the model to run the command again to see the mi
 | Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |
 | Line for output not saved | 65 | not measured yet | 8a1facadfd0cbbe2afc783b3d8407c3c467dfca610931d35481cbd9ce374c691 |
 | Reason for a full outputs folder | 47 | not measured yet | 306fb6f536d914132b6f28408a59504bf73e96d883ca20b658faa8b9a2cbdf68 |
+| Reason for a nearly full disk | 23 | not measured yet | aee3c65d2b3c8b5f4da31bfaa562c27fc652d672f3d38d5e613724e650b08f10 |
+| Reason for a slow disk | 42 | not measured yet | 837bd141e4cadf362f15b189c15cae5cd98f93f78a5f1358fc511c8e8c598038 |
 
 ## 2026-12-15, system prompt version 1
 

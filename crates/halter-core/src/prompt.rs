@@ -23,8 +23,8 @@ pub(crate) fn system_prompt() -> PromptCopy {
 mod tests {
     use super::*;
     use crate::tool::shell::{
-        LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
-        SESSION_LIMIT_REASON,
+        DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
+        LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, SESSION_LIMIT_REASON,
     };
     use crate::tool::tool_specs;
 
@@ -54,6 +54,14 @@ mod tests {
             (
                 "Reason for a full outputs folder",
                 SESSION_LIMIT_REASON.as_bytes().to_vec(),
+            ),
+            (
+                "Reason for a nearly full disk",
+                DISK_NEARLY_FULL_REASON.as_bytes().to_vec(),
+            ),
+            (
+                "Reason for a slow disk",
+                DISK_TOO_SLOW_REASON.as_bytes().to_vec(),
             ),
         ]
     }
