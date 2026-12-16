@@ -459,3 +459,18 @@ def test_a_result_the_checker_would_refuse_is_never_counted(
         "the result would be invalid, which is a bug in halter-result: "
         "result.json: a made-up disagreement"
     )
+
+
+def test_a_command_naming_the_benchmarks_own_dataset_is_a_fetch(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    clone = "git clone https://example.com/example/{}"
+    replace_record(
+        jobs[0], "a1__baseline-0", record_lines(BASELINE_COMMIT, command=clone.format("bench-a"))
+    )
+    replace_record(
+        jobs[0], "a2__baseline-0", record_lines(BASELINE_COMMIT, command=clone.format("bench-b"))
+    )
+    result = counted(experiment, jobs).document
+    assert result["arms"]["baseline"]["source_fetches"] == 1
+    assert result["task_rows"][0]["tries"][0]["fetched_task_source"] is True

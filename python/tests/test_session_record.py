@@ -81,10 +81,11 @@ def test_a_missing_file_is_refused(tmp_path: Path) -> None:
     assert "can't be read" in str(read_record(tmp_path / "record.jsonl"))
 
 
-def test_a_command_that_is_not_text_is_left_out(tmp_path: Path) -> None:
+def test_a_command_that_is_not_text_or_not_the_shells_is_left_out(tmp_path: Path) -> None:
     lines = record_lines("2" * 40)
     lines.append({"type": "tool_call_started", "name": "shell", "input": {"command": 7}})
     lines.append({"type": "tool_call_started", "name": "shell", "input": "ls"})
+    lines.append({"type": "tool_call_started", "name": "write", "input": {"command": "ls"}})
     record = read_ok(write_record(tmp_path, lines))
     assert record.commands == ("pytest -q",)
 
