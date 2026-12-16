@@ -681,6 +681,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             blocks: reply.blocks,
             usage: reply.usage,
             model: reply.model,
+            backend: reply.backend,
             provider_content: reply.provider_content,
         })
         .await?;

@@ -47,8 +47,10 @@ pub struct ModelSettings {
     pub max_output_tokens: u32,
     /// The size of the model's context window in tokens, or none when the profile doesn't say.
     // Left out of the JSON when absent, so a profile without it keeps the hash it had before
-    // the field existed.
+    // the field existed. The schema then has no null for it either, since the record's reader
+    // would refuse a null it cannot write back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
     pub window_tokens: Option<u64>,
 }
 

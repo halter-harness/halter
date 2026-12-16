@@ -45,6 +45,7 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Entry {
         usage: Some(Usage::default()),
         cost_usd: None,
         model: "example-model-1".to_owned(),
+        backend: None,
     }
 }
 

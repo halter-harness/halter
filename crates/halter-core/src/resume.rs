@@ -500,6 +500,7 @@ mod tests {
             usage: Some(Usage::default()),
             cost_usd: None,
             model: "example-model-1".to_owned(),
+            backend: None,
             provider_content: ProviderContent {
                 provider: Provider::OpenaiCompatible,
                 message: json!({}),

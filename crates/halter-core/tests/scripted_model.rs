@@ -25,6 +25,7 @@ fn reply(blocks: Vec<Block>) -> ModelReply {
         stop: StopReason::EndTurn,
         usage: Some(Usage::default()),
         model: "example-model-1".to_owned(),
+        backend: None,
         provider_content: ProviderContent {
             provider: Provider::OpenaiCompatible,
             message: json!({"role": "assistant"}),
