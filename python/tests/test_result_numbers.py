@@ -173,15 +173,15 @@ def t_edges(values: list[float], probability: float) -> tuple[float, float]:
 
 
 def test_both_arms_losing_tries_give_each_share_and_a_90_percent_interval() -> None:
-    rows = task_rows("t1", [graded(1), lost(), graded(0)], [lost(), lost(), graded(1)])
+    rows = task_rows("t1", [graded(1), lost(), lost()], [lost(), lost(), graded(1)])
     rows += task_rows("t2", [graded(0), graded(1), graded(1)], [graded(1), lost(), graded(0)])
     rows += task_rows("t3", [graded(1)] * 3, [graded(0)] * 3)
     lost_tries = result_numbers(rows, settings())["lost_tries_difference"]
-    assert lost_tries["baseline_percent"] == pytest.approx(100 / 9)
+    assert lost_tries["baseline_percent"] == pytest.approx(200 / 9)
     assert lost_tries["candidate_percent"] == pytest.approx(300 / 9)
-    # Candidate minus baseline share by task: 2/3 - 1/3, 1/3 - 0 and 0 - 0.
-    differences = [100 / 3, 100 / 3, 0.0]
-    assert lost_tries["estimate"] == pytest.approx(200 / 9)
+    # Candidate minus baseline share by task: 2/3 - 2/3, 1/3 - 0 and 0 - 0.
+    differences = [0.0, 100 / 3, 0.0]
+    assert lost_tries["estimate"] == pytest.approx(100 / 9)
     lower, upper = t_edges(differences, 0.95)
     assert lost_tries["paired_t"] == {"lower": pytest.approx(lower), "upper": pytest.approx(upper)}
 
