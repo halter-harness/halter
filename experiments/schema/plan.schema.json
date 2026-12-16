@@ -61,7 +61,7 @@
           "then": { "not": { "required": ["tasks_per_benchmark"] } }
         },
         "tries_per_task": { "type": "integer", "minimum": 1 },
-        "sandbox": { "enum": ["daytona", "docker"], "description": "Where Harbor starts the trials' sandboxes." },
+        "sandbox": { "enum": ["daytona", "docker", "modal"], "description": "Where Harbor starts the trials' sandboxes." },
         "cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most the whole run may spend on the model, in US dollars." },
         "trial_cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most one trial may spend, given to Halter as its cost cap." }
       }
@@ -123,7 +123,7 @@
           }
         },
         "tries_per_check": { "type": "integer", "minimum": 2, "description": "Each check runs at least twice, so a verdict that changes between runs shows." },
-        "sandbox": { "enum": ["daytona", "docker"] }
+        "sandbox": { "enum": ["daytona", "docker", "modal"] }
       }
     }
   }

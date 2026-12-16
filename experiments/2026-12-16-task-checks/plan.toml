@@ -8,12 +8,12 @@ must score 1 on each try of each task. A task that scores anything else, gets tw
 verdicts, or ends a try with an error class is removed and written in the split file with its
 reason; a DeepSWE grader that writes -1 counts the same way. Terminal-Bench 2.1 fixed 28 of its
 tasks in May 2026, so fewer should fall here than the 4 of 14 that fell on Terminal-Bench 4.1.
-The checks call no model and cost nothing beyond the sandboxes. halter-split-tasks then draws the
+The checks call no model and cost nothing beyond the server they run on. halter-split-tasks then draws the
 split from these jobs, the task folders, experiments/splits/harness-board-families.toml and a seed.
 Each dataset is named by its Harbor Hub revision, which never changes once published.
 """
 tries_per_check = 2
-sandbox = "daytona"
+sandbox = "docker"
 
 [[datasets]]
 name = "terminal-bench/terminal-bench-2-1"
