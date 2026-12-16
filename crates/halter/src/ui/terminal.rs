@@ -7,6 +7,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -41,19 +42,31 @@ pub(crate) fn take_over(mouse: Mouse) -> io::Result<Screen> {
 }
 
 /// Takes the terminal again after it was given back for a while, as for the pager: the
-/// alternate screen, raw mode, marked pastes and the mouse as asked. The caller redraws every
-/// cell afterwards, since the alternate screen may hold anything by then.
+/// alternate screen, raw mode, marked pastes, keys told apart and the mouse as asked. The caller
+/// redraws every cell afterwards, since the alternate screen may hold anything by then.
 pub(crate) fn take_back(mouse: Mouse) -> io::Result<()> {
+    // A terminal that can tell keys apart then sends Shift with Enter as its own key, and each
+    // Esc as a whole sequence, so two quick presses are never read as one. Terminals that
+    // cannot pass over the request.
+    let keys_told_apart =
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES);
     enable_raw_mode()
-        .and_then(|()| execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste))
+        .and_then(|()| {
+            execute!(
+                io::stdout(),
+                EnterAlternateScreen,
+                keys_told_apart,
+                EnableBracketedPaste
+            )
+        })
         .and_then(|()| match mouse {
             Mouse::Taken => execute!(io::stdout(), EnableMouseCapture),
             Mouse::LeftToTerminal => Ok(()),
         })
 }
 
-/// Puts the terminal back as it was found: gives the mouse back, leaves the alternate screen,
-/// turns raw mode off, stops marking pasted text and shows the cursor.
+/// Puts the terminal back as it was found: gives the mouse back, stops marking pasted text and
+/// telling keys apart, leaves the alternate screen, turns raw mode off and shows the cursor.
 ///
 /// Every way out calls this: a quit, a panic, and the signals that end Halter. It is safe to
 /// call more than once and from any thread, and it carries on past a step that fails, since a
@@ -63,6 +76,10 @@ pub(crate) fn give_back() {
     // Each step is tried even when one before it failed, so as much as possible is undone.
     let _ = execute!(out, DisableMouseCapture);
     let _ = execute!(out, DisableBracketedPaste);
+    // Terminals keep these settings per screen, so this undoes the alternate screen's own. A
+    // second call comes after the alternate screen is left, where a shell that runs a program
+    // has already taken its own settings off.
+    let _ = execute!(out, PopKeyboardEnhancementFlags);
     let _ = execute!(out, LeaveAlternateScreen);
     let _ = execute!(out, cursor::Show);
     let _ = out.flush();

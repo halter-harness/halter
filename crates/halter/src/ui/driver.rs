@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -20,11 +21,12 @@ use tokio::sync::mpsc::Sender;
 
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::copy_code;
+use crate::ui::foreground::OpenProgram;
 use crate::ui::item_lines::conversation_lines;
-use crate::ui::pager;
 use crate::ui::screen::{Facts, Look, draw};
 use crate::ui::state::{Action, ScreenAction, State};
 use crate::ui::terminal::{self, Mouse, Screen};
+use crate::ui::{editor, pager};
 
 /// What the screen hands the terminal to while it is away, and gets back afterwards.
 pub(crate) struct Handover {
@@ -32,8 +34,12 @@ pub(crate) struct Handover {
     pub(crate) mouse: Mouse,
     /// The shell command that shows the conversation a page at a time.
     pub(crate) pager: String,
-    /// The pager while it is open, so the session's side can end it.
-    pub(crate) open_pager: Arc<pager::OpenPager>,
+    /// The shell command that opens a file in the user's editor.
+    pub(crate) editor: String,
+    /// Where the text being written is kept while the editor has it.
+    pub(crate) editor_file: PathBuf,
+    /// The pager or the editor while it is open, so the session's side can end it.
+    pub(crate) open_program: Arc<OpenProgram>,
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -136,7 +142,7 @@ fn do_screen_action(
                 &handover.pager,
                 &text,
                 io::stdin().as_fd(),
-                &handover.open_pager,
+                &handover.open_program,
             );
             terminal::take_back(handover.mouse)?;
             redraw_everything(screen)?;
@@ -150,6 +156,22 @@ fn do_screen_action(
             out.flush()?;
         }
         ScreenAction::Redraw => redraw_everything(screen)?,
+        ScreenAction::Editor(text) => {
+            terminal::give_back();
+            let edited = editor::edit(
+                &handover.editor,
+                &text,
+                &handover.editor_file,
+                io::stdin().as_fd(),
+                &handover.open_program,
+            );
+            terminal::take_back(handover.mouse)?;
+            redraw_everything(screen)?;
+            match edited {
+                Ok(edited) => state.take_edited(&edited),
+                Err(error) => state.note = Some(format!("the editor gave no text back: {error}")),
+            }
+        }
     }
     Ok(())
 }

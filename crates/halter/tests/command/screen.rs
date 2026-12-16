@@ -36,6 +36,12 @@ const GIVE_MOUSE_BACK: &str = "\u{1b}[?1000l";
 /// taken.
 const WHEEL_UP: &str = "\u{1b}[<64;10;10M";
 
+/// Asks the terminal to tell keys apart, as Shift with Enter from Enter.
+const TELL_KEYS_APART: &str = "\u{1b}[>1u";
+
+/// Undoes the latest request to tell keys apart.
+const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
+
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
@@ -202,12 +208,18 @@ enum Last {
     Keys(&'static str),
 }
 
-/// Checks that the last things halter did to the screen were to give the mouse back, leave
-/// the alternate screen and show the cursor.
+/// Checks that the last things halter did to the screen were to give the mouse back, stop
+/// telling keys apart, leave the alternate screen and show the cursor.
 fn assert_terminal_given_back(written: &str) {
     let entered = written
         .rfind(ENTER_ALTERNATE_SCREEN)
         .expect("the screen was taken over");
+    let keys_apart = written
+        .rfind(TELL_KEYS_APART)
+        .expect("keys were told apart");
+    let keys_together = written
+        .rfind(STOP_TELLING_KEYS_APART)
+        .expect("keys were no longer told apart");
     let mouse_taken = written.rfind(TAKE_MOUSE).expect("the mouse was taken");
     let mouse_back = written
         .rfind(GIVE_MOUSE_BACK)
@@ -217,7 +229,13 @@ fn assert_terminal_given_back(written: &str) {
         .expect("the alternate screen was left");
     let shown = written.rfind(SHOW_CURSOR).expect("the cursor was shown");
     assert!(
-        entered < mouse_taken && mouse_taken < mouse_back && mouse_back < left && left < shown,
+        entered < keys_apart
+            && entered < mouse_taken
+            && mouse_taken < mouse_back
+            && keys_apart < keys_together
+            && keys_together < left
+            && mouse_back < left
+            && left < shown,
         "{written:?}"
     );
 }
@@ -376,6 +394,56 @@ fn control_t_shows_the_conversation_in_the_pager_and_the_screen_comes_back() {
     for wanted in ["fix the dates", "The dates are fixed."] {
         assert!(shown.contains(wanted), "{wanted:?} in {shown:?}");
     }
+}
+
+#[test]
+fn control_g_writes_the_prompt_in_the_editor_and_return_sends_what_it_left() {
+    let server = ModelServer::start(vec![text("The dates and times are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let temporary = scratch.path().join("tmp");
+    std::fs::create_dir_all(&temporary).unwrap();
+    // The editor checks it was given the text typed so far, then writes the new text.
+    let editor =
+        "test \"$(cat \"$1\")\" = 'fix the' && printf 'fix the dates\\nand the times\\n' >";
+    let mut halter = OnTerminal::start_with_env(
+        &scratch,
+        &["--profile", profile.to_str().unwrap()],
+        &[("VISUAL", editor), ("TMPDIR", temporary.to_str().unwrap())],
+    );
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the");
+    halter.written.wait_for("fix the");
+    let before_the_editor = halter.written.seen.len();
+
+    halter.press("\u{7}");
+    halter
+        .written
+        .wait_for_after(ENTER_ALTERNATE_SCREEN, before_the_editor);
+    halter
+        .written
+        .wait_for_after("and the times", before_the_editor);
+    halter.press("\r");
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    let prompt = scratch
+        .lines()
+        .into_iter()
+        .find_map(|line| match line.entry {
+            Entry::PromptStarted { text, .. } => Some(text),
+            _ => None,
+        });
+    assert_eq!(prompt.as_deref(), Some("fix the dates\nand the times"));
+    assert_eq!(
+        std::fs::read_dir(&temporary).unwrap().count(),
+        0,
+        "the editor's file is gone"
+    );
 }
 
 #[test]

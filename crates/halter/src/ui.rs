@@ -5,7 +5,9 @@ mod ansi_text;
 mod clipboard;
 mod driver;
 mod edit_diff;
+mod editor;
 mod exit_print;
+mod foreground;
 mod git_branch;
 mod item_lines;
 mod key_names;
@@ -167,6 +169,15 @@ fn with_home_as_tilde(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// The command in the first of `variables` that is set to more than blanks, or `default`.
+fn user_command(variables: &[&str], default: &str) -> String {
+    variables
+        .iter()
+        .filter_map(|variable| std::env::var(variable).ok())
+        .find(|command| !command.trim().is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
 /// Runs the screen on a thread of its own and the session on this one, until the session has
 /// ended, and returns what the screen showed last. Each signal closes the session; a second
 /// one exits at once.
@@ -184,14 +195,13 @@ async fn run_both(
         theme: theme::DARK,
         keys: key_names::this_machine(),
     };
-    let open_pager = Arc::new(pager::OpenPager::default());
+    let open_program = Arc::new(foreground::OpenProgram::default());
     let handover = driver::Handover {
-        open_pager: Arc::clone(&open_pager),
+        open_program: Arc::clone(&open_program),
+        editor: user_command(&["VISUAL", "EDITOR"], editor::DEFAULT_EDITOR),
+        editor_file: std::env::temp_dir().join(format!("halter-{}.md", facts.session_id)),
         mouse,
-        pager: std::env::var("PAGER")
-            .ok()
-            .filter(|pager| !pager.trim().is_empty())
-            .unwrap_or_else(|| pager::DEFAULT_PAGER.to_owned()),
+        pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
     };
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
@@ -232,15 +242,15 @@ async fn run_both(
             }
             request = signals.next() => match request {
                 Request::Cancel => {
-                    // The screen's thread waits for an open pager, and must see the end.
-                    open_pager.stop();
+                    // The screen's thread waits for an open pager or editor, and must see the end.
+                    open_program.stop();
                     let _ = handle.commands.send(Command::Close).await;
                 }
                 Request::ExitAtOnce => {
-                    open_pager.stop();
-                    // A terminal handed to the pager is not this process's to put back until it
-                    // is taken again, and one that was never handed cannot be taken.
-                    let _ = pager::take_the_terminal_back(std::io::stdin().as_fd());
+                    open_program.stop();
+                    // A terminal handed to the pager or the editor is not this process's to put
+                    // back until it is taken again, and one that was never handed cannot be taken.
+                    let _ = foreground::take_the_terminal_back(std::io::stdin().as_fd());
                     terminal::give_back();
                     exit_at_once();
                 }
