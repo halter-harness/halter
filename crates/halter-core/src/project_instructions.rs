@@ -103,12 +103,12 @@ pub fn read(workspace: &Path) -> Option<ProjectInstructions> {
     }
 }
 
-/// The first bytes of the file, up to one past the limit, and the file's whole size.
+/// The first bytes of the file, up to the limit, and the file's whole size.
 fn read_start(path: &Path) -> io::Result<(Vec<u8>, u64)> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     let mut start = Vec::new();
-    file.take(MAX_INSTRUCTIONS_BYTES as u64 + 1)
+    file.take(MAX_INSTRUCTIONS_BYTES as u64)
         .read_to_end(&mut start)?;
     // A file that grew after its size was taken is at least as long as what was read.
     let total = size.max(start.len() as u64);
@@ -132,4 +132,16 @@ fn cut_at_line_end(mut start: Vec<u8>, total: u64) -> Vec<u8> {
     };
     start.truncate(end);
     start
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The note tells the model the limit, so the two must agree.
+    #[test]
+    fn the_cut_note_names_the_limit() {
+        let limit = format!("{} KiB", MAX_INSTRUCTIONS_BYTES / 1024);
+        assert!(INSTRUCTIONS_CUT_NOTE.contains(&limit), "{limit}");
+    }
 }

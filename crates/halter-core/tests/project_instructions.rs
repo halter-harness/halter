@@ -158,3 +158,15 @@ fn a_long_file_with_no_line_end_is_cut_at_a_whole_character() {
     assert_eq!(text.len(), MAX_INSTRUCTIONS_BYTES - 1);
     assert_eq!(bytes_cut, (whole.len() - text.len()) as u64);
 }
+
+#[test]
+fn a_file_that_cannot_be_looked_at_is_reported() {
+    let scratch = Scratch::new();
+    // A workspace path that is a file makes looking for AGENTS.md inside it fail.
+    let not_a_folder = scratch.path().join("plain.txt");
+    fs::write(&not_a_folder, "x").unwrap();
+
+    let reason = reason(read(&not_a_folder));
+
+    assert!(reason.starts_with("it could not be read: "), "{reason}");
+}

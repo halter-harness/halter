@@ -182,6 +182,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_instructions_line_names_a_cut_only_when_there_was_one() {
+        let read = |bytes_cut| ProjectInstructions::Read {
+            text: "Use tabs.\n".to_owned(),
+            sha256: "made-up".to_owned(),
+            bytes_cut,
+        };
+
+        assert_eq!(instructions_line(&read(0)), "AGENTS.md read: 10 bytes\n");
+        assert_eq!(
+            instructions_line(&read(900)),
+            "AGENTS.md read: 10 bytes, 900 bytes past the limit cut\n"
+        );
+    }
+
+    #[test]
     fn control_characters_are_escaped_and_newlines_and_tabs_kept() {
         assert_eq!(shown("a\tb\n\u{1b}[2J\u{7}"), "a\tb\n\\u{1b}[2J\\u{7}");
     }
