@@ -2,7 +2,6 @@
 //! treats as a request to cancel.
 
 use std::process;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
@@ -19,16 +18,6 @@ pub(crate) struct Signals {
     // still ignores a hang-up.
     hang_up: Option<Signal>,
     received: u32,
-}
-
-// Set while another program has the terminal, such as the pager, which takes Ctrl-C for
-// itself. The terminal sends the interrupt to Halter as well, and then it means nothing here.
-static INTERRUPT_LEFT_TO_ANOTHER_PROGRAM: AtomicBool = AtomicBool::new(false);
-
-/// Makes Ctrl-C mean nothing to Halter while `left` is true, as while the pager has the
-/// terminal. The terminate and hang-up signals still count.
-pub(crate) fn leave_interrupt_to_another_program(left: bool) {
-    INTERRUPT_LEFT_TO_ANOTHER_PROGRAM.store(left, Ordering::SeqCst);
 }
 
 /// What a signal asks for.
@@ -64,29 +53,20 @@ impl Signals {
 
     /// Waits for the next signal and says what it asks for: the first a cancel, any later one
     /// an exit.
-    ///
-    /// A Ctrl-C that comes while another program has the terminal is passed over.
     pub(crate) async fn next(&mut self) -> Request {
-        loop {
-            let hang_up = &mut self.hang_up;
-            let hang_up = async move {
-                match hang_up {
-                    Some(hang_up) => hang_up.recv().await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                Some(()) = self.interrupt.recv() => {
-                    if INTERRUPT_LEFT_TO_ANOTHER_PROGRAM.load(Ordering::SeqCst) {
-                        continue;
-                    }
-                }
-                Some(()) = self.terminate.recv() => {}
-                Some(()) = hang_up => {}
-                // Both streams end only when the runtime shuts down, when no signal can come.
-                else => std::future::pending().await,
+        let hang_up = &mut self.hang_up;
+        let hang_up = async move {
+            match hang_up {
+                Some(hang_up) => hang_up.recv().await,
+                None => std::future::pending().await,
             }
-            break;
+        };
+        tokio::select! {
+            Some(()) = self.interrupt.recv() => {}
+            Some(()) = self.terminate.recv() => {}
+            Some(()) = hang_up => {}
+            // Both streams end only when the runtime shuts down, when no signal can come.
+            else => std::future::pending().await,
         }
         self.received += 1;
         if self.received == 1 {

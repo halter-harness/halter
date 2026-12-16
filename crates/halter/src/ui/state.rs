@@ -161,8 +161,9 @@ pub(crate) struct State {
     pub(crate) quit_armed: bool,
     /// What the last key asked of the screen itself, until the screen has done it.
     pub(crate) screen_action: Option<ScreenAction>,
-    /// Whether the last key copied the latest reply, so the status line can say so.
-    pub(crate) copied: bool,
+    /// A short note on what the last key did, for the status line, until the next key or the
+    /// next step.
+    pub(crate) note: Option<String>,
     /// The first line of the conversation shown, when the user has scrolled up, or none while
     /// the screen follows the newest line.
     pub(crate) scrolled_to: Option<usize>,
@@ -213,7 +214,7 @@ impl State {
             meter: None,
             quit_armed: false,
             screen_action: None,
-            copied: false,
+            note: None,
             scrolled_to: None,
             last_view: ConversationView::default(),
             session_totals: None,
@@ -229,6 +230,10 @@ impl State {
 
     /// Takes in one event from the session.
     pub(crate) fn take_event(&mut self, event: Event) {
+        // A new line in the record is a new step, which the status line's hints follow.
+        if matches!(event, Event::Recorded(_)) {
+            self.note = None;
+        }
         match event {
             Event::Recorded(line) => self.take_line(line),
             Event::MessageDelta { text, .. } => {
@@ -499,7 +504,7 @@ impl State {
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let quit_armed = std::mem::take(&mut self.quit_armed);
-        self.copied = false;
+        self.note = None;
         match key.code {
             KeyCode::Char('c') if control => self.control_c(quit_armed),
             KeyCode::Char('d') if control => self.writing.is_empty().then_some(Action::Quit),
@@ -621,7 +626,7 @@ impl State {
         });
         if let Some(text) = latest {
             self.screen_action = Some(ScreenAction::Copy(text));
-            self.copied = true;
+            self.note = Some("sent the latest reply to the clipboard".to_owned());
         }
     }
 
@@ -927,10 +932,24 @@ mod tests {
             state.screen_action,
             Some(ScreenAction::Copy("Second answer.".to_owned()))
         );
-        assert!(state.copied);
+        assert_eq!(
+            state.note.as_deref(),
+            Some("sent the latest reply to the clipboard")
+        );
         state.take_key(press(KeyCode::Char('a')));
 
-        assert!(!state.copied);
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn the_next_step_clears_the_note() {
+        let mut state = working();
+        state.take_event(reply(3, "00:02.000", "First answer.", 0));
+        state.take_key(control('y'));
+
+        state.take_event(turn_started(4, "00:02.010"));
+
+        assert_eq!(state.note, None);
     }
 
     #[test]
@@ -940,7 +959,7 @@ mod tests {
         state.take_key(control('y'));
 
         assert_eq!(state.screen_action, None);
-        assert!(!state.copied);
+        assert_eq!(state.note, None);
     }
 
     #[test]

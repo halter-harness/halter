@@ -13,7 +13,7 @@ use ratatui_textarea::WrapMode;
 
 use crate::text_log::shown;
 use crate::ui::item_lines::{
-    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration,
+    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, plain,
 };
 use crate::ui::key_names::KeyNames;
 use crate::ui::state::{Activity, ConversationView, State};
@@ -363,8 +363,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     let keys = &look.keys;
     let hints = if state.quit_armed {
         format!("{} again to quit", keys.stop)
-    } else if state.copied {
-        "copied the latest reply".to_owned()
+    } else if let Some(note) = &state.note {
+        plain(note)
     } else if state.scrolled_to.is_some() {
         format!("scrolled up · {} back to the newest", keys.newest)
     } else {

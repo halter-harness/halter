@@ -19,7 +19,9 @@ mod terminal;
 mod theme;
 
 use std::io::{IsTerminal, Write};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::thread;
 
@@ -182,7 +184,9 @@ async fn run_both(
         theme: theme::DARK,
         keys: key_names::this_machine(),
     };
+    let open_pager = Arc::new(pager::OpenPager::default());
     let handover = driver::Handover {
+        open_pager: Arc::clone(&open_pager),
         mouse,
         pager: std::env::var("PAGER")
             .ok()
@@ -227,8 +231,16 @@ async fn run_both(
                 let _ = handle.commands.send(command).await;
             }
             request = signals.next() => match request {
-                Request::Cancel => { let _ = handle.commands.send(Command::Close).await; }
+                Request::Cancel => {
+                    // The screen's thread waits for an open pager, and must see the end.
+                    open_pager.stop();
+                    let _ = handle.commands.send(Command::Close).await;
+                }
                 Request::ExitAtOnce => {
+                    open_pager.stop();
+                    // A terminal handed to the pager is not this process's to put back until it
+                    // is taken again, and one that was never handed cannot be taken.
+                    let _ = pager::take_the_terminal_back(std::io::stdin().as_fd());
                     terminal::give_back();
                     exit_at_once();
                 }

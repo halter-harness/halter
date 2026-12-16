@@ -349,12 +349,6 @@ fn control_t_shows_the_conversation_in_the_pager_and_the_screen_comes_back() {
     halter.press("\u{14}");
     halter.written.wait_for_after(PAGER_READY, before_the_pager);
     let after_the_pager = halter.written.seen.len();
-    // Ctrl-C in the pager reaches Halter too, and must not close the session.
-    kill(
-        Pid::from_raw(halter.child.id().cast_signed()),
-        Signal::SIGINT,
-    )
-    .unwrap();
     // The terminal is back in its normal mode for the pager, so a key reaches it with Enter.
     halter.press("\r");
     halter
@@ -374,6 +368,27 @@ fn control_t_shows_the_conversation_in_the_pager_and_the_screen_comes_back() {
     for wanted in ["fix the dates", "The dates are fixed."] {
         assert!(shown.contains(wanted), "{wanted:?} in {shown:?}");
     }
+}
+
+#[test]
+fn a_terminate_signal_while_the_pager_is_open_ends_it_and_gives_the_terminal_back() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = start_with_saving_pager(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+    let before_the_pager = halter.written.seen.len();
+    halter.press("\u{14}");
+    halter.written.wait_for_after(PAGER_READY, before_the_pager);
+
+    // The pager waits for a key that never comes, so only Halter can end it.
+    let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
 }
 
 #[test]

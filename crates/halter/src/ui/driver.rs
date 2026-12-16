@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -17,13 +18,12 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
-use crate::signals::leave_interrupt_to_another_program;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::copy_code;
 use crate::ui::item_lines::conversation_lines;
 use crate::ui::pager;
 use crate::ui::screen::{Facts, Look, draw};
-use crate::ui::state::{Action, Item, ScreenAction, State};
+use crate::ui::state::{Action, ScreenAction, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 
 /// What the screen hands the terminal to while it is away, and gets back afterwards.
@@ -32,6 +32,8 @@ pub(crate) struct Handover {
     pub(crate) mouse: Mouse,
     /// The shell command that shows the conversation a page at a time.
     pub(crate) pager: String,
+    /// The pager while it is open, so the session's side can end it.
+    pub(crate) open_pager: Arc<pager::OpenPager>,
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -130,15 +132,16 @@ fn do_screen_action(
             );
             let text = ansi_text(&lines, &look.theme);
             terminal::give_back();
-            leave_interrupt_to_another_program(true);
-            let shown = pager::show(&handover.pager, &text);
-            leave_interrupt_to_another_program(false);
+            let shown = pager::show(
+                &handover.pager,
+                &text,
+                io::stdin().as_fd(),
+                &handover.open_pager,
+            );
             terminal::take_back(handover.mouse)?;
             redraw_everything(screen)?;
             if let Err(error) = shown {
-                state.items.push(Item::Notice {
-                    text: format!("The pager \"{}\" could not start: {error}.", handover.pager),
-                });
+                state.note = Some(format!("the pager could not start: {error}"));
             }
         }
         ScreenAction::Copy(text) => {
