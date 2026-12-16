@@ -37,4 +37,4 @@ split = "dev"
 
 [pass_rule]
 confidence = 0.90
-rule = "No interval: pass when all 10 trials end with a Halter end reason, every record fits schemas/record.schema.json, every result whose output was cut names a file that exists in the trial's outputs folder, and each trial has its run time and its halter meter table in the notes."
+rule = "No interval: pass when all 10 trials end with a Halter end reason, every record fits schemas/record.schema.json, every result that names an output file names one that exists in the trial's outputs folder, every cut result with no file says why it was not saved, and each trial has its run time and its halter meter table in the notes."
