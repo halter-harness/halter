@@ -439,21 +439,15 @@ impl State {
                 ..
             } => {
                 self.session_totals = Some(*session_totals);
-                // A prompt that ends early records the messages it did not read just before
-                // this line, so they join the conversation here and not after the next prompt.
-                self.place_read_messages();
-                self.stop_armed = false;
-                let started = self.prompt_started.take().unwrap_or(line.ts);
-                self.items.push(Item::End {
+                let end = Item::End {
                     end: end.clone(),
                     totals: *prompt_totals,
-                    seconds: seconds_between(started, line.ts),
-                });
-                self.activity = Activity::Idle;
-                match self.focus {
-                    Focus::In => {}
-                    Focus::Out => self.screen_action = Some(ScreenAction::Bell),
-                }
+                    seconds: seconds_between(
+                        self.prompt_started.take().unwrap_or(line.ts),
+                        line.ts,
+                    ),
+                };
+                self.end_prompt(end);
             }
             Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
                 text: cleared_words(*results),
@@ -1088,6 +1082,20 @@ impl State {
                 text: text.to_owned(),
                 recorded: true,
             }),
+        }
+    }
+
+    /// Ends the prompt with `end`, and rings the bell when the user is in another window.
+    fn end_prompt(&mut self, end: Item) {
+        // A prompt that ends early records the messages it did not read just before its last
+        // line, so they join the conversation here and not after the next prompt.
+        self.place_read_messages();
+        self.stop_armed = false;
+        self.items.push(end);
+        self.activity = Activity::Idle;
+        match self.focus {
+            Focus::In => {}
+            Focus::Out => self.screen_action = Some(ScreenAction::Bell),
         }
     }
 
