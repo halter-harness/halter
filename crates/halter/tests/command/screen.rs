@@ -45,6 +45,18 @@ const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
+/// Halter's question for the terminal's background colour.
+const ASK_BACKGROUND: &str = "\u{1b}]11;?";
+
+/// A dark terminal's answers about its background and its kind.
+const DARK_BACKGROUND: &str = "\u{1b}]11;rgb:1414/1818/1b1b\u{1b}\\\u{1b}[?62;22c";
+
+/// A light terminal's answers about its background and its kind.
+const LIGHT_BACKGROUND: &str = "\u{1b}]11;rgb:f3f3/f5f5/f2f2\u{7}\u{1b}[?62;22c";
+
+/// The light theme's background, as halter writes it after a text colour.
+const LIGHT_THEME_FILL: &str = "48;2;243;245;242m";
+
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
 
@@ -52,6 +64,8 @@ const END_MARK: &str = "[end of the test's output]";
 struct Written {
     screen: File,
     seen: Vec<u8>,
+    /// What the terminal answers when halter asks about its background, until it has.
+    background: Option<&'static str>,
 }
 
 impl Written {
@@ -89,6 +103,12 @@ impl Written {
             let mut chunk = [0; 4096];
             let read = self.screen.read(&mut chunk).unwrap();
             self.seen.extend(&chunk[..read]);
+            if let Some(answer) = self.background
+                && String::from_utf8_lossy(&self.seen).contains(ASK_BACKGROUND)
+            {
+                self.screen.write_all(answer.as_bytes()).unwrap();
+                self.background = None;
+            }
         }
     }
 
@@ -159,6 +179,7 @@ impl OnTerminal {
             written: Written {
                 screen: File::from(pty.master),
                 seen: Vec::new(),
+                background: Some(DARK_BACKGROUND),
             },
         }
     }
@@ -300,6 +321,20 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
             ..
         }
     ));
+}
+
+#[test]
+fn a_light_terminal_gets_the_light_theme() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.background = Some(LIGHT_BACKGROUND);
+
+    halter.written.wait_for("Say what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(written.contains(LIGHT_THEME_FILL), "{written:?}");
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! takes prompts one after another, and gives the terminal back as it found it.
 
 mod ansi_text;
+mod background;
 mod clipboard;
 mod code_colours;
 mod driver;
@@ -28,12 +29,13 @@ mod step_lines;
 mod terminal;
 mod theme;
 
-use std::io::{IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::thread;
+use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
@@ -45,10 +47,16 @@ use crate::exit::Outcome;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::run::profile;
 use crate::signals::{Request, Signals, exit_at_once};
+use crate::ui::background::Shade;
 use crate::ui::screen::Facts;
 use crate::ui::state::{Action, State};
 use crate::ui::terminal::Mouse;
+use crate::ui::theme::{ColourSupport, ThemeName};
 use crate::{OpenArgs, build_info};
+
+/// How long to wait for each piece of the terminal's answer about its background. A terminal
+/// answers in a few milliseconds, and over ssh in a round trip.
+const BACKGROUND_WAIT: Duration = Duration::from_millis(300);
 
 /// Opens a session on the full screen and runs it until the user quits or a signal ends it.
 pub(crate) fn open(args: OpenArgs) -> Outcome {
@@ -213,7 +221,7 @@ async fn run_both(
     let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
     let keys = key_names::this_machine();
     let variable = |name| std::env::var(name).ok();
-    let colour_support = theme::ColourSupport::from_environment(
+    let colour_support = ColourSupport::from_environment(
         variable("NO_COLOR").as_deref(),
         variable("COLORTERM").as_deref(),
         variable("TERM").as_deref(),
@@ -232,10 +240,22 @@ async fn run_both(
         Ok(path) => settings::read(path),
         Err(_) => (settings::Settings::default(), None),
     };
+    let background = match (settings.theme.unwrap_or_default(), colour_support) {
+        (ThemeName::Auto, ColourSupport::Full) => {
+            // A terminal that can't be asked fails again on the screen's first frame, which
+            // reports it, so here it only leaves the background unknown.
+            background::ask(io::stdin().as_fd(), &mut io::stdout(), BACKGROUND_WAIT)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
+        _ => Shade::default(),
+    };
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
         state.colour_support = colour_support;
+        state.background = background;
         let ran = driver::run_screen(
             &mut screen,
             &mut state,
