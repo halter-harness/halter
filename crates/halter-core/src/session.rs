@@ -21,6 +21,7 @@ use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
 use crate::profile::{Prices, Profile};
+use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
@@ -330,6 +331,7 @@ fn create<C: Clock, M>(
         workspace_text,
     )?;
     manifest.mode = mode;
+    manifest.project_instructions = project_instructions::read(&workspace);
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
         record,

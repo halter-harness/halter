@@ -13,6 +13,7 @@ pub mod manifest;
 pub mod meter;
 pub mod model;
 pub mod profile;
+pub mod project_instructions;
 mod prompt;
 pub mod record;
 pub mod resume;

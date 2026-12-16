@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::event::SCHEMA_VERSION;
 use crate::limits::Limits;
 use crate::profile::{Profile, ProfileError, is_amount};
+use crate::project_instructions::ProjectInstructions;
 use crate::prompt::system_prompt;
 use crate::tool::{ToolSpec, tool_specs};
 
@@ -37,6 +38,12 @@ pub struct Manifest {
     pub limits: Limits,
     /// The folder the tools work in.
     pub workspace: String,
+    /// What became of the workspace's AGENTS.md, or none when it has none. Every request in the
+    /// session uses this copy, so a file changed on disk does not change a resumed session.
+    // Left out of the line when absent, so a session without the file writes line 0 as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ProjectInstructions")]
+    pub project_instructions: Option<ProjectInstructions>,
 }
 
 /// Why a session's manifest could not be built.
@@ -79,6 +86,7 @@ impl Manifest {
             tools: tool_specs(),
             limits,
             workspace,
+            project_instructions: None,
         })
     }
 }

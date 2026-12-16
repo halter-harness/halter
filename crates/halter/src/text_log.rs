@@ -2,6 +2,7 @@
 
 use halter_core::event::{EndReason, Entry, Line, Totals};
 use halter_core::model::{Block, ModelFailure};
+use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -9,11 +10,15 @@ use serde_json::Value;
 pub(crate) fn render(line: &Line) -> Option<String> {
     let text = match &line.entry {
         Entry::SessionStarted(manifest) => format!(
-            "session {} started: {} through {}, working in {}\n",
+            "session {} started: {} through {}, working in {}\n{}",
             manifest.session_id,
             manifest.profile.model.id,
             wire_name(&manifest.profile.model.provider),
-            manifest.workspace
+            manifest.workspace,
+            manifest
+                .project_instructions
+                .as_ref()
+                .map_or_else(String::new, instructions_line)
         ),
         Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
@@ -151,11 +156,45 @@ fn seconds(millis: u64) -> f64 {
     millis as f64 / 1000.0
 }
 
+/// The line that says whether the workspace's AGENTS.md was read, and how much of it.
+fn instructions_line(instructions: &ProjectInstructions) -> String {
+    match instructions {
+        ProjectInstructions::Read {
+            text, bytes_cut, ..
+        } => {
+            let cut = if *bytes_cut > 0 {
+                format!(", {bytes_cut} bytes past the limit cut")
+            } else {
+                String::new()
+            };
+            format!("{INSTRUCTIONS_FILE} read: {} bytes{cut}\n", text.len())
+        }
+        ProjectInstructions::NotUsed { reason } => {
+            format!("{INSTRUCTIONS_FILE} not used: {reason}\n")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use halter_core::model::ModelFailure;
 
     use super::*;
+
+    #[test]
+    fn the_instructions_line_names_a_cut_only_when_there_was_one() {
+        let read = |bytes_cut| ProjectInstructions::Read {
+            text: "Use tabs.\n".to_owned(),
+            sha256: "made-up".to_owned(),
+            bytes_cut,
+        };
+
+        assert_eq!(instructions_line(&read(0)), "AGENTS.md read: 10 bytes\n");
+        assert_eq!(
+            instructions_line(&read(900)),
+            "AGENTS.md read: 10 bytes, 900 bytes past the limit cut\n"
+        );
+    }
 
     #[test]
     fn control_characters_are_escaped_and_newlines_and_tabs_kept() {
