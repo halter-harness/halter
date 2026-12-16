@@ -516,26 +516,6 @@ impl Log {
         }
     }
 
-    /// Passes a piece of a running command's output to the client if it has room now and no
-    /// event is queued ahead of it. Otherwise the piece is dropped, and `dropped` counts it
-    /// into the next piece that gets through.
-    fn pass_live(&mut self, call_seq: u64, piece: Piece, dropped: &mut Dropped) {
-        let piece = dropped.counted_into(piece);
-        if !self.unsent.is_empty() {
-            dropped.add(&piece);
-            return;
-        }
-        let event = Event::ToolOutput {
-            call_seq,
-            text: piece.text.clone(),
-            bytes_skipped: piece.bytes_skipped,
-        };
-        match self.events.try_send(event) {
-            Ok(()) => dropped.clear(),
-            Err(_) => dropped.add(&piece),
-        }
-    }
-
     /// Passes the oldest queued event once the client has room, and never resolves while
     /// none is queued. Dropping it part way loses no event.
     async fn send_one(&mut self) {
@@ -551,6 +531,33 @@ impl Log {
             // The client has stopped listening. The record on disk still has every line.
             Err(_) => self.unsent.clear(),
         }
+    }
+}
+
+/// Passes a piece of a running command's output to the client if it has room now and no
+/// event is queued ahead of it, so a line never reaches the client after output that came
+/// later. Otherwise the piece is dropped, and `dropped` counts it into the next piece that gets
+/// through.
+fn pass_live(
+    events: &Sender<Event>,
+    unsent: &VecDeque<Event>,
+    call_seq: u64,
+    piece: Piece,
+    dropped: &mut Dropped,
+) {
+    let piece = dropped.counted_into(piece);
+    if !unsent.is_empty() {
+        dropped.add(&piece);
+        return;
+    }
+    let event = Event::ToolOutput {
+        call_seq,
+        text: piece.text.clone(),
+        bytes_skipped: piece.bytes_skipped,
+    };
+    match events.try_send(event) {
+        Ok(()) => dropped.clear(),
+        Err(_) => dropped.add(&piece),
     }
 }
 
@@ -892,7 +899,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             tokio::select! {
                 biased;
                 run = &mut running => break run,
-                Some(piece) = pieces.recv() => self.log.pass_live(seq, piece, &mut dropped),
                 arrival = self.inbox.next() => match arrival {
                     Arrival::Cancel => {
                         if let Some(stop) = stop.take() {
@@ -906,11 +912,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     }
                 },
                 () = self.log.send_one() => {}
+                // Last, so output that never pauses can't hold up a cancel or queued lines.
+                Some(piece) = pieces.recv() => pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped),
             }
         };
         // The last pieces were sent as the command ended, before its result line is written.
         while let Ok(piece) = pieces.try_recv() {
-            self.log.pass_live(seq, piece, &mut dropped);
+            pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped);
         }
         if stop.is_none() && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
@@ -1343,4 +1351,46 @@ fn end_name(end: &EndReason) -> String {
     let value = serde_json::to_value(end)
         .expect("an end reason holds no map, so it always converts to JSON");
     value["reason"].as_str().unwrap_or("unknown").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(text: &str) -> Piece {
+        Piece {
+            text: text.to_owned(),
+            bytes_skipped: 0,
+            bytes: text.len() as u64,
+        }
+    }
+
+    #[test]
+    fn output_waits_behind_a_queued_line_and_is_counted_as_skipped() {
+        let (events, mut client) = mpsc::channel(8);
+        let mut unsent = VecDeque::new();
+        unsent.push_back(Event::MessageDelta {
+            turn: 1,
+            attempt: 1,
+            text: "queued".to_owned(),
+        });
+        let mut dropped = Dropped::default();
+
+        pass_live(&events, &unsent, 7, piece("held"), &mut dropped);
+        assert!(
+            client.try_recv().is_err(),
+            "output went ahead of a queued line"
+        );
+
+        unsent.clear();
+        pass_live(&events, &unsent, 7, piece("next"), &mut dropped);
+        let passed = client.try_recv().expect("the piece found room");
+        assert!(
+            matches!(
+                &passed,
+                Event::ToolOutput { call_seq: 7, text, bytes_skipped: 4 } if text == "next"
+            ),
+            "{passed:?}"
+        );
+    }
 }

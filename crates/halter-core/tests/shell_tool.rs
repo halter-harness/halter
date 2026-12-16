@@ -675,3 +675,13 @@ async fn a_live_output_nobody_takes_from_does_not_hold_the_command_up() {
         &run.output[run.output.len() - 40..]
     );
 }
+
+#[tokio::test]
+async fn a_character_cut_short_when_the_command_ends_still_reaches_the_live_output() {
+    let scratch = Scratch::new();
+
+    let (_run, pieces) = run_watched("printf 'a\\342\\230'", scratch.path()).await;
+
+    let text: String = pieces.iter().map(|piece| piece.text.as_str()).collect();
+    assert_eq!(text, "a\u{fffd}");
+}

@@ -16,6 +16,8 @@ pub struct Piece {
     /// How many bytes of output were dropped just before this piece because nobody took them
     /// in time.
     pub bytes_skipped: u64,
+    /// How many bytes of output the piece holds, as the command wrote them.
+    pub(crate) bytes: u64,
 }
 
 /// Where a running command's output goes as it arrives.
@@ -65,6 +67,7 @@ impl LiveOutput {
         let piece = Piece {
             text: String::from_utf8_lossy(bytes).into_owned(),
             bytes_skipped: self.skipped,
+            bytes: bytes.len() as u64,
         };
         match self.pieces.try_send(piece) {
             Ok(()) => self.skipped = 0,
@@ -93,7 +96,7 @@ impl Dropped {
 
     /// Counts `piece`, as `counted_into` gave it, as dropped too.
     pub(crate) fn add(&mut self, piece: &Piece) {
-        self.0 = piece.bytes_skipped + piece.text.len() as u64;
+        self.0 = piece.bytes_skipped + piece.bytes;
     }
 
     /// Starts counting again after a piece got through.
@@ -118,6 +121,7 @@ mod tests {
         Piece {
             text: text.to_owned(),
             bytes_skipped,
+            bytes: text.len() as u64,
         }
     }
 
@@ -141,7 +145,11 @@ mod tests {
         live.push(&[b'a', 0xE2, 0x98]);
         live.finish();
 
-        assert_eq!(taken(&mut receiver), [piece("a", 0), piece("\u{fffd}", 0)]);
+        let cut_short = Piece {
+            bytes: 2,
+            ..piece("\u{fffd}", 0)
+        };
+        assert_eq!(taken(&mut receiver), [piece("a", 0), cut_short]);
     }
 
     #[test]
@@ -180,5 +188,23 @@ mod tests {
         assert_eq!(dropped.counted_into(piece("f", 0)), piece("f", 11));
         dropped.clear();
         assert_eq!(dropped.counted_into(piece("g", 1)), piece("g", 1));
+    }
+
+    #[test]
+    fn dropped_bytes_are_counted_as_the_command_wrote_them() {
+        let (mut live, mut receiver) = LiveOutput::channel(1);
+        live.push(b"first");
+        live.push(&[0xFF, 0xFE, b'!']);
+        assert_eq!(taken(&mut receiver), [piece("first", 0)]);
+        live.push(b"x");
+        assert_eq!(taken(&mut receiver), [piece("x", 3)]);
+
+        let shown_wider = Piece {
+            bytes: 3,
+            ..piece("\u{fffd}\u{fffd}\u{fffd}", 0)
+        };
+        let mut dropped = Dropped::default();
+        dropped.add(&shown_wider);
+        assert_eq!(dropped.counted_into(piece("z", 0)), piece("z", 3));
     }
 }
