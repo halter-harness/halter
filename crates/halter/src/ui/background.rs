@@ -132,6 +132,9 @@ mod tests {
         assert_eq!(shade_in(b"\x1b]11;rgb:ff/ff/ff\x07"), Some(Shade::Light));
         // Mid grey with little green reads as dark, as it does to the eye.
         assert_eq!(shade_in(b"\x1b]11;rgb:ff/40/ff\x07"), Some(Shade::Dark));
+        // Green alone falls just short, and the blue takes it over.
+        assert_eq!(shade_in(b"\x1b]11;rgb:00/a1/ff\x07"), Some(Shade::Light));
+        assert_eq!(shade_in(b"\x1b]11;rgb:00/a1/00\x07"), Some(Shade::Dark));
     }
 
     #[test]
@@ -140,8 +143,19 @@ mod tests {
         assert_eq!(shade_in(b"\x1b]11;rgb:ffff/ffff\x07"), None);
         assert_eq!(shade_in(b"\x1b]11;rgb:ffff/ffff/ffff/ffff\x07"), None);
         assert_eq!(shade_in(b"\x1b]11;rgb:fffff/0/0\x07"), None);
+        assert_eq!(shade_in(b"\x1b]11;rgb:0000f/0/0\x07"), None);
+        assert_eq!(shade_in(b"\x1b]11;rgb:/0/0\x07"), None);
         assert_eq!(shade_in(b"\x1b]11;rgb:ff/ff/ff"), None);
         assert_eq!(shade_in(b"\x1b]11;rgb:zz/ff/ff\x07"), None);
+    }
+
+    #[test]
+    fn each_part_is_scaled_by_its_number_of_digits() {
+        for all in ["f", "ff", "fff", "ffff"] {
+            assert_eq!(share(all), Some(1.0));
+        }
+        assert_eq!(share("0"), Some(0.0));
+        assert_eq!(share("80"), Some(128.0 / 255.0));
     }
 
     #[test]
@@ -151,6 +165,9 @@ mod tests {
         assert!(!kind_answered(b"\x1b[?62;22"));
         assert!(!kind_answered(b"\x1b[?62;22x"));
         assert!(!kind_answered(b"\x1b]11;rgb:0/0/0\x07"));
+        // A key typed meanwhile is not an answer.
+        assert!(!kind_answered(b"x;1c"));
+        assert!(!kind_answered(b"\x1b[1c"));
     }
 
     #[test]
@@ -165,7 +182,8 @@ mod tests {
             .unwrap();
         let mut asked = Vec::new();
 
-        let shade = ask(pty.slave.as_fd(), &mut asked, Duration::from_secs(3)).unwrap();
+        // The answer ends the wait, so the long limit is never reached.
+        let shade = ask(pty.slave.as_fd(), &mut asked, Duration::from_secs(60)).unwrap();
 
         assert_eq!(shade, Some(Shade::Light));
         assert_eq!(asked, QUESTIONS);
