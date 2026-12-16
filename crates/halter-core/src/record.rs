@@ -256,6 +256,13 @@ impl Record {
 
     /// Writes one line and flushes it to disk, then returns it as written.
     ///
+    /// The session's folder, which holds the record.
+    pub(crate) fn folder(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("the record file is always inside its session's folder")
+    }
+
     /// The line gets the next `seq`, the previous line as its `parent`, and `ts` cut to the
     /// millisecond. When this returns, the line is on disk. A `session_started` line, or a line
     /// that would not read back the same, such as one holding a cost that is not a number, is

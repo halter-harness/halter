@@ -22,10 +22,13 @@ pub(crate) fn system_prompt() -> PromptCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::shell::LEFT_OUT_LINE;
+    use crate::tool::shell::{
+        LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
+        SESSION_LIMIT_REASON,
+    };
     use crate::tool::tool_specs;
 
-    /// The changelog of the prompt, the tool specs and the left-out line, newest entry first.
+    /// The changelog of the prompt, the tool specs and the left-out lines, newest entry first.
     const CHANGELOG: &str = include_str!("prompt/CHANGELOG.md");
 
     /// The fixed texts the changelog tracks, by the name it gives each, as bytes.
@@ -37,8 +40,20 @@ mod tests {
                 serde_json::to_vec(&tool_specs()).expect("the specs convert to JSON"),
             ),
             (
-                "Line for output left out",
-                LEFT_OUT_LINE.as_bytes().to_vec(),
+                "Line for output saved whole",
+                LEFT_OUT_SAVED_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line for output saved in part",
+                LEFT_OUT_PART_SAVED_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line for output not saved",
+                LEFT_OUT_NOT_SAVED_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Reason for a full outputs folder",
+                SESSION_LIMIT_REASON.as_bytes().to_vec(),
             ),
         ]
     }

@@ -145,6 +145,13 @@ pub enum Entry {
         duration_ms: Option<u64>,
         /// How many bytes of output were cut from the middle to keep it short.
         bytes_left_out: u64,
+        /// Where the whole output was saved, as a path inside the session folder, or none when
+        /// it was short or could not be saved.
+        // Left out of the line when absent, so a result without it reads and writes the same
+        // bytes as before the field existed, and the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        output_file: Option<String>,
     },
     /// A new process took over the record.
     SessionResumed {

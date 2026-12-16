@@ -23,6 +23,7 @@ use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
+use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::shell::{Ending, Shell, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
@@ -261,11 +262,12 @@ where
 {
     let (events, events_receiver) = mpsc::channel(EVENT_BUFFER);
     let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
+    let outputs = OutputFolder::new(parts.record.folder(), OutputLimits::DEFAULT);
     let session = Session {
         record: parts.record,
         lines: parts.lines,
         id: parts.id,
-        shell: Shell::new(parts.workspace.clone(), parts.hidden_env),
+        shell: Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
         workspace: parts.workspace,
         limits: parts.limits,
         prices: parts.prices,
@@ -553,9 +555,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         } else {
             TimeLimit::Command(limit)
         };
+        let seq = self
+            .lines
+            .last()
+            .expect("the call's tool_call_started line was just written")
+            .seq;
         let run = self
             .shell
-            .run(command, limit, &self.clock, self.cancel.cancelled())
+            .run(command, seq, limit, &self.clock, self.cancel.cancelled())
             .await;
         let ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
@@ -573,6 +580,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             duration_ms: Some(millis(run.duration)),
             bytes_left_out: run.bytes_left_out,
             output: run.output,
+            output_file: run.output_file,
         })
         .await?;
         Ok(ends)
@@ -625,6 +633,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             exit_code: None,
             duration_ms: Some(millis(self.since(began))),
             bytes_left_out: 0,
+            output_file: None,
         })
         .await
     }
@@ -884,6 +893,7 @@ fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
         exit_code: None,
         duration_ms: None,
         bytes_left_out: 0,
+        output_file: None,
     }
 }
 
