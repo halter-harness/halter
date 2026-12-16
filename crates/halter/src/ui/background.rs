@@ -52,7 +52,8 @@ pub(crate) fn ask(
             Err(Errno::EINTR) => continue,
             Err(error) => return Err(error.into()),
         }
-        let mut piece = [0; 128];
+        // One byte at a time, so a key typed just after the answers is left for the library.
+        let mut piece = [0; 1];
         let read = terminal.read(&mut piece)?;
         if read == 0 {
             break;

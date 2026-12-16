@@ -2358,6 +2358,26 @@ mod tests {
     }
 
     #[test]
+    fn slash_theme_auto_matches_the_background_the_terminal_gave() {
+        let mut state = State::new();
+        state.use_settings(
+            Settings {
+                theme: Some(ThemeName::Dark),
+                ..Settings::default()
+            },
+            None,
+        );
+        state.background = Shade::Light;
+        assert_eq!(state.colours(), crate::ui::theme::DARK);
+
+        typed(&mut state, "/theme auto");
+        state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(state.colours(), crate::ui::theme::LIGHT);
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
     fn a_theme_the_terminal_cannot_show_is_kept_and_the_note_says_so() {
         let mut state = State::new();
         state.colour_support = ColourSupport::Sixteen;

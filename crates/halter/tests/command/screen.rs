@@ -335,6 +335,11 @@ fn a_light_terminal_gets_the_light_theme() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert!(written.contains(LIGHT_THEME_FILL), "{written:?}");
+    // Asked before the mouse is taken, so no mouse report comes between the answers.
+    assert!(
+        written.find(ASK_BACKGROUND) < written.find(TAKE_MOUSE),
+        "{written:?}"
+    );
 }
 
 #[test]
