@@ -4,7 +4,19 @@ use halter_core::model::{Block, Effort, Message, ModelRequest, Provider, ToolRes
 use halter_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
 
+/// The beta the server-side clearing of old tool results needs.
+pub(super) const CLEARING_BETA: &str = "context-management-2025-06-27";
+
+/// The request size, in tokens, past which the server clears. Every request that asks for a
+/// clear is meant to get it, and this is low enough that every request is past it.
+const CLEARING_TRIGGER_TOKENS: u64 = 1;
+
 /// The JSON body for one streamed call to `model`.
+///
+/// Old results the record has cleared are sent unchanged, and the body asks the server to clear
+/// them, because the API refuses a history whose earlier turns changed once thinking comes
+/// back. The server clears the oldest results first and keeps the rest, so it is asked to keep
+/// every result after the last cleared one.
 pub(super) fn body(model: &str, request: &ModelRequest) -> Value {
     let mut body = json!({
         "model": model,
@@ -24,7 +36,26 @@ pub(super) fn body(model: &str, request: &ModelRequest) -> Value {
     if let Some(effort) = request.effort {
         body["output_config"] = json!({"effort": effort_name(effort)});
     }
+    let (cleared, kept) = cleared_and_kept(request);
+    if cleared > 0 {
+        body["context_management"] = json!({"edits": [{
+            "type": "clear_tool_uses_20250919",
+            "trigger": {"type": "input_tokens", "value": CLEARING_TRIGGER_TOKENS},
+            "keep": {"type": "tool_uses", "value": kept},
+        }]});
+    }
     body
+}
+
+/// How many tool results in the request the record has cleared, and how many it keeps.
+pub(super) fn cleared_and_kept(request: &ModelRequest) -> (u64, u64) {
+    let results = request.messages.iter().flat_map(|message| match message {
+        Message::ToolResults { results } => results.as_slice(),
+        Message::User { .. } | Message::Assistant { .. } => &[],
+    });
+    let (cleared, kept): (Vec<&ToolResult>, Vec<&ToolResult>) =
+        results.partition(|result| result.cleared);
+    (cleared.len() as u64, kept.len() as u64)
 }
 
 fn tool(spec: &ToolSpec) -> Value {
@@ -91,7 +122,7 @@ fn tool_result(result: &ToolResult) -> Value {
     json!({
         "type": "tool_result",
         "tool_use_id": result.call_id,
-        "content": result.shown(),
+        "content": result.output,
         "is_error": result.is_error,
     })
 }
@@ -141,19 +172,18 @@ mod tests {
     }
 
     // The cache is read up to the first byte that differs, so a change to an earlier part makes
-    // every later turn pay for the whole history again.
+    // every later turn pay for the whole history again. The API also refuses a history that
+    // changed once thinking comes back, so a clear leaves the history as it was and asks the
+    // server to clear.
     #[test]
     fn each_turns_body_starts_with_everything_the_turn_before_sent() {
         let requests = turn_requests();
         assert_eq!(requests.len(), 9);
         let mut clears = 0;
         for pair in requests.windows(2) {
-            // Across a clear the body changes once, at the first cleared result, so the earlier
-            // body is compared with its results cleared the same way.
-            let marked = with_clears_of(&pair[0], &pair[1]);
-            clears += usize::from(marked != pair[0]);
+            clears += usize::from(with_clears_of(&pair[0], &pair[1]) != pair[0]);
             let (before, after) = (
-                &body("claude-example-1", &marked),
+                &body("claude-example-1", &pair[0]),
                 &body("claude-example-1", &pair[1]),
             );
             assert_eq!(before["system"].to_string(), after["system"].to_string());
@@ -161,8 +191,51 @@ mod tests {
             let (earlier, later) = (blocks_in_order(before), blocks_in_order(after));
             assert!(later.len() > earlier.len());
             assert_eq!(earlier[..], later[..earlier.len()]);
+            let (cleared, kept) = cleared_and_kept(&pair[1]);
+            if cleared == 0 {
+                assert_eq!(after.get("context_management"), None);
+            } else {
+                assert_eq!(
+                    after["context_management"]["edits"][0]["keep"]["value"],
+                    kept
+                );
+            }
         }
         assert_eq!(clears, 2, "the made-up session clears twice");
+    }
+
+    #[test]
+    fn the_server_is_asked_to_keep_every_result_after_the_last_cleared_one() {
+        let result = |id: &str, cleared: bool| ToolResult {
+            call_id: id.to_owned(),
+            output: format!("output of {id}"),
+            is_error: false,
+            cleared,
+        };
+        let asked = request(vec![
+            user_text("go"),
+            Message::ToolResults {
+                results: vec![result("a", true), result("b", true)],
+            },
+            Message::ToolResults {
+                results: vec![result("c", false)],
+            },
+        ]);
+
+        let written = body("claude-example-1", &asked);
+
+        assert_eq!(
+            written["context_management"],
+            json!({"edits": [{
+                "type": "clear_tool_uses_20250919",
+                "trigger": {"type": "input_tokens", "value": 1},
+                "keep": {"type": "tool_uses", "value": 1},
+            }]})
+        );
+        assert_eq!(
+            written["messages"][0]["content"][1]["content"],
+            "output of a"
+        );
     }
 
     fn request(messages: Vec<Message>) -> ModelRequest {

@@ -26,6 +26,10 @@ const API_VERSION: &str = "2026-10-21";
 ///
 /// Each call streams the reply and returns it whole. The reply's own copy, thinking blocks and
 /// their signatures included, is sent back unchanged on later turns.
+///
+/// Old results the record has cleared are cleared by the server. A reply that reports a
+/// different number of cleared results is a failed call, since the model then saw a context
+/// the record does not describe.
 #[derive(Debug)]
 pub struct AnthropicModel {
     client: reqwest::Client,
@@ -49,13 +53,17 @@ impl AnthropicModel {
     }
 
     async fn send(&self, request: &ModelRequest) -> Result<reqwest::Response, ModelFailure> {
-        let sending = self
+        let body = request::body(&self.model, request);
+        let mut sending = self
             .client
             .post(self.url.clone())
             .header("x-api-key", self.api_key.clone())
             .header("anthropic-version", API_VERSION)
-            .header(CONTENT_TYPE, "application/json")
-            .body(request::body(&self.model, request).to_string());
+            .header(CONTENT_TYPE, "application/json");
+        if body.get("context_management").is_some() {
+            sending = sending.header("anthropic-beta", request::CLEARING_BETA);
+        }
+        let sending = sending.body(body.to_string());
         let response = client::send(sending).await?;
         if response.status().is_success() {
             Ok(response)
@@ -78,6 +86,7 @@ impl ModelClient for AnthropicModel {
                 .map(|chunk| chunk.map_err(|error| transport_failure(&error)))
         );
         let mut events = EventStream::new(chunks, STALL_LIMIT);
-        reply::read(&mut events, deltas).await
+        let (cleared, _) = request::cleared_and_kept(request);
+        reply::read(&mut events, deltas, cleared).await
     }
 }

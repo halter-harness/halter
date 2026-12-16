@@ -215,7 +215,8 @@ pub struct ToolResult {
     pub output: String,
     /// Whether the call failed, so the provider can mark the result as an error.
     pub is_error: bool,
-    /// Whether the output was cleared to save context, so the model is shown `CLEARED_LINE`.
+    /// Whether the output was cleared to save context, so the model is shown a short line in
+    /// its place, such as `CLEARED_LINE`.
     // Left out of the JSON when false, so a request with nothing cleared keeps the hash it had
     // before clearing existed.
     #[serde(skip_serializing_if = "is_false")]

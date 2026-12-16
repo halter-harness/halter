@@ -148,11 +148,6 @@ pub enum ProfileError {
     /// A `[context]` table whose threshold is 0.
     #[error("clear_at_tokens must be more than 0")]
     NoClearAtTokens,
-    /// A `[context]` table in a profile whose adapter cannot clear old output.
-    #[error(
-        "the anthropic adapter cannot clear old tool output, so its profile cannot have a [context] table"
-    )]
-    ClearingNotSupported,
     /// A price is negative or not a number.
     #[error("the {0} price must be a number, 0 or more")]
     BadPrice(&'static str),
@@ -240,11 +235,6 @@ impl Profile {
             }
             if context.clear_at_tokens == 0 {
                 return Err(ProfileError::NoClearAtTokens);
-            }
-            // The Anthropic API checks that earlier turns come back unchanged when thinking is
-            // sent back, so its adapter cannot replace old output in the history.
-            if model.provider == Provider::Anthropic {
-                return Err(ProfileError::ClearingNotSupported);
             }
         }
         self.price_usd_per_million_tokens
