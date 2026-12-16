@@ -484,7 +484,7 @@ fn meter_spans(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Span
                 marks::METER.repeat(usize::from(METER_CELLS) - lit),
                 Style::new().fg(theme.rail),
             ),
-            Span::styled(format!(" {}", percent(share)), quiet),
+            Span::styled(format!(" {}", window_percent(share)), quiet),
         ]);
     }
     if let Some(share) = row.and_then(|row| row.cache_read_share) {
@@ -541,6 +541,19 @@ fn share_cells(share: f64) -> usize {
     (1..=METER_CELLS)
         .filter(|cell| f64::from(*cell) - 0.5 <= lit)
         .count()
+}
+
+/// The share of the window as a percentage. Below what rounds to 1% it shows tenths, so a session that
+/// uses a little of a large window still shows it moving, and a share too small for a tenth
+/// says so rather than read as none.
+fn window_percent(share: f64) -> String {
+    if share <= 0.0 || share >= 0.0095 {
+        percent(share)
+    } else if share < 0.001 {
+        "<0.1%".to_owned()
+    } else {
+        format!("{:.1}%", share * 100.0)
+    }
 }
 
 /// A share as a whole percentage, such as `96%`.
@@ -693,6 +706,18 @@ mod tests {
                 buffer[(3, *y)].symbol() == marks::BAR && buffer[(3, *y)].bg == DARK.writing_fill
             })
             .collect()
+    }
+
+    #[test]
+    fn a_small_share_of_the_window_shows_tenths() {
+        assert_eq!(window_percent(0.0), "0%");
+        assert_eq!(window_percent(0.0004), "<0.1%");
+        assert_eq!(window_percent(0.001), "0.1%");
+        assert_eq!(window_percent(0.0049), "0.5%");
+        assert_eq!(window_percent(0.0094), "0.9%");
+        assert_eq!(window_percent(0.0099), "1%");
+        assert_eq!(window_percent(0.01), "1%");
+        assert_eq!(window_percent(0.42), "42%");
     }
 
     #[test]
