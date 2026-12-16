@@ -393,9 +393,12 @@ async fn an_output_that_cannot_be_saved_still_comes_back_cut() {
             .starts_with(&format!("exit code 0\n{}\n", &full[..8192]))
     );
     assert!(run.output.ends_with(&full[full.len() - 8192..]));
+    // A folder that cannot be listed counts as full, so a resume cannot reset the limit.
     assert!(
-        run.output
-            .contains("bytes left out. The full output was not saved: "),
+        run.output.contains(
+            "bytes left out. The full output was not saved: the session's limit for saved \
+             output is reached]"
+        ),
         "{}",
         run.output
     );
@@ -414,9 +417,11 @@ async fn a_link_where_the_file_goes_is_not_written_through() {
     let run = run_to_end("seq 1 20000", scratch.path()).await;
 
     assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+    assert!(fs::symlink_metadata(outputs.join("7.txt")).is_ok());
     assert_eq!(run.output_file, None);
     assert!(
-        run.output.contains("The full output was not saved: "),
+        run.output
+            .contains("The full output was not saved: File exists"),
         "{}",
         run.output
     );

@@ -79,6 +79,7 @@ impl OutputFolder {
             total: 0,
             pending: Vec::new(),
             file: None,
+            created: false,
             saved: 0,
             failure: None,
         }
@@ -125,6 +126,8 @@ pub(crate) struct OutputSaver {
     /// The output so far, until it is long enough to need a file.
     pending: Vec<u8>,
     file: Option<File>,
+    /// True once this saver made the file, so only a file it made is ever removed.
+    created: bool,
     saved: u64,
     failure: Option<NotSaved>,
 }
@@ -149,7 +152,10 @@ impl OutputSaver {
             }
             let pending = std::mem::take(&mut self.pending);
             match self.open() {
-                Ok(file) => self.file = Some(file),
+                Ok(file) => {
+                    self.file = Some(file);
+                    self.created = true;
+                }
                 Err(failure) => {
                     self.failure = Some(failure);
                     return;
@@ -202,8 +208,9 @@ impl OutputSaver {
     pub(crate) fn finish(self) -> Saved {
         if let Some(failure) = self.failure {
             // A file that failed part way would read as the whole output, so it goes. If it
-            // cannot be removed, the line still tells the model not to trust it.
-            if self.saved > 0 {
+            // cannot be removed, the line still tells the model not to trust it. A name that
+            // was already taken is left alone: this saver did not make it.
+            if self.created {
                 let _ = fs::remove_file(self.folder.join(file_name(self.seq)));
             }
             return Saved::Not(failure);
