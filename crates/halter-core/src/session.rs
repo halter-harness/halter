@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::clearing::{batch_after_too_long, batch_before_turn};
+use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::event::{EndReason, Entry, Line, ToolStatus};
@@ -739,14 +739,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Some((profile.context?, profile.model.window_tokens?))
     }
 
-    /// Whether a request refused as too long can be tried again once a batch is cleared.
-    fn can_clear_for_too_long(&self, failure: &ModelFailure) -> bool {
-        *failure == ModelFailure::ContextTooLong
-            && self.clearing().is_some_and(|(settings, _)| {
-                batch_after_too_long(&self.log.lines, &settings).is_some()
-            })
-    }
-
     /// Runs a reply's calls one at a time, in order. Once one ends the prompt, the rest are
     /// closed as not run, so every call has a result.
     async fn run_calls(&mut self, calls: Vec<Call>) -> Result<Option<EndReason>, SessionError> {
@@ -954,7 +946,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             };
             let spread = spread_permille(&self.id, self.prompt, turn, attempt);
             let time_left = self.limits.time_left(self.prompt_time());
-            let clear_first = self.can_clear_for_too_long(&failure);
+            let clear_first = failure == ModelFailure::ContextTooLong
+                && can_clear_after_too_long(&self.log.lines);
             let (wait, ends) = match retry_wait(&failure, attempt, spread) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {

@@ -4,12 +4,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Line};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
-use crate::model::ModelClient;
-use crate::model::StopReason;
+use crate::model::{ModelClient, ModelFailure, StopReason};
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
 use crate::session::{Parts, SessionError, SessionHandle, end_after, spawn, workspace_folder};
@@ -191,6 +191,7 @@ pub(crate) struct InDoubt {
 /// resume with no prompt needs an unfinished prompt to carry on.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
     let message_unseen = message_unseen(lines);
+    let can_clear = can_clear_after_too_long(lines);
     // A process that took over and stopped again leaves only its `session_resumed` line, which
     // changes nothing about where the session is. A user's message can sit anywhere in a
     // prompt, even between a call and its result, and moves the loop on only where a prompt
@@ -233,7 +234,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     if prompt.is_some() {
         return Err(SessionError::PromptUnfinished { prompt: number });
     }
-    step_in_prompt(number, &lines[start..], message_unseen)
+    step_in_prompt(number, &lines[start..], message_unseen, can_clear)
 }
 
 /// Whether a user's message was written after the last model call started, so the model has
@@ -247,7 +248,13 @@ fn message_unseen(lines: &[Line]) -> bool {
 }
 
 /// The next step inside an unfinished prompt, from its lines, `prompt_started` first.
-fn step_in_prompt(prompt: u32, lines: &[Line], message_unseen: bool) -> Result<Step, SessionError> {
+/// `can_clear` says whether the profile clears old output and a batch is left to clear.
+fn step_in_prompt(
+    prompt: u32,
+    lines: &[Line],
+    message_unseen: bool,
+    can_clear: bool,
+) -> Result<Step, SessionError> {
     let last_turn = lines.iter().enumerate().rev().find_map(|(at, line)| {
         let Entry::TurnStarted { turn, .. } = line.entry else {
             return None;
@@ -265,7 +272,7 @@ fn step_in_prompt(prompt: u32, lines: &[Line], message_unseen: bool) -> Result<S
         Some((at, *stop, blocks))
     });
     let Some((reply_at, stop, blocks)) = reply else {
-        return Ok(after_failures(prompt, turn, turn_lines));
+        return Ok(after_failures(prompt, turn, turn_lines, can_clear));
     };
     let cut_short = match stop {
         StopReason::EndTurn | StopReason::ToolUse => None,
@@ -298,8 +305,9 @@ fn step_in_prompt(prompt: u32, lines: &[Line], message_unseen: bool) -> Result<S
 ///
 /// An attempt stopped by a cancel or the prompt's time, or a failure that ran into a cap, is
 /// carried on: a resume is the request to carry on, the prompt's time starts again in each
-/// process, and the caps are checked again before the call.
-fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line]) -> Step {
+/// process, and the caps are checked again before the call. A request refused as too long
+/// counts as worth another try when `can_clear` says a clear would shorten it.
+fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) -> Step {
     let last_attempt = turn_lines.iter().rev().find_map(|line| match &line.entry {
         // A failure the loop said it would try again, such as a request too long for the
         // window that a clear makes shorter, is tried again whatever its kind.
@@ -324,7 +332,10 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line]) -> Step {
     });
     match last_attempt {
         // Whether a wait is due at all does not depend on the spread.
-        Some(Some((failure, attempt))) if retry_wait(failure, attempt, 0).is_none() => {
+        Some(Some((failure, attempt)))
+            if retry_wait(failure, attempt, 0).is_none()
+                && !(can_clear && *failure == ModelFailure::ContextTooLong) =>
+        {
             Step::EndPrompt {
                 prompt,
                 end: end_after(failure),
@@ -450,9 +461,11 @@ mod tests {
 
     use super::*;
     use crate::event::{ToolStatus, Totals};
-    use crate::model::{Block, ModelFailure, Provider, ProviderContent, Usage};
+    use crate::model::{Block, Provider, ProviderContent, Usage};
+    use crate::profile::ContextSettings;
 
-    /// A record's lines after line 0, numbered from 1. `next_step` never reads line 0.
+    /// A record's lines after line 0, numbered from 1. Without line 0 the session clears
+    /// nothing, and `next_step` reads line 0 for nothing else.
     fn lines(entries: Vec<Entry>) -> Vec<Line> {
         entries
             .into_iter()
@@ -687,6 +700,68 @@ mod tests {
             format!("{:?}", step(with_clear)),
             format!("{:?}", step(answered()))
         );
+    }
+
+    /// Line 0 of the made-up record, with a profile that clears old output and keeps 1 result,
+    /// before `entries`.
+    fn clearing_session(entries: Vec<Entry>) -> Vec<Line> {
+        let first = include_str!("../tests/fixtures/record.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let mut line_0: Line = serde_json::from_str(first).unwrap();
+        let Entry::SessionStarted(manifest) = &mut line_0.entry else {
+            panic!("line 0 starts the session");
+        };
+        manifest.profile.model.window_tokens = Some(100_000);
+        manifest.profile.context = Some(ContextSettings {
+            clear_at_tokens: 80_000,
+            keep_results: 1,
+            clear_at_least_tokens: 10_000,
+        });
+        let mut record = vec![line_0];
+        record.extend(lines(entries));
+        record
+    }
+
+    // The loop gives up on such a refusal only when a cap stops it, and a resume checks the
+    // caps again, so it carries on as after any failure that ran into a cap.
+    #[test]
+    fn a_refusal_as_too_long_that_a_clear_could_shorten_is_carried_on() {
+        let refused = || {
+            vec![
+                prompt(1),
+                turn(1),
+                reply(StopReason::ToolUse, &["a"]),
+                result("a"),
+                turn(2),
+                reply(StopReason::ToolUse, &["b"]),
+                result("b"),
+                turn(3),
+                failed(ModelFailure::ContextTooLong, None),
+            ]
+        };
+        assert!(matches!(
+            next_step(&clearing_session(refused()), None).unwrap(),
+            Step::CallModel { prompt: 1, turn: 3 }
+        ));
+        // Without clearing, or with only the newest result left, nothing can shorten it.
+        assert!(matches!(
+            step(refused()),
+            Step::EndPrompt {
+                end: EndReason::ContextFull,
+                ..
+            }
+        ));
+        let mut one_result = refused();
+        one_result.drain(1..4);
+        assert!(matches!(
+            next_step(&clearing_session(one_result), None).unwrap(),
+            Step::EndPrompt {
+                end: EndReason::ContextFull,
+                ..
+            }
+        ));
     }
 
     #[test]

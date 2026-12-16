@@ -54,8 +54,29 @@ pub fn batch_after_too_long(lines: &[Line], settings: &ContextSettings) -> Optio
     batch(&chain, settings)
 }
 
+/// Whether the session's profile clears old output and a batch is left to clear, so a request
+/// refused as too long can be tried again shorter.
+pub(crate) fn can_clear_after_too_long(lines: &[Line]) -> bool {
+    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
+        return false;
+    };
+    manifest
+        .profile
+        .context
+        .is_some_and(|settings| batch_after_too_long(lines, &settings).is_some())
+}
+
 /// Every result not cleared yet but the newest `keep_results`, or none when that is nothing.
+///
+/// Only results the model has read go in a batch: those written before the last reply, whose
+/// request carried them. A result the model has not read yet is never cleared, whatever
+/// `keep_results` says, so it can't be replaced before the model has seen it once.
 fn batch(chain: &[&Line], settings: &ContextSettings) -> Option<Batch> {
+    let last_reply = chain
+        .iter()
+        .rev()
+        .find(|line| matches!(line.entry, Entry::AssistantMessage { .. }))
+        .map_or(0, |line| line.seq);
     let cleared_through = chain
         .iter()
         .filter_map(|line| {
@@ -76,7 +97,12 @@ fn batch(chain: &[&Line], settings: &ContextSettings) -> Option<Batch> {
         })
         .collect();
     let keep = usize::try_from(settings.keep_results).unwrap_or(usize::MAX);
-    let to_clear = &open[..open.len().saturating_sub(keep)];
+    let older = &open[..open.len().saturating_sub(keep)];
+    let read = older
+        .iter()
+        .take_while(|(seq, _)| *seq < last_reply)
+        .count();
+    let to_clear = &older[..read];
     let (through_seq, _) = *to_clear.last()?;
     Some(Batch {
         through_seq,

@@ -117,16 +117,35 @@ impl Record {
     }
 }
 
+// The model reads results in the request after them, so in these records results come before
+// the reply that reports the size of the request that carried them.
+
 #[test]
 fn nothing_is_cleared_under_the_threshold() {
     let mut record = Record::new();
-    // The reply's own text is already in the size the provider reported with it.
-    record.reply_saying(Some(5_000), &"y".repeat(16_000));
     for _ in 0..4 {
         record.result(4_000);
     }
+    record.reply(Some(9_999));
+    assert_eq!(record.before_turn(), None);
 
-    // 5,000 reported and 16,000 bytes since, at 4 bytes a token, is 9,000.
+    record.lines.pop();
+    record.reply(Some(10_000));
+    assert!(
+        record.before_turn().is_some(),
+        "10,000 tokens is the threshold"
+    );
+}
+
+#[test]
+fn the_replys_own_text_is_not_counted_again() {
+    let mut record = Record::new();
+    for _ in 0..4 {
+        record.result(4_000);
+    }
+    // The text is in the size reported with it, so 20,000 bytes of it add nothing.
+    record.reply_saying(Some(5_000), &"y".repeat(20_000));
+
     assert_eq!(record.before_turn(), None);
 }
 
@@ -135,41 +154,38 @@ fn nothing_is_cleared_under_the_threshold() {
 #[test]
 fn the_estimate_counts_the_output_added_since_the_last_call() {
     let mut record = Record::new();
-    record.reply(Some(9_000));
-    let first = record.result(4_000);
+    record.result(4_000);
     let second = record.result(4_004);
+    record.reply(Some(9_000));
     record.result(4_000);
     record.result(4_000);
 
-    // 9,000 reported and 16,004 bytes since is 13,001 tokens, past 10,000.
-    let batch = record.before_turn().expect("a batch is due");
+    // 9,000 reported and 8,000 bytes since is 11,000 tokens, past 10,000.
     assert_eq!(
-        batch,
-        Batch {
+        record.before_turn(),
+        Some(Batch {
             through_seq: second,
             results: 2,
             bytes: 8_004,
-        }
+        })
     );
-    assert!(first < second);
 }
 
 #[test]
 fn a_batch_too_small_to_pay_for_the_cache_miss_is_not_cleared() {
     let mut record = Record::new();
-    record.reply(Some(12_000));
     record.result(3_996);
     record.result(100);
     record.result(100);
+    record.reply(Some(12_000));
 
     // The batch is the oldest result, 999 tokens, under the minimum of 1,000.
     assert_eq!(record.before_turn(), None);
-    record.lines.pop();
-    record.lines.pop();
-    record.lines.pop();
+    record.lines.truncate(2);
     record.result(4_000);
     record.result(100);
     record.result(100);
+    record.reply(Some(12_000));
     assert!(record.before_turn().is_some(), "1,000 tokens is enough");
 }
 
@@ -177,10 +193,10 @@ fn a_batch_too_small_to_pay_for_the_cache_miss_is_not_cleared() {
 #[test]
 fn past_the_whole_window_a_batch_of_any_size_is_cleared() {
     let mut record = Record::new();
-    record.reply(Some(20_001));
     let oldest = record.result(4);
     record.result(4);
     record.result(4);
+    record.reply(Some(20_001));
 
     let batch = record
         .before_turn()
@@ -189,21 +205,24 @@ fn past_the_whole_window_a_batch_of_any_size_is_cleared() {
     assert_eq!(batch.results, 1);
 
     // At exactly the window the minimum still holds.
-    record.lines.truncate(2);
-    record.reply(Some(19_997));
-    record.result(4);
-    record.result(4);
-    record.result(4);
+    record.lines.pop();
+    record.reply(Some(20_000));
     assert_eq!(record.before_turn(), None);
+}
+
+/// Four results of 4,000 bytes, then a reply reporting `request_tokens`.
+fn four_results_then_a_reply(request_tokens: u64) -> Record {
+    let mut record = Record::new();
+    for _ in 0..4 {
+        record.result(4_000);
+    }
+    record.reply(Some(request_tokens));
+    record
 }
 
 #[test]
 fn a_batch_is_written_once_and_not_again_on_the_next_turn() {
-    let mut record = Record::new();
-    record.reply(Some(9_000));
-    for _ in 0..4 {
-        record.result(4_000);
-    }
+    let mut record = four_results_then_a_reply(10_000);
     let batch = record.before_turn().expect("a batch is due");
     record.cleared(batch);
 
@@ -213,36 +232,26 @@ fn a_batch_is_written_once_and_not_again_on_the_next_turn() {
 // Cleared output is no longer in the request, so the estimate takes it off again.
 #[test]
 fn output_cleared_since_the_last_call_is_taken_off_the_estimate() {
-    let mut record = Record::new();
-    record.reply(Some(7_000));
-    for _ in 0..4 {
-        record.result(4_000);
-    }
-    let batch = record
-        .before_turn()
-        .expect("11,000 tokens is past the threshold");
+    let mut record = four_results_then_a_reply(10_000);
+    let batch = record.before_turn().expect("a batch is due");
     record.cleared(batch);
     record.result(4);
     record.result(4);
 
-    // 7,000 + 16,008 bytes added - 8,000 bytes cleared is 9,002 tokens. Counting the cleared
-    // bytes would make it 11,002 and clear the two results kept before.
+    // 10,000 + 8 bytes added - 8,000 bytes cleared is 8,002 tokens. Counting the cleared bytes
+    // would make it 10,002 and clear the two results kept before.
     assert_eq!(record.before_turn(), None);
     record.lines.pop();
     record.lines.pop();
     record.result(12_000);
     record.result(4);
-    // 7,000 + 28,004 bytes - 8,000 bytes is 12,001 tokens: the two kept before go now.
+    // 10,000 + 12,004 bytes - 8,000 bytes is 11,001 tokens: the two kept before go now.
     assert_eq!(record.before_turn().map(|batch| batch.results), Some(2));
 }
 
 #[test]
 fn a_call_cut_off_before_its_request_was_counted_says_nothing_about_the_size() {
-    let mut record = Record::new();
-    record.reply(Some(9_000));
-    for _ in 0..4 {
-        record.result(4_000);
-    }
+    let mut record = four_results_then_a_reply(10_000);
     record.push(Entry::ModelCallStopped {
         turn: 2,
         attempt: 1,
@@ -250,36 +259,42 @@ fn a_call_cut_off_before_its_request_was_counted_says_nothing_about_the_size() {
         cost_usd: None,
     });
 
-    // Still 13,000 tokens, from the reply and the results after it.
+    // Still 10,000 tokens, from the reply before it.
     assert!(record.before_turn().is_some());
 }
 
 #[test]
 fn with_no_size_reported_every_byte_from_line_0_is_counted() {
     let mut record = Record::new();
-    record.reply(None);
     for _ in 0..4 {
         record.result(10_000);
     }
+    record.reply(None);
 
     // The four results alone are 10,000 tokens.
     assert!(record.before_turn().is_some());
     record.lines.truncate(2);
-    record.reply(None);
     for _ in 0..4 {
         record.result(4_000);
     }
+    record.reply(None);
     // 4,000 tokens of results and a system prompt and tool specs far under 6,000.
     assert_eq!(record.before_turn(), None);
 }
 
-#[test]
-fn a_request_refused_as_too_long_clears_without_the_minimum_and_only_once() {
+/// Three results of 4 bytes, then a reply reporting 1,000 tokens.
+fn three_small_results_then_a_reply() -> (Record, u64) {
     let mut record = Record::new();
-    record.reply(Some(1_000));
     let oldest = record.result(4);
     record.result(4);
     record.result(4);
+    record.reply(Some(1_000));
+    (record, oldest)
+}
+
+#[test]
+fn a_request_refused_as_too_long_clears_without_the_minimum_and_only_once() {
+    let (mut record, oldest) = three_small_results_then_a_reply();
 
     let batch = batch_after_too_long(&record.lines, &SETTINGS).expect("a result can go");
     assert_eq!(batch.through_seq, oldest);
@@ -300,11 +315,7 @@ fn a_request_refused_as_too_long_clears_without_the_minimum_and_only_once() {
 
 #[test]
 fn a_refusal_the_loop_gave_up_on_clears_nothing() {
-    let mut record = Record::new();
-    record.reply(Some(1_000));
-    record.result(4);
-    record.result(4);
-    record.result(4);
+    let (mut record, _) = three_small_results_then_a_reply();
     record.too_long(None);
 
     assert_eq!(record.before_turn(), None);
@@ -313,9 +324,31 @@ fn a_refusal_the_loop_gave_up_on_clears_nothing() {
 #[test]
 fn with_only_the_newest_results_left_nothing_can_be_cleared_for_a_refusal() {
     let mut record = Record::new();
+    record.result(4);
+    record.result(4);
     record.reply(Some(1_000));
-    record.result(4);
-    record.result(4);
 
     assert_eq!(batch_after_too_long(&record.lines, &SETTINGS), None);
+}
+
+// A reply can ask for more calls than `keep_results`, and the request after it is the first to
+// carry their results: clearing them first would hide output the model never read.
+#[test]
+fn results_the_model_has_not_read_are_never_cleared() {
+    let keep_none = ContextSettings {
+        keep_results: 0,
+        ..SETTINGS
+    };
+    let mut record = Record::new();
+    let read = record.result(4_000);
+    record.reply(Some(10_000));
+    for _ in 0..3 {
+        record.result(4_000);
+    }
+
+    let batch = batch_before_turn(&record.lines, &keep_none, WINDOW).expect("a batch is due");
+    assert_eq!(batch.through_seq, read);
+    assert_eq!(batch.results, 1);
+    let forced = batch_after_too_long(&record.lines, &keep_none).expect("one result was read");
+    assert_eq!(forced.through_seq, read);
 }
