@@ -82,7 +82,7 @@ pub(crate) fn conversation_lines(
         if let Some((text, what, below)) = copy_of(item, layout) {
             copies.push(Copyable {
                 row: first + below,
-                column: (width > MARGIN).then(|| icon_column(width)),
+                column: (width > MARGIN).then(|| icon_column(item, layout.view, width)),
                 text: text.to_owned(),
                 what,
             });
@@ -115,11 +115,16 @@ pub(crate) fn conversation_lines(
     }
 }
 
-/// The column of the copy icon beside a prompt, a reply or a command: just past where a reply's
-/// text can reach, so it stays near the words on a wide window, or in the right margin on a
-/// narrow one.
-fn icon_column(width: usize) -> usize {
-    (width - (MARGIN - 1)).min(TEXT_START + REPLY_WIDTH + 1)
+/// The column of the copy icon beside a prompt, a reply or a command, where no text can reach:
+/// just past a reply's widest row, so it stays near the words on a wide window, and in the
+/// right margin for everything that may run to the margin, as a band, a command or an outline
+/// row does.
+fn icon_column(item: &Item, view: View, width: usize) -> usize {
+    let margin = width - (MARGIN - 1);
+    match (item, view) {
+        (Item::Reply { .. }, View::Folded | View::Full) => margin.min(TEXT_START + REPLY_WIDTH + 1),
+        _ => margin,
+    }
 }
 
 /// What a click on an item's own copy icon copies, with what it is and the line the icon is

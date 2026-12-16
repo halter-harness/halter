@@ -2,7 +2,7 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
    ┃
-   ┃  show me a depth-first search                                                             ⧉
+   ┃  show me a depth-first search                                                                ⧉
    ┃
    │
    ●  Iterative, with a stack                                                                  ⧉

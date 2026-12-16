@@ -88,8 +88,9 @@ pub(crate) fn draw(
 ) {
     let marked = draw_everything(frame, state, facts, keys, now);
     let buffer = frame.buffer_mut();
-    state.glyphs.cells(buffer);
+    // Read before the plain stand-ins go in, so a copy has the text as it was written.
     state.set_screen_text(ScreenText::read(buffer, marked, TEXT_START));
+    state.glyphs.cells(buffer);
     if let Some(selection) = state.selection {
         let area = buffer.area;
         for row in area.top()..area.bottom() {
@@ -1791,6 +1792,66 @@ mod tests {
         down(&mut state, 1200);
         down(&mut state, 1800);
         assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn moving_the_pointer_keeps_a_selection_and_a_new_layout_drops_it() {
+        let mut state = finished();
+        let screen = text(&drawn(&mut state, 80, 30, "00:50.000"));
+        let row = u16::try_from(
+            screen
+                .lines()
+                .position(|line| line.contains("The check let"))
+                .unwrap(),
+        )
+        .unwrap();
+        let left = MouseButton::Left;
+        state.take_mouse(mouse(MouseEventKind::Down(left), 6, row), at_ms(0));
+        state.take_mouse(mouse(MouseEventKind::Drag(left), 20, row), at_ms(10));
+        state.take_mouse(mouse(MouseEventKind::Up(left), 20, row), at_ms(20));
+        assert!(state.screen_action.take().is_some());
+
+        state.take_mouse(mouse(MouseEventKind::Moved, 30, 8), at_ms(30));
+        drawn(&mut state, 80, 30, "00:50.000");
+        assert!(state.selection.is_some());
+
+        // A wider window moves every row's text, so the highlight would sit on other text.
+        drawn(&mut state, 90, 30, "00:50.000");
+        assert_eq!(state.selection, None);
+    }
+
+    #[test]
+    fn with_plain_marks_a_selection_copies_the_text_as_written() {
+        let mut state = State::new();
+        state.glyphs = Glyphs::Plain;
+        state.take_event(prompt_started(1, "00:00.000", "go"));
+        state.take_event(reply(3, "00:02.000", "valid → checks the day", 0));
+        let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
+        let row = u16::try_from(
+            screen
+                .lines()
+                .position(|line| line.contains("checks the day"))
+                .unwrap_or_else(|| panic!("{screen}")),
+        )
+        .unwrap();
+
+        state.take_mouse(
+            mouse(MouseEventKind::Down(MouseButton::Left), 0, row),
+            at_ms(0),
+        );
+        state.take_mouse(
+            mouse(MouseEventKind::Drag(MouseButton::Left), 79, row),
+            at_ms(10),
+        );
+        state.take_mouse(
+            mouse(MouseEventKind::Up(MouseButton::Left), 79, row),
+            at_ms(20),
+        );
+
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Copy("valid → checks the day".to_owned()))
+        );
     }
 
     #[test]

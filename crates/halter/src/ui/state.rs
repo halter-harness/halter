@@ -283,6 +283,9 @@ pub(crate) struct State {
     last_press: Option<(Spot, Timestamp, u8)>,
     // The screen's text at the last draw, which a selection is read from.
     screen_text: ScreenText,
+    // The conversation's top line and the screen's size at the last draw, which a selection
+    // was made on.
+    selection_layout: Option<(usize, (usize, usize))>,
     /// Whether Halter has the mouse, so a click reaches it. Left to the terminal, nothing
     /// offers a click.
     pub(crate) clicks: bool,
@@ -369,6 +372,7 @@ impl State {
             dragging: false,
             last_press: None,
             screen_text: ScreenText::default(),
+            selection_layout: None,
             clicks: true,
             keep_at_top: None,
             session_totals: None,
@@ -904,9 +908,9 @@ impl State {
                 return;
             }
             MouseEventKind::Up(MouseButton::Left) => return self.release(),
-            _ => {}
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
+            _ => return,
         }
-        self.selection = None;
         if self.page.is_some() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => {
@@ -1016,8 +1020,16 @@ impl State {
         self.screen_action = Some(ScreenAction::Copy(text));
     }
 
-    /// Takes in the screen's text as just drawn, which a selection is read from.
+    /// Takes in the screen's text as just drawn, which a selection is read from. A selection
+    /// whose text moved, as when new output scrolls the conversation or the window changes
+    /// size, is dropped, so it never copies or shows other text than was selected.
     pub(crate) fn set_screen_text(&mut self, screen_text: ScreenText) {
+        let layout = (self.top_line(), screen_text.size());
+        if self.selection.is_some() && self.selection_layout != Some(layout) {
+            self.selection = None;
+            self.dragging = false;
+        }
+        self.selection_layout = Some(layout);
         self.screen_text = screen_text;
     }
 

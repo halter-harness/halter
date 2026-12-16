@@ -2,12 +2,12 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
    ┃
-   ┃  fix the failing date test                                                                ⧉
+   ┃  fix the failing date test                                                                   ⧉
    ┃
    │
    ●  I'll run the tests first to see what fails.                                              ⧉
    │
-   $  python3 -m pytest tests/test_dates.py                                                    ⧉
+   $  python3 -m pytest tests/test_dates.py                                                       ⧉
    │  F.....
    │  E   AssertionError: assert '2026-02-30' is None
    │  ✗ failed · exit 1 · 0.8 s
@@ -24,7 +24,7 @@
    │    43           return None
    │    44       return (year, month, day)
    │
-   $  python3 -m pytest tests/test_dates.py                                                    ⧉
+   $  python3 -m pytest tests/test_dates.py                                                       ⧉
    ┆  running · 3 s
 
 

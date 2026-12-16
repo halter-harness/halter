@@ -2,7 +2,7 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
    ┃
-   ┃  fix the failing date test                                                                ⧉
+   ┃  fix the failing date test                                                                   ⧉
    ┃
    │
    ┆  waiting for the model · 3 s

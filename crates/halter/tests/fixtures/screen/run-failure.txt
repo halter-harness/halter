@@ -2,10 +2,10 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
    ┃
-   ┃  build the release and run the whole suite                                                ⧉
+   ┃  build the release and run the whole suite                                                   ⧉
    ┃
    │
-   $  cargo build --release                                                                    ⧉
+   $  cargo build --release                                                                       ⧉
    │  … 148 more lines
    │  error[E0308]: mismatched types
    │    --> src/lib.rs:88:12

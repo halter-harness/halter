@@ -4,6 +4,7 @@ use std::cmp::{max, min};
 
 use ratatui::buffer::Buffer;
 
+use crate::ui::item_lines::display_width;
 use crate::ui::reply_text::COPY_ICON;
 
 /// One cell of the screen.
@@ -41,8 +42,8 @@ impl Selection {
 /// starts after the marks drawn beside it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ScreenText {
-    /// Each row's cells, each holding what the cell shows. The second cell of a wide character
-    /// holds nothing.
+    /// Each row's cells, each holding what the cell shows. The cells a wide character covers
+    /// after its own hold nothing.
     rows: Vec<Vec<String>>,
     /// Each row's first column of text: past the rail and the step marks in the conversation,
     /// 0 elsewhere.
@@ -60,18 +61,30 @@ impl ScreenText {
         let area = buffer.area;
         let rows = (area.top()..area.bottom())
             .map(|row| {
-                (area.left()..area.right())
-                    .map(|column| {
-                        let symbol = buffer[(column, row)].symbol();
-                        if symbol == COPY_ICON { " " } else { symbol }.to_owned()
-                    })
-                    .collect()
+                let mut cells = Vec::with_capacity(usize::from(area.width));
+                let mut covered = 0;
+                for column in area.left()..area.right() {
+                    if covered > 0 {
+                        covered -= 1;
+                        cells.push(String::new());
+                        continue;
+                    }
+                    let symbol = buffer[(column, row)].symbol();
+                    covered = display_width(symbol).saturating_sub(1);
+                    cells.push(if symbol == COPY_ICON { " " } else { symbol }.to_owned());
+                }
+                cells
             })
             .collect();
         let starts = (area.top()..area.bottom())
             .map(|row| if marked.contains(&row) { text_start } else { 0 })
             .collect();
         ScreenText { rows, starts }
+    }
+
+    /// The screen's width and height.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        (self.rows.first().map_or(0, Vec::len), self.rows.len())
     }
 
     /// The selected text: each row's selected cells with the spaces at its end dropped, a row
@@ -159,11 +172,7 @@ mod tests {
     /// The text of a screen whose rows are `rows`, with rows 1 and 2 marked in their first 3
     /// columns as the conversation's are.
     fn screen(rows: &[&str]) -> ScreenText {
-        let width = rows
-            .iter()
-            .map(|row| row.chars().count())
-            .max()
-            .unwrap_or(0);
+        let width = rows.iter().map(|row| display_width(row)).max().unwrap_or(0);
         let area = Rect::new(
             0,
             0,
@@ -202,6 +211,20 @@ mod tests {
         assert_eq!(text.selected(from(spot(2, 4), spot(1, 7))), "two\nth");
         // A row outside the conversation keeps every column.
         assert_eq!(text.selected(from(spot(0, 0), spot(0, 2))), "hea");
+    }
+
+    #[test]
+    fn a_wide_character_is_copied_once_and_kept_in_its_word() {
+        let text = screen(&["日付を直した ok"]);
+
+        assert_eq!(
+            text.selected(text.row_at(spot(0, 0)).unwrap()),
+            "日付を直した ok"
+        );
+        assert_eq!(
+            text.selected(text.word_at(spot(0, 2)).unwrap()),
+            "日付を直した"
+        );
     }
 
     #[test]

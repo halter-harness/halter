@@ -12,7 +12,7 @@
    │    42 +     if day > days_in(month, year):
    │    43           return None
    │    44       return (year, month, day)
-   $  python3 -m pytest tests/test_dates.py                                                    ⧉
+   $  python3 -m pytest tests/test_dates.py                                                       ⧉
    │  ......
    │  ✓ ok · exit 0 · 0.7 s
    ●  Fixed. valid now checks the day against the real length of the month, leap years         ⧉
