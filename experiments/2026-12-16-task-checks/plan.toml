@@ -1,0 +1,24 @@
+schema_version = 2
+kind = "task-checks"
+title = "Task checks: the do-nothing agent and the reference solutions on the 202 board tasks"
+hypothesis = """
+Every task of the Harness Leaderboard's two sets has a grader that fails work left undone and passes
+the task's own solution, both times it is run. Harbor's nop agent must score 0 and its oracle agent
+must score 1 on each try of each task. A task that scores anything else, gets two different
+verdicts, or ends a try with an error class is removed and written in the split file with its
+reason; a DeepSWE grader that writes -1 counts the same way. Terminal-Bench 2.1 fixed 28 of its
+tasks in May 2026, so fewer should fall here than the 4 of 14 that fell on Terminal-Bench 4.1.
+The checks call no model and cost nothing beyond the sandboxes. halter-split-tasks then draws the
+split from these jobs, the task folders, experiments/splits/harness-board-families.toml and a seed.
+Each dataset is named by its Harbor Hub revision, which never changes once published.
+"""
+tries_per_check = 2
+sandbox = "daytona"
+
+[[datasets]]
+name = "terminal-bench/terminal-bench-2-1"
+version = "6"
+
+[[datasets]]
+name = "datacurve/deep-swe-1-1"
+version = "1"
