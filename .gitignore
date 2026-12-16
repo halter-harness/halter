@@ -7,3 +7,5 @@ __pycache__/
 /mutants.out*/
 # Harbor's job results, which hold real traces.
 /jobs/
+# Job files written from a plan and its split, which can be written again at any time.
+/job-files/
