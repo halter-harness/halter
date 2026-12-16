@@ -26,20 +26,18 @@ from halter_harness.check_experiments import (
     load_validators,
     schema_errors,
 )
-from halter_harness.decision import Claim, Split
 from halter_harness.job_folder import Job, read_job
 from halter_harness.job_trials import SortedTrials, sorted_trials
 from halter_harness.merged_plan import MAIN_BRANCH, merged_copy
 from halter_harness.paired_tasks import Arm
 from halter_harness.planned_tasks import planned_tasks
-from halter_harness.result_numbers import Relabelling, Settings, result_numbers
+from halter_harness.result_numbers import result_numbers
+from halter_harness.result_settings import BOOTSTRAP_DRAWS, bootstrap_seed, result_settings
 from halter_harness.split_rules import split_file_problems
 from halter_harness.try_rows import HARBOR_SOURCE_MARKS, PRICE_KEYS, try_row
 
 RESULT_NAME = "result.json"
 PLAN_NAME = "plan.toml"
-BOOTSTRAP_DRAWS = 10_000
-RELABELLING_DEALS = 2_000
 # A run is void when more than one in twenty of an arm's planned tries were lost.
 VOID_ONE_IN = 20
 # Above this score a baseline leaves little room to show a gain.
@@ -105,7 +103,13 @@ def count_experiment(
     if void:
         return void
     try:
-        numbers = result_numbers(rows, _settings(read, readings))
+        settings = result_settings(
+            read.sha256,
+            read.plan["claim"],
+            read.plan["tasks"]["split"],
+            {arm: readings[arm].manifest for arm in Arm},
+        )
+        numbers = result_numbers(rows, settings)
     except ValueError as error:
         return [f"the task rows can't be counted: {error}"]
     document = _document(read, trials, readings, numbers, rows, hub_urls)
@@ -329,31 +333,6 @@ def _void_reasons(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return reasons
 
 
-def _bootstrap_seed(plan_sha256: str) -> int:
-    """Return the seed of every random draw: the plan's hash, so it was fixed before the run."""
-    return int(plan_sha256[:8], 16)
-
-
-def _settings(read: _Plan, readings: Mapping[Arm, ArmReading]) -> Settings:
-    """Return what the numbers depend on besides the rows.
-
-    Both arms being one build with one profile asks for the relabelling check.
-    """
-    seed = _bootstrap_seed(read.sha256)
-    manifests = [readings[arm].manifest for arm in Arm]
-    same_build = all(manifest["kind"] == "halter" for manifest in manifests) and (
-        len({(manifest["commit"], manifest["profile_sha256"]) for manifest in manifests}) == 1
-    )
-    return Settings(
-        claim=Claim(read.plan["claim"]),
-        split=Split(read.plan["tasks"]["split"]),
-        bootstrap_seed=seed,
-        bootstrap_draws=BOOTSTRAP_DRAWS,
-        halter_arms=[arm for arm in Arm if readings[arm].manifest["kind"] == "halter"],
-        relabelling=Relabelling(seed=seed, deals=RELABELLING_DEALS) if same_build else None,
-    )
-
-
 def _document(
     read: _Plan,
     trials: SortedTrials,
@@ -396,7 +375,7 @@ def _document(
         },
         "tool": {
             "version": version("halter-harness"),
-            "bootstrap_seed": _bootstrap_seed(read.sha256),
+            "bootstrap_seed": bootstrap_seed(read.sha256),
             "bootstrap_draws": BOOTSTRAP_DRAWS,
         },
         **numbers,

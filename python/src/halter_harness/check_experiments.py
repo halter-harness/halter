@@ -4,12 +4,15 @@ import hashlib
 import json
 import sys
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 
+from halter_harness.planned_tasks import PlannedTask, planned_tasks
+from halter_harness.result_recompute import recomputed_problems
 from halter_harness.split_rules import rows_outside_split, split_file_problems
 
 SCHEMA_FOLDER = "schema"
@@ -105,6 +108,32 @@ def split_problems(
     split_document = json.loads(path.read_text())
     if validators.split.is_valid(split_document):
         problems += rows_outside_split(result["task_rows"], split_document, split["split"], label)
+        planned = planned_tasks(
+            split_document, split["split"], plan["tasks"].get("tasks_per_benchmark")
+        )
+        problems += planned_task_problems(result["task_rows"], planned, label)
+    return problems
+
+
+def planned_task_problems(
+    task_rows: list[dict[str, Any]], planned: Sequence[PlannedTask], label: str
+) -> list[str]:
+    """Name each planned task and arm with no row, and each split task the plan did not run.
+
+    A result that leaves out a task it planned could hide a task the candidate failed.
+    """
+    rows = {(row["benchmark"], row["task"], row["arm"]) for row in task_rows}
+    names = {(task.benchmark, task.name) for task in planned}
+    problems = [
+        f"{label}: has no row for {task.benchmark}/{task.name} in the {arm}"
+        for task in planned
+        for arm in ("baseline", "candidate")
+        if (task.benchmark, task.name, arm) not in rows
+    ]
+    problems += [
+        f"{label}: holds {benchmark}/{task}, which the plan's count per benchmark leaves out"
+        for benchmark, task in sorted({(b, t) for b, t, _ in rows} - names)
+    ]
     return problems
 
 
@@ -134,7 +163,7 @@ def check_result_against_plan(
     problems = split_problems(result, plan, experiments_dir, validators)
     if result["claim"] != plan["claim"]:
         problems.append(f"result.json: claims {result['claim']!r}, the plan {plan['claim']!r}")
-    return problems + arm_problems(result, plan)
+    return problems + arm_problems(result, plan) + recomputed_problems(result, "result.json")
 
 
 def check_folder(folder: Path, experiments_dir: Path, validators: Validators) -> list[str]:

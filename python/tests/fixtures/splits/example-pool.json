@@ -85,6 +85,31 @@
           }
         ]
       }
+    },
+    {
+      "benchmark": "example-bench",
+      "name": "write-the-docs",
+      "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "project": "docs",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
     }
   ]
 }

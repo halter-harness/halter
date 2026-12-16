@@ -277,6 +277,106 @@
           "fetched_task_source": false
         }
       ]
+    },
+    {
+      "benchmark": "example-bench",
+      "task": "write-the-docs",
+      "project": "docs",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "write-the-docs-baseline-1",
+          "result_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "reward": 0,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "write-the-docs-baseline-2",
+          "result_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "reward": 0,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "write-the-docs-baseline-3",
+          "result_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "reward": 0,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "example-bench",
+      "task": "write-the-docs",
+      "project": "docs",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "write-the-docs-candidate-1",
+          "result_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "reward": 1,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "write-the-docs-candidate-2",
+          "result_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "reward": 1,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        },
+        {
+          "trial_name": "write-the-docs-candidate-3",
+          "result_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "reward": 1,
+          "end_reason": "completed",
+          "tokens": {
+            "uncached_input": 1000,
+            "cached_input": 3000,
+            "output": 200
+          },
+          "cost_usd": 0.2,
+          "minutes": 12.5,
+          "fetched_task_source": false
+        }
+      ]
     }
   ]
 }
