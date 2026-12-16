@@ -78,8 +78,10 @@ async fn read_body(mut response: Response) -> Vec<u8> {
 
 /// The failure an HTTP status means when the error body names nothing more precise.
 ///
-/// A 400 is a bad request here. Each adapter first checks its provider's wording for a prompt
-/// that is too long, which arrives as a 400 too.
+/// A 400 or a 422 is a bad request here. Each adapter first checks its provider's wording for a prompt
+/// that is too long, which arrives as a 400 too. Any status with no case of its own, such as a
+/// redirect, 408 or 409, is an unexpected status, so it is never taken for a request Halter
+/// built wrong.
 pub(crate) fn failure_for_status(
     status: u16,
     message: String,
@@ -94,10 +96,12 @@ pub(crate) fn failure_for_status(
         // A request over a server's size limit holds far more than any context window, so a
         // retry cannot pass either way, and shortening the history is the fix for both.
         413 => ModelFailure::ContextTooLong,
-        400 => ModelFailure::BadRequest { message },
+        // Servers such as vLLM answer 422 when the request body fails their checks.
+        400 | 422 => ModelFailure::BadRequest { message },
         500..=599 => ModelFailure::ServerError,
-        other => ModelFailure::BadRequest {
-            message: format!("HTTP status {other}: {message}"),
+        other => ModelFailure::UnexpectedStatus {
+            status: other,
+            message,
         },
     }
 }
@@ -169,15 +173,30 @@ mod tests {
                 },
             ),
             (
+                307,
+                ModelFailure::UnexpectedStatus {
+                    status: 307,
+                    message: "bad".to_owned(),
+                },
+            ),
+            (
+                408,
+                ModelFailure::UnexpectedStatus {
+                    status: 408,
+                    message: "bad".to_owned(),
+                },
+            ),
+            (
                 409,
-                ModelFailure::BadRequest {
-                    message: "HTTP status 409: bad".to_owned(),
+                ModelFailure::UnexpectedStatus {
+                    status: 409,
+                    message: "bad".to_owned(),
                 },
             ),
             (
                 422,
                 ModelFailure::BadRequest {
-                    message: "HTTP status 422: bad".to_owned(),
+                    message: "bad".to_owned(),
                 },
             ),
         ] {

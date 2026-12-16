@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(
             from_error(Some(422), &body, None),
             ModelFailure::BadRequest {
-                message: "HTTP status 422: tools[0].function.name is invalid".to_owned()
+                message: "tools[0].function.name is invalid".to_owned()
             }
         );
         assert_eq!(

@@ -112,6 +112,13 @@ fn model_failures_are_written_under_kind_with_their_details() {
             json!({"kind": "bad_request", "message": "made-up message"}),
         ),
         (
+            ModelFailure::UnexpectedStatus {
+                status: 409,
+                message: message(),
+            },
+            json!({"kind": "unexpected_status", "status": 409, "message": "made-up message"}),
+        ),
+        (
             ModelFailure::BadReply { message: message() },
             json!({"kind": "bad_reply", "message": "made-up message"}),
         ),
@@ -128,6 +135,7 @@ fn model_failures_are_written_under_kind_with_their_details() {
             | ModelFailure::ContextTooLong
             | ModelFailure::CertificateRejected { .. }
             | ModelFailure::BadRequest { .. }
+            | ModelFailure::UnexpectedStatus { .. }
             | ModelFailure::BadReply { .. } => {}
         }
         assert_eq!(written(&failure), expected);

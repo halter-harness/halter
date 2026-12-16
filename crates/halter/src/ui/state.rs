@@ -1281,6 +1281,9 @@ fn failure_words(failure: &ModelFailure) -> String {
         ModelFailure::BadRequest { message } => {
             format!("the provider refused the request ({message})")
         }
+        ModelFailure::UnexpectedStatus { status, message } => {
+            format!("the server answered with HTTP status {status} ({message})")
+        }
         ModelFailure::BadReply { message } => {
             format!("the reply could not be understood ({message})")
         }
@@ -1297,6 +1300,18 @@ mod tests {
     use ratatui::crossterm::event::KeyEventState;
 
     use super::*;
+
+    #[test]
+    fn an_unexpected_status_is_named_with_its_number() {
+        let failure = ModelFailure::UnexpectedStatus {
+            status: 409,
+            message: "made-up conflict".to_owned(),
+        };
+        assert_eq!(
+            failure_words(&failure),
+            "the server answered with HTTP status 409 (made-up conflict)"
+        );
+    }
     use crate::ui::sample::{
         delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };

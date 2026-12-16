@@ -1081,6 +1081,32 @@
           ]
         },
         {
+          "description": "The server answered with an HTTP status that names none of the other failures, such as\na redirect or a conflict, so it says nothing about the request Halter built.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unexpected_status"
+            },
+            "message": {
+              "description": "What the server said.",
+              "type": "string"
+            },
+            "status": {
+              "description": "The HTTP status.",
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "message"
+          ]
+        },
+        {
           "description": "The reply could not be understood.",
           "type": "object",
           "properties": {

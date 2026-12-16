@@ -304,8 +304,9 @@ async fn a_redirect_is_not_followed() {
 
     assert_eq!(
         failure,
-        ModelFailure::BadRequest {
-            message: "HTTP status 307: ".to_owned()
+        ModelFailure::UnexpectedStatus {
+            status: 307,
+            message: String::new()
         }
     );
     assert_eq!(elsewhere.requests().len(), 0);

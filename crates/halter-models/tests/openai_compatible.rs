@@ -382,7 +382,7 @@ async fn error_statuses_map_to_named_failures() {
                 r#"{"error":{"message":"max_tokens must be at most 393216","type":"invalid_request_error","code":"invalid_request_error"}}"#,
             ),
             ModelFailure::BadRequest {
-                message: "HTTP status 422: max_tokens must be at most 393216".to_owned(),
+                message: "max_tokens must be at most 393216".to_owned(),
             },
         ),
         (

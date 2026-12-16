@@ -88,6 +88,9 @@ ERROR_FOR_MODEL_FAILURE: dict[str, type[NonZeroAgentExitCodeError]] = {
     # harness's fault, and its try is graded like a crash.
     "bad_request": NonZeroAgentExitCodeError,
     "bad_reply": UnknownApiError,
+    # A status with no case of its own, such as a redirect or a conflict, comes from the
+    # server or a proxy on the way, so the try is lost.
+    "unexpected_status": UnknownApiError,
     # A rejected certificate means the sandbox's network is set up wrong, so the try says
     # nothing about the harness: it is lost and tried again.
     "certificate_rejected": NetworkConnectionError,

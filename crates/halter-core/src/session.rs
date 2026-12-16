@@ -1302,6 +1302,7 @@ pub(crate) fn end_after(failure: &ModelFailure) -> EndReason {
         | ModelFailure::ModelNotFound { .. }
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
+        | ModelFailure::UnexpectedStatus { .. }
         | ModelFailure::BadReply { .. } => EndReason::ModelError {
             failure: failure.clone(),
         },
