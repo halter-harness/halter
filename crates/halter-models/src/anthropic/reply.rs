@@ -184,7 +184,8 @@ fn cleared_tool_uses(context_management: &Value) -> u64 {
         .flatten()
         .filter(|edit| edit["type"] == "clear_tool_uses_20250919")
         .filter_map(|edit| edit["cleared_tool_uses"].as_u64())
-        .sum()
+        // Saturating, so counts too large to add up are a mismatch rather than a panic.
+        .fold(0, u64::saturating_add)
 }
 
 /// The tool call in a `tool_use` block, with its input text parsed. The block's own input is
@@ -496,6 +497,11 @@ mod tests {
         ]});
         assert_eq!(cleared_tool_uses(&cleared), 5);
         assert_eq!(cleared_tool_uses(&json!({})), 0);
+        let too_many = json!({"applied_edits": [
+            {"type": "clear_tool_uses_20250919", "cleared_tool_uses": u64::MAX},
+            {"type": "clear_tool_uses_20250919", "cleared_tool_uses": 1},
+        ]});
+        assert_eq!(cleared_tool_uses(&too_many), u64::MAX);
     }
 
     #[test]
