@@ -28,6 +28,11 @@ pub(crate) fn ui_settings_path() -> Result<PathBuf, String> {
     Ok(halter_home()?.join("ui.toml"))
 }
 
+/// Where Halter keeps the newest price lists it downloaded: `prices` in Halter's home folder.
+pub(crate) fn prices_dir() -> Result<PathBuf, String> {
+    Ok(halter_home()?.join("prices"))
+}
+
 /// Halter's home folder, from the environment.
 fn halter_home() -> Result<PathBuf, String> {
     choose(std::env::var_os("HALTER_HOME"), std::env::var_os("HOME"))

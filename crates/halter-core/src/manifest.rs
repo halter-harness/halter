@@ -63,6 +63,10 @@ pub struct ProfileDefaults {
     pub catalog_date: String,
     /// The settings it filled, by their names in the profile, such as `model.window_tokens`.
     pub filled: Vec<String>,
+    /// Why a newer catalog could not be downloaded, when Halter tried and failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub download_failed: Option<String>,
 }
 
 /// Why a session's manifest could not be built.

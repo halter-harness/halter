@@ -61,12 +61,12 @@ impl Reply {
         }
     }
 
-    /// A reply with this status and body in one piece.
-    pub(crate) fn status(status: u16, body: &str) -> Self {
+    /// A reply with this status and body in one piece. The body need not be text.
+    pub(crate) fn status(status: u16, body: impl AsRef<[u8]>) -> Self {
         Self {
             status,
             headers: Vec::new(),
-            chunks: vec![body.as_bytes().to_vec()],
+            chunks: vec![body.as_ref().to_vec()],
             then: Then::Close,
         }
     }

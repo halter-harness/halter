@@ -13,7 +13,8 @@ use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
-use crate::model_catalog;
+use crate::model_catalog::{self, ProviderList};
+use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::{RunArgs, build_info};
 
@@ -26,8 +27,14 @@ pub(crate) fn run(args: RunArgs) -> Outcome {
 
 fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let prompt = read_prompt(&args.prompt)?;
-    let today = utc_day(SystemClock.now());
-    let (profile, profile_defaults) = profile(&args.profile, args.model, args.base_url, &today)?;
+    let now = SystemClock.now();
+    let (profile, profile_defaults) = profile(
+        &args.profile,
+        args.model,
+        args.base_url,
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let setup = SessionSetup {
         profile,
@@ -48,13 +55,15 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
 }
 
 /// Reads the profile, applies the flags that replace its values and fills the prices and the
-/// context window it leaves out from the catalog of models as of `today` (`YYYY-MM-DD`), with
-/// what it filled for the record. The session checks the result again before it starts.
+/// context window it leaves out from the list of models `list_for` gives for its provider, as of
+/// `today` (`YYYY-MM-DD`), with what it filled for the record. The session checks the result
+/// again before it starts.
 pub(crate) fn profile(
     path: &Path,
     model: Option<String>,
     base_url: Option<String>,
     today: &str,
+    list_for: impl FnOnce(&'static str) -> ProviderList,
 ) -> Result<(Profile, Option<ProfileDefaults>), Outcome> {
     let text = std::fs::read_to_string(path).map_err(|error| {
         Outcome::CannotRun(format!(
@@ -70,7 +79,8 @@ pub(crate) fn profile(
     if let Some(base_url) = base_url {
         profile.model.base_url = Some(base_url);
     }
-    let defaults = model_catalog::fill_from_built_in(&mut profile, today);
+    let defaults = model_catalog::provider_to_ask(&profile)
+        .and_then(|provider| model_catalog::fill_from(&mut profile, &list_for(provider), today));
     profile
         .check()
         .map_err(|error| Outcome::CannotRun(error.to_string()))?;
@@ -91,7 +101,7 @@ mod tests {
     fn read(name: &str, text: &str) -> (Profile, Option<ProfileDefaults>) {
         let path = std::env::temp_dir().join(format!("halter-run-{}-{name}", std::process::id()));
         std::fs::write(&path, text).unwrap();
-        let read = profile(&path, None, None, "2026-12-16");
+        let read = profile(&path, None, None, "2026-12-16", model_catalog::built_in);
         std::fs::remove_file(&path).unwrap();
         read.unwrap()
     }

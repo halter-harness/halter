@@ -9,6 +9,7 @@ mod meter;
 mod meter_line;
 mod model_catalog;
 mod output;
+mod price_list;
 mod private_process;
 mod prompt_text;
 mod resume;
