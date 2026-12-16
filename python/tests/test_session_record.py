@@ -62,8 +62,13 @@ def test_a_broken_line_before_the_last_is_refused(tmp_path: Path) -> None:
     assert "line 2 is not JSON" in str(read_record(path))
 
 
-def test_a_record_that_does_not_start_with_the_session_is_refused(tmp_path: Path) -> None:
-    path = write_record(tmp_path, record_lines("2" * 40)[1:])
+@pytest.mark.parametrize("first", ["model_call_failed", "turn_started"])
+def test_a_record_that_does_not_start_with_the_session_is_refused(
+    tmp_path: Path, first: str
+) -> None:
+    lines = record_lines("2" * 40)
+    lines[0] = {"type": first}
+    path = write_record(tmp_path, lines)
     assert "does not start with the session's first line" in str(read_record(path))
 
 

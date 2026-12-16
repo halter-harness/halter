@@ -493,6 +493,11 @@ def test_a_result_must_hold_both_arms_of_each_planned_task(experiments: Path):
     problems = problems_of(experiments)
     assert "has no row for example-bench/write-the-docs in the candidate" in problems
     assert "has no row for example-bench/write-the-docs in the baseline" not in problems
+    del result["task_rows"][2]
+    path.write_text(json.dumps(result))
+    problems = problems_of(experiments)
+    assert "has no row for example-bench/write-the-docs in the baseline" in problems
+    assert "leaves out" not in problems
 
 
 @pytest.mark.parametrize(("change", "left"), [(-1, 2), (1, 4)])
@@ -598,11 +603,15 @@ def test_what_the_rows_cannot_give_is_not_recomputed(experiments: Path):
 
 def test_a_seed_other_than_the_plan_hashs_is_reported(experiments: Path):
     seed = json.loads((experiments / NAME / "result.json").read_text())["tool"]["bootstrap_seed"]
-    edit_result(experiments, ["tool", "bootstrap_seed"], seed + 1)
-    assert "tool/bootstrap_seed is not the one the plan's hash gives" in problems_of(experiments)
+    for other in (seed - 1, seed + 1):
+        edit_result(experiments, ["tool", "bootstrap_seed"], other)
+        assert "tool/bootstrap_seed is not the one the plan's hash gives" in problems_of(
+            experiments
+        )
     edit_result(experiments, ["tool", "bootstrap_seed"], seed)
-    edit_result(experiments, ["tool", "bootstrap_draws"], 9_999)
-    assert "tool/bootstrap_draws is not 10000" in problems_of(experiments)
+    for draws in (9_999, 10_001):
+        edit_result(experiments, ["tool", "bootstrap_draws"], draws)
+        assert "tool/bootstrap_draws is not 10000" in problems_of(experiments)
 
 
 def test_the_same_build_in_both_arms_needs_its_relabelling_check(experiments: Path):
