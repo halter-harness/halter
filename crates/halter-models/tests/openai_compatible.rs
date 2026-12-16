@@ -417,7 +417,8 @@ async fn error_statuses_map_to_named_failures() {
     }
 }
 
-// The clock is paused, so tokio moves it on to the stall limit as soon as nothing else can run.
+// The clock pauses once the server holds the request and goes quiet, so tokio moves it on to the
+// stall limit as soon as nothing else can run, and the test takes no real time.
 #[tokio::test]
 async fn a_server_that_sends_no_headers_is_stalled() {
     let server = ScriptedServer::start(vec![Reply::silence()]).await;

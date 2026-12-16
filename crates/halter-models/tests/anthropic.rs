@@ -325,9 +325,8 @@ async fn a_server_that_is_not_there_is_a_lost_connection() {
     assert_eq!(failure, ModelFailure::ConnectionLost);
 }
 
-// The clock is paused, so tokio moves it on to the stall limit as soon as nothing else can run.
-// The kernel completes the connection and holds the request, so the only wait left is for the
-// reply, and the test takes no real time.
+// The clock pauses once the server holds the request and goes quiet, so tokio moves it on to the
+// stall limit as soon as nothing else can run, and the test takes no real time.
 #[tokio::test]
 async fn a_server_that_sends_no_headers_is_stalled() {
     let server = ScriptedServer::start(vec![Reply::silence()]).await;
