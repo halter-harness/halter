@@ -20,7 +20,7 @@ use ratatui::crossterm::terminal::{
 use tokio::sync::mpsc::Sender;
 
 use crate::ui::ansi_text::ansi_text;
-use crate::ui::clipboard::copy_code;
+use crate::ui::clipboard::Clipboard;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::item_lines::conversation_lines;
 use crate::ui::key_names::KeyNames;
@@ -45,6 +45,8 @@ pub(crate) struct Handover {
     pub(crate) open_program: Arc<OpenProgram>,
     /// Where the look the user chose is kept, or why there is nowhere to keep it.
     pub(crate) settings_file: Result<PathBuf, String>,
+    /// Where copies go.
+    pub(crate) clipboard: Clipboard,
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -175,14 +177,11 @@ fn do_screen_action(
             }
         }
         ScreenAction::Copy(text) => {
-            let out = screen.backend_mut();
-            out.write_all(copy_code(&text).as_bytes())?;
-            out.flush()?;
+            state.take_copied(handover.clipboard.copy(&text, screen.backend_mut())?);
         }
         ScreenAction::CopyMeterCommand => {
-            let out = screen.backend_mut();
-            out.write_all(copy_code(&facts.meter_command).as_bytes())?;
-            out.flush()?;
+            let command = &facts.meter_command;
+            state.take_copied(handover.clipboard.copy(command, screen.backend_mut())?);
         }
         ScreenAction::Redraw => redraw_everything(screen)?,
         ScreenAction::Editor(text) => {

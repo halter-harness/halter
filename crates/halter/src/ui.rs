@@ -52,6 +52,7 @@ use crate::price_list;
 use crate::run::{profile, utc_day};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
+use crate::ui::clipboard::Clipboard;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
 use crate::ui::state::{Action, State};
@@ -319,6 +320,26 @@ fn outcome_of(closed: &Result<State, Outcome>) -> Outcome {
     }
 }
 
+/// What the screen needs from this machine to hand the terminal to other programs, keep
+/// settings and copy text.
+fn handover(
+    mouse: Mouse,
+    open_program: Arc<foreground::OpenProgram>,
+    editor_file: PathBuf,
+) -> driver::Handover {
+    driver::Handover {
+        open_program,
+        editor: user_command(&["VISUAL", "EDITOR"], editor::DEFAULT_EDITOR),
+        editor_file,
+        mouse,
+        pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
+        settings_file: ui_settings_path(),
+        clipboard: Clipboard::for_this_machine(std::env::consts::OS, |name| {
+            std::env::var(name).ok()
+        }),
+    }
+}
+
 /// Runs the screen on a thread of its own and the session on this one, until the session has
 /// ended, then gives the terminal back and hands what the screen showed last to `print`.
 /// Returns Halter's outcome.
@@ -359,14 +380,7 @@ async fn run_both(
     let keys = key_names::this_machine();
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = std::env::temp_dir().join(format!("halter-{}.md", facts.session_id));
-    let handover = driver::Handover {
-        open_program: Arc::clone(&open_program),
-        editor: user_command(&["VISUAL", "EDITOR"], editor::DEFAULT_EDITOR),
-        editor_file: editor_file.clone(),
-        mouse,
-        pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
-        settings_file: ui_settings_path(),
-    };
+    let handover = handover(mouse, Arc::clone(&open_program), editor_file.clone());
     let (settings, settings_problem) = match &handover.settings_file {
         Ok(path) => settings::read(path),
         Err(_) => (settings::Settings::default(), None),
