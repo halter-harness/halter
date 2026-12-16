@@ -17,6 +17,7 @@ use crate::ui::item_lines::{
 };
 use crate::ui::key_names::KeyNames;
 use crate::ui::state::{Activity, ConversationView, State};
+use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, marks};
 
 /// The smallest window the screen can be used in. A smaller one shows only a request for a
@@ -91,8 +92,16 @@ pub(crate) fn draw(
     let writing_rows = writing_rows(state, area);
     // The writing area sits above an empty row and the status line.
     let writing_top = area.height - 2 - writing_rows;
-    // An empty row always parts the conversation from the writing area.
-    let conversation = Rect::new(0, HEADER_ROWS, area.width, writing_top - 1 - HEADER_ROWS);
+    // Messages waiting to be read sit above the writing area, with an empty row between.
+    let unread = waiting_lines(state, width, look);
+    let room = writing_top.saturating_sub(HEADER_ROWS + 3);
+    let unread_rows = u16::try_from(unread.len()).unwrap_or(u16::MAX).min(room);
+    let unread_top = writing_top - unread_rows - u16::from(unread_rows > 0);
+    for (row, line) in (unread_top..).zip(unread.iter().take(usize::from(unread_rows))) {
+        put(buffer, area, row, line);
+    }
+    // An empty row always parts the conversation from what is below it.
+    let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - 1 - HEADER_ROWS);
     let lines = if state.has_prompts() {
         conversation_lines(&state.items, state.activity, now, width, theme)
     } else {
@@ -310,6 +319,7 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, look:
     let fill = Style::new().bg(theme.writing_fill);
     let bar = match state.activity {
         Activity::Idle => theme.green,
+        Activity::Waiting(_) | Activity::Working if state.stop_armed => theme.red,
         Activity::Waiting(_) | Activity::Working => theme.amber,
     };
     let panel = Rect::new(
@@ -346,15 +356,55 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, look:
     frame.render_widget(&*writing, text);
 }
 
-/// What an empty writing area says Enter will do.
+/// What an empty writing area says Enter, or a second Esc, will do.
 fn placeholder(state: &State) -> &'static str {
     match (state.activity, state.has_prompts()) {
         (Activity::Idle, false) => "Say what you want done",
         (Activity::Idle, true) => "Say what you want done next",
+        (Activity::Waiting(_) | Activity::Working, _) if state.stop_armed => "esc again to stop",
+        (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
+            "Add another message"
+        }
         (Activity::Waiting(_) | Activity::Working, _) => {
-            "Halter is working. You can write the next prompt now."
+            "Add a message. Halter reads it after this step."
         }
     }
+}
+
+/// The most messages listed above the writing area. Past it the last row counts the rest.
+const WAITING_SHOWN: usize = 3;
+
+/// One row for each message Halter has not read yet: its first line, cut to fit, and when it
+/// will be read.
+fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
+    let theme = &look.theme;
+    let when = "waiting · Halter reads it after this step";
+    let mut lines = Vec::new();
+    for (index, message) in state.waiting.iter().enumerate() {
+        if index + 1 == WAITING_SHOWN && state.waiting.len() > WAITING_SHOWN {
+            let rest = state.waiting.len() - index;
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(MARGIN)),
+                Span::styled(marks::MESSAGE, Style::new().fg(theme.amber)),
+                Span::styled(format!("  and {rest} more"), Style::new().fg(theme.faint)),
+            ]));
+            break;
+        }
+        let first_line = plain(message.text.lines().next().unwrap_or_default());
+        let room = width.saturating_sub(TEXT_START + MARGIN + display_width(when) + 2);
+        let text = cut(&first_line, room.max(1));
+        let gap =
+            width.saturating_sub(TEXT_START + display_width(&text) + display_width(when) + MARGIN);
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(MARGIN)),
+            Span::styled(marks::MESSAGE, Style::new().fg(theme.amber)),
+            Span::raw("  "),
+            Span::styled(text, Style::new().fg(theme.text)),
+            Span::raw(" ".repeat(gap.max(2))),
+            Span::styled(when, Style::new().fg(theme.faint)),
+        ]));
+    }
+    lines
 }
 
 /// The status line: key hints on the left, and the meter on the right.
@@ -363,6 +413,13 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     let keys = &look.keys;
     let hints = if state.quit_armed {
         format!("{} again to quit", keys.stop)
+    } else if state.stop_armed {
+        let stays = if state.waiting.is_empty() {
+            ""
+        } else {
+            " · your message stays"
+        };
+        format!("{} again to stop{stays}", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
     } else if state.scrolled_to.is_some() {
@@ -373,10 +430,21 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
                 "{} send · {} new line · {} quit",
                 keys.send, keys.new_line, keys.quit
             ),
-            Activity::Waiting(_) | Activity::Working => format!("{} stop", keys.stop),
+            Activity::Waiting(_) | Activity::Working => format!(
+                "{} message · {} {} stop",
+                keys.send, keys.escape, keys.escape
+            ),
         }
     };
-    let hints = Span::styled(hints, Style::new().fg(theme.faint));
+    // The one hint that asks for a decision stands out, as the writing area's bar does.
+    let hints = if state.stop_armed && !state.quit_armed {
+        Span::styled(
+            hints,
+            Style::new().fg(theme.amber).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(hints, Style::new().fg(theme.faint))
+    };
     let meter = meter_spans(state.meter.as_ref(), facts, theme);
     let meter_width: usize = meter.iter().map(Span::width).sum();
     // When both don't fit with a gap of two, the meter stays, since it shows what nothing
@@ -819,9 +887,18 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap_or_default()
-                .starts_with("   ⌃C stop  ")
+                .starts_with("   return message · esc esc stop  ")
         );
-        assert!(working.contains("Halter is working. You can write the next prompt now."));
+        assert!(working.contains("Add a message. Halter reads it after this step."));
+        busy.take_key(KeyEvent::from(KeyCode::Esc));
+        let stopping = text(&drawn(&mut busy, 100, 38, "00:01.000"));
+        assert!(
+            stopping
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .starts_with("   esc again to stop  ")
+        );
     }
 
     #[test]
@@ -1080,6 +1157,142 @@ mod tests {
         });
         assert!(state.counting());
         assert_fixture("run-running", &drawn(&mut state, 100, 38, "00:09.400"));
+    }
+
+    #[test]
+    fn a_message_waits_above_the_writing_area_and_esc_turns_the_bar_red() {
+        let folder = Folder::new("queued");
+        let mut state = run_up_to_the_second_test(&folder);
+        for character in "also run the linter once the tests pass".chars() {
+            state.take_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.take_key(KeyEvent::from(KeyCode::Esc));
+
+        let buffer = drawn(&mut state, 100, 38, "00:09.400");
+        assert_fixture("run-queued", &buffer);
+        let row = writing_rows(&buffer)[0];
+        assert_eq!(colour_at(&buffer, 3, row).0, DARK.red);
+        assert_eq!(
+            colour_at(&buffer, 3, 37).0,
+            DARK.amber,
+            "the stop hint stands out"
+        );
+    }
+
+    #[test]
+    fn a_read_message_sits_on_the_rail_where_halter_read_it() {
+        let folder = Folder::new("read-message");
+        let mut state = run_up_to_the_second_test(&folder);
+        for character in "also run the linter".chars() {
+            state.take_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        for event in [
+            line(
+                13,
+                "00:06.100",
+                "user_message",
+                json!({"prompt": 1, "text": "also run the linter"}),
+            ),
+            call_finished(
+                14,
+                "00:06.700",
+                "call-3",
+                "completed",
+                "exit code 0\n......",
+                Some(0),
+                Some(700),
+            ),
+            turn_started(15, "00:06.710"),
+        ] {
+            state.take_event(event);
+        }
+
+        let drawn_text = text(&drawn(&mut state, 100, 46, "00:07.000"));
+
+        assert!(
+            drawn_text.contains("↳  also run the linter"),
+            "{drawn_text}"
+        );
+        assert!(!drawn_text.contains("waiting · Halter reads it"));
+    }
+
+    #[test]
+    fn three_waiting_messages_are_all_listed() {
+        let mut state = waiting();
+        for message in ["one", "two", "three"] {
+            for character in message.chars() {
+                state.take_key(KeyEvent::from(KeyCode::Char(character)));
+            }
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+        }
+
+        let drawn_text = text(&drawn(&mut state, 100, 38, "00:01.000"));
+
+        assert!(drawn_text.contains("↳  three "), "{drawn_text}");
+        assert!(!drawn_text.contains("more"), "{drawn_text}");
+    }
+
+    #[test]
+    fn many_waiting_messages_end_in_a_count() {
+        let mut state = waiting();
+        for message in ["one", "two", "three", "four", "five"] {
+            for character in message.chars() {
+                state.take_key(KeyEvent::from(KeyCode::Char(character)));
+            }
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+        }
+
+        let drawn_text = text(&drawn(&mut state, 100, 38, "00:01.000"));
+
+        assert!(drawn_text.contains("↳  two "), "{drawn_text}");
+        assert!(drawn_text.contains("↳  and 3 more"), "{drawn_text}");
+        assert!(!drawn_text.contains("↳  three"), "{drawn_text}");
+        assert!(drawn_text.contains("Add another message"), "{drawn_text}");
+        let buffer = drawn(&mut state, 100, 38, "00:01.000");
+        assert_eq!(
+            colour_at(&buffer, 3, 37).0,
+            DARK.faint,
+            "hints are quiet with nothing to decide"
+        );
+    }
+
+    #[test]
+    fn a_long_message_is_cut_and_its_wait_ends_at_the_right_margin() {
+        let mut state = waiting();
+        for character in
+            "check every date format the module accepts, including the odd ones".chars()
+        {
+            state.take_key(KeyEvent::from(KeyCode::Char(character)));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+
+        let drawn_text = text(&drawn(&mut state, 80, 24, "00:01.000"));
+
+        let row = drawn_text
+            .lines()
+            .find(|row| row.contains('↳'))
+            .expect("the message has a row");
+        assert_eq!(
+            row,
+            "   ↳  check every date format the…  waiting · Halter reads it after this step"
+        );
+    }
+
+    #[test]
+    fn waiting_messages_give_way_in_the_smallest_window() {
+        let mut state = waiting();
+        for message in ["one", "two", "three"] {
+            for character in message.chars() {
+                state.take_key(KeyEvent::from(KeyCode::Char(character)));
+            }
+            state.take_key(KeyEvent::from(KeyCode::Enter));
+        }
+
+        let drawn_text = text(&drawn(&mut state, 60, 12, "00:01.000"));
+
+        assert_eq!(drawn_text.matches('↳').count(), 1, "{drawn_text}");
     }
 
     #[test]

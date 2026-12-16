@@ -70,6 +70,8 @@ pub(crate) mod marks {
     pub(crate) const EDIT: &str = "±";
     /// A notice from Halter itself, and a tool call that never ran.
     pub(crate) const NOTICE: &str = "!";
+    /// A message the user added while a prompt ran.
+    pub(crate) const MESSAGE: &str = "↳";
     /// A step that passed.
     pub(crate) const PASSED: &str = "✓";
     /// A step that failed.

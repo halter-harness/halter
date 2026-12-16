@@ -32,10 +32,10 @@
 
 
    ┃
-   ┃    Halter is working. You can write the next prompt now.
+   ┃    Add a message. Halter reads it after this step.
    ┃
 
-   ⌃C stop                                              context ━━━━━━━━ 2%   cache 96%   $0.0123
+   return message · esc esc stop                        context ━━━━━━━━ 2%   cache 96%   $0.0123
 --- fills
 
 

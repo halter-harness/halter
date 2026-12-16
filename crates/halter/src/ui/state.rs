@@ -78,6 +78,11 @@ pub(crate) enum Item {
         /// What it says.
         text: String,
     },
+    /// A message the user added while the prompt ran, placed where Halter read it.
+    Message {
+        /// What the user wrote.
+        text: String,
+    },
     /// The end of a prompt.
     End {
         /// Why it ended.
@@ -100,6 +105,15 @@ pub(crate) struct ConversationView {
 
 /// Rows one turn of the mouse wheel scrolls.
 const WHEEL_ROWS: usize = 3;
+
+/// A message sent while Halter works, shown above the writing area until Halter reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    /// What the user wrote.
+    pub(crate) text: String,
+    /// Whether the session has written it to the record, so the next model call reads it.
+    recorded: bool,
+}
 
 /// How a step ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +173,10 @@ pub(crate) struct State {
     pub(crate) meter: Option<MeterRow>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
+    /// Whether Esc was pressed once while Halter works, so a second press stops it.
+    pub(crate) stop_armed: bool,
+    /// Messages sent while Halter works that it has not read yet, oldest first.
+    pub(crate) waiting: Vec<Waiting>,
     /// What the last key asked of the screen itself, until the screen has done it.
     pub(crate) screen_action: Option<ScreenAction>,
     /// A short note on what the last key did, for the status line, until the next key or the
@@ -213,6 +231,8 @@ impl State {
             activity: Activity::Idle,
             meter: None,
             quit_armed: false,
+            stop_armed: false,
+            waiting: Vec::new(),
             screen_action: None,
             note: None,
             scrolled_to: None,
@@ -259,11 +279,15 @@ impl State {
                 self.instructions.clone_from(&manifest.project_instructions);
             }
             Entry::PromptStarted { text, .. } => {
+                self.message_became_a_prompt(text);
                 self.prompt_started = Some(line.ts);
                 self.activity = Activity::Working;
                 self.items.push(Item::Prompt { text: text.clone() });
             }
-            Entry::TurnStarted { .. } => self.activity = Activity::Waiting(line.ts),
+            Entry::TurnStarted { .. } => {
+                self.activity = Activity::Waiting(line.ts);
+                self.place_read_messages();
+            }
             Entry::AssistantMessage { blocks, .. } => {
                 self.drop_streamed_reply();
                 self.activity = Activity::Working;
@@ -323,6 +347,10 @@ impl State {
                 ..
             } => {
                 self.session_totals = Some(*session_totals);
+                // A prompt that ends early records the messages it did not read just before
+                // this line, so they join the conversation here and not after the next prompt.
+                self.place_read_messages();
+                self.stop_armed = false;
                 let started = self.prompt_started.take().unwrap_or(line.ts);
                 self.items.push(Item::End {
                     end: end.clone(),
@@ -334,7 +362,8 @@ impl State {
             Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
                 text: cleared_words(*results),
             }),
-            Entry::UserMessage { .. } | Entry::SessionResumed { .. } => {}
+            Entry::UserMessage { text, .. } => self.message_recorded(text),
+            Entry::SessionResumed { .. } => {}
         }
         let ends_a_call = matches!(
             line.entry,
@@ -504,8 +533,10 @@ impl State {
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let quit_armed = std::mem::take(&mut self.quit_armed);
+        let stop_armed = std::mem::take(&mut self.stop_armed);
         self.note = None;
         match key.code {
+            KeyCode::Esc => self.escape(stop_armed),
             KeyCode::Char('c') if control => self.control_c(quit_armed),
             KeyCode::Char('d') if control => self.writing.is_empty().then_some(Action::Quit),
             KeyCode::Char('t') if control => {
@@ -630,23 +661,82 @@ impl State {
         }
     }
 
-    /// Enter sends the text as a prompt when it is the user's turn and there is something to
-    /// send.
-    fn send(&mut self) -> Option<Action> {
-        if self.activity != Activity::Idle {
+    /// Esc while Halter works asks for a second press, and the second press stops it. Esc at
+    /// any other time does nothing.
+    fn escape(&mut self, stop_armed: bool) -> Option<Action> {
+        if self.activity == Activity::Idle {
             return None;
         }
+        if stop_armed {
+            return Some(Action::Cancel);
+        }
+        self.stop_armed = true;
+        None
+    }
+
+    /// Enter sends the text: as a prompt when it is the user's turn, and else as a message
+    /// that Halter reads after its current step.
+    fn send(&mut self) -> Option<Action> {
         let text = self.writing.lines().join("\n");
         if text.trim().is_empty() {
             return None;
         }
         self.writing = TextArea::default();
+        if self.activity != Activity::Idle {
+            self.waiting.push(Waiting {
+                text: text.clone(),
+                recorded: false,
+            });
+            return Some(Action::Send(text));
+        }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.scrolled_to = None;
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
         Some(Action::Send(text))
+    }
+
+    /// Drops the waiting message a prompt started from: one sent just as the last prompt ended
+    /// starts the next one instead.
+    fn message_became_a_prompt(&mut self, text: &str) {
+        if let Some(index) = self
+            .waiting
+            .iter()
+            .position(|message| !message.recorded && message.text == text)
+        {
+            self.waiting.remove(index);
+        }
+    }
+
+    /// Marks a waiting message as recorded, so the next model call reads it.
+    fn message_recorded(&mut self, text: &str) {
+        match self
+            .waiting
+            .iter_mut()
+            .find(|message| !message.recorded && message.text == text)
+        {
+            Some(message) => message.recorded = true,
+            // A message this screen did not send, which no screen does today, still shows until
+            // Halter reads it.
+            None => self.waiting.push(Waiting {
+                text: text.to_owned(),
+                recorded: true,
+            }),
+        }
+    }
+
+    /// Moves the messages the session has recorded into the conversation, since the model call
+    /// starting now reads them.
+    fn place_read_messages(&mut self) {
+        let (read, unread): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|message| message.recorded);
+        self.waiting = unread;
+        self.items.extend(
+            read.into_iter()
+                .map(|message| Item::Message { text: message.text }),
+        );
     }
 
     /// Whether the session has started a prompt yet.
@@ -1070,20 +1160,199 @@ mod tests {
         state.take_key(press(KeyCode::Enter));
         typed(&mut state, "and more");
 
-        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            Some(Action::Send("and more".to_owned())),
+            "a message for the prompt just sent"
+        );
         assert_eq!(state.take_key(control('c')), Some(Action::Cancel));
     }
 
     #[test]
-    fn enter_sends_nothing_while_halter_works_or_when_nothing_is_written() {
+    fn enter_sends_nothing_when_nothing_is_written() {
         let mut empty = State::new();
         typed(&mut empty, "  ");
         assert_eq!(empty.take_key(press(KeyCode::Enter)), None);
 
         let mut state = working();
-        typed(&mut state, "next");
+        typed(&mut state, " ");
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
-        assert_eq!(state.writing.lines(), ["next"], "the text is kept");
+        assert_eq!(state.waiting, []);
+    }
+
+    #[test]
+    fn a_message_sent_while_halter_works_waits_until_the_next_model_call_reads_it() {
+        let mut state = working();
+        typed(&mut state, "also check leap years");
+
+        let sent = state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(sent, Some(Action::Send("also check leap years".to_owned())));
+        assert!(state.writing.is_empty());
+        assert_eq!(state.waiting.len(), 1);
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "also check leap years"}),
+        ));
+        assert_eq!(state.waiting.len(), 1, "recorded, not read yet");
+        state.take_event(reply(4, "00:02.000", "Running the tests.", 0));
+        assert_eq!(state.waiting.len(), 1);
+
+        state.take_event(turn_started(5, "00:03.000"));
+
+        assert_eq!(state.waiting, []);
+        assert_eq!(
+            state.items.last(),
+            Some(&Item::Message {
+                text: "also check leap years".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn the_same_message_sent_twice_is_recorded_once_for_each_line() {
+        let mut state = working();
+        for _ in 0..2 {
+            typed(&mut state, "again");
+            state.take_key(press(KeyCode::Enter));
+        }
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "again"}),
+        ));
+
+        state.take_event(turn_started(4, "00:03.000"));
+
+        assert_eq!(state.waiting.len(), 1, "the second has no line yet");
+    }
+
+    #[test]
+    fn a_recorded_message_is_matched_by_its_text() {
+        let mut state = working();
+        for message in ["first", "second"] {
+            typed(&mut state, message);
+            state.take_key(press(KeyCode::Enter));
+        }
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "second"}),
+        ));
+
+        state.take_event(turn_started(4, "00:03.000"));
+
+        let left: Vec<&str> = state
+            .waiting
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(left, ["first"]);
+    }
+
+    #[test]
+    fn a_message_not_yet_recorded_is_not_placed_by_the_next_call() {
+        let mut state = working();
+        typed(&mut state, "and the linter");
+        state.take_key(press(KeyCode::Enter));
+
+        state.take_event(turn_started(3, "00:03.000"));
+
+        assert_eq!(state.waiting.len(), 1);
+        assert!(
+            !state
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Message { .. }))
+        );
+    }
+
+    #[test]
+    fn a_message_that_starts_the_next_prompt_stops_waiting() {
+        let mut state = working();
+        typed(&mut state, "now the docs");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(prompt_ended(3, "00:04.000"));
+
+        state.take_event(prompt_started(4, "00:05.000", "now the docs"));
+
+        assert_eq!(state.waiting, []);
+    }
+
+    #[test]
+    fn a_message_recorded_as_a_prompt_ends_joins_that_prompt() {
+        let mut state = working();
+        typed(&mut state, "also check leap years");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "also check leap years"}),
+        ));
+
+        state.take_event(prompt_ended(4, "00:02.000"));
+
+        assert_eq!(state.waiting, []);
+        let last_two = &state.items[state.items.len() - 2..];
+        assert!(
+            matches!(&last_two[0], Item::Message { text } if text == "also check leap years"),
+            "{last_two:?}"
+        );
+        assert!(matches!(last_two[1], Item::End { .. }), "{last_two:?}");
+    }
+
+    #[test]
+    fn a_recorded_message_is_not_taken_for_a_prompt_with_the_same_text() {
+        let mut state = working();
+        typed(&mut state, "continue");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "continue"}),
+        ));
+
+        state.take_event(prompt_started(4, "00:02.000", "continue"));
+
+        assert_eq!(state.waiting.len(), 1);
+    }
+
+    #[test]
+    fn an_armed_stop_ends_with_its_prompt() {
+        let mut state = working();
+        state.take_key(press(KeyCode::Esc));
+
+        state.take_event(prompt_ended(3, "00:02.000"));
+
+        assert!(!state.stop_armed);
+    }
+
+    #[test]
+    fn escape_twice_stops_a_run_and_any_other_key_between_carries_on() {
+        let mut state = working();
+
+        assert_eq!(state.take_key(press(KeyCode::Esc)), None);
+        assert!(state.stop_armed);
+        assert_eq!(state.take_key(press(KeyCode::Char('x'))), None);
+        assert!(!state.stop_armed);
+        assert_eq!(state.take_key(press(KeyCode::Esc)), None);
+
+        assert_eq!(state.take_key(press(KeyCode::Esc)), Some(Action::Cancel));
+    }
+
+    #[test]
+    fn escape_while_idle_does_nothing() {
+        let mut state = State::new();
+
+        assert_eq!(state.take_key(press(KeyCode::Esc)), None);
+        assert_eq!(state.take_key(press(KeyCode::Esc)), None);
+        assert!(!state.stop_armed);
     }
 
     #[test]
