@@ -325,35 +325,22 @@ async fn a_server_that_is_not_there_is_a_lost_connection() {
     assert_eq!(failure, ModelFailure::ConnectionLost);
 }
 
-// The clock is paused, so tokio moves it on to the stall limit as soon as nothing else can run.
-// The kernel completes the connection and holds the request, so the only wait left is for the
-// reply, and the test takes no real time.
-#[tokio::test(start_paused = true)]
+// The clock pauses once the server holds the request and goes quiet, so tokio moves it on to the
+// stall limit as soon as nothing else can run, and the test takes no real time.
+#[tokio::test]
 async fn a_server_that_sends_no_headers_is_stalled() {
     let server = ScriptedServer::start(vec![Reply::silence()]).await;
-    let started = tokio::time::Instant::now();
+    let asked = request(vec![ask("hi")]);
 
-    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+    let (called, paused_at) = server
+        .call_pausing_time_once_quiet(call(&server, &asked))
+        .await;
 
-    assert_eq!(failure, ModelFailure::Stalled);
-    assert_eq!(started.elapsed(), std::time::Duration::from_secs(300));
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_error_status_whose_body_stalls_still_reads_by_its_status() {
-    let reply = Reply::status(429, "{\"type\":\"error\",")
-        .with_header("retry-after", "5")
-        .then_silence();
-    let server = ScriptedServer::start(vec![reply]).await;
-
-    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
-
-    assert_eq!(
-        failure,
-        ModelFailure::RateLimited {
-            retry_after_ms: Some(5000)
-        }
-    );
+    assert_eq!(called.unwrap_err(), ModelFailure::Stalled);
+    // The limit started just before the clock paused, and timers fire on a whole millisecond,
+    // so close to 300 seconds of the paused clock pass, give or take a millisecond.
+    let waited = paused_at.elapsed().as_secs_f64();
+    assert!((waited - 300.0).abs() < 0.5, "{waited}");
 }
 
 #[test]

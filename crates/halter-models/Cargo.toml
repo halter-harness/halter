@@ -16,6 +16,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "test-util"] }
 
 [lints]
