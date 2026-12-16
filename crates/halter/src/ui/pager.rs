@@ -66,6 +66,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pager_the_shell_cannot_run_is_a_failure() {
+        let folder = std::env::temp_dir().join(format!("halter-pager-run-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // A file that is there but may not be run.
+        let pager = folder.join("pager");
+        std::fs::write(&pager, "").unwrap();
+
+        let shown = show(&format!("'{}' 2>/dev/null", pager.display()), "text\n");
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(shown.is_err());
+    }
+
+    #[test]
     fn a_pager_that_quits_before_reading_is_no_failure() {
         let long = "x".repeat(1 << 20);
 

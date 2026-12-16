@@ -36,6 +36,9 @@ const GIVE_MOUSE_BACK: &str = "\u{1b}[?1000l";
 /// taken.
 const WHEEL_UP: &str = "\u{1b}[<64;10;10M";
 
+/// Clears the whole screen.
+const CLEAR_SCREEN: &str = "\u{1b}[2J";
+
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
 
@@ -357,6 +360,8 @@ fn control_t_shows_the_conversation_in_the_pager_and_the_screen_comes_back() {
     halter
         .written
         .wait_for_after(ENTER_ALTERNATE_SCREEN, after_the_pager);
+    // The pager left anything on the alternate screen, so it is cleared and drawn again.
+    halter.written.wait_for_after(CLEAR_SCREEN, after_the_pager);
     halter.press("add a test\r");
     halter.written.wait_until("the second prompt's end", || {
         scratch.record().matches("prompt_ended").count() == 2
