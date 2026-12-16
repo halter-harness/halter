@@ -98,11 +98,11 @@ pub(crate) fn draw(
     } else {
         start_lines(facts, state.instructions.as_ref(), width, look)
     };
-    state.last_view = ConversationView {
+    state.set_view(ConversationView {
         lines: lines.len(),
         rows: usize::from(conversation.height),
-    };
-    put_lines(buffer, conversation, &lines, state.scrolled_to);
+    });
+    put_lines(buffer, conversation, &lines, state.top_line());
     draw_writing(frame, state, writing_top, writing_rows, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
@@ -113,12 +113,9 @@ fn put(buffer: &mut Buffer, area: Rect, row: u16, line: &Line) {
     buffer.set_line(0, row, line, area.width);
 }
 
-/// Writes into `area` the lines from `scrolled_to` on, or the last lines that fit while the
-/// screen follows the newest line. A view scrolled past the newest page shows that page.
-fn put_lines(buffer: &mut Buffer, area: Rect, lines: &[Line], scrolled_to: Option<usize>) {
-    let newest_top = lines.len().saturating_sub(usize::from(area.height));
-    let top = scrolled_to.map_or(newest_top, |top| top.min(newest_top));
-    for (row, line) in (area.y..area.bottom()).zip(&lines[top..]) {
+/// Writes into `area` as many lines as fit, from line `top` on.
+fn put_lines(buffer: &mut Buffer, area: Rect, lines: &[Line], top: usize) {
+    for (row, line) in (area.y..area.bottom()).zip(lines.iter().skip(top)) {
         buffer.set_line(0, row, line, area.width);
     }
 }

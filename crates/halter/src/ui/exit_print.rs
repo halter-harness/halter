@@ -18,27 +18,39 @@ use crate::ui::theme::Theme;
 /// The characters of a session id the summary shows, enough to tell sessions apart by eye.
 const SHORT_ID: usize = 8;
 
+/// What the exit print needs to know about the session beyond what the screen showed.
+pub(crate) struct Session<'a> {
+    /// The session's id.
+    pub(crate) id: &'a str,
+    /// The command that gives the session its next prompt, ready to paste into a shell.
+    pub(crate) resume_command: &'a str,
+}
+
 /// The text to print after the screen closed on a session that had at least one prompt, ending
 /// in a line break.
 ///
-/// The conversation is drawn as on screen at `width`, with the same folding, colours and fills
-/// but on the terminal's own background. Escape codes from the model or a command were made
-/// harmless when the lines were built, so the text is safe to write to the terminal.
+/// The conversation is drawn as on screen at `width`, with the same folding, colours and fills,
+/// but on the terminal's own background and with ordinary text in the terminal's own colour.
+/// Escape codes from the model or a command were made harmless when the lines were built, so
+/// the text is safe to write to the terminal.
 pub(crate) fn exit_print(
     state: &State,
-    session_id: &str,
+    session: &Session,
     now: Timestamp,
     width: usize,
     theme: &Theme,
 ) -> String {
     let mut lines = conversation_lines(&state.items, Activity::Idle, now, width, theme);
     lines.push(Line::default());
-    lines.extend(summary_lines(state, session_id, theme));
-    lines.iter().map(|line| ansi_line(line) + "\n").collect()
+    lines.extend(summary_lines(state, session, theme));
+    lines
+        .iter()
+        .map(|line| ansi_line(line, theme) + "\n")
+        .collect()
 }
 
 /// The session's totals in two lines, then the command that carries it on.
-fn summary_lines(state: &State, session_id: &str, theme: &Theme) -> Vec<Line<'static>> {
+fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'static>> {
     let indent = || Span::raw(" ".repeat(MARGIN));
     let faint = Style::new().fg(theme.faint);
     let prompts = state
@@ -59,7 +71,7 @@ fn summary_lines(state: &State, session_id: &str, theme: &Theme) -> Vec<Line<'st
             | Item::Notice { .. } => 0,
         })
         .sum();
-    let short_id: String = session_id.chars().take(SHORT_ID).collect();
+    let short_id: String = session.id.chars().take(SHORT_ID).collect();
     // Every prompt ends with its totals, a cancelled one too, so none means nothing was used.
     let totals = state.session_totals.unwrap_or(Totals {
         turns: 0,
@@ -80,7 +92,7 @@ fn summary_lines(state: &State, session_id: &str, theme: &Theme) -> Vec<Line<'st
         Line::from(vec![
             indent(),
             Span::styled("Carry on with  ", faint),
-            Span::raw(format!("halter resume {session_id}")),
+            Span::raw(session.resume_command.to_owned()),
         ]),
     ]
 }
@@ -131,11 +143,20 @@ fn grouped(number: u64) -> String {
 
 /// One line as text with the terminal's escape codes for its colours, fills and weights. Spaces
 /// at its end with no fill behind them are left out.
-fn ansi_line(line: &Line) -> String {
+///
+/// Text in the theme's ordinary colour with no fill behind it takes the terminal's own colour,
+/// which can be read on its background whether that is dark or light.
+fn ansi_line(line: &Line, theme: &Theme) -> String {
     let mut spans: Vec<(Style, &str)> = line
         .spans
         .iter()
-        .map(|span| (line.style.patch(span.style), span.content.as_ref()))
+        .map(|span| {
+            let mut style = line.style.patch(span.style);
+            if style.bg.is_none() && style.fg == Some(theme.text) {
+                style.fg = None;
+            }
+            (style, span.content.as_ref())
+        })
         .collect();
     while let Some((style, text)) = spans.last_mut() {
         if style.bg.is_some() {
@@ -247,7 +268,10 @@ mod tests {
     fn the_summary_adds_up_the_whole_session_and_names_the_command_to_carry_on() {
         let print = exit_print(
             &ended_session(),
-            "0193f2a1-7c4e-7000-8000-000000000000",
+            &Session {
+                id: "0193f2a1-7c4e-7000-8000-000000000000",
+                resume_command: "halter resume 0193f2a1-7c4e-7000-8000-000000000000 \"...\"",
+            },
             Timestamp::UNIX_EPOCH,
             100,
             &DARK,
@@ -258,7 +282,7 @@ mod tests {
         assert_eq!(
             last,
             [
-                "   Carry on with  halter resume 0193f2a1-7c4e-7000-8000-000000000000",
+                "   Carry on with  halter resume 0193f2a1-7c4e-7000-8000-000000000000 \"...\"",
                 "   48,210 tokens in, 95% from the cache · 1,204 out · $0.0041",
                 "   Session 0193f2a1 · 2 prompts · 6 turns · 2 min 2 s",
             ]
@@ -270,7 +294,12 @@ mod tests {
     fn the_conversation_comes_first_as_it_was_on_screen() {
         let state = ended_session();
 
-        let print = exit_print(&state, "0193f2a1", Timestamp::UNIX_EPOCH, 100, &DARK);
+        let session = Session {
+            id: "0193f2a1",
+            resume_command: "halter resume 0193f2a1 \"...\"",
+        };
+
+        let print = exit_print(&state, &session, Timestamp::UNIX_EPOCH, 100, &DARK);
 
         let on_screen: Vec<String> = conversation_lines(
             &state.items,
@@ -325,7 +354,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            ansi_line(&line),
+            ansi_line(&line, &DARK),
             "\u{1b}[38;2;1;2;3m\u{1b}[48;2;4;5;6m\u{1b}[1mfix\u{1b}[0m plain"
         );
     }
@@ -338,6 +367,23 @@ mod tests {
             Span::raw("   "),
         ]);
 
-        assert_eq!(ansi_line(&line), "   \u{1b}[48;2;4;5;6m    \u{1b}[0m");
+        assert_eq!(
+            ansi_line(&line, &DARK),
+            "   \u{1b}[48;2;4;5;6m    \u{1b}[0m"
+        );
+    }
+
+    #[test]
+    fn ordinary_text_takes_the_terminal_colour_unless_it_sits_on_a_fill() {
+        let ordinary = Style::new().fg(DARK.text);
+        let line = Line::from(vec![
+            Span::styled("reply ", ordinary),
+            Span::styled("band", ordinary.bg(DARK.band_fill)),
+        ]);
+
+        let printed = ansi_line(&line, &DARK);
+
+        assert!(printed.starts_with("reply "), "{printed:?}");
+        assert!(printed.contains("\u{1b}[38;2;"), "{printed:?}");
     }
 }

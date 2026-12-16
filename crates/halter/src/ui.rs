@@ -56,6 +56,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
+    let session_dir = args.session_dir;
     let mouse = if args.no_mouse {
         Mouse::LeftToTerminal
     } else {
@@ -75,7 +76,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         profile,
         workspace,
         limits: args.caps.limits(),
-        sessions_dir: sessions_dir(args.session_dir).map_err(Outcome::CannotRun)?,
+        sessions_dir: sessions_dir(session_dir.clone()).map_err(Outcome::CannotRun)?,
         halter: build_info(),
         session_id: session_id.clone(),
         clock: SystemClock,
@@ -99,12 +100,42 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     }
     let width = ratatui::crossterm::terminal::size()
         .map_or(PRINT_WIDTH, |(columns, _)| usize::from(columns));
-    let print = exit_print::exit_print(&state, &session_id, SystemClock.now(), width, &theme::DARK);
+    let resume_command = resume_command(&session_id, session_dir.as_deref());
+    let session = exit_print::Session {
+        id: &session_id,
+        resume_command: &resume_command,
+    };
+    let print = exit_print::exit_print(&state, &session, SystemClock.now(), width, &theme::DARK);
     let mut out = std::io::stdout().lock();
     // A terminal that has gone since the screen closed cannot show the conversation, and the
     // record still holds all of it.
     let _ = out.write_all(print.as_bytes()).and_then(|()| out.flush());
     Ok(Outcome::Shown("session closed".to_owned()))
+}
+
+/// The command that gives the session its next prompt, with the sessions folder when it was
+/// not the default one.
+fn resume_command(session_id: &str, session_dir: Option<&Path>) -> String {
+    let mut command = format!("halter resume {session_id} \"...\"");
+    if let Some(folder) = session_dir {
+        command.push_str(" --session-dir ");
+        command.push_str(&shell_word(&folder.display().to_string()));
+    }
+    command
+}
+
+/// A word as a shell reads it back: as it is when it holds only plain characters, and else in
+/// single quotes.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "/._-+=:,@%".contains(character));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
 }
 
 /// The width the conversation is printed at when the terminal does not say its own.
@@ -219,6 +250,26 @@ mod tests {
         assert!(check_terminal(true, None).is_ok());
         assert!(check_terminal(false, Some("xterm-256color")).is_err());
         assert!(check_terminal(true, Some("dumb")).is_err());
+    }
+
+    #[test]
+    fn the_resume_command_names_a_sessions_folder_that_is_not_the_default() {
+        assert_eq!(
+            resume_command("0193f2a1", None),
+            "halter resume 0193f2a1 \"...\""
+        );
+        assert_eq!(
+            resume_command("0193f2a1", Some(Path::new("/tmp/my sessions"))),
+            "halter resume 0193f2a1 \"...\" --session-dir '/tmp/my sessions'"
+        );
+        assert_eq!(
+            resume_command("0193f2a1", Some(Path::new("runs/it's"))),
+            r#"halter resume 0193f2a1 "..." --session-dir 'runs/it'\''s'"#
+        );
+        assert_eq!(
+            resume_command("0193f2a1", Some(Path::new("runs-2.d/x"))),
+            "halter resume 0193f2a1 \"...\" --session-dir runs-2.d/x"
+        );
     }
 
     #[test]

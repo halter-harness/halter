@@ -151,9 +151,8 @@ pub(crate) struct State {
     /// The first line of the conversation shown, when the user has scrolled up, or none while
     /// the screen follows the newest line.
     pub(crate) scrolled_to: Option<usize>,
-    /// The conversation's lines and the rows it had at the last draw, which scrolling counts
-    /// in.
-    pub(crate) last_view: ConversationView,
+    // The conversation's lines and the rows it had at the last draw, which scrolling counts in.
+    last_view: ConversationView,
     /// What the whole session had used at the end of its latest prompt.
     pub(crate) session_totals: Option<Totals>,
     /// What became of the project's AGENTS.md, once the session has started.
@@ -526,14 +525,28 @@ impl State {
         self.last_view.rows.saturating_sub(2).max(1)
     }
 
+    /// Takes in how long the conversation is and how many rows show it, as the screen is about
+    /// to draw it. A view scrolled to the newest page or past it, as after the window grew,
+    /// follows the newest line again.
+    pub(crate) fn set_view(&mut self, view: ConversationView) {
+        self.last_view = view;
+        let newest_top = self.newest_top();
+        self.scrolled_to = self.scrolled_to.filter(|top| *top < newest_top);
+    }
+
+    /// The first line the screen shows: where the user scrolled to, or the start of the newest
+    /// page.
+    pub(crate) fn top_line(&self) -> usize {
+        self.scrolled_to.unwrap_or_else(|| self.newest_top())
+    }
+
     /// The first line shown when following the newest line.
     fn newest_top(&self) -> usize {
         self.last_view.lines.saturating_sub(self.last_view.rows)
     }
 
     fn scroll_up(&mut self, rows: usize) {
-        let top = self.scrolled_to.unwrap_or_else(|| self.newest_top());
-        let top = top.saturating_sub(rows);
+        let top = self.top_line().saturating_sub(rows);
         self.scrolled_to = (top < self.newest_top()).then_some(top);
     }
 
@@ -729,10 +742,10 @@ mod tests {
     /// A state whose last draw showed 20 rows of a 100-line conversation.
     fn long_conversation() -> State {
         let mut state = State::new();
-        state.last_view = ConversationView {
+        state.set_view(ConversationView {
             lines: 100,
             rows: 20,
-        };
+        });
         state
     }
 
@@ -787,12 +800,35 @@ mod tests {
     }
 
     #[test]
+    fn a_window_grown_past_the_scrolled_place_follows_the_newest_line_again() {
+        let mut state = long_conversation();
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.top_line(), 62);
+
+        state.set_view(ConversationView {
+            lines: 100,
+            rows: 30,
+        });
+        assert_eq!(state.scrolled_to, Some(62));
+        assert_eq!(state.top_line(), 62);
+        state.set_view(ConversationView {
+            lines: 100,
+            rows: 45,
+        });
+
+        assert_eq!(state.scrolled_to, None);
+        assert_eq!(state.top_line(), 55);
+        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+        assert_eq!(state.scrolled_to, Some(52));
+    }
+
+    #[test]
     fn a_conversation_that_fits_does_not_scroll() {
         let mut state = State::new();
-        state.last_view = ConversationView {
+        state.set_view(ConversationView {
             lines: 20,
             rows: 20,
-        };
+        });
 
         state.take_key(press(KeyCode::PageUp));
         state.take_mouse(wheel(MouseEventKind::ScrollUp));

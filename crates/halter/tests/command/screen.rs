@@ -245,7 +245,7 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
         "fix the dates",
         "The dates are fixed.",
         &format!("Session {} · 1 prompt · 1 turn", &session[..8]),
-        &format!("Carry on with  halter resume {session}"),
+        &format!("Carry on with  halter resume {session} \"...\" --session-dir "),
         "halter: session closed",
     ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
