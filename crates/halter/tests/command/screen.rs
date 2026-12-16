@@ -255,11 +255,7 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
 
     halter.written.wait_for("Say what you want done");
     halter.press("fix the dates\r");
-    // The screen redraws only the cells that change, so the reply's words can arrive in
-    // pieces. The record says when the prompt has ended.
-    halter.written.wait_until("the prompt's end", || {
-        scratch.record().contains("prompt_ended")
-    });
+    wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -296,9 +292,7 @@ fn the_mouse_wheel_scrolls_back_through_a_long_reply() {
     let mut halter = OnTerminal::start(&scratch);
     halter.written.wait_for("Say what you want done");
     halter.press("write sixty lines\r");
-    halter.written.wait_until("the prompt's end", || {
-        scratch.record().contains("prompt_ended")
-    });
+    wait_for_the_prompts_end(&mut halter, &scratch);
 
     halter.press(WHEEL_UP);
     halter.written.wait_for("scrolled up");
@@ -311,6 +305,22 @@ fn the_mouse_wheel_scrolls_back_through_a_long_reply() {
     for wanted in ["Line 1 of the reply.", "Line 60 of the reply."] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
+}
+
+/// The mark at the end of a prompt on the screen.
+const PROMPT_END_MARK: &str = "╰─";
+
+/// Waits until the record says the prompt has ended and the screen has drawn its end.
+///
+/// The screen redraws only the cells that change, so a reply's words can arrive in pieces, and
+/// the record is what says the prompt has ended. But the record says so before the screen has
+/// heard of it, and a key that acts on the conversation, such as the pager's or the copy key,
+/// acts on what the screen has heard.
+fn wait_for_the_prompts_end(halter: &mut OnTerminal, scratch: &Scratch) {
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+    halter.written.wait_for(PROMPT_END_MARK);
 }
 
 /// What the test's pager writes once it has saved what it was shown.
@@ -341,9 +351,7 @@ fn control_t_shows_the_conversation_in_the_pager_and_the_screen_comes_back() {
     let mut halter = start_with_saving_pager(&scratch);
     halter.written.wait_for("Say what you want done");
     halter.press("fix the dates\r");
-    halter.written.wait_until("the prompt's end", || {
-        scratch.record().contains("prompt_ended")
-    });
+    wait_for_the_prompts_end(&mut halter, &scratch);
     let before_the_pager = halter.written.seen.len();
 
     halter.press("\u{14}");
@@ -377,9 +385,7 @@ fn a_terminate_signal_while_the_pager_is_open_ends_it_and_gives_the_terminal_bac
     let mut halter = start_with_saving_pager(&scratch);
     halter.written.wait_for("Say what you want done");
     halter.press("fix the dates\r");
-    halter.written.wait_until("the prompt's end", || {
-        scratch.record().contains("prompt_ended")
-    });
+    wait_for_the_prompts_end(&mut halter, &scratch);
     let before_the_pager = halter.written.seen.len();
     halter.press("\u{14}");
     halter.written.wait_for_after(PAGER_READY, before_the_pager);
@@ -398,9 +404,7 @@ fn control_y_sends_the_latest_reply_to_the_clipboard() {
     let mut halter = OnTerminal::start(&scratch);
     halter.written.wait_for("Say what you want done");
     halter.press("fix the dates\r");
-    halter.written.wait_until("the prompt's end", || {
-        scratch.record().contains("prompt_ended")
-    });
+    wait_for_the_prompts_end(&mut halter, &scratch);
 
     halter.press("\u{19}");
     // OSC 52 with "The dates are fixed." in base64.
