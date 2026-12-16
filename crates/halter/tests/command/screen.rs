@@ -621,7 +621,7 @@ fn control_y_sends_the_latest_reply_to_the_clipboard() {
 }
 
 #[test]
-fn a_click_on_a_code_blocks_label_sends_its_code_to_the_clipboard() {
+fn a_click_on_a_code_blocks_icon_sends_its_code_to_the_clipboard() {
     let server = ModelServer::start(vec![text("Run this:\n```sh\ncargo test\n```")]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
@@ -629,9 +629,10 @@ fn a_click_on_a_code_blocks_label_sends_its_code_to_the_clipboard() {
     halter.press("how do I test\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
 
-    // A left click on every row: only the code block's label row copies anything.
+    // A left click on every row in the column of the code block's icon, which in a window 100
+    // columns wide is the 93rd: only the block's label row copies anything there.
     let clicks = (1..=38)
-        .map(|row| format!("\u{1b}[<0;20;{row}M\u{1b}[<0;20;{row}m"))
+        .map(|row| format!("\u{1b}[<0;93;{row}M\u{1b}[<0;93;{row}m"))
         .collect::<Vec<_>>()
         .concat();
     halter.press(&clicks);

@@ -8,7 +8,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::meter_line::grouped;
-use crate::ui::item_lines::{MARGIN, TEXT_START, dollars, wrap};
+use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, dollars, wrap};
+use crate::ui::reply_text::COPY_ICON;
 use crate::ui::screen::{percent, window_percent};
 use crate::ui::theme::{Theme, marks};
 
@@ -117,7 +118,18 @@ pub(crate) fn status_page_lines(
         lines.push(indented(vec![Span::styled(text, faint)]));
     }
     let command_start = lines.len();
-    for text in wrap(session.meter_command, words) {
+    // The copy icon follows the command, on its last line or below it when that is full.
+    let mut command: Vec<String> = wrap(session.meter_command, words);
+    if session.clicks {
+        match command.last_mut() {
+            Some(last) if display_width(last) + 2 <= words => {
+                last.push_str("  ");
+                last.push_str(COPY_ICON);
+            }
+            _ => command.push(COPY_ICON.to_owned()),
+        }
+    }
+    for text in command {
         lines.push(indented(vec![Span::styled(
             text,
             Style::new().fg(theme.text),
@@ -127,8 +139,9 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     let mut how = Vec::new();
     if session.clicks {
-        how.push(Span::styled("click", Style::new().fg(theme.quiet)));
-        how.push(Span::styled(" it or ", faint));
+        how.push(Span::styled("click ", faint));
+        how.push(Span::styled(COPY_ICON, Style::new().fg(theme.quiet)));
+        how.push(Span::styled(" or ", faint));
     }
     how.push(Span::styled(
         session.copy_key.to_owned(),
@@ -536,7 +549,7 @@ mod tests {
                 "      session:",
                 "      halter meter",
                 "      0193f2a1-6c1e-7b3a-9d2f-4e5a6b7",
-                "      c8d90",
+                "      c8d90  ⧉",
             ]
         );
     }
@@ -550,9 +563,9 @@ mod tests {
             lines[lines.len() - 4..],
             [
                 "      The same table for any finished session:",
-                "      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+                "      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90  ⧉",
                 "",
-                "      click it or ⌃Y to copy it",
+                "      click ⧉ or ⌃Y to copy it",
             ]
         );
         assert_eq!(command, lines.len() - 3..lines.len() - 2);
