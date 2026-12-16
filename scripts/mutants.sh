@@ -91,13 +91,32 @@ python_half() {
     git -C "$scratch/tree" apply --index "$scratch/uncommitted.diff" || return 3
   fi
 
+  # The caller runs this half in a subshell, so the change of folder ends with it.
+  cd "$scratch/tree/python" || return 3
+  uv sync --locked --quiet --group mutation || return 3
+
+  # With every test failing, every break would look caught. The same run times the suite: a
+  # break whose tests run past the limit counts as caught, which is right for a break that loops
+  # forever, so the limit sits well above a normal run on a busy machine.
+  local started finished timeout
+  started=$(date +%s)
+  if ! uv run --no-sync python -m pytest -x -q -p no:cacheprovider >/dev/null; then
+    echo "The Python tests fail with nothing broken, so no break can be judged." >&2
+    return 3
+  fi
+  finished=$(date +%s)
+  timeout=$(( (finished - started) * 4 ))
+  if [ "$timeout" -lt 120 ]; then
+    timeout=120
+  fi
+
   # The git filter skips every break outside the lines changed since the merge base. The
   # merge base, not BASE, so that lines main changed since this branch left it are not counted.
   local config="$scratch/cosmic-ray.toml" session="$scratch/session.sqlite"
   printf '%s\n' \
     '[cosmic-ray]' \
     'module-path = "src/halter_harness"' \
-    'timeout = 30.0' \
+    "timeout = $timeout.0" \
     'excluded-modules = []' \
     'test-command = "python -m pytest -x -q -p no:cacheprovider"' \
     '' \
@@ -107,16 +126,8 @@ python_half() {
     '[cosmic-ray.filters.git-filter]' \
     "branch = \"$merge_base\"" >"$config" || return 3
 
-  # The caller runs this half in a subshell, so the change of folder ends with it.
-  cd "$scratch/tree/python" || return 3
-  uv sync --locked --quiet --group mutation || return 3
   uv run --no-sync cosmic-ray init "$config" "$session" || return 3
   uv run --no-sync cr-filter-git --config "$config" "$session" || return 3
-  # With every test failing, every break would look caught.
-  if ! uv run --no-sync cosmic-ray baseline "$config"; then
-    echo "The Python tests fail with nothing broken, so no break can be judged." >&2
-    return 3
-  fi
   uv run --no-sync cosmic-ray exec "$config" "$session" || return 3
   # Shows each missed break with its diff. Its totals also count the skipped breaks, so the
   # line after it gives the counts for the changed lines alone.
