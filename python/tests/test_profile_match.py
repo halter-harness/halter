@@ -21,9 +21,11 @@ def test_each_differing_field_is_named_by_its_path() -> None:
     recorded["model"]["effort"] = "high"
     recorded["price_usd_per_million_tokens"]["output"] = 2.5
     recorded["extra"] = 1
+    recorded["model"]["provider"] = "anthropic"
     assert profile_differences(recorded, profile_file()) == [
         "extra",
         "model.effort",
+        "model.provider",
         "price_usd_per_million_tokens.output",
     ]
 
@@ -99,3 +101,8 @@ def test_a_table_against_a_plain_value_differs() -> None:
     recorded = copy.deepcopy(RECORDED_PROFILE)
     recorded["model"] = "example-model-1"
     assert profile_differences(recorded, profile_file()) == ["model"]
+
+
+def test_false_and_true_differ() -> None:
+    assert profile_differences({"flag": False}, {"flag": True}) == ["flag"]
+    assert profile_differences({"flag": True}, {"flag": True}) == []

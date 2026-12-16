@@ -121,3 +121,23 @@ def test_jobs_of_two_harbor_versions_are_refused(tmp_path: Path) -> None:
     assert "the jobs ran Harbor versions 0.28.0, 0.29.0, not one" in problems_of([first, newer])
     unnamed = Job(second.name, second.lock_sha256, None, second.trials)
     assert "job-bench-b: its lock names no Harbor version" in problems_of([first, unnamed])
+
+
+def test_every_bad_job_is_named_not_only_the_first(tmp_path: Path) -> None:
+    mixed = [made_up_trial("a1", "baseline", 0, 1), made_up_trial("b1", "baseline", 0, 1)]
+    first = write_job(tmp_path, mixed, name="mixed-1")
+    second = write_job(tmp_path, mixed, name="mixed-2")
+    found = problems_of(read([first, second]))
+    assert "mixed-1: holds tasks of 2 benchmarks" in found
+    assert "mixed-2: holds tasks of 2 benchmarks" in found
+
+
+def test_every_repeat_of_a_benchmark_is_named(tmp_path: Path) -> None:
+    jobs = write_jobs(tmp_path, {}, with_records=False)
+    again = [
+        write_job(tmp_path, [made_up_trial("a1", "baseline", n, 1)], name=f"again-{n}")
+        for n in (8, 9)
+    ]
+    found = problems_of(read([*jobs, *again]))
+    assert "again-8: ran bench-a, which job-bench-a ran as well" in found
+    assert "again-9: ran bench-a, which job-bench-a ran as well" in found
