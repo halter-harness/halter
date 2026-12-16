@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
-use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain, wrap};
+use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
 use crate::ui::layout::View;
 use crate::ui::state::{StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
@@ -60,12 +60,20 @@ pub(crate) fn command_lines(
         }
         Some(end) => {
             let body = command_output(&end.output);
-            let rows = match view {
-                View::Full => body.iter().map(|line| Folded::Shown(line)).collect(),
-                View::Folded | View::Outline => folded(&body, !passed(end)),
-            };
-            for row in rows {
-                lines.push(output_row(row, width, theme));
+            match view {
+                // Every line, and every long line whole, broken across rows.
+                View::Full => {
+                    for line in &body {
+                        for piece in pieces(line, text_width(width)) {
+                            lines.push(output_row(Folded::Shown(&piece), width, theme));
+                        }
+                    }
+                }
+                View::Folded | View::Outline => {
+                    for row in folded(&body, !passed(end)) {
+                        lines.push(output_row(row, width, theme));
+                    }
+                }
             }
             lines.push(rail_spans(command_result(end, theme), theme));
         }
@@ -397,7 +405,7 @@ fn diff_lines(diff: &EditDiff, view: View, width: usize, theme: &Theme) -> Vec<L
         .rows
         .iter()
         .take(shown)
-        .map(|row| diff_row(row, number_width, width, theme))
+        .flat_map(|row| diff_rows(row, number_width, view, width, theme))
         .collect();
     if diff.rows.len() > shown {
         lines.push(left_out_row(diff.rows.len() - shown, theme));
@@ -405,15 +413,25 @@ fn diff_lines(diff: &EditDiff, view: View, width: usize, theme: &Theme) -> Vec<L
     lines
 }
 
-/// One row of a diff: its line number, a sign and the text, on a fill for a change.
-fn diff_row(row: &DiffRow, number_width: usize, width: usize, theme: &Theme) -> Line<'static> {
+/// One line of a diff: its line number, a sign and the text, on a fill for a change. The full
+/// view breaks a long line across rows, and the others cut it.
+fn diff_rows(
+    row: &DiffRow,
+    number_width: usize,
+    view: View,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let (sign, sign_colour, fill) = match row.kind {
         RowKind::Same => (" ", theme.faint, None),
         RowKind::Removed => (marks::REMOVED, theme.red, Some(theme.removed_fill)),
         RowKind::Added => (marks::ADDED, theme.green, Some(theme.added_fill)),
         RowKind::Gap => {
             let gap = format!("{:>number_width$}", marks::GAP);
-            return rail_spans(vec![Span::styled(gap, Style::new().fg(theme.faint))], theme);
+            return vec![rail_spans(
+                vec![Span::styled(gap, Style::new().fg(theme.faint))],
+                theme,
+            )];
         }
     };
     let base = fill.map_or_else(Style::new, |fill| Style::new().bg(fill));
@@ -423,20 +441,35 @@ fn diff_row(row: &DiffRow, number_width: usize, width: usize, theme: &Theme) -> 
     );
     let lead = format!("{number} {sign} ");
     let room = text_width(width).saturating_sub(display_width(&lead));
-    let text = cut(&plain(&row.text), room);
-    let mut spans = vec![
-        Span::styled(format!("{number} "), base.fg(theme.faint)),
-        Span::styled(format!("{sign} "), base.fg(sign_colour)),
-        Span::styled(text.clone(), base.fg(theme.text)),
-    ];
-    if fill.is_some() {
-        // The fill runs to the right margin, so a change reads as a band.
-        spans.push(Span::styled(
-            " ".repeat(room.saturating_sub(display_width(&text))),
-            base,
-        ));
-    }
-    rail_spans(spans, theme)
+    let texts = match view {
+        View::Full => pieces(&plain(&row.text), room.max(1)),
+        View::Folded | View::Outline => vec![cut(&plain(&row.text), room)],
+    };
+    texts
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| {
+            // A line broken across rows has its number and sign on the first row only.
+            let (number, sign) = if index == 0 {
+                (number.clone(), sign)
+            } else {
+                (" ".repeat(number_width), " ")
+            };
+            let mut spans = vec![
+                Span::styled(format!("{number} "), base.fg(theme.faint)),
+                Span::styled(format!("{sign} "), base.fg(sign_colour)),
+                Span::styled(text.clone(), base.fg(theme.text)),
+            ];
+            if fill.is_some() {
+                // The fill runs to the right margin, so a change reads as a band.
+                spans.push(Span::styled(
+                    " ".repeat(room.saturating_sub(display_width(&text))),
+                    base,
+                ));
+            }
+            rail_spans(spans, theme)
+        })
+        .collect()
 }
 
 /// The columns beside the rail, up to the right margin.
@@ -510,6 +543,57 @@ mod tests {
         assert_eq!(folded.len(), 31, "30 rows and the note of the rest");
         assert_eq!(folded.last().unwrap().to_string(), "   │  … 10 more lines");
         assert_eq!(full.len(), 40);
+    }
+
+    #[test]
+    fn the_full_view_breaks_a_long_line_across_rows_and_the_folded_view_cuts_it() {
+        let long = "e".repeat(200);
+        let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
+        let run = Run {
+            started: at,
+            live: "",
+            now: at,
+        };
+        let end = ended(
+            ToolStatus::Completed,
+            Some(1),
+            &format!("exit code 1\n{long}"),
+        );
+        let shown = |view: View| {
+            shown_rows(&command_lines(
+                "make",
+                &run,
+                Some(&end),
+                view,
+                100,
+                &crate::ui::theme::DARK,
+            ))
+        };
+
+        let full = shown(View::Full);
+        let folded = shown(View::Folded);
+
+        // 200 columns beside the rail, which has 91 in a window of 100: three rows.
+        assert_eq!(full.len(), 5, "{full:#?}");
+        assert_eq!(full[1..4].concat().matches('e').count(), 200);
+        assert_eq!(folded.len(), 3, "{folded:#?}");
+        assert!(folded[1].ends_with(marks::FOLDED));
+        let diff = EditDiff {
+            added: 1,
+            removed: 0,
+            rows: vec![DiffRow {
+                kind: RowKind::Added,
+                number: Some(7),
+                text: long.clone(),
+            }],
+        };
+        let rows: Vec<String> = diff_lines(&diff, View::Full, 100, &crate::ui::theme::DARK)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(rows.len(), 3, "{rows:#?}");
+        assert!(rows[0].starts_with("   │     7 + e"), "{rows:#?}");
+        assert!(rows[1].starts_with("   │         e"), "{rows:#?}");
     }
 
     #[test]

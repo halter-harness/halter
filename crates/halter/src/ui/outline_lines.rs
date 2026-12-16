@@ -15,6 +15,10 @@ use crate::ui::theme::{Theme, marks};
 /// The columns kept free between a step's text and its result.
 const GAP: usize = 2;
 
+/// The widest a command's reason for not ending on its own gets, so the command beside it
+/// still shows.
+const REASON_WIDTH: usize = 40;
+
 /// A reply's line: its first line, cut where it goes on.
 pub(crate) fn reply_line(text: &str, width: usize, theme: &Theme) -> Line<'static> {
     step_line(
@@ -113,7 +117,10 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
             format!(
                 "{} {}",
                 marks::FAILED,
-                plain(end.output.lines().next().unwrap_or_default())
+                cut(
+                    &plain(end.output.lines().next().unwrap_or_default()),
+                    REASON_WIDTH
+                )
             ),
             theme.red,
         )
@@ -302,5 +309,24 @@ mod tests {
         );
         assert_eq!(message.to_string().trim_end(), "   ↳  also run the linter");
         assert_eq!(notice.spans[1].style.fg, Some(DARK.amber));
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_so_the_command_still_shows() {
+        let end = StepEnd {
+            status: ToolStatus::Failed,
+            exit_code: None,
+            duration_ms: None,
+            output: format!(
+                "could not start the command: {}",
+                "no such file ".repeat(10)
+            ),
+        };
+
+        let line =
+            command_line("cargo test", at("00"), Some(&end), at("05"), 100, &DARK).to_string();
+
+        assert!(line.starts_with("   $  cargo test"), "{line}");
+        assert!(line.chars().count() <= 100 - MARGIN, "{line}");
     }
 }

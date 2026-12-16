@@ -341,8 +341,8 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// A word too long for a line, cut into pieces of at most `width` columns.
-fn pieces(word: &str, width: usize) -> Vec<String> {
+/// Text cut into pieces of at most `width` columns, as a word too long for a line is.
+pub(crate) fn pieces(word: &str, width: usize) -> Vec<String> {
     let mut pieces = vec![String::new()];
     for character in word.chars() {
         let piece = pieces.last_mut().expect("pieces always holds one piece");

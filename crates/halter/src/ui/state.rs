@@ -614,6 +614,7 @@ impl State {
             // line being written.
             KeyCode::End if self.scrolled_to.is_some() => {
                 self.scrolled_to = None;
+                self.keep_at_top = None;
                 None
             }
             _ => {
@@ -680,11 +681,13 @@ impl State {
     }
 
     fn scroll_up(&mut self, rows: usize) {
+        self.keep_at_top = None;
         let top = self.top_line().saturating_sub(rows);
         self.scrolled_to = (top < self.newest_top()).then_some(top);
     }
 
     fn scroll_down(&mut self, rows: usize) {
+        self.keep_at_top = None;
         if let Some(top) = self.scrolled_to {
             let top = top + rows;
             self.scrolled_to = (top < self.newest_top()).then_some(top);
@@ -840,6 +843,7 @@ impl State {
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.scrolled_to = None;
+        self.keep_at_top = None;
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
@@ -1687,6 +1691,23 @@ mod tests {
 
         assert_eq!(state.view, View::Full);
         assert_eq!(state.top_line(), 6);
+    }
+
+    #[test]
+    fn a_key_that_moves_the_view_before_the_next_draw_wins_over_the_kept_item() {
+        let mut state = working();
+        state.set_item_starts(vec![0, 5, 10, 20]);
+        state.set_view(ConversationView {
+            lines: 30,
+            rows: 10,
+        });
+        state.scrolled_to = Some(12);
+
+        state.take_key(control('o'));
+        state.take_key(press(KeyCode::End));
+        state.set_item_starts(vec![0, 3, 6, 9]);
+
+        assert_eq!(state.scrolled_to, None);
     }
 
     #[test]
