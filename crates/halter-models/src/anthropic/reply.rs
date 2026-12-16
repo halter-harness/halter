@@ -154,6 +154,7 @@ impl ReplyBuilder {
             stop,
             usage: Some(self.usage),
             model,
+            backend: None,
             provider_content: ProviderContent {
                 provider: Provider::Anthropic,
                 message: json!({"role": "assistant", "content": self.content}),

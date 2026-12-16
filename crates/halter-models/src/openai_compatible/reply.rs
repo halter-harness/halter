@@ -46,6 +46,9 @@ where
 #[derive(Default)]
 struct ReplyBuilder {
     model: Option<String>,
+    /// The server's `system_fingerprint`, which DeepSeek describes as the backend configuration
+    /// the model runs with.
+    backend: Option<String>,
     content: String,
     /// DeepSeek's and Kimi's reasoning text. `None` when the server sent none at all.
     reasoning_content: Option<String>,
@@ -81,6 +84,12 @@ impl ReplyBuilder {
         }
         if self.model.is_none() {
             self.model = chunk["model"].as_str().map(str::to_owned);
+        }
+        if self.backend.is_none() {
+            self.backend = chunk["system_fingerprint"]
+                .as_str()
+                .filter(|fingerprint| !fingerprint.is_empty())
+                .map(str::to_owned);
         }
         // With usage asked for, the counts come in a chunk of their own near the end. Some
         // servers send a count on every chunk instead, so the last one wins.
@@ -206,6 +215,7 @@ impl ReplyBuilder {
             stop,
             usage: self.usage,
             model,
+            backend: self.backend,
             provider_content: ProviderContent {
                 provider: Provider::OpenaiCompatible,
                 message,
@@ -730,6 +740,28 @@ mod tests {
         assert_eq!(
             finished(&[chunk]).err(),
             Some(bad_reply("the stream never named the model".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_first_fingerprint_the_stream_names_is_the_backend() {
+        let first = json!({"model": "m", "system_fingerprint": "fp_example_1", "choices": [
+            {"index": 0, "delta": {"content": "x"}}]});
+        let later = json!({"model": "m", "system_fingerprint": "fp_example_2", "choices": []});
+        let reply = finished(&[first, later, end("stop")]).unwrap();
+        assert_eq!(reply.backend.as_deref(), Some("fp_example_1"));
+    }
+
+    #[test]
+    fn a_stream_with_no_fingerprint_or_an_empty_one_has_no_backend() {
+        let empty = json!({"model": "m", "system_fingerprint": "", "choices": [
+            {"index": 0, "delta": {"content": "x"}}]});
+        assert_eq!(finished(&[empty, end("stop")]).unwrap().backend, None);
+        assert_eq!(
+            finished(&[piece(&json!({"content": "x"})), end("stop")])
+                .unwrap()
+                .backend,
+            None
         );
     }
 }

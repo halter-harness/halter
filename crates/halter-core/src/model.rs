@@ -224,6 +224,9 @@ pub struct ModelReply {
     pub usage: Option<Usage>,
     /// The model that answered, as the provider named it.
     pub model: String,
+    /// The provider's own id for the backend that answered, or none when it sends no such id.
+    /// A model name can be an alias that moves to a new snapshot, and this can tell them apart.
+    pub backend: Option<String>,
     /// The reply as the provider sent it, to be sent back on later turns.
     pub provider_content: ProviderContent,
 }
