@@ -45,6 +45,11 @@ pub struct ModelSettings {
     pub effort: Option<Effort>,
     /// The most tokens one reply may hold, thinking included.
     pub max_output_tokens: u32,
+    /// The size of the model's context window in tokens, or none when the profile doesn't say.
+    // Left out of the JSON when absent, so a profile without it keeps the hash it had before
+    // the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens: Option<u64>,
 }
 
 /// Prices in US dollars per million tokens, one for each kind of token in `Usage`.
@@ -100,6 +105,9 @@ pub enum ProfileError {
     /// The reply limit is 0.
     #[error("max_output_tokens must be more than 0")]
     NoOutputTokens,
+    /// The context window is 0.
+    #[error("window_tokens must be more than 0")]
+    NoWindowTokens,
     /// A price is negative or not a number.
     #[error("the {0} price must be a number, 0 or more")]
     BadPrice(&'static str),
@@ -174,6 +182,9 @@ impl Profile {
         }
         if model.max_output_tokens == 0 {
             return Err(ProfileError::NoOutputTokens);
+        }
+        if model.window_tokens == Some(0) {
+            return Err(ProfileError::NoWindowTokens);
         }
         self.price_usd_per_million_tokens
             .map_or(Ok(()), Prices::check)

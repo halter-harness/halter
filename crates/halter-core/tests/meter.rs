@@ -1,0 +1,371 @@
+//! Works out the meter's rows for made-up records and checks them against numbers worked out by
+//! hand.
+
+use std::time::Duration;
+
+use halter_core::event::{Entry, Line};
+use halter_core::meter::{CallOutcome, ColdCache, MeterRow, meter_rows};
+use halter_core::model::{ModelFailure, Provider, ProviderContent, StopReason, Usage};
+use jiff::Timestamp;
+use serde_json::json;
+
+const RECORD: &str = include_str!("fixtures/record.jsonl");
+
+/// A record being written by hand: its lines and the time the next one gets.
+struct Record {
+    lines: Vec<Line>,
+    now: Timestamp,
+}
+
+impl Record {
+    /// Line 0 of the checked-in record, with the window set, and prompt 1 started.
+    fn new(window_tokens: Option<u64>) -> Record {
+        let mut line_0: Line =
+            serde_json::from_str(RECORD.lines().next().expect("the fixture has line 0"))
+                .expect("line 0 is valid");
+        let Entry::SessionStarted(manifest) = &mut line_0.entry else {
+            panic!("line 0 starts the session");
+        };
+        manifest.profile.model.window_tokens = window_tokens;
+        let now = line_0.ts;
+        let mut record = Record {
+            lines: vec![line_0],
+            now,
+        };
+        record.push(Entry::PromptStarted {
+            prompt: 1,
+            text: "made-up task".to_owned(),
+        });
+        record
+    }
+
+    fn without_prices(mut self) -> Record {
+        let Entry::SessionStarted(manifest) = &mut self.lines[0].entry else {
+            panic!("line 0 starts the session");
+        };
+        manifest.profile.price_usd_per_million_tokens = None;
+        self
+    }
+
+    fn wait(&mut self, duration: Duration) {
+        self.now += duration;
+    }
+
+    fn push(&mut self, entry: Entry) {
+        let seq = self.lines.len() as u64;
+        self.lines.push(Line {
+            seq,
+            parent: Some(seq - 1),
+            ts: self.now,
+            entry,
+        });
+    }
+
+    fn turn(&mut self, turn: u32) {
+        self.push(Entry::TurnStarted {
+            turn,
+            request_sha256: "0".repeat(64),
+        });
+    }
+
+    fn reply(&mut self, turn: u32, usage: Option<Usage>, cost_usd: Option<f64>) {
+        self.push(Entry::AssistantMessage {
+            turn,
+            stop: StopReason::ToolUse,
+            blocks: Vec::new(),
+            usage,
+            cost_usd,
+            model: "example-model-1".to_owned(),
+            provider_content: ProviderContent {
+                provider: Provider::OpenaiCompatible,
+                message: json!({"role": "assistant"}),
+            },
+        });
+    }
+
+    fn failed(&mut self, turn: u32, retry_in_ms: u64, usage: Option<Usage>, cost: Option<f64>) {
+        self.push(Entry::ModelCallFailed {
+            turn,
+            attempt: 1,
+            failure: ModelFailure::Overloaded,
+            retry_in_ms: Some(retry_in_ms),
+            usage,
+            cost_usd: cost,
+        });
+    }
+
+    fn rows(&self) -> Vec<MeterRow> {
+        meter_rows(&self.lines)
+    }
+}
+
+fn usage(input: u64, cache_read: u64, cache_write: u64, output: u64) -> Usage {
+    Usage {
+        input_tokens: input,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+        output_tokens: output,
+    }
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+const MINUTE: Duration = Duration::from_secs(60);
+
+// The numbers are picked so every share is exact in binary: 8,000 of a 16,000 window is 0.5.
+#[test]
+fn rows_match_a_table_worked_out_by_hand() {
+    let mut record = Record::new(Some(16_000));
+    record.turn(1);
+    record.wait(2 * SECOND);
+    record.reply(1, Some(usage(2_000, 0, 6_000, 300)), Some(0.25));
+    record.wait(SECOND);
+    record.turn(2);
+    record.wait(2 * SECOND);
+    record.failed(2, 1_000, None, None);
+    record.wait(2 * SECOND);
+    record.reply(2, Some(usage(1_000, 6_000, 1_000, 500)), Some(0.5));
+    record.push(Entry::PromptStarted {
+        prompt: 2,
+        text: "made-up follow-up".to_owned(),
+    });
+    record.turn(1);
+    record.wait(2 * SECOND);
+    record.reply(1, Some(usage(0, 12_000, 0, 100)), Some(0.125));
+
+    let rows = record.rows();
+    let table: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.seq,
+                row.prompt,
+                row.turn,
+                row.outcome,
+                row.request_tokens,
+                row.cache_read_share,
+                row.cost_usd,
+                row.session_cost_usd,
+                row.window_share,
+                row.cold,
+            )
+        })
+        .collect();
+    let reply = CallOutcome::Reply;
+    assert_eq!(
+        table,
+        [
+            (
+                3,
+                1,
+                1,
+                reply,
+                Some(8_000),
+                Some(0.0),
+                Some(0.25),
+                Some(0.25),
+                Some(0.5),
+                None
+            ),
+            (
+                5,
+                1,
+                2,
+                CallOutcome::Failed,
+                None,
+                None,
+                None,
+                Some(0.25),
+                None,
+                None
+            ),
+            (
+                6,
+                1,
+                2,
+                reply,
+                Some(8_000),
+                Some(0.75),
+                Some(0.5),
+                Some(0.75),
+                Some(0.5),
+                None
+            ),
+            (
+                9,
+                2,
+                1,
+                reply,
+                Some(12_000),
+                Some(1.0),
+                Some(0.125),
+                Some(0.875),
+                Some(0.75),
+                None
+            ),
+        ]
+    );
+    assert_eq!(rows[0].usage, Some(usage(2_000, 0, 6_000, 300)));
+}
+
+#[test]
+fn a_cold_call_shows_the_pause_since_the_previous_request_started() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.wait(3 * SECOND);
+    record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
+    record.wait(Duration::from_secs(7 * 60 - 3));
+    record.turn(2);
+    record.wait(4 * SECOND);
+    // Under half of the 10,000 tokens of the request before.
+    record.reply(2, Some(usage(10_100, 4_999, 0, 50)), None);
+
+    let rows = record.rows();
+    assert_eq!(rows[0].cold, None);
+    assert_eq!(rows[1].cold, Some(ColdCache { pause: 7 * MINUTE }));
+}
+
+#[test]
+fn a_cache_read_of_half_the_previous_request_is_warm() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
+    record.turn(2);
+    record.reply(2, Some(usage(10_100, 5_000, 0, 50)), None);
+
+    assert_eq!(record.rows()[1].cold, None);
+}
+
+#[test]
+fn a_previous_request_under_4096_tokens_is_not_checked() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(95, 4_000, 0, 50)), None);
+    record.turn(2);
+    record.reply(2, Some(usage(4_200, 0, 0, 50)), None);
+    record.turn(3);
+    record.reply(3, Some(usage(0, 4_096, 0, 50)), None);
+    record.turn(4);
+    record.reply(4, Some(usage(8_000, 2_047, 0, 50)), None);
+
+    let cold: Vec<_> = record.rows().iter().map(|row| row.cold.is_some()).collect();
+    assert_eq!(cold, [false, false, false, true]);
+}
+
+#[test]
+fn no_call_is_cold_when_the_provider_never_reports_a_cache_read() {
+    let mut record = Record::new(None);
+    for turn in 1..=3 {
+        record.turn(turn);
+        record.reply(turn, Some(usage(u64::from(turn) * 10_000, 0, 0, 50)), None);
+    }
+
+    assert!(record.rows().iter().all(|row| row.cold.is_none()));
+}
+
+// The retry starts once its wait is over, so the pause runs from the first call's start to the
+// end of the wait, not to the turn's start.
+#[test]
+fn a_failed_attempt_with_no_tokens_is_passed_over_as_the_previous_request() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 20_000, 0, 50)), None);
+    record.wait(MINUTE);
+    record.turn(2);
+    record.wait(SECOND);
+    record.failed(2, 2_000, None, None);
+    record.wait(5 * SECOND);
+    record.reply(2, Some(usage(20_000, 0, 0, 50)), None);
+
+    let rows = record.rows();
+    assert_eq!(rows[1].cold, None);
+    assert_eq!(
+        rows[2].cold,
+        Some(ColdCache {
+            pause: MINUTE + 3 * SECOND
+        })
+    );
+}
+
+#[test]
+fn tokens_of_failed_attempts_are_counted() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 20_000, 0, 50)), Some(0.5));
+    record.turn(2);
+    record.failed(2, 1_000, Some(usage(0, 30_000, 0, 0)), Some(0.25));
+    // Half of the failed attempt's 30,000 tokens, which is now the previous request.
+    record.reply(2, Some(usage(16_000, 14_999, 0, 50)), Some(1.0));
+
+    let rows = record.rows();
+    assert_eq!(rows[1].usage, Some(usage(0, 30_000, 0, 0)));
+    assert_eq!(rows[1].request_tokens, Some(30_000));
+    assert_eq!(rows[1].session_cost_usd, Some(0.75));
+    assert_eq!(rows[2].session_cost_usd, Some(1.75));
+    assert!(rows[2].cold.is_some());
+}
+
+#[test]
+fn a_reply_with_no_tokens_makes_the_session_cost_unknown() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(1_000, 0, 0, 50)), Some(0.5));
+    record.turn(2);
+    record.reply(2, None, None);
+    record.turn(3);
+    record.reply(3, Some(usage(1_000, 0, 0, 50)), Some(0.5));
+
+    let costs: Vec<_> = record
+        .rows()
+        .iter()
+        .map(|row| row.session_cost_usd)
+        .collect();
+    assert_eq!(costs, [Some(0.5), None, None]);
+}
+
+#[test]
+fn with_no_cost_in_the_record_the_costs_are_empty() {
+    let mut record = Record::new(None).without_prices();
+    record.turn(1);
+    record.reply(1, Some(usage(1_000, 0, 0, 50)), None);
+
+    let rows = record.rows();
+    assert_eq!(rows[0].cost_usd, None);
+    assert_eq!(rows[0].session_cost_usd, None);
+    assert_eq!(rows[0].window_share, None);
+}
+
+#[test]
+fn the_checked_in_record_gets_a_row_for_every_attempt() {
+    let lines: Vec<Line> = RECORD
+        .lines()
+        .map(|text| serde_json::from_str(text).expect("the fixture's lines are valid"))
+        .collect();
+
+    let rows = meter_rows(&lines);
+    let calls: Vec<_> = rows
+        .iter()
+        .map(|row| (row.seq, row.prompt, row.turn, row.outcome))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (3, 1, 1, CallOutcome::Failed),
+            (4, 1, 1, CallOutcome::Reply),
+            (8, 1, 2, CallOutcome::Reply),
+            (13, 1, 3, CallOutcome::Reply),
+            (17, 2, 1, CallOutcome::Failed),
+            (18, 2, 1, CallOutcome::Stopped),
+        ]
+    );
+}
+
+#[test]
+fn an_empty_request_has_no_cache_read_share() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 0, 0, 50)), None);
+
+    let rows = record.rows();
+    assert_eq!(rows[0].request_tokens, Some(0));
+    assert_eq!(rows[0].cache_read_share, None);
+}

@@ -10,6 +10,7 @@ mod crash_point;
 pub mod event;
 pub mod limits;
 pub mod manifest;
+pub mod meter;
 pub mod model;
 pub mod profile;
 mod prompt;

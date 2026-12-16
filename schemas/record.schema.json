@@ -1033,6 +1033,15 @@
         "provider": {
           "description": "The API format the model is reached through.",
           "$ref": "#/$defs/Provider"
+        },
+        "window_tokens": {
+          "description": "The size of the model's context window in tokens, or none when the profile doesn't say.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
