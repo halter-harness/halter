@@ -23,8 +23,8 @@ const MORE_PROMPTS: &str = r#"{"seq":21,"parent":20,"ts":"2027-01-10T09:06:00.00
 {"seq":29,"parent":28,"ts":"2027-01-10T09:07:00.000Z","type":"prompt_started","prompt":4,"text":"thanks"}
 {"seq":30,"parent":29,"ts":"2027-01-10T09:07:00.010Z","type":"turn_started","turn":1,"request_sha256":"made-up"}"#;
 
-/// The request each turn of the session sent, with project instructions in line 0, in order: the one built from the lines before
-/// each `turn_started`.
+/// The request each turn of the session sent, in order: the one built from the lines before
+/// each `turn_started`, with project instructions in line 0.
 pub(crate) fn turn_requests() -> Vec<ModelRequest> {
     let mut lines: Vec<Line> = RECORD
         .lines()
