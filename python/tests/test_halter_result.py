@@ -445,3 +445,17 @@ def test_a_session_record_that_links_outside_the_trial_is_refused(tmp_path: Path
     (halter_folder / "s1").symlink_to(outside)
     found = refused(experiment, jobs)
     assert "a1__baseline-0: its session record links outside the trial's folder" in found
+
+
+def test_a_result_the_checker_would_refuse_is_never_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    experiment = make_repo(tmp_path)
+    monkeypatch.setattr(
+        "halter_harness.halter_result.check_result_against_plan",
+        lambda *_: ["result.json: a made-up disagreement"],
+    )
+    assert refused(experiment, write_jobs(tmp_path, {})) == (
+        "the result would be invalid, which is a bug in halter-result: "
+        "result.json: a made-up disagreement"
+    )
