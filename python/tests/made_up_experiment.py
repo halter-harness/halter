@@ -158,10 +158,15 @@ def make_repo(root: Path, plan: str | None = None) -> Path:
     (repo / "harbor").mkdir()
     (repo / PROFILE_PATH).write_text(PROFILE_TOML)
     git(repo, "init", "-q")
-    git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "Add a made-up experiment")
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    merge_to_main(repo, "Add a made-up experiment")
     return experiment
+
+
+def merge_to_main(repo: Path, message: str = "Change the made-up experiment") -> None:
+    """Commit every change in the made-up repository and mark it as the fetched main branch."""
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 
 
 def record_lines(

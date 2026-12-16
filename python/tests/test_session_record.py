@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from made_up_experiment import REPO, record_lines, write_record
 
 from halter_harness.session_record import RecordTokens, SessionRecord, read_record
@@ -58,7 +59,7 @@ def test_a_broken_line_before_the_last_is_refused(tmp_path: Path) -> None:
     path = write_record(tmp_path, record_lines("2" * 40))
     lines = path.read_text().splitlines()
     path.write_text("\n".join([lines[0], "{not json", *lines[1:]]) + "\n")
-    assert "line 1 is not JSON" in str(read_record(path))
+    assert "line 2 is not JSON" in str(read_record(path))
 
 
 def test_a_record_that_does_not_start_with_the_session_is_refused(tmp_path: Path) -> None:
@@ -66,15 +67,18 @@ def test_a_record_that_does_not_start_with_the_session_is_refused(tmp_path: Path
     assert "does not start with the session's first line" in str(read_record(path))
 
 
-def test_an_empty_record_is_refused(tmp_path: Path) -> None:
+def test_a_record_with_no_complete_line_holds_nothing(tmp_path: Path) -> None:
     path = write_record(tmp_path, [])
-    assert "does not start with the session's first line" in str(read_record(path))
+    assert read_record(path) is None
+    path.write_text('{"type": "session_sta')
+    assert read_record(path) is None
 
 
 def test_a_first_line_without_the_build_is_refused(tmp_path: Path) -> None:
     lines = record_lines("2" * 40)
     del lines[0]["halter"]
-    assert "lacks a field the eval tool reads" in str(read_record(write_record(tmp_path, lines)))
+    found = str(read_record(write_record(tmp_path, lines)))
+    assert "a line's halter is missing or not a dict" in found
 
 
 def test_a_missing_file_is_refused(tmp_path: Path) -> None:
@@ -109,3 +113,61 @@ def test_a_usage_of_null_adds_nothing(tmp_path: Path) -> None:
     assert record.tokens == RecordTokens(1101, 4002, 503, 204)
     assert record.recorded_cost_usd == 0.50145
     assert json.dumps(record.profile)
+
+
+def test_a_last_line_cut_inside_a_character_is_skipped(tmp_path: Path) -> None:
+    path = write_record(tmp_path, record_lines("2" * 40))
+    cut = '{"type": "assistant_message", "text": "caf\u00e9'.encode()[:-1]
+    path.write_bytes(path.read_bytes() + cut)
+    assert read_ok(path).tokens.output == 200
+
+
+def test_a_line_separator_inside_a_string_keeps_the_line_whole(tmp_path: Path) -> None:
+    record = read_ok(write_record(tmp_path, record_lines("2" * 40, command="echo a\u2028b")))
+    assert record.commands == ("echo a\u2028b",)
+
+
+def test_a_line_that_is_not_an_object_is_refused(tmp_path: Path) -> None:
+    path = write_record(tmp_path, record_lines("2" * 40))
+    path.write_text("[1]\n" + path.read_text())
+    assert "line 1 is not a JSON object" in str(read_record(path))
+
+
+@pytest.mark.parametrize(
+    ("index", "key", "value", "named"),
+    [
+        (0, "profile_sha256", ["x"], "profile_sha256"),
+        (0, "profile", "fast", "profile"),
+        (2, "model", 7, "model"),
+        (2, "backend", ["fp"], "backend"),
+        (2, "cost_usd", "0.1", "cost_usd"),
+        (2, "cost_usd", True, "cost_usd"),
+        (2, "usage", [1], "usage"),
+        (4, "reason", 3, "reason"),
+    ],
+)
+def test_a_field_of_the_wrong_type_is_refused(
+    tmp_path: Path, index: int, key: str, value: object, named: str
+) -> None:
+    lines = record_lines("2" * 40)
+    lines[index][key] = value
+    found = str(read_record(write_record(tmp_path, lines)))
+    assert f"a line's {named} is " in found
+    assert "not a" in found
+
+
+@pytest.mark.parametrize(("key", "value"), [("version", 1), ("commit", None), ("dirty", "no")])
+def test_a_build_field_of_the_wrong_type_is_refused(
+    tmp_path: Path, key: str, value: object
+) -> None:
+    lines = record_lines("2" * 40)
+    lines[0]["halter"][key] = value
+    assert f"a line's {key} is missing or not" in str(read_record(write_record(tmp_path, lines)))
+
+
+def test_a_token_count_of_true_is_refused(tmp_path: Path) -> None:
+    lines = record_lines("2" * 40)
+    lines[2]["usage"]["output_tokens"] = True
+    assert "a line's output_tokens is missing or not a int" in str(
+        read_record(write_record(tmp_path, lines))
+    )

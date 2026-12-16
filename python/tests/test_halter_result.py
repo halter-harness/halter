@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from made_up_experiment import (
     git,
     made_up_trial,
     make_repo,
+    merge_to_main,
     plan_toml,
     record_lines,
     write_jobs,
@@ -24,7 +26,7 @@ from made_up_experiment import (
 from test_job_folder import write_job
 
 from halter_harness.check_experiments import check_experiments
-from halter_harness.halter_result import Counted, count_experiment, main
+from halter_harness.halter_result import Counted, count_experiment, main, write_new_result
 
 # The baseline misses three tries; the candidate passes every try.
 OUTCOMES: dict[tuple[str, str], list[int | str]] = {
@@ -144,10 +146,11 @@ def test_a_plan_that_breaks_its_schema_is_refused(tmp_path: Path) -> None:
     assert "claim" in refused(experiment, write_jobs(tmp_path, {}))
 
 
-def test_a_task_check_plan_has_no_result(tmp_path: Path) -> None:
-    plan = (Path(__file__).parent / "fixtures" / "task-checks.toml").read_text()
+@pytest.mark.parametrize("fixture", ["task-checks.toml", "plan-v1.toml"])
+def test_only_a_version_2_comparison_has_a_result(tmp_path: Path, fixture: str) -> None:
+    plan = (Path(__file__).parent / "fixtures" / fixture).read_text()
     experiment = make_repo(tmp_path, plan)
-    assert "is a task-checks plan, and only a comparison has a result" in refused(experiment, [])
+    assert "is not a version 2 comparison, and only those have a result" in refused(experiment, [])
 
 
 def test_an_unreadable_plan_is_refused(tmp_path: Path) -> None:
@@ -161,24 +164,47 @@ def test_a_broken_split_file_is_refused(tmp_path: Path) -> None:
     document = json.loads(split.read_text())
     document["tasks"].append(document["tasks"][0])
     split.write_text(json.dumps(document))
+    repo = experiment.parent.parent
+    merge_to_main(repo)
     jobs = write_jobs(tmp_path, {})
     assert "lists bench-a/a1 more than once" in refused(experiment, jobs)
     split.write_text("{")
+    merge_to_main(repo)
     assert "can't be read" in refused(experiment, jobs)
+
+
+def test_a_split_or_profile_changed_after_the_merge_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    repo = experiment.parent.parent
+    jobs = write_jobs(tmp_path, {})
+    split = experiment.parent / "splits" / "example-pool.json"
+    split.write_text(split.read_text().replace('"held-out"', '"dev"'))
+    profile = repo / PROFILE_PATH
+    profile.write_text(profile.read_text().replace("output = 2.0", "output = 0.2"))
+    found = refused(experiment, jobs)
+    assert (
+        "experiments/splits/example-pool.json differs from the copy on origin/main, "
+        "so it is not the merged one"
+    ) in found
+    assert f"{PROFILE_PATH} differs from the copy on origin/main" in found
 
 
 def test_a_missing_profile_or_price_table_is_refused(tmp_path: Path) -> None:
     experiment = make_repo(tmp_path)
-    profile = experiment.parent.parent / PROFILE_PATH
+    repo = experiment.parent.parent
+    profile = repo / PROFILE_PATH
     text = profile.read_text()
     profile.write_text(text.replace("cache_write = 1.0\n", ""))
+    merge_to_main(repo)
     jobs = write_jobs(tmp_path, {})
     assert "the baseline's profile harbor/example-model.toml has no full price table" in refused(
         experiment, jobs
     )
     profile.write_text(text.replace("cache_write = 1.0", "cache_write = true"))
+    merge_to_main(repo)
     assert "has no full price table" in refused(experiment, jobs)
     profile.unlink()
+    merge_to_main(repo)
     found = refused(experiment, jobs)
     assert "the baseline's profile" in found
     assert "the candidate's profile" in found
@@ -488,3 +514,103 @@ def test_a_command_naming_the_benchmarks_own_dataset_is_a_fetch(tmp_path: Path) 
     result = counted(experiment, jobs).document
     assert result["arms"]["baseline"]["source_fetches"] == 1
     assert result["task_rows"][0]["tries"][0]["fetched_task_source"] is True
+
+
+def test_a_session_record_that_is_a_pipe_is_refused_without_hanging(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    record = jobs[0] / "a1__baseline-0" / "agent" / "halter" / "s1" / "record.jsonl"
+    record.unlink()
+    os.mkfifo(record)
+    found = refused(experiment, jobs)
+    assert "a1__baseline-0: its session record is not a plain file" in found
+
+
+def test_a_trace_that_is_a_pipe_counts_no_fetch(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, reference_plan())
+    jobs = reference_jobs(tmp_path)
+    os.mkfifo(jobs[0] / "a1__candidate-0" / "agent" / "trajectory.json")
+    assert counted(experiment, jobs).document["arms"]["candidate"]["source_fetches"] == 0
+
+
+def test_a_lost_trial_whose_record_holds_no_line_counts_as_no_record(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, plan_toml(tries_per_task="4"))
+    outcomes: dict[tuple[str, str], list[int | str]] = {
+        (task, arm): [1, 1, 1, 1]
+        for task in ("a1", "a2", "a3", "b1", "b2")
+        for arm in ("baseline", "candidate")
+    }
+    outcomes[("b2", "candidate")] = [1, 1, 1, "ApiOverloadedError"]
+    jobs = write_jobs(tmp_path, outcomes)
+    record = jobs[1] / "b2__candidate-3" / "agent" / "halter" / "s1" / "record.jsonl"
+    record.write_text('{"type": "session_sta')
+    result = counted(experiment, jobs).document
+    assert result["arms"]["candidate"]["lost_tries"] == {"ApiOverloadedError": 1}
+
+
+def test_a_graded_trial_whose_record_holds_no_line_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    record = jobs[0] / "a1__baseline-0" / "agent" / "halter" / "s1" / "record.jsonl"
+    record.write_text("")
+    assert "a1__baseline-0 was graded but left no session record" in refused(experiment, jobs)
+
+
+def test_a_lost_try_of_another_harness_may_carry_no_version(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, reference_plan())
+    jobs = reference_jobs(tmp_path)
+    result_path = jobs[0] / "a1__candidate-0" / "result.json"
+    document = json.loads(result_path.read_text())
+    document["agent_info"]["version"] = "unknown"
+    document["verifier_result"] = None
+    document["exception_info"] = {
+        "exception_type": "ApiOverloadedError",
+        "exception_message": "made up",
+        "exception_traceback": "",
+        "occurred_at": document["started_at"],
+    }
+    result_path.write_text(json.dumps(document))
+    # The lost try is counted, not refused for its version, and makes the short run void.
+    assert refused(experiment, jobs) == (
+        "the run is void: the candidate lost 1 of its 10 planned tries, more than 1 in 20"
+    )
+
+
+def first_baseline_cost(result: dict[str, Any]) -> float:
+    row = result["task_rows"][0]
+    assert row["arm"] == "baseline"
+    cost: float = row["tries"][0]["cost_usd"]
+    return cost
+
+
+def test_halters_cache_writes_are_priced_as_input_against_another_harness(
+    tmp_path: Path,
+) -> None:
+    # The made-up record spends 1,100 uncached, 4,000 cached, 500 cache-write and 200 output
+    # tokens; the profile prices them at 0.5, 0.05, 1.0 and 2.0 dollars per million.
+    halter_only = counted(make_repo(tmp_path / "halter"), write_jobs(tmp_path / "halter", {}))
+    assert first_baseline_cost(halter_only.document) == pytest.approx(1650e-6, abs=1e-12)
+    experiment = make_repo(tmp_path / "reference", reference_plan())
+    against_reference = counted(experiment, reference_jobs(tmp_path / "reference"))
+    assert first_baseline_cost(against_reference.document) == pytest.approx(1400e-6, abs=1e-12)
+
+
+def test_a_new_result_is_written_whole_and_leaves_no_temporary_file(tmp_path: Path) -> None:
+    path = tmp_path / "result.json"
+    assert write_new_result(path, {"a": 1}) is None
+    assert json.loads(path.read_text()) == {"a": 1}
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["result.json"]
+    assert write_new_result(path, {"a": 2}) == f"{path} exists, and a result is never written over"
+    assert json.loads(path.read_text()) == {"a": 1}
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["result.json"]
+
+
+def test_a_result_that_cant_be_written_says_why_and_leaves_nothing(tmp_path: Path) -> None:
+    found = write_new_result(tmp_path / "missing" / "result.json", {"a": 1})
+    assert found is not None
+    assert found.startswith(f"{tmp_path / 'missing' / 'result.json'} could not be written: ")
+    assert write_new_result(tmp_path / "result.json", {"a": float("nan")}) == (
+        "the result holds a number JSON can't hold, which is a bug in halter-result: "
+        "Out of range float values are not JSON compliant: nan"
+    )
+    assert list(tmp_path.iterdir()) == []

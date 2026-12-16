@@ -12,7 +12,10 @@ from typing import Any
 from halter_harness.job_folder import Trial
 from halter_harness.profile_match import profile_differences
 from halter_harness.session_record import SessionRecord, read_record
-from halter_harness.trial_files import stays_inside
+from halter_harness.trial_files import unreadable_reason
+
+# Far above the longest record a real trial writes, and far below the memory of the machine.
+MOST_RECORD_BYTES = 1 << 30
 
 
 @dataclass(frozen=True)
@@ -67,9 +70,15 @@ def read_halter_arm(
 def read_reference_arm(
     trials: Sequence[Trial], planned: Mapping[str, Any]
 ) -> ArmReading | list[str]:
-    """Check that each trial of another harness ran the plan's version and model."""
+    """Check that each graded trial of another harness ran the plan's version and model.
+
+    A lost trial may have stopped before the agent was set up, when Harbor has not yet read
+    the agent's version, so only graded trials are checked.
+    """
     problems = []
     for trial in trials:
+        if trial.reward is None:
+            continue
         if trial.agent_version != planned["version"]:
             problems.append(f"{trial.trial_name} ran version {trial.agent_version} of the agent")
         if trial.model_name != planned["model"]:
@@ -81,17 +90,24 @@ def read_reference_arm(
 
 
 def _record_of(trial: Trial) -> SessionRecord | str | None:
-    """Read the one session record a trial left, None for a lost trial that left none."""
+    """Read the one session record a trial left, None for a lost trial that left none.
+
+    A lost trial killed right after Halter created its record leaves a file with no complete
+    line, which counts as no record.
+    """
     paths = sorted(trial.agent_dir.glob("halter/*/record.jsonl"))
     if len(paths) > 1:
         return f"{trial.trial_name} left {len(paths)} session records, not one"
-    if not paths:
+    read = None
+    if paths:
+        reason = unreadable_reason(paths[0], trial.agent_dir, MOST_RECORD_BYTES)
+        if reason is not None:
+            return f"{trial.trial_name}: its session record {reason}"
+        read = read_record(paths[0])
+    if read is None:
         if trial.lost_class is not None:
             return None
         return f"{trial.trial_name} was graded but left no session record"
-    if not stays_inside(paths[0], trial.agent_dir):
-        return f"{trial.trial_name}: its session record links outside the trial's folder"
-    read = read_record(paths[0])
     return read if isinstance(read, SessionRecord) else f"{trial.trial_name}: {read}"
 
 

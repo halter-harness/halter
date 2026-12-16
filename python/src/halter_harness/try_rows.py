@@ -8,12 +8,15 @@ from typing import Any
 
 from halter_harness.job_folder import Trial
 from halter_harness.session_record import SessionRecord
-from halter_harness.trial_files import stays_inside
+from halter_harness.trial_files import unreadable_reason
 
 # Where Harbor keeps a task's files, which a command may fetch instead of solving the task.
 HARBOR_SOURCE_MARKS = ("harborframework.com", "harbor-datasets")
 
 PRICE_KEYS = ("input", "output", "cache_read", "cache_write")
+
+# Far above the longest trace a real trial writes, and far below the memory of the machine.
+MOST_TRACE_BYTES = 1 << 28
 
 
 def try_row(
@@ -85,10 +88,10 @@ def _trajectory_commands(agent_dir: Path) -> tuple[str, ...]:
     """Return the arguments of every tool call in the trial's trace, each as JSON text.
 
     Another harness leaves no session record, only the trace Harbor saved. A trial without a
-    readable trace, or whose trace links outside its folder, has no commands to read.
+    readable trace, or whose trace may not be read, has no commands to read.
     """
     path = agent_dir / "trajectory.json"
-    if not stays_inside(path, agent_dir):
+    if unreadable_reason(path, agent_dir, MOST_TRACE_BYTES) is not None:
         return ()
     try:
         trace = json.loads(path.read_text())

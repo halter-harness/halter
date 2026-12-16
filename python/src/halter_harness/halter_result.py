@@ -8,6 +8,7 @@ writes nothing and says why.
 import argparse
 import hashlib
 import json
+import os
 import sys
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -120,25 +121,27 @@ def count_experiment(
 
 
 def _read_plan(experiment: Path, validators: Validators) -> _Plan | list[str]:
-    """Read a comparison plan that merged, its split file and its Halter arms' profiles."""
-    path = experiment / PLAN_NAME
+    """Read a merged comparison plan, its split file and its Halter arms' profiles.
+
+    The plan, the split file and each profile must be the copies on the main branch, so
+    nothing that decides the result changed after the plan merged.
+    """
+    repo_root = experiment.parent.parent
+    plan_path = f"{experiment.parent.name}/{experiment.name}/{PLAN_NAME}"
+    plan_bytes = _merged_file(repo_root, plan_path)
+    if isinstance(plan_bytes, str):
+        return [plan_bytes]
     try:
-        plan_bytes = path.read_bytes()
         plan = tomllib.loads(plan_bytes.decode())
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        return [f"{path} can't be read: {error}"]
-    problems = check_plan(plan, str(path), validators)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        return [f"{plan_path} can't be read: {error}"]
+    problems = check_plan(plan, plan_path, validators)
     if problems:
         return problems
-    if plan["kind"] != "comparison":
-        return [f"{path} is a {plan['kind']} plan, and only a comparison has a result"]
-    repo_root = experiment.parent.parent
-    merged = merged_copy(repo_root, f"{experiment.parent.name}/{experiment.name}/{PLAN_NAME}")
-    if isinstance(merged, str):
-        return [merged]
-    if merged != plan_bytes:
-        return [f"{path} differs from the copy on {MAIN_BRANCH}, so it is not the merged plan"]
-    split = _read_split(experiment.parent / plan["tasks"]["split_file"], validators)
+    if plan["schema_version"] != 2 or plan["kind"] != "comparison":
+        return [f"{plan_path} is not a version 2 comparison, and only those have a result"]
+    split_path = f"{experiment.parent.name}/{plan['tasks']['split_file']}"
+    split = _read_split(repo_root, split_path, validators)
     profiles = _read_profiles(repo_root, plan)
     if isinstance(split, list) or isinstance(profiles, list):
         return (split if isinstance(split, list) else []) + (
@@ -157,32 +160,53 @@ def _read_plan(experiment: Path, validators: Validators) -> _Plan | list[str]:
     )
 
 
-def _read_split(path: Path, validators: Validators) -> tuple[dict[str, Any], str] | list[str]:
-    """Read a split file that fits its schema and rules, with the hash of its bytes."""
+def _merged_file(repo_root: Path, path_in_repo: str) -> bytes | str:
+    """Return a file's bytes when the working copy is the main branch's, or why it is not."""
     try:
-        split_bytes = path.read_bytes()
+        working = (repo_root / path_in_repo).read_bytes()
+    except OSError as error:
+        return f"{path_in_repo} can't be read: {error}"
+    merged = merged_copy(repo_root, path_in_repo)
+    if isinstance(merged, str):
+        return merged
+    if merged != working:
+        return f"{path_in_repo} differs from the copy on {MAIN_BRANCH}, so it is not the merged one"
+    return working
+
+
+def _read_split(
+    repo_root: Path, path_in_repo: str, validators: Validators
+) -> tuple[dict[str, Any], str] | list[str]:
+    """Read a merged split file that fits its schema and rules, with the hash of its bytes."""
+    split_bytes = _merged_file(repo_root, path_in_repo)
+    if isinstance(split_bytes, str):
+        return [split_bytes]
+    try:
         split = json.loads(split_bytes)
-    except (OSError, json.JSONDecodeError) as error:
-        return [f"{path} can't be read: {error}"]
-    problems = schema_errors(validators.split, split, str(path))
-    problems = problems or split_file_problems(split, str(path))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return [f"{path_in_repo} can't be read: {error}"]
+    problems = schema_errors(validators.split, split, path_in_repo)
+    problems = problems or split_file_problems(split, path_in_repo)
     return problems or (split, hashlib.sha256(split_bytes).hexdigest())
 
 
 def _read_profiles(
     repo_root: Path, plan: Mapping[str, Any]
 ) -> dict[Arm, dict[str, Any]] | list[str]:
-    """Read the profile file of each Halter arm."""
+    """Read the merged profile file of each Halter arm."""
     profiles: dict[Arm, dict[str, Any]] = {}
     problems = []
     for arm in Arm:
         if plan[arm]["kind"] != "halter":
             continue
-        path = repo_root / plan[arm]["profile"]
+        profile_bytes = _merged_file(repo_root, plan[arm]["profile"])
+        if isinstance(profile_bytes, str):
+            problems.append(f"the {arm}'s profile: {profile_bytes}")
+            continue
         try:
-            profiles[arm] = tomllib.loads(path.read_text())
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-            problems.append(f"the {arm}'s profile {path} can't be read: {error}")
+            profiles[arm] = tomllib.loads(profile_bytes.decode())
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+            problems.append(f"the {arm}'s profile {plan[arm]['profile']} can't be read: {error}")
     return problems or profiles
 
 
@@ -191,7 +215,9 @@ def _prices(
 ) -> dict[str, float] | str:
     """Return the price table of the baseline's profile, or the candidate's for another harness.
 
-    One table prices both arms, so a cost difference comes from the tokens alone.
+    One table prices both arms, so a cost difference comes from the tokens alone. Harbor's
+    counts for another harness hold cache writes inside the uncached input, so when an arm is
+    another harness, Halter's cache writes are priced as uncached input too.
     """
     arm = Arm.BASELINE if Arm.BASELINE in profiles else Arm.CANDIDATE
     if arm not in profiles:
@@ -202,7 +228,10 @@ def _prices(
         for key in PRICE_KEYS
     ):
         return f"the {arm}'s profile {plan[arm]['profile']} has no full price table"
-    return {key: float(table[key]) for key in PRICE_KEYS}
+    prices = {key: float(table[key]) for key in PRICE_KEYS}
+    if len(profiles) < len(Arm):
+        prices["cache_write"] = prices["input"]
+    return prices
 
 
 def _agent_arms(plan: Mapping[str, Any]) -> dict[str, Arm]:
@@ -394,6 +423,35 @@ def _hub_urls(pairs: Sequence[str]) -> dict[str, str] | str:
     return urls
 
 
+def write_new_result(path: Path, document: Mapping[str, Any]) -> str | None:
+    """Write a result whole or not at all, never over a file that exists, or say why not.
+
+    The text goes to a temporary file in the same folder, reaches the disk, and is then linked
+    in under the result's name, which fails if a result is already there. A kill or a full disk
+    part way leaves no result.
+    """
+    try:
+        text = json.dumps(document, indent=2, allow_nan=False) + "\n"
+    except ValueError as error:
+        return (
+            f"the result holds a number JSON can't hold, which is a bug in halter-result: {error}"
+        )
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.new")
+    try:
+        with temporary.open("w") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(temporary, path)
+    except FileExistsError:
+        return f"{path} exists, and a result is never written over"
+    except OSError as error:
+        return f"{path} could not be written: {error}"
+    finally:
+        temporary.unlink(missing_ok=True)
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Count the jobs named on the command line and write the experiment's result.json."""
     parser = argparse.ArgumentParser(
@@ -415,12 +473,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(problem, file=sys.stderr)
         return 1
     path = arguments.experiment / RESULT_NAME
-    try:
-        with path.open("x") as file:
-            json.dump(counted.document, file, indent=2, allow_nan=False)
-            file.write("\n")
-    except FileExistsError:
-        print(f"{path} exists, and a result is never written over", file=sys.stderr)
+    failure = write_new_result(path, counted.document)
+    if failure is not None:
+        print(failure, file=sys.stderr)
         return 1
     for warning in counted.warnings:
         print(f"warning: {warning}", file=sys.stderr)
