@@ -2,6 +2,8 @@
 
 use ratatui::style::Color;
 
+use crate::ui::background::Shade;
+
 /// Every colour the screen uses, by what it is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Theme {
@@ -150,10 +152,10 @@ impl ColourSupport {
         }
     }
 
-    /// The colours to draw `chosen` in on this terminal.
-    pub(crate) fn colours(self, chosen: ThemeName) -> Theme {
+    /// The colours to draw `chosen` in on this terminal, whose background is `background`.
+    pub(crate) fn colours(self, chosen: ThemeName, background: Shade) -> Theme {
         match self {
-            ColourSupport::Full => chosen.colours(),
+            ColourSupport::Full => chosen.colours(background),
             ColourSupport::Sixteen => TERMINAL,
             ColourSupport::None => PLAIN,
         }
@@ -163,8 +165,10 @@ impl ColourSupport {
 /// Which of the themes the screen is drawn in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ThemeName {
-    /// Light text on dark ink.
+    /// Dark or light, to match the terminal's background.
     #[default]
+    Auto,
+    /// Light text on dark ink.
     Dark,
     /// Dark text on a pale background.
     Light,
@@ -173,9 +177,13 @@ pub(crate) enum ThemeName {
 }
 
 impl ThemeName {
-    /// The theme's colours.
-    pub(crate) fn colours(self) -> Theme {
+    /// The theme's colours on a terminal whose background is `background`.
+    pub(crate) fn colours(self, background: Shade) -> Theme {
         match self {
+            ThemeName::Auto => match background {
+                Shade::Dark => DARK,
+                Shade::Light => LIGHT,
+            },
             ThemeName::Dark => DARK,
             ThemeName::Light => LIGHT,
             ThemeName::Terminal => TERMINAL,
@@ -185,6 +193,7 @@ impl ThemeName {
     /// The name /theme and ui.toml use.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            ThemeName::Auto => "auto",
             ThemeName::Dark => "dark",
             ThemeName::Light => "light",
             ThemeName::Terminal => "terminal",
@@ -337,11 +346,30 @@ mod tests {
 
     #[test]
     fn a_terminal_short_of_colours_draws_every_theme_in_what_it_has() {
-        for chosen in [ThemeName::Dark, ThemeName::Light, ThemeName::Terminal] {
-            assert_eq!(ColourSupport::Sixteen.colours(chosen), TERMINAL);
-            assert_eq!(ColourSupport::None.colours(chosen), PLAIN);
-            assert_eq!(ColourSupport::Full.colours(chosen), chosen.colours());
+        let themes = [
+            ThemeName::Auto,
+            ThemeName::Dark,
+            ThemeName::Light,
+            ThemeName::Terminal,
+        ];
+        for chosen in themes {
+            for background in [Shade::Dark, Shade::Light] {
+                assert_eq!(ColourSupport::Sixteen.colours(chosen, background), TERMINAL);
+                assert_eq!(ColourSupport::None.colours(chosen, background), PLAIN);
+                assert_eq!(
+                    ColourSupport::Full.colours(chosen, background),
+                    chosen.colours(background)
+                );
+            }
         }
-        assert_eq!(ThemeName::Light.colours(), LIGHT);
+    }
+
+    #[test]
+    fn auto_follows_the_background_and_the_others_keep_their_colours() {
+        assert_eq!(ThemeName::Auto.colours(Shade::Dark), DARK);
+        assert_eq!(ThemeName::Auto.colours(Shade::Light), LIGHT);
+        assert_eq!(ThemeName::Dark.colours(Shade::Light), DARK);
+        assert_eq!(ThemeName::Light.colours(Shade::Dark), LIGHT);
+        assert_eq!(ThemeName::Terminal.colours(Shade::Light), TERMINAL);
     }
 }

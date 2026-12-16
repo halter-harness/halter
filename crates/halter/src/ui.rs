@@ -2,6 +2,7 @@
 //! takes prompts one after another, and gives the terminal back as it found it.
 
 mod ansi_text;
+mod background;
 mod clipboard;
 mod code_colours;
 mod driver;
@@ -34,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::thread;
+use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
@@ -45,10 +47,17 @@ use crate::exit::Outcome;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::run::profile;
 use crate::signals::{Request, Signals, exit_at_once};
+use crate::ui::background::Shade;
 use crate::ui::screen::Facts;
 use crate::ui::state::{Action, State};
 use crate::ui::terminal::Mouse;
+use crate::ui::theme::ColourSupport;
 use crate::{OpenArgs, build_info};
+
+/// How long to wait for each piece of the terminal's answer about its background. A terminal
+/// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
+/// its answer read as typed keys.
+const BACKGROUND_WAIT: Duration = Duration::from_secs(1);
 
 /// Opens a session on the full screen and runs it until the user quits or a signal ends it.
 pub(crate) fn open(args: OpenArgs) -> Outcome {
@@ -207,17 +216,23 @@ async fn run_both(
     facts: Facts,
     mouse: Mouse,
 ) -> Result<State, Outcome> {
+    let variable = |name| std::env::var(name).ok();
+    let colour_support = ColourSupport::from_environment(
+        variable("NO_COLOR").as_deref(),
+        variable("COLORTERM").as_deref(),
+        variable("TERM").as_deref(),
+    );
+    // Asked for whatever the theme, so a later /theme auto has the answer. The screen's other
+    // settings, the mouse above all, come after, so nothing else is reported meanwhile.
+    let background = match colour_support {
+        ColourSupport::Full => terminal::ask_background(BACKGROUND_WAIT),
+        ColourSupport::Sixteen | ColourSupport::None => Shade::default(),
+    };
     let mut screen = terminal::take_over(mouse)
         .map_err(|error| Outcome::CannotRun(format!("cannot set up the terminal: {error}")))?;
     let (events, screen_events) = std_mpsc::channel::<Event>();
     let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
     let keys = key_names::this_machine();
-    let variable = |name| std::env::var(name).ok();
-    let colour_support = theme::ColourSupport::from_environment(
-        variable("NO_COLOR").as_deref(),
-        variable("COLORTERM").as_deref(),
-        variable("TERM").as_deref(),
-    );
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = std::env::temp_dir().join(format!("halter-{}.md", facts.session_id));
     let handover = driver::Handover {
@@ -236,6 +251,7 @@ async fn run_both(
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
         state.colour_support = colour_support;
+        state.background = background;
         let ran = driver::run_screen(
             &mut screen,
             &mut state,

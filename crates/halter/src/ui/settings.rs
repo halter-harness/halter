@@ -91,8 +91,13 @@ const VIEWS: [View; 3] = [View::Outline, View::Folded, View::Full];
 const VIEW_NAMES: [&str; 3] = ["outline", "folded", "full"];
 const SPACINGS: [Spacing; 2] = [Spacing::Roomy, Spacing::Compact];
 const SPACING_NAMES: [&str; 2] = ["roomy", "compact"];
-const THEMES: [ThemeName; 3] = [ThemeName::Dark, ThemeName::Light, ThemeName::Terminal];
-const THEME_NAMES: [&str; 3] = ["dark", "light", "terminal"];
+const THEMES: [ThemeName; 4] = [
+    ThemeName::Auto,
+    ThemeName::Dark,
+    ThemeName::Light,
+    ThemeName::Terminal,
+];
+const THEME_NAMES: [&str; 4] = ["auto", "dark", "light", "terminal"];
 
 fn spacing_name(spacing: Spacing) -> &'static str {
     match spacing {

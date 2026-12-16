@@ -17,6 +17,7 @@ use ratatui::crossterm::event::{
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
+use crate::ui::background::Shade;
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::layout::{Spacing, View};
 use crate::ui::settings::{Setting, Settings};
@@ -217,6 +218,8 @@ pub(crate) struct State {
     pub(crate) theme: ThemeName,
     /// How much colour the terminal shows, which can stand in the way of the chosen theme.
     pub(crate) colour_support: ColourSupport,
+    /// The terminal's background, which the auto theme matches.
+    pub(crate) background: Shade,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
     /// The page shown in place of the conversation and the writing area, if any.
@@ -299,6 +302,7 @@ impl State {
             view: View::default(),
             theme: ThemeName::default(),
             colour_support: ColourSupport::default(),
+            background: Shade::default(),
             spacing: None,
             page: None,
             page_top: 0,
@@ -783,7 +787,7 @@ impl State {
             }
             SlashCommand::Theme(theme) => {
                 self.theme = theme;
-                if self.colours() != theme.colours() {
+                if self.colours() != theme.colours(self.background) {
                     self.note = Some(format!(
                         "{} is kept, and shows on a terminal with more colours",
                         theme.name()
@@ -1095,7 +1099,7 @@ impl State {
 
     /// The colours the screen is drawn in: the chosen theme, as far as the terminal shows it.
     pub(crate) fn colours(&self) -> Theme {
-        self.colour_support.colours(self.theme)
+        self.colour_support.colours(self.theme, self.background)
     }
 
     /// Whether the session has started a prompt yet.
@@ -2351,6 +2355,26 @@ mod tests {
             state.screen_action.take(),
             Some(ScreenAction::Remember(Setting::Theme(ThemeName::Light)))
         );
+    }
+
+    #[test]
+    fn slash_theme_auto_matches_the_background_the_terminal_gave() {
+        let mut state = State::new();
+        state.use_settings(
+            Settings {
+                theme: Some(ThemeName::Dark),
+                ..Settings::default()
+            },
+            None,
+        );
+        state.background = Shade::Light;
+        assert_eq!(state.colours(), crate::ui::theme::DARK);
+
+        typed(&mut state, "/theme auto");
+        state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(state.colours(), crate::ui::theme::LIGHT);
+        assert_eq!(state.note, None);
     }
 
     #[test]

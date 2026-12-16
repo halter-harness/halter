@@ -1,7 +1,9 @@
 //! Takes the terminal over for the screen, and gives it back the same way on every way out.
 
 use std::io::{self, Stdout, Write};
+use std::os::fd::AsFd;
 use std::panic;
+use std::time::Duration;
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -13,6 +15,8 @@ use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::crossterm::{cursor, execute};
+
+use crate::ui::background::{self, Shade};
 
 /// The terminal, drawn on through standard output.
 pub(crate) type Screen = Terminal<CrosstermBackend<Stdout>>;
@@ -63,6 +67,20 @@ pub(crate) fn take_back(mouse: Mouse) -> io::Result<()> {
             Mouse::Taken => execute!(io::stdout(), EnableMouseCapture),
             Mouse::LeftToTerminal => Ok(()),
         })
+}
+
+/// Turns raw mode on and asks the terminal for its background, waiting up to `wait` for each
+/// piece of the answer. A background that the terminal doesn't give is taken as dark, the most
+/// common.
+///
+/// Raw mode stays on, for `take_over` to follow at once. A terminal that can't be asked fails
+/// there too, which reports it.
+pub(crate) fn ask_background(wait: Duration) -> Shade {
+    enable_raw_mode()
+        .and_then(|()| background::ask(io::stdin().as_fd(), &mut io::stdout(), wait))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Puts the terminal back as it was found: gives the mouse back, stops marking pasted text and
