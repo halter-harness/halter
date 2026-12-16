@@ -21,6 +21,7 @@ use crate::ui::background::Shade;
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
@@ -114,6 +115,10 @@ pub(crate) struct ConversationView {
 
 /// Rows one turn of the mouse wheel scrolls.
 const WHEEL_ROWS: usize = 3;
+
+/// How soon a second press at the same spot must follow the first to pick a word, and a
+/// third the row.
+const QUICK_TURN: jiff::SignedDuration = jiff::SignedDuration::from_millis(500);
 
 /// A message sent while Halter works, shown above the writing area until Halter reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +274,18 @@ pub(crate) struct State {
     item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
     copy_rows: Vec<CopyRow>,
+    /// The text the user selected with the mouse, shown highlighted until the next key, click
+    /// or scroll.
+    pub(crate) selection: Option<Selection>,
+    // Whether the left button went down off a copy icon and is still down, so a drag selects.
+    dragging: bool,
+    // The last left press, with when it came and how many came at that spot in quick turn.
+    last_press: Option<(Spot, Timestamp, u8)>,
+    // The screen's text at the last draw, which a selection is read from.
+    screen_text: ScreenText,
+    // The conversation's top line and the screen's size at the last draw, which a selection
+    // was made on.
+    selection_layout: Option<(usize, (usize, usize))>,
     /// Whether Halter has the mouse, so a click reaches it. Left to the terminal, nothing
     /// offers a click.
     pub(crate) clicks: bool,
@@ -351,6 +368,11 @@ impl State {
             chosen: 0,
             item_starts: Vec::new(),
             copy_rows: Vec::new(),
+            selection: None,
+            dragging: false,
+            last_press: None,
+            screen_text: ScreenText::default(),
+            selection_layout: None,
             clicks: true,
             keep_at_top: None,
             session_totals: None,
@@ -652,6 +674,7 @@ impl State {
         if self.page.is_some() && !self.key_in_page(key.code, control) {
             return None;
         }
+        self.selection = None;
         let quit_armed = std::mem::take(&mut self.quit_armed);
         let stop_armed = std::mem::take(&mut self.stop_armed);
         self.note = None;
@@ -866,11 +889,27 @@ impl State {
         self.chosen = 0;
     }
 
-    /// Takes in a mouse event: the wheel scrolls.
-    pub(crate) fn take_mouse(&mut self, mouse: MouseEvent) {
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            self.click(mouse.column, mouse.row);
-            return;
+    /// Takes in a mouse event that came at `now`: a click on a copy icon copies, a drag
+    /// selects text and copies it when the button comes up, two presses at one spot copy the
+    /// word there and three the row, and the wheel scrolls.
+    pub(crate) fn take_mouse(&mut self, mouse: MouseEvent, now: Timestamp) {
+        let spot = Spot {
+            row: mouse.row,
+            column: mouse.column,
+        };
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => return self.press(spot, now),
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if self.dragging
+                    && let Some(selection) = &mut self.selection
+                {
+                    selection.head = spot;
+                }
+                return;
+            }
+            MouseEventKind::Up(MouseButton::Left) => return self.release(),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
+            _ => return,
         }
         if self.page.is_some() {
             match mouse.kind {
@@ -919,16 +958,93 @@ impl State {
         self.copy_rows = copy_rows;
     }
 
+    /// A left press at `spot` at `now`: on a copy icon it copies, and elsewhere it starts a
+    /// selection, or picks the word or the row when it is the second or third in quick turn.
+    fn press(&mut self, spot: Spot, now: Timestamp) {
+        let presses = match self.last_press {
+            Some((at, then, presses))
+                if at == spot && now.duration_since(then) <= QUICK_TURN && then <= now =>
+            {
+                presses % 3 + 1
+            }
+            _ => 1,
+        };
+        self.last_press = Some((spot, now, presses));
+        self.dragging = false;
+        self.selection = None;
+        if self.click(spot.column, spot.row) {
+            return;
+        }
+        match presses {
+            1 => {
+                self.selection = Some(Selection {
+                    anchor: spot,
+                    head: spot,
+                });
+                self.dragging = true;
+            }
+            2 => {
+                self.selection = self.screen_text.word_at(spot);
+                self.copy_selection();
+            }
+            _ => {
+                self.selection = self.screen_text.row_at(spot);
+                self.copy_selection();
+            }
+        }
+    }
+
+    /// The left button came up: a drag that moved copies what it selected, and a press that
+    /// didn't move selects nothing.
+    fn release(&mut self) {
+        if !std::mem::take(&mut self.dragging) {
+            return;
+        }
+        match self.selection {
+            Some(selection) if selection.anchor != selection.head => self.copy_selection(),
+            _ => self.selection = None,
+        }
+    }
+
+    /// Sends the selected text to the clipboard. A selection of only spaces is dropped.
+    fn copy_selection(&mut self) {
+        let Some(selection) = self.selection else {
+            return;
+        };
+        let text = self.screen_text.selected(selection);
+        if text.trim().is_empty() {
+            self.selection = None;
+            return;
+        }
+        self.note = Some("sent the selection to the clipboard".to_owned());
+        self.screen_action = Some(ScreenAction::Copy(text));
+    }
+
+    /// Takes in the screen's text as just drawn, which a selection is read from. A selection
+    /// whose text moved, as when new output scrolls the conversation or the window changes
+    /// size, is dropped, so it never copies or shows other text than was selected.
+    pub(crate) fn set_screen_text(&mut self, screen_text: ScreenText) {
+        let layout = (self.top_line(), screen_text.size());
+        if self.selection.is_some() && self.selection_layout != Some(layout) {
+            self.selection = None;
+            self.dragging = false;
+        }
+        self.selection_layout = Some(layout);
+        self.screen_text = screen_text;
+    }
+
     /// A left click on a copy icon, or a column beside it, sends its text to the clipboard,
-    /// as does one anywhere on a row whose whole width copies.
-    fn click(&mut self, column: u16, row: u16) {
+    /// as does one anywhere on a row whose whole width copies. Says whether it hit one.
+    fn click(&mut self, column: u16, row: u16) -> bool {
         let hit = |copy: &&CopyRow| {
             copy.row == row && copy.column.is_none_or(|icon| column.abs_diff(icon) <= 1)
         };
-        if let Some(copy) = self.copy_rows.iter().find(hit) {
-            self.note = Some(format!("sent {} to the clipboard", copy.what));
-            self.screen_action = Some(ScreenAction::Copy(copy.text.clone()));
-        }
+        let Some(copy) = self.copy_rows.iter().find(hit) else {
+            return false;
+        };
+        self.note = Some(format!("sent {} to the clipboard", copy.what));
+        self.screen_action = Some(ScreenAction::Copy(copy.text.clone()));
+        true
     }
 
     /// Takes in where each item starts among the lines about to be drawn, before `set_view`.
@@ -1404,14 +1520,14 @@ mod tests {
     fn the_wheel_moves_three_rows_and_past_the_newest_line_follows_it_again() {
         let mut state = long_conversation();
 
-        state.take_mouse(wheel(MouseEventKind::ScrollUp));
-        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+        state.take_mouse(wheel(MouseEventKind::ScrollUp), Timestamp::UNIX_EPOCH);
+        state.take_mouse(wheel(MouseEventKind::ScrollUp), Timestamp::UNIX_EPOCH);
         assert_eq!(state.scrolled_to, Some(74));
-        state.take_mouse(wheel(MouseEventKind::ScrollDown));
+        state.take_mouse(wheel(MouseEventKind::ScrollDown), Timestamp::UNIX_EPOCH);
         assert_eq!(state.scrolled_to, Some(77));
-        state.take_mouse(wheel(MouseEventKind::ScrollDown));
+        state.take_mouse(wheel(MouseEventKind::ScrollDown), Timestamp::UNIX_EPOCH);
         assert_eq!(state.scrolled_to, None);
-        state.take_mouse(wheel(MouseEventKind::ScrollDown));
+        state.take_mouse(wheel(MouseEventKind::ScrollDown), Timestamp::UNIX_EPOCH);
         assert_eq!(state.scrolled_to, None);
     }
 
@@ -1440,7 +1556,7 @@ mod tests {
 
         assert_eq!(state.scrolled_to, None);
         assert_eq!(state.top_line(), 55);
-        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+        state.take_mouse(wheel(MouseEventKind::ScrollUp), Timestamp::UNIX_EPOCH);
         assert_eq!(state.scrolled_to, Some(52));
     }
 
@@ -1453,7 +1569,7 @@ mod tests {
         });
 
         state.take_key(press(KeyCode::PageUp));
-        state.take_mouse(wheel(MouseEventKind::ScrollUp));
+        state.take_mouse(wheel(MouseEventKind::ScrollUp), Timestamp::UNIX_EPOCH);
 
         assert_eq!(state.scrolled_to, None);
     }
@@ -2792,23 +2908,29 @@ mod tests {
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::PageDown));
         assert_eq!(state.page_top, 11);
-        state.take_mouse(MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        });
+        state.take_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            Timestamp::UNIX_EPOCH,
+        );
         assert_eq!(state.page_top, 11 - WHEEL_ROWS);
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.page_top, 10 - WHEEL_ROWS);
         state.take_key(press(KeyCode::PageUp));
         assert_eq!(state.page_top, 0);
-        state.take_mouse(MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
-        });
+        state.take_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            Timestamp::UNIX_EPOCH,
+        );
         assert_eq!(state.page_top, WHEEL_ROWS);
 
         state.take_key(press(KeyCode::Esc));

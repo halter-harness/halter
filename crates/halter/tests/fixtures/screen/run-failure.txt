@@ -21,7 +21,7 @@
    │
    !  The model call failed: the provider is rate limiting. Trying again in 4 s, try 2 of 5.
    │
-   ●  The build stops on a type mismatch at src/lib.rs line 88.                                   ⧉
+   ●  The build stops on a type mismatch at src/lib.rs line 88.                                ⧉
    │
    !  read_file {"path":"src/lib.rs"}
    │  there is no tool called read_file; the tools are shell and edit
