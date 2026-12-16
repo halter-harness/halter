@@ -120,7 +120,12 @@ pub(crate) fn run_screen(
                     }
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
-                TerminalEvent::Mouse(mouse) => state.take_mouse(mouse),
+                TerminalEvent::Mouse(mouse) => {
+                    state.take_mouse(mouse);
+                    if let Some(action) = state.screen_action.take() {
+                        do_screen_action(screen, state, facts, handover, clock, action)?;
+                    }
+                }
                 TerminalEvent::Resize(..) => {}
                 TerminalEvent::FocusGained => state.focus = Focus::In,
                 TerminalEvent::FocusLost => state.focus = Focus::Out,

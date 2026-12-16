@@ -621,6 +621,28 @@ fn control_y_sends_the_latest_reply_to_the_clipboard() {
 }
 
 #[test]
+fn a_click_on_a_code_blocks_label_sends_its_code_to_the_clipboard() {
+    let server = ModelServer::start(vec![text("Run this:\n```sh\ncargo test\n```")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("how do I test\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    // A left click on every row: only the code block's label row copies anything.
+    let clicks = (1..=38)
+        .map(|row| format!("\u{1b}[<0;20;{row}M\u{1b}[<0;20;{row}m"))
+        .collect::<Vec<_>>()
+        .concat();
+    halter.press(&clicks);
+    // OSC 52 with "cargo test" in base64.
+    halter.written.wait_for("\u{1b}]52;c;Y2FyZ28gdGVzdA==\u{7}");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn a_view_chosen_with_a_command_opens_the_next_session() {
     let server = ModelServer::start(vec![]);
     let scratch = Scratch::new(&server.base_url);

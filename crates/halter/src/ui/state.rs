@@ -266,6 +266,9 @@ pub(crate) struct State {
     item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
     copy_rows: Vec<CopyRow>,
+    /// Whether Halter has the mouse, so a click reaches it. Left to the terminal, nothing
+    /// offers a click.
+    pub(crate) clicks: bool,
     // The item to keep at the top after the view changed while scrolled up.
     keep_at_top: Option<usize>,
     /// What the whole session had used at the end of its latest prompt.
@@ -345,6 +348,7 @@ impl State {
             chosen: 0,
             item_starts: Vec::new(),
             copy_rows: Vec::new(),
+            clicks: true,
             keep_at_top: None,
             session_totals: None,
             instructions: None,
@@ -2489,6 +2493,20 @@ mod tests {
         typed(&mut state, "/nothing");
         state.take_key(press(KeyCode::Tab));
         assert_eq!(state.text(), "/nothing");
+    }
+
+    #[test]
+    fn only_control_y_on_the_status_page_copies_the_meter_command() {
+        let mut state = State::new();
+        state.take_key(press(KeyCode::Char('?')));
+        state.take_key(control('y'));
+        assert_eq!(state.screen_action, None);
+
+        let mut state = State::new();
+        typed(&mut state, "/status");
+        state.take_key(press(KeyCode::Enter));
+        state.take_key(press(KeyCode::Char('y')));
+        assert_eq!(state.screen_action, None);
     }
 
     #[test]

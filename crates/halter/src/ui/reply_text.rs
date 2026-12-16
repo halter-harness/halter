@@ -1,6 +1,8 @@
 //! Light formatting of Halter's replies: headings, bold, inline code, lists and fenced code
 //! blocks. Anything else, such as tables and links, is shown as written.
 
+use std::ops::Range;
+
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
@@ -31,8 +33,9 @@ pub(crate) struct CodeCopy {
     /// The column where the screen writes `copy` on that row, or none when the row has no
     /// room for it.
     pub(crate) column: Option<usize>,
-    /// The block's code, its lines joined by line breaks.
-    pub(crate) code: String,
+    /// The block's code: these lines of the text, counted from 0. The caller copies them from
+    /// the text as written, since the rows show tabs as spaces.
+    pub(crate) lines: Range<usize>,
 }
 
 /// The word the screen writes at the right of a code block's label row. Only the screen
@@ -47,7 +50,7 @@ pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> (Vec<Row>, 
     let mut rows = Vec::new();
     let mut copies = Vec::new();
     let mut fence: Option<Fence> = None;
-    for line in text.split('\n') {
+    for (index, line) in text.split('\n').enumerate() {
         if let Some(open) = &mut fence {
             if closes(line, open) {
                 // The label row is a lead space, the language and the fill, so `copy` sits in
@@ -56,7 +59,7 @@ pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> (Vec<Row>, 
                 copies.push(CodeCopy {
                     row: rows.len(),
                     column: (room > COPY_LABEL.len()).then(|| width - 1 - COPY_LABEL.len()),
-                    code: open.lines.join("\n"),
+                    lines: index - open.lines.len()..index,
                 });
                 rows.extend(code_block_rows(open, Colours::ByLanguage, width, theme));
                 fence = None;
@@ -431,12 +434,12 @@ mod tests {
                 CodeCopy {
                     row: 1,
                     column: Some(35),
-                    code: "cargo test".to_owned()
+                    lines: 2..3,
                 },
                 CodeCopy {
                     row: 5,
                     column: Some(35),
-                    code: "a\n  b".to_owned()
+                    lines: 6..8,
                 },
             ]
         );

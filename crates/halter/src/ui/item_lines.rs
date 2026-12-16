@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use crate::text_log::shown;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::outline_lines;
-use crate::ui::reply_text::{CodeCopy, reply_rows};
+use crate::ui::reply_text::reply_rows;
 use crate::ui::state::{Activity, Item, seconds_between};
 use crate::ui::step_lines::{
     Run, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
@@ -36,7 +36,18 @@ pub(crate) struct Conversation {
     /// For each item, the index of its first line.
     pub(crate) item_starts: Vec<usize>,
     /// Each closed code block in a reply, with the line of its label.
-    pub(crate) copies: Vec<CodeCopy>,
+    pub(crate) copies: Vec<CodeBlock>,
+}
+
+/// A closed code block in the conversation, which a click on its label row copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeBlock {
+    /// The line of the block's label.
+    pub(crate) row: usize,
+    /// The column where the screen writes `copy` on that line, if it has room.
+    pub(crate) column: Option<usize>,
+    /// The block's code as the reply wrote it.
+    pub(crate) code: String,
 }
 
 /// The conversation's lines, oldest first, for a window `width` columns wide, in the view and
@@ -68,10 +79,9 @@ pub(crate) fn conversation_lines(
             (View::Folded | View::Full, Item::Reply { text }) => {
                 let (reply_lines, reply_copies) = reply(text, width, theme);
                 let first = lines.len();
-                copies.extend(reply_copies.into_iter().map(|copy| CodeCopy {
-                    row: first + copy.row,
-                    column: copy.column.map(|column| TEXT_START + column),
-                    code: copy.code,
+                copies.extend(reply_copies.into_iter().map(|block| CodeBlock {
+                    row: first + block.row,
+                    ..block
                 }));
                 lines.extend(reply_lines);
             }
@@ -208,11 +218,22 @@ fn band(text: &str, width: usize, spacing: Spacing, theme: &Theme) -> Vec<Line<'
 
 /// Halter's reply, lightly formatted: its mark on the first line and the rail beside the rest,
 /// with the copy of each closed code block in it.
-fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<CodeCopy>) {
+fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<CodeBlock>) {
     let reply_width = width
         .saturating_sub(TEXT_START + MARGIN)
         .clamp(1, REPLY_WIDTH);
     let (rows, copies) = reply_rows(&plain(text), reply_width, theme);
+    // `plain` keeps every line break, so the copies' line numbers point into the text as
+    // written, which is what a copy gives, tabs and all.
+    let written: Vec<&str> = text.split('\n').collect();
+    let blocks = copies
+        .into_iter()
+        .map(|copy| CodeBlock {
+            row: copy.row,
+            column: copy.column.map(|column| TEXT_START + column),
+            code: written[copy.lines].join("\n"),
+        })
+        .collect();
     let lines = rows
         .into_iter()
         .enumerate()
@@ -227,7 +248,7 @@ fn reply(text: &str, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<Co
             Line::from(spans)
         })
         .collect();
-    (lines, copies)
+    (lines, blocks)
 }
 
 /// An empty row with the rail through it, which keeps one prompt's steps together.

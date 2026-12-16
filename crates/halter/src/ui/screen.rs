@@ -162,7 +162,8 @@ fn draw_everything(
         .into_iter()
         .filter_map(|copy| {
             let row = shown_row(conversation, top, copy.row)?;
-            if let Some(column) = copy.column.and_then(|column| u16::try_from(column).ok()) {
+            let column = copy.column.filter(|_| state.clicks);
+            if let Some(column) = column.and_then(|column| u16::try_from(column).ok()) {
                 buffer.set_string(column, row, COPY_LABEL, label);
             }
             Some(CopyRow {
@@ -206,6 +207,7 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
                 prompts: state.prompt_count(),
                 meter_command: &facts.meter_command,
                 copy_key: look.keys.copy,
+                clicks: state.clicks,
                 prices_known: facts.prices_known,
             };
             let rows = state.meter_rows();
@@ -2044,6 +2046,43 @@ mod tests {
             row,
             modifiers: KeyModifiers::NONE,
         }
+    }
+
+    #[test]
+    fn a_line_is_shown_only_on_the_rows_of_its_area() {
+        let area = Rect::new(0, 2, 80, 5);
+
+        assert_eq!(shown_row(area, 10, 9), None);
+        assert_eq!(shown_row(area, 10, 10), Some(2));
+        assert_eq!(shown_row(area, 10, 14), Some(6));
+        assert_eq!(shown_row(area, 10, 15), None);
+    }
+
+    #[test]
+    fn a_copied_code_block_keeps_its_tabs_and_without_the_mouse_shows_no_label() {
+        let mut state = State::new();
+        state.take_event(prompt_started(1, "00:00.000", "show me"));
+        state.take_event(reply(
+            3,
+            "00:02.000",
+            "```make\nall:\n\tcargo build\n```",
+            0,
+        ));
+        let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
+        let label = screen
+            .lines()
+            .position(|line| line.contains("make") && line.trim_end().ends_with("copy"))
+            .unwrap_or_else(|| panic!("{screen}"));
+
+        state.take_mouse(left_click(u16::try_from(label).unwrap()));
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Copy("all:\n\tcargo build".to_owned()))
+        );
+
+        state.clicks = false;
+        let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
+        assert!(!screen.contains("copy"), "{screen}");
     }
 
     #[test]

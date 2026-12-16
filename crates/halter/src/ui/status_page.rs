@@ -35,6 +35,8 @@ pub(crate) struct Session<'a> {
     pub(crate) meter_command: &'a str,
     /// The key that copies the command.
     pub(crate) copy_key: &'a str,
+    /// Whether a click reaches Halter, so the command can be clicked to copy it.
+    pub(crate) clicks: bool,
     /// Whether the profile gives prices, without which no call has a cost.
     pub(crate) prices_known: bool,
 }
@@ -123,12 +125,17 @@ pub(crate) fn status_page_lines(
     }
     let command_end = lines.len();
     lines.push(Line::default());
-    lines.push(indented(vec![
-        Span::styled("click", Style::new().fg(theme.quiet)),
-        Span::styled(" it or ", faint),
-        Span::styled(session.copy_key.to_owned(), Style::new().fg(theme.quiet)),
-        Span::styled(" to copy it", faint),
-    ]));
+    let mut how = Vec::new();
+    if session.clicks {
+        how.push(Span::styled("click", Style::new().fg(theme.quiet)));
+        how.push(Span::styled(" it or ", faint));
+    }
+    how.push(Span::styled(
+        session.copy_key.to_owned(),
+        Style::new().fg(theme.quiet),
+    ));
+    how.push(Span::styled(" to copy it", faint));
+    lines.push(indented(how));
     (lines, command_start..command_end)
 }
 
@@ -294,6 +301,7 @@ mod tests {
         prompts: 2,
         meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
         copy_key: "⌃Y",
+        clicks: true,
         prices_known: true,
     };
 
@@ -548,6 +556,17 @@ mod tests {
             ]
         );
         assert_eq!(command, lines.len() - 3..lines.len() - 2);
+    }
+
+    #[test]
+    fn without_the_mouse_only_the_key_is_offered() {
+        let keys_only = Session {
+            clicks: false,
+            ..SESSION
+        };
+        let lines = text(&status_page_lines(&keys_only, &session_rows(), 100, &DARK).0);
+
+        assert_eq!(lines[lines.len() - 1], "      ⌃Y to copy it");
     }
 
     #[test]
