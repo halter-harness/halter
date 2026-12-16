@@ -133,6 +133,7 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailur
             output_tokens: 100,
         }),
         model: "example-model-1".to_owned(),
+        backend: None,
     })
 }
 
@@ -1819,4 +1820,25 @@ fn leave_behind(command: &str) -> (u32, String) {
     let printed = leaver.wait_with_output().expect("bash can be waited for");
     let left = String::from_utf8(printed.stdout).expect("a process id is plain text");
     (group, left.trim().to_owned())
+}
+
+#[tokio::test]
+async fn the_backend_a_reply_names_is_kept_on_its_line_and_left_out_when_none() {
+    let named = done("Done.").map(|reply| ModelReply {
+        backend: Some("fp_example_1".to_owned()),
+        ..reply
+    });
+    let (ended, _scratch) = run(vec![named], limits()).await;
+    assert!(ended.entries().iter().any(|entry| matches!(
+        entry,
+        Entry::AssistantMessage { backend: Some(backend), .. } if backend == "fp_example_1"
+    )));
+
+    let (ended, _scratch) = run(vec![done("Done.")], limits()).await;
+    let reply = ended
+        .lines
+        .iter()
+        .find(|line| matches!(line.entry, Entry::AssistantMessage { .. }))
+        .unwrap();
+    assert!(!serde_json::to_string(reply).unwrap().contains("backend"));
 }

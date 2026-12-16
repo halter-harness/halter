@@ -101,6 +101,11 @@ pub enum Entry {
         cost_usd: Option<f64>,
         /// The model that answered, as the provider named it.
         model: String,
+        /// The provider's own id for the backend that answered, or none when it sends none.
+        // Left out of the line when absent, so a reply without it reads and writes the same
+        // bytes as before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend: Option<String>,
         /// The reply as the provider sent it, to be sent back on later turns.
         provider_content: ProviderContent,
     },
