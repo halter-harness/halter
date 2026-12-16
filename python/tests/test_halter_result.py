@@ -1,0 +1,433 @@
+"""Count a made-up experiment's Harbor jobs into a result, and refuse every way they don't fit."""
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from made_up_experiment import (
+    BASELINE_COMMIT,
+    CANDIDATE_COMMIT,
+    COMMIT_OF_ARM,
+    PROFILE_PATH,
+    RECORDED_PROFILE,
+    git,
+    made_up_trial,
+    make_repo,
+    plan_toml,
+    record_lines,
+    write_jobs,
+    write_record,
+)
+from test_job_folder import write_job
+
+from halter_harness.check_experiments import check_experiments
+from halter_harness.halter_result import Counted, count_experiment, main
+
+# The baseline misses three tries; the candidate passes every try.
+OUTCOMES: dict[tuple[str, str], list[int | str]] = {
+    ("a1", "baseline"): [0, 1],
+    ("a2", "baseline"): [0, 0],
+    ("b1", "baseline"): [1, 0],
+}
+
+
+def counted(experiment: Path, jobs: list[Path], hub_urls: dict[str, str] | None = None) -> Counted:
+    result = count_experiment(experiment, jobs, hub_urls or {})
+    assert isinstance(result, Counted), result
+    return result
+
+
+def refused(experiment: Path, jobs: list[Path], hub_urls: dict[str, str] | None = None) -> str:
+    result = count_experiment(experiment, jobs, hub_urls or {})
+    assert isinstance(result, list), "the jobs were counted"
+    return "\n".join(result)
+
+
+def test_finished_jobs_give_a_result_that_the_checker_accepts(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    assert main([str(experiment), *map(str, jobs)]) == 0
+    result = json.loads((experiment / "result.json").read_text())
+    assert check_experiments(experiment.parent) == []
+    plan_sha256 = hashlib.sha256((experiment / "plan.toml").read_bytes()).hexdigest()
+    split_bytes = (experiment.parent / "splits" / "example-pool.json").read_bytes()
+    assert result["plan_sha256"] == plan_sha256
+    assert result["split"] == {
+        "file": "splits/example-pool.json",
+        "sha256": hashlib.sha256(split_bytes).hexdigest(),
+        "split": "dev",
+    }
+    assert result["claim"] == "score"
+    assert result["tool"]["bootstrap_seed"] == int(plan_sha256[:8], 16)
+    assert result["tool"]["bootstrap_draws"] == 10_000
+    assert result["harbor"]["version"] == "0.28.0"
+    assert [job["name"] for job in result["harbor"]["jobs"]] == ["job-bench-a", "job-bench-b"]
+    assert (
+        result["harbor"]["jobs"][0]["lock_sha256"]
+        == hashlib.sha256((jobs[0] / "lock.json").read_bytes()).hexdigest()
+    )
+    assert result["started_at"] == "2027-01-10T09:00:00+00:00"
+    assert result["finished_at"] == "2027-01-10T09:12:30+00:00"
+    # Different builds, so no relabelling.
+    assert "relabelling" not in result
+
+
+def test_each_arm_carries_its_manifest_and_recorded_cost(tmp_path: Path) -> None:
+    result = counted(make_repo(tmp_path), write_jobs(tmp_path, OUTCOMES)).document
+    baseline = result["arms"]["baseline"]
+    assert baseline["manifest"] == {
+        "kind": "halter",
+        "version": "0.1.0",
+        "commit": BASELINE_COMMIT,
+        "dirty": False,
+        "profile_sha256": "3" * 64,
+        "models": ["example-model-1"],
+        "backend_ids": ["fp-example"],
+    }
+    assert result["arms"]["candidate"]["manifest"]["commit"] == CANDIDATE_COMMIT
+    # Ten trials, each record showing 0.00145.
+    assert baseline["cost"]["recorded_usd"] == pytest.approx(0.0145)
+    assert baseline["cost"]["total_usd"] == pytest.approx(0.0165)
+    assert baseline["score"]["percent"] == pytest.approx(100 * (0.5 + 0 + 1 + 0.5 + 1) / 5)
+    assert baseline["end_reasons"] == {"completed": 10}
+
+
+def test_the_task_rows_hold_every_try_in_order(tmp_path: Path) -> None:
+    rows = counted(make_repo(tmp_path), write_jobs(tmp_path, OUTCOMES)).document["task_rows"]
+    assert [(row["task"], row["arm"]) for row in rows] == [
+        (task, arm) for task in ("a1", "a2", "a3", "b1", "b2") for arm in ("baseline", "candidate")
+    ]
+    a1 = rows[0]
+    assert (a1["benchmark"], a1["project"]) == ("bench-a", "proj-1")
+    assert [one["trial_name"] for one in a1["tries"]] == ["a1__baseline-0", "a1__baseline-1"]
+    assert [one["reward"] for one in a1["tries"]] == [0, 1]
+    assert a1["tries"][0]["tokens"] == {"uncached_input": 1600, "cached_input": 4000, "output": 200}
+
+
+def test_the_decision_follows_the_rows(tmp_path: Path) -> None:
+    result = counted(make_repo(tmp_path), write_jobs(tmp_path, OUTCOMES)).document
+    assert result["paired_difference"]["estimate"] == pytest.approx(100 * 2 / 5)
+    assert result["decision"]["outcome"] in {"keep", "not-proven"}
+    assert result["decision"]["worth_a_confirm"] is True
+    assert result["tasks_turned"] == []
+
+
+def test_a_second_run_never_writes_over_the_result(tmp_path: Path, capsys: Any) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = [str(job) for job in write_jobs(tmp_path, OUTCOMES)]
+    assert main([str(experiment), *jobs]) == 0
+    first = (experiment / "result.json").read_bytes()
+    assert main([str(experiment), *jobs]) == 1
+    assert "exists, and a result is never written over" in capsys.readouterr().err
+    assert (experiment / "result.json").read_bytes() == first
+
+
+def test_a_plan_that_differs_from_main_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    plan = experiment / "plan.toml"
+    plan.write_text(plan.read_text().replace("tries_per_task = 2", "tries_per_task = 1"))
+    assert "differs from the copy on origin/main" in refused(experiment, write_jobs(tmp_path, {}))
+    assert not (experiment / "result.json").exists()
+
+
+def test_a_plan_that_never_reached_main_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    git(experiment.parent.parent, "update-ref", "-d", "refs/remotes/origin/main")
+    assert "can't be read from origin/main" in refused(experiment, write_jobs(tmp_path, {}))
+
+
+def test_a_plan_that_breaks_its_schema_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, plan_toml(claim='"speed"'))
+    assert "claim" in refused(experiment, write_jobs(tmp_path, {}))
+
+
+def test_a_task_check_plan_has_no_result(tmp_path: Path) -> None:
+    plan = (Path(__file__).parent / "fixtures" / "task-checks.toml").read_text()
+    experiment = make_repo(tmp_path, plan)
+    assert "is a task-checks plan, and only a comparison has a result" in refused(experiment, [])
+
+
+def test_an_unreadable_plan_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, "not = [toml")
+    assert "can't be read" in refused(experiment, [])
+
+
+def test_a_broken_split_file_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    split = experiment.parent / "splits" / "example-pool.json"
+    document = json.loads(split.read_text())
+    document["tasks"].append(document["tasks"][0])
+    split.write_text(json.dumps(document))
+    jobs = write_jobs(tmp_path, {})
+    assert "lists bench-a/a1 more than once" in refused(experiment, jobs)
+    split.write_text("{")
+    assert "can't be read" in refused(experiment, jobs)
+
+
+def test_a_missing_profile_or_price_table_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    profile = experiment.parent.parent / PROFILE_PATH
+    text = profile.read_text()
+    profile.write_text(text.replace("cache_write = 1.0\n", ""))
+    jobs = write_jobs(tmp_path, {})
+    assert "the baseline's profile harbor/example-model.toml has no full price table" in refused(
+        experiment, jobs
+    )
+    profile.write_text(text.replace("cache_write = 1.0", "cache_write = true"))
+    assert "has no full price table" in refused(experiment, jobs)
+    profile.unlink()
+    found = refused(experiment, jobs)
+    assert "the baseline's profile" in found
+    assert "the candidate's profile" in found
+
+
+def test_a_refused_job_folder_is_named(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    (jobs[1] / "b1__baseline-0" / "result.json").unlink()
+    assert refused(experiment, jobs).startswith(f"{jobs[1]}: ")
+
+
+def test_a_job_named_twice_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    assert "job job-bench-a is named twice" in refused(experiment, [*jobs, jobs[0]])
+
+
+def test_a_job_with_a_wrong_trial_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {("a1", "baseline"): [1]})
+    assert "bench-a/a1 has 1 tries of the baseline, the plan 2" in refused(experiment, jobs)
+
+
+def replace_record(job: Path, trial: str, lines: list[dict[str, Any]]) -> None:
+    agent = job / trial / "agent"
+    (agent / "halter" / "s1" / "record.jsonl").unlink()
+    (agent / "halter" / "s1").rmdir()
+    write_record(agent, lines)
+
+
+@pytest.mark.parametrize(
+    ("lines", "reason"),
+    [
+        (
+            record_lines(CANDIDATE_COMMIT),
+            f"ran commit {CANDIDATE_COMMIT}, the plan {BASELINE_COMMIT}",
+        ),
+        (record_lines(BASELINE_COMMIT, dirty=True), "ran a build with uncommitted changes"),
+        (
+            record_lines(
+                BASELINE_COMMIT,
+                profile={
+                    **RECORDED_PROFILE,
+                    "model": {**RECORDED_PROFILE["model"], "effort": "high"},
+                },
+            ),
+            f"ran a profile that differs from {PROFILE_PATH} in model.effort",
+        ),
+        (record_lines(BASELINE_COMMIT)[1:], "does not start with the session's first line"),
+    ],
+)
+def test_a_record_that_is_not_the_planned_build_is_refused(
+    tmp_path: Path, lines: list[dict[str, Any]], reason: str
+) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    replace_record(jobs[0], "a2__baseline-1", lines)
+    found = refused(experiment, jobs)
+    assert "baseline: a2__baseline-1" in found
+    assert reason in found
+
+
+def test_an_arm_with_two_profile_hashes_or_versions_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    other = record_lines(CANDIDATE_COMMIT)
+    other[0]["profile_sha256"] = "4" * 64
+    other[0]["halter"]["version"] = "0.1.1"
+    replace_record(jobs[1], "b1__candidate-0", other)
+    found = refused(experiment, jobs)
+    assert "candidate: the arm's records carry 2 profile hashes, not one" in found
+    assert "candidate: the arm's records name 2 Halter versions, not one" in found
+
+
+def test_a_graded_trial_without_a_record_or_with_two_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    write_record(jobs[0] / "a1__candidate-0" / "agent", record_lines(CANDIDATE_COMMIT), "s2")
+    replace_record(jobs[0], "a3__candidate-1", record_lines(CANDIDATE_COMMIT))
+    record = jobs[0] / "a3__candidate-1" / "agent" / "halter" / "s1" / "record.jsonl"
+    record.unlink()
+    found = refused(experiment, jobs)
+    assert "a1__candidate-0 left 2 session records, not one" in found
+    assert "a3__candidate-1 was graded but left no session record" in found
+
+
+def test_a_lost_trial_may_leave_no_record_and_a_void_run_writes_nothing(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    # One lost try of ten is 10%, above one in twenty.
+    jobs = write_jobs(tmp_path, {("b2", "candidate"): [1, "ApiOverloadedError"]})
+    record = jobs[1] / "b2__candidate-1" / "agent" / "halter" / "s1" / "record.jsonl"
+    record.unlink()
+    found = refused(experiment, jobs)
+    assert found == (
+        "the run is void: the candidate lost 1 of its 10 planned tries, more than 1 in 20"
+    )
+
+
+def test_one_lost_try_in_twenty_is_not_void(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, plan_toml(tries_per_task="4"))
+    outcomes: dict[tuple[str, str], list[int | str]] = {
+        (task, arm): [1, 1, 1, 1]
+        for task in ("a1", "a2", "a3", "b1", "b2")
+        for arm in ("baseline", "candidate")
+    }
+    outcomes[("b2", "candidate")] = [1, 1, 1, "ApiOverloadedError"]
+    result = counted(experiment, write_jobs(tmp_path, outcomes)).document
+    assert result["arms"]["candidate"]["lost_tries"] == {"ApiOverloadedError": 1}
+
+
+def test_the_same_build_in_both_arms_gets_a_relabelling_check(tmp_path: Path) -> None:
+    plan = plan_toml().replace(CANDIDATE_COMMIT, BASELINE_COMMIT)
+    experiment = make_repo(tmp_path, plan)
+    jobs = write_jobs(tmp_path, {})
+    for job in jobs:
+        for trial in job.glob("*__candidate-*"):
+            replace_record(job, trial.name, record_lines(BASELINE_COMMIT))
+    result = counted(experiment, jobs).document
+    assert result["relabelling"]["seed"] == result["tool"]["bootstrap_seed"]
+    assert result["relabelling"]["deals"] == 2_000
+
+
+def test_a_baseline_above_95_percent_is_warned_of(tmp_path: Path) -> None:
+    assert counted(make_repo(tmp_path), write_jobs(tmp_path, {})).warnings == (
+        "the baseline scores 100.0%, which leaves little room to show a gain",
+    )
+    assert counted(make_repo(tmp_path / "b"), write_jobs(tmp_path / "b", OUTCOMES)).warnings == ()
+
+
+def test_a_hub_url_is_kept_with_its_job_and_an_unknown_job_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    url = "https://hub.example.com/jobs/1"
+    result = counted(experiment, jobs, {"job-bench-b": url}).document
+    assert result["harbor"]["jobs"][1]["hub_url"] == url
+    assert "hub_url" not in result["harbor"]["jobs"][0]
+    assert "--hub-url names job-x, which is none of the jobs" in refused(
+        experiment, jobs, {"job-x": url}
+    )
+
+
+def test_a_malformed_hub_url_is_a_usage_error(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main([str(tmp_path), str(tmp_path), "--hub-url", "no-equals-sign"])
+    assert stopped.value.code == 2
+
+
+def test_refusals_are_printed_and_nothing_is_written(tmp_path: Path, capsys: Any) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {("a1", "baseline"): [1]})
+    assert main([str(experiment), *map(str, jobs)]) == 1
+    assert "bench-a/a1 has 1 tries of the baseline" in capsys.readouterr().err
+    assert not (experiment / "result.json").exists()
+
+
+def reference_plan() -> str:
+    halter_candidate = (
+        f'[candidate]\nkind = "halter"\ncommit = "{CANDIDATE_COMMIT}"\nprofile = "{PROFILE_PATH}"\n'
+    )
+    return plan_toml().replace(
+        halter_candidate,
+        '[candidate]\nkind = "reference"\nagent = "mini-swe-agent"\nversion = "0.1.0"\n'
+        'model = "example-model-1"\n',
+    )
+
+
+def reference_jobs(tmp_path: Path, version: str = "0.1.0") -> list[Path]:
+    """Jobs whose candidate trials ran another harness, which leaves no record."""
+    jobs = write_jobs(tmp_path, {})
+    for job in jobs:
+        for trial in job.glob("*__candidate-*"):
+            result_path = trial / "result.json"
+            document = json.loads(result_path.read_text())
+            document["agent_info"]["name"] = "mini-swe-agent"
+            document["agent_info"]["version"] = version
+            result_path.write_text(json.dumps(document))
+            lock_path = trial / "lock.json"
+            lock = json.loads(lock_path.read_text())
+            lock["agent"]["name"] = "mini-swe-agent"
+            lock_path.write_text(json.dumps(lock))
+            record = trial / "agent" / "halter" / "s1" / "record.jsonl"
+            record.unlink()
+    return jobs
+
+
+def test_another_harness_is_checked_on_harbors_files_and_has_no_halter_numbers(
+    tmp_path: Path,
+) -> None:
+    experiment = make_repo(tmp_path, reference_plan())
+    jobs = reference_jobs(tmp_path)
+    trace = jobs[0] / "a1__candidate-0" / "agent" / "trajectory.json"
+    trace.write_text(
+        json.dumps(
+            {"steps": [{"tool_calls": [{"arguments": {"cmd": "curl harborframework.com"}}]}]}
+        )
+    )
+    result = counted(experiment, jobs).document
+    candidate = result["arms"]["candidate"]
+    assert candidate["manifest"] == {
+        "kind": "reference",
+        "agent": "mini-swe-agent",
+        "version": "0.1.0",
+        "model": "example-model-1",
+    }
+    assert "recorded_usd" not in candidate["cost"]
+    assert "end_reasons" not in candidate
+    assert candidate["source_fetches"] == 1
+    candidate_row = result["task_rows"][1]
+    assert candidate_row["tries"][0]["tokens"] == {
+        "uncached_input": 700,
+        "cached_input": 300,
+        "output": 50,
+    }
+    assert "relabelling" not in result
+
+
+def test_another_harness_at_another_version_or_model_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(
+        tmp_path, reference_plan().replace('"example-model-1"\n\n', '"other"\n\n', 1)
+    )
+    found = refused(experiment, reference_jobs(tmp_path, version="0.2.0"))
+    assert "candidate: a1__candidate-0 ran version 0.2.0 of the agent" in found
+    assert "candidate: a1__candidate-0 ran model example-model-1" in found
+
+
+def test_two_reference_arms_have_no_price_table(tmp_path: Path) -> None:
+    plan = reference_plan().replace(
+        f'[baseline]\nkind = "halter"\ncommit = "{BASELINE_COMMIT}"\nprofile = "{PROFILE_PATH}"\n',
+        '[baseline]\nkind = "reference"\nagent = "other-agent"\nversion = "1"\nmodel = "m"\n',
+    )
+    experiment = make_repo(tmp_path, plan)
+    assert "neither arm is a Halter build" in refused(experiment, [])
+
+
+def test_the_result_of_a_copy_is_unchanged_by_reading(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    first = counted(experiment, jobs).document
+    again = counted(experiment, jobs).document
+    assert first == again
+    assert copy.deepcopy(first) == first
+
+
+def test_rows_with_fewer_than_two_scored_tasks_are_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, plan_toml().replace('split = "dev"', 'split = "held-out"'))
+    trials = [made_up_trial("a4", arm, n, 1) for arm in ("baseline", "candidate") for n in (0, 1)]
+    job = write_job(tmp_path, trials, name="job-held-out")
+    for trial in trials:
+        arm = trial.agent.removeprefix("halter-")
+        write_record(job / trial.name / "agent", record_lines(COMMIT_OF_ARM[arm]))
+    assert "the task rows can't be counted: " in refused(experiment, [job])

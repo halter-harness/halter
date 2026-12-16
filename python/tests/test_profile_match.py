@@ -1,0 +1,101 @@
+"""Compare a record's profile with a profile file the way the binary would have applied it."""
+
+import copy
+import tomllib
+
+from made_up_experiment import PROFILE_TOML, RECORDED_PROFILE
+
+from halter_harness.profile_match import profile_as_applied, profile_differences
+
+
+def profile_file() -> dict:
+    return tomllib.loads(PROFILE_TOML)
+
+
+def test_a_record_of_the_same_profile_has_no_differences() -> None:
+    assert profile_differences(RECORDED_PROFILE, profile_file()) == []
+
+
+def test_each_differing_field_is_named_by_its_path() -> None:
+    recorded = copy.deepcopy(RECORDED_PROFILE)
+    recorded["model"]["effort"] = "high"
+    recorded["price_usd_per_million_tokens"]["output"] = 2.5
+    recorded["extra"] = 1
+    assert profile_differences(recorded, profile_file()) == [
+        "extra",
+        "model.effort",
+        "price_usd_per_million_tokens.output",
+    ]
+
+
+def test_a_field_only_the_file_has_is_named() -> None:
+    planned = profile_file()
+    planned["model"]["effort"] = "low"
+    assert profile_differences(RECORDED_PROFILE, planned) == ["model.effort"]
+
+
+def test_a_missing_max_output_tokens_is_the_binarys_64000_and_no_other() -> None:
+    assert profile_as_applied(profile_file())["model"]["max_output_tokens"] == 64_000
+    recorded = copy.deepcopy(RECORDED_PROFILE)
+    recorded["model"]["max_output_tokens"] = 32_000
+    assert profile_differences(recorded, profile_file()) == ["model.max_output_tokens"]
+
+
+def test_a_stated_max_output_tokens_is_kept() -> None:
+    planned = profile_file()
+    planned["model"]["max_output_tokens"] = 8_000
+    assert profile_as_applied(planned)["model"]["max_output_tokens"] == 8_000
+
+
+def test_a_context_table_fills_what_it_leaves_out_from_the_window() -> None:
+    planned = profile_file()
+    planned["context"] = {"keep_results": 4}
+    assert profile_as_applied(planned)["context"] == {
+        "clear_at_tokens": 160_000,
+        "keep_results": 4,
+        "clear_at_least_tokens": 20_000,
+    }
+
+
+def test_a_context_table_with_every_value_keeps_them() -> None:
+    planned = profile_file()
+    given = {"clear_at_tokens": 9, "keep_results": 8, "clear_at_least_tokens": 7}
+    planned["context"] = dict(given)
+    assert profile_as_applied(planned)["context"] == given
+
+
+def test_a_profile_without_a_context_table_gets_none() -> None:
+    assert "context" not in profile_as_applied(profile_file())
+
+
+def test_a_context_table_without_a_window_is_left_as_it_is() -> None:
+    planned = profile_file()
+    del planned["model"]["window_tokens"]
+    planned["context"] = {"keep_results": 4}
+    assert profile_as_applied(planned)["context"] == {"keep_results": 4}
+
+
+def test_applying_defaults_leaves_the_file_unchanged() -> None:
+    planned = profile_file()
+    planned["context"] = {}
+    before = copy.deepcopy(planned)
+    profile_as_applied(planned)
+    assert planned == before
+
+
+def test_numbers_match_by_value_but_never_a_truth_value() -> None:
+    recorded = copy.deepcopy(RECORDED_PROFILE)
+    recorded["price_usd_per_million_tokens"]["input"] = 1
+    planned = profile_file()
+    planned["price_usd_per_million_tokens"]["input"] = 1.0
+    assert profile_differences(recorded, planned) == []
+    recorded["price_usd_per_million_tokens"]["input"] = True
+    assert profile_differences(recorded, planned) == ["price_usd_per_million_tokens.input"]
+    recorded["price_usd_per_million_tokens"]["input"] = "1"
+    assert profile_differences(recorded, planned) == ["price_usd_per_million_tokens.input"]
+
+
+def test_a_table_against_a_plain_value_differs() -> None:
+    recorded = copy.deepcopy(RECORDED_PROFILE)
+    recorded["model"] = "example-model-1"
+    assert profile_differences(recorded, profile_file()) == ["model"]

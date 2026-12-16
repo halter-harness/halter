@@ -14,6 +14,7 @@ dependencies = [
 [project.scripts]
 halter-check-experiments = "halter_harness.check_experiments:main"
 halter-draw-tasks = "halter_harness.draw_tasks:main"
+halter-result = "halter_harness.halter_result:main"
 halter-split-tasks = "halter_harness.split_tasks:main"
 
 [dependency-groups]
