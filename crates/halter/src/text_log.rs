@@ -16,6 +16,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             manifest.workspace
         ),
         Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
+        Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
         Entry::TurnStarted { turn, .. } => format!("turn {turn}\n"),
         Entry::ModelCallFailed {
             attempt,
@@ -177,6 +178,23 @@ mod tests {
         assert_eq!(
             render(&line).as_deref(),
             Some("model call stopped on attempt 2\n")
+        );
+    }
+
+    #[test]
+    fn a_message_added_mid_run_is_shown_escaped() {
+        let line = Line {
+            seq: 4,
+            parent: Some(3),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry: Entry::UserMessage {
+                prompt: 1,
+                text: "also check leap years\u{1b}[2J".to_owned(),
+            },
+        };
+        assert_eq!(
+            render(&line).unwrap(),
+            "message: also check leap years\\u{1b}[2J\n"
         );
     }
 

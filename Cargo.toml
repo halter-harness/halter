@@ -11,6 +11,7 @@ repository = "https://github.com/halter-harness/halter"
 [workspace.dependencies]
 clap = { version = "4.6", features = ["derive", "string"] }
 futures-util = { version = "0.3", default-features = false }
+http = "1.4"
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 nix = { version = "0.32", default-features = false }
 reqwest = { version = "0.13", default-features = false }
