@@ -64,7 +64,8 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
             | Item::Command { .. }
             | Item::Edit { .. }
             | Item::NotRun { .. }
-            | Item::Notice { .. } => 0,
+            | Item::Notice { .. }
+            | Item::Message { .. } => 0,
         })
         .sum();
     let short_id: String = session.id.chars().take(SHORT_ID).collect();

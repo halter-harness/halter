@@ -153,6 +153,15 @@ pub(crate) fn notice_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<
     header(marks::NOTICE, rows, theme)
 }
 
+/// A message the user added while the prompt ran, as Halter read it.
+pub(crate) fn message_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let rows = wrap(&plain(text), text_width(width))
+        .into_iter()
+        .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
+        .collect();
+    header(marks::MESSAGE, rows, theme)
+}
+
 /// The command's text, bold, wrapped to the space beside the rail.
 fn command_spans(command: &str, width: usize) -> Vec<Vec<Span<'static>>> {
     wrap(&plain(command), text_width(width))
@@ -187,9 +196,10 @@ fn header(mark: &'static str, rows: Vec<Vec<Span<'static>>>, theme: &Theme) -> V
     lines
 }
 
-/// Halter's own notices are amber, since they ask for the user's attention. Its tools are teal.
+/// The user's messages are amber, as their prompt is, and so are Halter's own notices, since
+/// they ask for the user's attention. Its tools are teal.
 fn mark_colour(mark: &str, theme: &Theme) -> ratatui::style::Color {
-    if mark == marks::NOTICE {
+    if mark == marks::NOTICE || mark == marks::MESSAGE {
         theme.amber
     } else {
         theme.teal
@@ -424,7 +434,7 @@ fn text_width(width: usize) -> usize {
 }
 
 /// A line cut to `width` columns, ending in the folded mark when it was too long.
-fn cut(text: &str, width: usize) -> String {
+pub(crate) fn cut(text: &str, width: usize) -> String {
     if display_width(text) <= width {
         return text.to_owned();
     }

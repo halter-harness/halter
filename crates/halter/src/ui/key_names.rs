@@ -11,6 +11,8 @@ pub(crate) struct KeyNames {
     pub(crate) stop: &'static str,
     /// Control with D, which quits.
     pub(crate) quit: &'static str,
+    /// Escape, pressed twice to stop a run.
+    pub(crate) escape: &'static str,
     /// The key that goes back to the newest line: End, which a Mac without one sends as fn
     /// with the right arrow.
     pub(crate) newest: &'static str,
@@ -23,6 +25,7 @@ pub(crate) const MAC: KeyNames = KeyNames {
     stop: "⌃C",
     quit: "⌃D",
     newest: "fn→",
+    escape: "esc",
 };
 
 /// The labels elsewhere, in plain letters that every font has.
@@ -32,6 +35,7 @@ pub(crate) const OTHER: KeyNames = KeyNames {
     stop: "ctrl+c",
     quit: "ctrl+d",
     newest: "end",
+    escape: "esc",
 };
 
 /// The labels for the machine Halter was built for.

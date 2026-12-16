@@ -9,7 +9,9 @@ use ratatui::text::{Line, Span};
 
 use crate::text_log::shown;
 use crate::ui::state::{Activity, Item, seconds_between};
-use crate::ui::step_lines::{Run, command_lines, edit_lines, not_run_lines, notice_lines};
+use crate::ui::step_lines::{
+    Run, command_lines, edit_lines, message_lines, not_run_lines, notice_lines,
+};
 use crate::ui::theme::{Theme, marks};
 
 /// Empty columns on the left and the right of everything.
@@ -78,6 +80,10 @@ pub(crate) fn conversation_lines(
             Item::Notice { text } => {
                 lines.push(rail_row(theme));
                 lines.extend(notice_lines(text, width, theme));
+            }
+            Item::Message { text } => {
+                lines.push(rail_row(theme));
+                lines.extend(message_lines(text, width, theme));
             }
             Item::End {
                 end,
