@@ -50,6 +50,13 @@ def test_a_task_with_two_rows_for_one_arm_is_refused() -> None:
         paired_tasks([*rows, rows[0]])
 
 
+def test_equal_projects_read_from_a_file_are_the_same_project() -> None:
+    rows = task_rows("alpha", [graded(1)], [graded(0)], project="parser")
+    # Built at run time, as text read from a file is, so the two are equal but not one object.
+    rows[1] = {**rows[1], "project": "".join(["par", "ser"])}
+    assert paired_tasks(rows)[0].project == "parser"
+
+
 @pytest.mark.parametrize("other", ["elsewhere", "aaa"])
 def test_a_task_whose_arms_name_different_projects_is_refused(other: str) -> None:
     rows = task_rows("alpha", [graded(1)], [graded(0)])
