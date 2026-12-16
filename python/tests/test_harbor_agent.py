@@ -449,3 +449,79 @@ def test_the_eval_tool_grades_a_malformed_request_and_loses_a_rejected_certifica
     assert graded is not None and lost is not None
     assert COUNTED_FOR_CLASS[graded.__name__] is Counted.GRADED
     assert COUNTED_FOR_CLASS[lost.__name__] is Counted.LOST
+
+
+def test_a_finished_trial_leaves_its_trace_beside_the_record(setup_files: dict[str, Path]) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+    session.mkdir(parents=True)
+    shutil.copy(RECORD, session / "record.jsonl")
+    make_agent(setup_files).populate_context_post_run(AgentContext())
+    trace = json.loads((setup_files["logs"] / "trajectory.json").read_text())
+    assert trace["schema_version"] == "ATIF-v1.7"
+    assert trace["final_metrics"]["total_cost_usd"] == 0.00269
+
+
+def test_a_record_that_makes_no_trace_still_gives_harbor_its_tokens(
+    setup_files: dict[str, Path],
+) -> None:
+    sessions = setup_files["logs"] / "halter"
+    usage = {
+        "input_tokens": 100,
+        "cache_read_tokens": 20,
+        "cache_write_tokens": 3,
+        "output_tokens": 9,
+    }
+    write_prompt_ended(sessions / "0194f3a2-0000-7000-8000-000000000002", usage, 0.25)
+    context = AgentContext()
+    make_agent(setup_files).populate_context_post_run(context)
+    assert not (setup_files["logs"] / "trajectory.json").exists()
+    assert context.cost_usd == 0.25
+
+
+def test_a_trace_that_cant_be_written_still_gives_harbor_its_tokens(
+    setup_files: dict[str, Path],
+) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+    session.mkdir(parents=True)
+    shutil.copy(RECORD, session / "record.jsonl")
+    # A folder where the trace file would go makes the write fail.
+    (setup_files["logs"] / "trajectory.json").mkdir()
+    context = AgentContext()
+    make_agent(setup_files).populate_context_post_run(context)
+    assert context.cost_usd == 0.00269
+
+
+def test_a_link_planted_where_the_trace_goes_is_not_followed(
+    setup_files: dict[str, Path], tmp_path: Path
+) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+    session.mkdir(parents=True)
+    shutil.copy(RECORD, session / "record.jsonl")
+    target = tmp_path / "host-file.txt"
+    target.write_text("left alone\n")
+    (setup_files["logs"] / "trajectory.json").symlink_to(target)
+    make_agent(setup_files).populate_context_post_run(AgentContext())
+    assert target.read_text() == "left alone\n"
+    trace = setup_files["logs"] / "trajectory.json"
+    assert not trace.is_symlink()
+    assert json.loads(trace.read_text())["schema_version"] == "ATIF-v1.7"
+
+
+def test_a_dangling_link_planted_where_the_trace_goes_creates_nothing_outside(
+    setup_files: dict[str, Path], tmp_path: Path
+) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+    session.mkdir(parents=True)
+    shutil.copy(RECORD, session / "record.jsonl")
+    (setup_files["logs"] / "trajectory.json").symlink_to(tmp_path / "made-by-the-link.txt")
+    make_agent(setup_files).populate_context_post_run(AgentContext())
+    assert not (tmp_path / "made-by-the-link.txt").exists()
+
+
+def test_a_file_planted_where_the_trace_goes_is_replaced(setup_files: dict[str, Path]) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90"
+    session.mkdir(parents=True)
+    shutil.copy(RECORD, session / "record.jsonl")
+    (setup_files["logs"] / "trajectory.json").write_text("planted\n")
+    make_agent(setup_files).populate_context_post_run(AgentContext())
+    assert json.loads((setup_files["logs"] / "trajectory.json").read_text())["session_id"]

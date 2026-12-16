@@ -1,0 +1,336 @@
+"""Turn a Halter session record into an ATIF trace, the trace format Harbor and Phoenix read.
+
+ATIF refuses any field it doesn't define, so everything that is Halter's own travels in the
+`extra` data of the trace, a step, a tool call or a result. The totals come from the record's
+last `prompt_ended` line, so they hold the failed model calls too.
+"""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from harbor.models.trajectories import (
+    Agent,
+    FinalMetrics,
+    Metrics,
+    Observation,
+    ObservationResult,
+    Step,
+    ToolCall,
+    Trajectory,
+)
+
+ATIF_VERSION = "ATIF-v1.7"
+TRACE_FILENAME = "trajectory.json"
+
+
+class RecordNotTraceable(Exception):
+    """The record breaks a rule every Halter record keeps, so no trace can be made from it."""
+
+
+def trace_from_record(lines: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build the ATIF document for a session record's lines, checked by Harbor's own model.
+
+    Raises RecordNotTraceable when the first line is not the session's start, or when a tool's
+    result names a call no reply made.
+    """
+    if not lines or lines[0].get("type") != "session_started":
+        raise RecordNotTraceable("the record's first line is not session_started")
+    builder = _TraceBuilder(lines[0])
+    for line in lines[1:]:
+        builder.add(line)
+    return builder.finish().to_json_dict()
+
+
+def read_record(path: Path) -> list[dict[str, Any]]:
+    """Read a record's lines, dropping a last line cut short by a kill."""
+    lines: list[dict[str, Any]] = []
+    # Each line is decoded on its own, since a kill can cut the last one inside a character.
+    texts = path.read_bytes().splitlines()
+    for number, text in enumerate(texts, start=1):
+        try:
+            line = json.loads(text.decode())
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            # Only the last line can be torn: Halter writes each line whole before the next.
+            if number == len(texts):
+                break
+            raise RecordNotTraceable(f"{path}: line {number} is not JSON") from None
+        if not isinstance(line, dict):
+            raise RecordNotTraceable(f"{path}: line {number} is not a JSON object")
+        lines.append(line)
+    return lines
+
+
+@dataclass
+class _TraceBuilder:
+    """The trace so far, built one record line at a time."""
+
+    first: dict[str, Any]
+    steps: list[Step] = field(default_factory=list[Step])
+    # Halter's own notes waiting for the next step: clears, resumes and lines a later Halter
+    # adds. Failed and stopped model calls wait for the next reply instead.
+    waiting: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    waiting_for_reply: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    request_sha256: str | None = None
+    step_of_call: dict[str, Step] = field(default_factory=dict[str, Step])
+    file_hashes: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    endings: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    totals: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        prompt = self.first["prompt"]
+        self.steps.append(
+            Step(
+                step_id=1,
+                timestamp=self.first["ts"],
+                source="system",
+                message=prompt["text"],
+                extra={"prompt_version": prompt["version"], "prompt_sha256": prompt["sha256"]},
+            ),
+        )
+
+    def add(self, line: dict[str, Any]) -> None:
+        """Fold one record line into the trace."""
+        kind = line["type"]
+        if kind in ("prompt_started", "user_message"):
+            self._add_user(line)
+        elif kind == "turn_started":
+            self.request_sha256 = line["request_sha256"]
+        elif kind == "assistant_message":
+            self._add_reply(line)
+        elif kind == "tool_call_started":
+            self._add_file_hashes(line)
+        elif kind == "tool_call_finished":
+            self._add_result(line)
+        elif kind in ("model_call_failed", "model_call_stopped"):
+            self.waiting_for_reply.append(_without_position(line))
+        elif kind == "prompt_ended":
+            self._add_ending(line)
+        else:
+            # context_cleared, session_resumed and any line a later Halter adds go on the next
+            # step as they are.
+            self.waiting.append(_without_position(line))
+
+    def finish(self) -> Trajectory:
+        """The finished trace, with the record's totals and every note no step took."""
+        extra: dict[str, Any] = {
+            "halter": self.first["halter"],
+            "mode": self.first["mode"],
+            "profile_sha256": self.first["profile_sha256"],
+            "limits": self.first["limits"],
+            "prompt_endings": self.endings,
+        }
+        if "project_instructions" in self.first:
+            extra["project_instructions"] = self.first["project_instructions"]
+        if self.waiting or self.waiting_for_reply:
+            left = self.waiting + self.waiting_for_reply
+            extra["after_last_step"] = sorted(left, key=lambda line: line["ts"])
+        return Trajectory(
+            schema_version=ATIF_VERSION,
+            session_id=self.first["session_id"],
+            agent=_agent(self.first),
+            steps=self.steps,
+            final_metrics=_final_metrics(self.totals, len(self.steps)),
+            extra=extra,
+        )
+
+    def _add_ending(self, line: dict[str, Any]) -> None:
+        # A model call that failed or stopped after the prompt's last reply belongs to this
+        # prompt's ending, not to the first reply of the next prompt.
+        ending = {
+            key: value
+            for key, value in _without_position(line).items()
+            if key not in ("type", "ts", "prompt_totals", "session_totals")
+        }
+        if self.waiting_for_reply:
+            ending["calls_after_last_reply"] = self.waiting_for_reply
+            self.waiting_for_reply = []
+        self.endings.append(ending)
+        self.totals = line["session_totals"]
+
+    def _add_user(self, line: dict[str, Any]) -> None:
+        extra: dict[str, Any] = {"prompt": line["prompt"]}
+        if line["type"] == "user_message":
+            extra["sent_mid_run"] = True
+        self.steps.append(
+            Step(
+                step_id=len(self.steps) + 1,
+                timestamp=line["ts"],
+                source="user",
+                message=line["text"],
+                extra=self._take_waiting(extra),
+            )
+        )
+
+    def _add_reply(self, line: dict[str, Any]) -> None:
+        extra: dict[str, Any] = {"turn": line["turn"], "stop": line["stop"]}
+        if line.get("backend") is not None:
+            extra["backend"] = line["backend"]
+        if self.request_sha256 is not None:
+            extra["request_sha256"] = self.request_sha256
+        usage = line.get("usage")
+        if usage is not None:
+            extra["cache_write_tokens"] = usage["cache_write_tokens"]
+        if self.waiting_for_reply:
+            extra["calls_before_this_reply"] = self.waiting_for_reply
+            self.waiting_for_reply = []
+        calls = [_tool_call(block) for block in line["blocks"] if block["type"] != "text"]
+        step = Step(
+            step_id=len(self.steps) + 1,
+            timestamp=line["ts"],
+            source="agent",
+            model_name=line["model"],
+            message="\n\n".join(
+                block["text"] for block in line["blocks"] if block["type"] == "text"
+            ),
+            reasoning_content=_reasoning(line["provider_content"]),
+            tool_calls=calls or None,
+            metrics=_metrics(usage, line.get("cost_usd")),
+            extra=self._take_waiting(extra),
+        )
+        self.steps.append(step)
+        for call in calls:
+            self.step_of_call[call.tool_call_id] = step
+
+    def _add_file_hashes(self, line: dict[str, Any]) -> None:
+        # An edit names the file's hash before and after, which the viewer can't show otherwise.
+        hashes = {key: line[key] for key in ("before_sha256", "after_sha256") if line.get(key)}
+        if hashes:
+            self.file_hashes[line["call_id"]] = hashes
+
+    def _add_result(self, line: dict[str, Any]) -> None:
+        step = self.step_of_call.get(line["call_id"])
+        if step is None:
+            raise RecordNotTraceable(
+                f"line {line['seq']}: a result for unknown call {line['call_id']}"
+            )
+        extra = {
+            key: line[key]
+            for key in ("status", "exit_code", "duration_ms", "output_file", "bytes_left_out")
+            if line.get(key) is not None
+        }
+        extra.update(self.file_hashes.pop(line["call_id"], {}))
+        if step.observation is None:
+            step.observation = Observation(results=[])
+        step.observation.results.append(
+            ObservationResult(source_call_id=line["call_id"], content=line["output"], extra=extra)
+        )
+
+    def _take_waiting(self, extra: dict[str, Any]) -> dict[str, Any]:
+        if self.waiting:
+            extra["before_this_step"] = self.waiting
+            self.waiting = []
+        return extra
+
+
+def _without_position(line: dict[str, Any]) -> dict[str, Any]:
+    """A record line without its place in the record, which the trace's order already gives."""
+    return {key: value for key, value in line.items() if key not in ("seq", "parent")}
+
+
+def _agent(first: dict[str, Any]) -> Agent:
+    """The agent: Halter's version with its commit, the model and the tools it offered."""
+    halter = first["halter"]
+    version = f"{halter['version']}+{halter['commit']}" + ("-dirty" if halter["dirty"] else "")
+    return Agent(
+        name="halter",
+        version=version,
+        model_name=first["profile"]["model"]["id"],
+        tool_definitions=[
+            {
+                "type": "function",
+                "function": {
+                    "name": tool["name"],
+                    "description": tool["description"],
+                    "parameters": tool["input_schema"],
+                },
+            }
+            for tool in first["tools"]
+        ],
+    )
+
+
+def _tool_call(block: dict[str, Any]) -> ToolCall:
+    """A tool call of a reply. A call whose input was not JSON keeps its text in the extra data."""
+    if block["type"] == "tool_call":
+        arguments = (
+            block["input"] if isinstance(block["input"], dict) else {"input": block["input"]}
+        )
+        return ToolCall(tool_call_id=block["id"], function_name=block["name"], arguments=arguments)
+    return ToolCall(
+        tool_call_id=block["id"],
+        function_name=block["name"],
+        arguments={},
+        extra={"arguments_text": block["arguments"], "not_json_because": block["error"]},
+    )
+
+
+def _metrics(usage: dict[str, Any] | None, cost_usd: float | None) -> Metrics | None:
+    """A reply's tokens, with every input token in the prompt count, as ATIF counts them."""
+    if usage is None:
+        return None if cost_usd is None else Metrics(cost_usd=cost_usd)
+    return Metrics(
+        prompt_tokens=_prompt_tokens(usage),
+        completion_tokens=usage["output_tokens"],
+        cached_tokens=usage["cache_read_tokens"],
+        cost_usd=cost_usd,
+    )
+
+
+def _final_metrics(totals: dict[str, Any] | None, step_count: int) -> FinalMetrics:
+    """The session's totals from its last `prompt_ended` line, or only the step count."""
+    if totals is None:
+        return FinalMetrics(total_steps=step_count)
+    usage = totals["usage"]
+    return FinalMetrics(
+        total_prompt_tokens=_prompt_tokens(usage),
+        total_completion_tokens=usage["output_tokens"],
+        total_cached_tokens=usage["cache_read_tokens"],
+        total_cost_usd=totals["cost_usd"],
+        total_steps=step_count,
+        extra={"turns": totals["turns"], "cache_write_tokens": usage["cache_write_tokens"]},
+    )
+
+
+def _prompt_tokens(usage: dict[str, Any]) -> int:
+    """Every token the model read: new, read from the cache and written to it."""
+    return usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
+
+
+def _reasoning(provider_content: dict[str, Any]) -> str | None:
+    """The reasoning a reply carried, in the shape of the API it came from, or None.
+
+    The record keeps each reply in its provider's own shape, so this is the one place outside
+    the Rust adapters that knows those two shapes.
+    """
+    message = provider_content["message"]
+    if not isinstance(message, dict):
+        return None
+    if provider_content["provider"] == "openai-compatible":
+        return _openai_compatible_reasoning(message)
+    content = message.get("content")
+    if not isinstance(content, list):
+        return None
+    thinking = [
+        part["thinking"]
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "thinking" and part.get("thinking")
+    ]
+    return "\n\n".join(thinking) or None
+
+
+def _openai_compatible_reasoning(message: dict[str, Any]) -> str | None:
+    """Reasoning as OpenAI-compatible servers send it, under whichever name a server uses.
+
+    Servers name it `reasoning_content` or `reasoning`, or send `reasoning_details`, a list
+    whose text and summary entries are readable and whose encrypted entries are not.
+    """
+    pieces = [message.get("reasoning_content"), message.get("reasoning")]
+    details = message.get("reasoning_details")
+    if isinstance(details, list):
+        for detail in details:
+            if isinstance(detail, dict):
+                pieces.extend([detail.get("text"), detail.get("summary")])
+    readable = [piece for piece in pieces if isinstance(piece, str) and piece]
+    return "\n\n".join(readable) or None
