@@ -104,7 +104,37 @@ pub(crate) fn failure_for_status(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use futures_util::stream::{self, StreamExt};
+    use reqwest::Body;
+
     use super::*;
+
+    /// A response with this status and a retry-after of 5 seconds, whose body sends `start` and
+    /// then nothing more, without ending.
+    fn stalling(status: u16, start: &'static str) -> Response {
+        let body = stream::iter([Ok::<_, std::io::Error>(start)]).chain(stream::pending());
+        let response = http::Response::builder()
+            .status(status)
+            .header("retry-after", "5")
+            .body(Body::wrap_stream(body))
+            .expect("the parts make a valid response");
+        Response::from(response)
+    }
+
+    // No socket is involved, so the paused clock can only jump once the body has stalled.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_stalls_part_way_still_gives_its_status_and_retry_after() {
+        let started = tokio::time::Instant::now();
+
+        let error = ErrorResponse::read(stalling(429, "{\"type\":\"error\",")).await;
+
+        assert_eq!(error.status, 429);
+        assert_eq!(error.retry_after_ms, Some(5000));
+        assert_eq!(error.body, Value::Null);
+        assert_eq!(started.elapsed(), Duration::from_secs(300));
+    }
 
     #[test]
     fn each_status_maps_to_its_failure() {

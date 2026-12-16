@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 /// A request as the server read it.
 #[derive(Debug, Clone)]
@@ -79,13 +81,6 @@ impl Reply {
         }
     }
 
-    /// After the reply's status, headers and body, holds the connection open and sends nothing
-    /// more.
-    pub(crate) fn then_silence(mut self) -> Self {
-        self.then = Then::KeepQuiet;
-        self
-    }
-
     pub(crate) fn with_header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_owned(), value.to_owned()));
         self
@@ -95,6 +90,7 @@ impl Reply {
 pub(crate) struct ScriptedServer {
     base_url: String,
     requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    quiet: Arc<Notify>,
     task: JoinHandle<()>,
 }
 
@@ -105,17 +101,20 @@ impl ScriptedServer {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
+        let quiet = Arc::new(Notify::new());
+        let gone_quiet = Arc::clone(&quiet);
         let task = tokio::spawn(async move {
             for reply in replies {
                 let (mut connection, _) = listener.accept().await.unwrap();
                 let request = read_request(&mut connection).await;
                 recorded.lock().unwrap().push(request);
-                write_reply(&mut connection, reply).await;
+                write_reply(&mut connection, reply, &gone_quiet).await;
             }
         });
         Self {
             base_url,
             requests,
+            quiet,
             task,
         }
     }
@@ -126,6 +125,19 @@ impl ScriptedServer {
 
     pub(crate) fn requests(&self) -> Vec<RecordedRequest> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// Waits until a reply has gone quiet, then pauses the test's clock and returns the time
+    /// it paused at. From then on the clock jumps straight to the next timer whenever the
+    /// runtime is idle, so a stall limit of minutes passes at once.
+    ///
+    /// The clock must run while the connection opens: a paused clock jumps whenever no socket
+    /// is ready at that instant, and on macOS a loopback connection is not always ready yet,
+    /// so the client's connect limit would fire first.
+    pub(crate) async fn pause_time_once_quiet(&self) -> Instant {
+        self.quiet.notified().await;
+        tokio::time::pause();
+        Instant::now()
     }
 }
 
@@ -176,7 +188,7 @@ async fn read_more(connection: &mut TcpStream, bytes: &mut Vec<u8>) {
     bytes.extend_from_slice(&buffer[..read]);
 }
 
-async fn write_reply(connection: &mut TcpStream, reply: Reply) {
+async fn write_reply(connection: &mut TcpStream, reply: Reply, gone_quiet: &Notify) {
     if reply.status != 0 {
         // No length is given and the connection closes after the body, so the body ends
         // wherever the stored reply ends, even part way through an event.
@@ -196,6 +208,9 @@ async fn write_reply(connection: &mut TcpStream, reply: Reply) {
     }
     match reply.then {
         Then::Close => connection.shutdown().await.unwrap(),
-        Then::KeepQuiet => std::future::pending().await,
+        Then::KeepQuiet => {
+            gone_quiet.notify_one();
+            std::future::pending::<()>().await;
+        }
     }
 }
