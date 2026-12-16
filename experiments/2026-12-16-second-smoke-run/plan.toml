@@ -1,0 +1,40 @@
+schema_version = 1
+title = "Second smoke run: Halter with the meter and output files on the same 10 tasks"
+hypothesis = """
+Halter still runs inside Harbor end to end after the meter, the output files, the project
+instructions and clearing were added. It repeats the first smoke run: the same 10 tasks, listed in
+that run's notes, with the same model, caps and one try each. Like the first, it has one arm, so
+nothing is compared and how many tasks are solved is written down but is not part of the pass.
+Halter is the commit on main when the run starts, from a static Linux build of it; the commit is
+in each record's first line and in Harbor's agent version. The profile now names the window, and
+it has no [context] table, so nothing is cleared. The run also collects what the first one
+missed: the run time of each trial, and the DeepSeek snapshot named on DeepSeek's pricing page on
+the day, next to the backend each reply records. `halter meter` over each record gives each
+trial's tokens, cost and cold calls. A call the meter marks cold is looked at in the notes: a
+cold call with no clear and no long pause is either a real cache miss or a sign that the half
+rule flags healthy calls, and in that case the rule changes before the work is called done.
+"""
+change = "None. One arm, to check that the harness still works inside the benchmark sandbox."
+tries_per_task = 1
+cost_cap_usd = 25.0
+
+[baseline]
+git_ref = "main"
+profile = "harbor/deepseek-flash.toml"
+
+[candidate]
+git_ref = "main"
+profile = "harbor/deepseek-flash.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+
+[tasks]
+dataset = "terminal-bench/terminal-bench"
+dataset_version = "4.1.0"
+split = "dev"
+
+[pass_rule]
+confidence = 0.90
+rule = "No interval: pass when all 10 trials end with a Halter end reason, every record fits schemas/record.schema.json, every result whose output was cut names a file that exists in the trial's outputs folder, and each trial has its run time and its halter meter table in the notes."
