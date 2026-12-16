@@ -403,6 +403,14 @@ async fn run_both(
             Request::ExitAtOnce => exit_at_once_from_the_screen(&open_program, &editor_file),
         },
     };
+    closed_with(finished, screen)
+}
+
+/// What the screen showed last, or the outcome of a session or a screen that failed.
+fn closed_with(
+    finished: Result<(), Outcome>,
+    screen: thread::Result<std::io::Result<State>>,
+) -> Result<State, Outcome> {
     match (finished, screen) {
         (Err(outcome), _) => Err(outcome),
         (Ok(()), Err(_)) => Err(Outcome::Bug("the screen's thread panicked".to_owned())),
