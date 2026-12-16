@@ -1,0 +1,76 @@
+# Terminal-Bench 2.1 tasks that share their material, read from the tasks in
+# github.com/harbor-framework/terminal-bench-2-1 at commit 12b7565. Terminal-Bench has no projects,
+# so the split keeps each family on one side, the way it keeps a DeepSWE project. A pair that only
+# tests a similar skill on different material, such as the two DNA primer tasks, is left apart.
+
+[[family]]
+benchmark = "terminal-bench"
+name = "feal-cipher"
+reason = "Both attack the same FEAL-like cipher, given once in Python and once in C."
+tasks = [
+  "terminal-bench/feal-differential-cryptanalysis",
+  "terminal-bench/feal-linear-cryptanalysis",
+]
+
+[[family]]
+benchmark = "terminal-bench"
+name = "html-javascript-filter"
+reason = "One writes a filter that strips JavaScript from HTML; the other is given such a filter and must get past it."
+tasks = [
+  "terminal-bench/filter-js-from-html",
+  "terminal-bench/break-filter-js-from-html",
+]
+
+[[family]]
+benchmark = "terminal-bench"
+name = "path-tracer"
+reason = "Both are built on the same path-tracing C program, orig.c, which differs only in one constant."
+tasks = [
+  "terminal-bench/path-tracing",
+  "terminal-bench/path-tracing-reverse",
+]
+
+[[family]]
+benchmark = "terminal-bench"
+name = "alpine-in-qemu"
+reason = "Both boot the same Alpine 3.19 ISO in QEMU and reach it from the host."
+tasks = [
+  "terminal-bench/qemu-alpine-ssh",
+  "terminal-bench/qemu-startup",
+]
+
+[[family]]
+benchmark = "terminal-bench"
+name = "doom-on-mips"
+reason = "Both use the same doomgeneric source, WAD and vm.js runner; each task's input is the other's output."
+tasks = [
+  "terminal-bench/make-doom-for-mips",
+  "terminal-bench/make-mips-interpreter",
+]
+
+[[family]]
+benchmark = "terminal-bench"
+name = "corewars-pmars"
+reason = "Both use the pMARS simulator and the same classic warriors; one builds pMARS, the other plays on it."
+tasks = [
+  "terminal-bench/build-pmars",
+  "terminal-bench/winning-avg-corewars",
+]
+
+[[family]]
+benchmark = "terminal-bench"
+name = "fibonacci-polyglot"
+reason = "Both ask for one source file that prints Fibonacci numbers under two compilers, so one solution's trick solves the other."
+tasks = [
+  "terminal-bench/polyglot-c-py",
+  "terminal-bench/polyglot-rust-c",
+]
+
+[[family]]
+benchmark = "terminal-bench"
+name = "git-push-deploy"
+reason = "Both set up a git server over SSH whose post-receive hook publishes each push to a web server."
+tasks = [
+  "terminal-bench/configure-git-webserver",
+  "terminal-bench/git-multibranch",
+]

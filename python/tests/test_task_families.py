@@ -122,3 +122,14 @@ def test_a_misspelt_table_name_is_refused(tmp_path: Path, table: str):
 def test_a_family_with_an_unknown_key_is_refused(tmp_path: Path):
     text = family().replace("tasks = [", 'task = "example/c"\ntasks = [')
     assert "family 1: has keys a family doesn't have: ['task']" in reasons_for(tmp_path, text)
+
+
+def test_the_committed_map_reads_with_every_family_in_terminal_bench():
+    path = Path(__file__).parents[2] / "experiments" / "splits" / "harness-board-families.toml"
+
+    family_of = read_families(path)
+
+    assert not isinstance(family_of, FamiliesRefused), family_of
+    assert {benchmark for benchmark, _ in family_of} == {"terminal-bench"}
+    assert all(task.startswith("terminal-bench/") for _, task in family_of)
+    assert len(set(family_of.values())) == 8
