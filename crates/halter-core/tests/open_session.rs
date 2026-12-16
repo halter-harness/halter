@@ -137,6 +137,7 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailur
         stop,
         usage: Some(Usage::default()),
         model: "example-model-1".to_owned(),
+        backend: None,
     })
 }
 
