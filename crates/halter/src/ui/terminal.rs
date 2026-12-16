@@ -33,17 +33,23 @@ pub(crate) enum Mouse {
 /// On failure the terminal is put back before the error is returned.
 pub(crate) fn take_over(mouse: Mouse) -> io::Result<Screen> {
     restore_on_panic();
-    let taken = enable_raw_mode()
+    let taken = take_back(mouse).and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout())));
+    if taken.is_err() {
+        give_back();
+    }
+    taken
+}
+
+/// Takes the terminal again after it was given back for a while, as for the pager: the
+/// alternate screen, raw mode, marked pastes and the mouse as asked. The caller redraws every
+/// cell afterwards, since the alternate screen may hold anything by then.
+pub(crate) fn take_back(mouse: Mouse) -> io::Result<()> {
+    enable_raw_mode()
         .and_then(|()| execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste))
         .and_then(|()| match mouse {
             Mouse::Taken => execute!(io::stdout(), EnableMouseCapture),
             Mouse::LeftToTerminal => Ok(()),
         })
-        .and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout())));
-    if taken.is_err() {
-        give_back();
-    }
-    taken
 }
 
 /// Puts the terminal back as it was found: gives the mouse back, leaves the alternate screen,

@@ -6,11 +6,10 @@ use std::fmt::Write as _;
 use halter_core::event::Totals;
 use halter_core::model::Usage;
 use jiff::Timestamp;
-use ratatui::backend::IntoCrossterm;
-use ratatui::crossterm::style::{Attribute, SetAttribute, SetBackgroundColor, SetForegroundColor};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+use crate::ui::ansi_text::ansi_text;
 use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration};
 use crate::ui::state::{Activity, Item, State};
 use crate::ui::theme::Theme;
@@ -43,10 +42,7 @@ pub(crate) fn exit_print(
     let mut lines = conversation_lines(&state.items, Activity::Idle, now, width, theme);
     lines.push(Line::default());
     lines.extend(summary_lines(state, session, theme));
-    lines
-        .iter()
-        .map(|line| ansi_line(line, theme) + "\n")
-        .collect()
+    ansi_text(&lines, theme)
 }
 
 /// The session's totals in two lines, then the command that carries it on.
@@ -141,70 +137,9 @@ fn grouped(number: u64) -> String {
     out
 }
 
-/// One line as text with the terminal's escape codes for its colours, fills and weights. Spaces
-/// at its end with no fill behind them are left out.
-///
-/// Text in the theme's ordinary colour with no fill behind it takes the terminal's own colour,
-/// which can be read on its background whether that is dark or light.
-fn ansi_line(line: &Line, theme: &Theme) -> String {
-    let mut spans: Vec<(Style, &str)> = line
-        .spans
-        .iter()
-        .map(|span| {
-            let mut style = line.style.patch(span.style);
-            if style.bg.is_none() && style.fg == Some(theme.text) {
-                style.fg = None;
-            }
-            (style, span.content.as_ref())
-        })
-        .collect();
-    while let Some((style, text)) = spans.last_mut() {
-        if style.bg.is_some() {
-            break;
-        }
-        *text = text.trim_end_matches(' ');
-        if !text.is_empty() {
-            break;
-        }
-        spans.pop();
-    }
-    spans
-        .into_iter()
-        .map(|(style, text)| styled(style, text))
-        .collect()
-}
-
-/// Text wrapped in the escape codes for its style, and a reset after it.
-fn styled(style: Style, text: &str) -> String {
-    let mut codes = String::new();
-    // Writing to a String cannot fail.
-    if let Some(color) = style.fg {
-        let _ = write!(codes, "{}", SetForegroundColor(color.into_crossterm()));
-    }
-    if let Some(color) = style.bg {
-        let _ = write!(codes, "{}", SetBackgroundColor(color.into_crossterm()));
-    }
-    for (modifier, attribute) in [
-        (Modifier::BOLD, Attribute::Bold),
-        (Modifier::DIM, Attribute::Dim),
-        (Modifier::ITALIC, Attribute::Italic),
-        (Modifier::UNDERLINED, Attribute::Underlined),
-        (Modifier::CROSSED_OUT, Attribute::CrossedOut),
-    ] {
-        if style.add_modifier.contains(modifier) {
-            let _ = write!(codes, "{}", SetAttribute(attribute));
-        }
-    }
-    if codes.is_empty() {
-        return text.to_owned();
-    }
-    format!("{codes}{text}{}", SetAttribute(Attribute::Reset))
-}
-
 #[cfg(test)]
 mod tests {
     use halter_core::event::EndReason;
-    use ratatui::style::Color;
 
     use super::*;
     use crate::ui::theme::DARK;
@@ -338,52 +273,5 @@ mod tests {
         assert_eq!(grouped(1_234_567), "1,234,567");
         assert_eq!(counted(1, "turn"), "1 turn");
         assert_eq!(counted(1_000, "turn"), "1,000 turns");
-    }
-
-    #[test]
-    fn a_style_becomes_escape_codes_with_a_reset_after_the_text() {
-        let line = Line::from(vec![
-            Span::styled(
-                "fix",
-                Style::new()
-                    .fg(Color::Rgb(1, 2, 3))
-                    .bg(Color::Rgb(4, 5, 6))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" plain   "),
-        ]);
-
-        assert_eq!(
-            ansi_line(&line, &DARK),
-            "\u{1b}[38;2;1;2;3m\u{1b}[48;2;4;5;6m\u{1b}[1mfix\u{1b}[0m plain"
-        );
-    }
-
-    #[test]
-    fn spaces_with_a_fill_behind_them_are_kept_at_the_end() {
-        let line = Line::from(vec![
-            Span::raw("   "),
-            Span::styled("    ", Style::new().bg(Color::Rgb(4, 5, 6))),
-            Span::raw("   "),
-        ]);
-
-        assert_eq!(
-            ansi_line(&line, &DARK),
-            "   \u{1b}[48;2;4;5;6m    \u{1b}[0m"
-        );
-    }
-
-    #[test]
-    fn ordinary_text_takes_the_terminal_colour_unless_it_sits_on_a_fill() {
-        let ordinary = Style::new().fg(DARK.text);
-        let line = Line::from(vec![
-            Span::styled("reply ", ordinary),
-            Span::styled("band", ordinary.bg(DARK.band_fill)),
-        ]);
-
-        let printed = ansi_line(&line, &DARK);
-
-        assert!(printed.starts_with("reply "), "{printed:?}");
-        assert!(printed.contains("\u{1b}[38;2;"), "{printed:?}");
     }
 }

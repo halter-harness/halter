@@ -36,6 +36,9 @@ const GIVE_MOUSE_BACK: &str = "\u{1b}[?1000l";
 /// taken.
 const WHEEL_UP: &str = "\u{1b}[<64;10;10M";
 
+/// Clears the whole screen.
+const CLEAR_SCREEN: &str = "\u{1b}[2J";
+
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
 
@@ -54,7 +57,22 @@ impl Written {
     /// Reads until halter has written `wanted` or `done` holds. Fails after 3 seconds with no
     /// output instead of hanging.
     fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
-        while !(self.text().contains(wanted) || done()) {
+        self.wait_for_seen(wanted, |seen| {
+            String::from_utf8_lossy(seen).contains(wanted) || done()
+        });
+    }
+
+    /// Waits until halter has written `wanted` after the first `from` bytes.
+    fn wait_for_after(&mut self, wanted: &str, from: usize) {
+        self.wait_for_seen(wanted, |seen| {
+            String::from_utf8_lossy(&seen[from..]).contains(wanted)
+        });
+    }
+
+    /// Reads until `done` holds for what halter has written. Fails after 3 seconds with no
+    /// output instead of hanging, naming `wanted`.
+    fn wait_for_seen(&mut self, wanted: &str, done: impl Fn(&[u8]) -> bool) {
+        while !done(&self.seen) {
             let mut ready = [PollFd::new(self.screen.as_fd(), PollFlags::POLLIN)];
             let count = poll(&mut ready, PollTimeout::from(3_000_u16)).unwrap();
             assert!(
@@ -98,6 +116,12 @@ impl OnTerminal {
 
     /// Starts halter with `flags` and this folder's sessions folder.
     fn start_with(scratch: &Scratch, flags: &[&str]) -> OnTerminal {
+        OnTerminal::start_with_env(scratch, flags, &[])
+    }
+
+    /// Starts halter with `flags`, this folder's sessions folder and the environment variables
+    /// in `env` added.
+    fn start_with_env(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
         let size = Winsize {
             ws_row: 38,
             ws_col: 100,
@@ -113,6 +137,7 @@ impl OnTerminal {
         let mut command = scratch.halter(&args);
         let child = command
             .env("TERM", "xterm-256color")
+            .envs(env.iter().copied())
             .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
             .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
             .stderr(Stdio::from(pty.slave.try_clone().unwrap()))
@@ -286,6 +311,105 @@ fn the_mouse_wheel_scrolls_back_through_a_long_reply() {
     for wanted in ["Line 1 of the reply.", "Line 60 of the reply."] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
+}
+
+/// What the test's pager writes once it has saved what it was shown.
+const PAGER_READY: &str = "[the pager has the text]";
+
+/// Starts halter with a pager that saves what it is shown to `shown.txt` in the scratch folder,
+/// then waits for one key from the terminal, as a person reading it would.
+fn start_with_saving_pager(scratch: &Scratch) -> OnTerminal {
+    let profile = scratch.path().join("profile.toml");
+    let shown = scratch.path().join("shown.txt");
+    // The pager's standard input is the text, so it reads its key from standard error, which
+    // is the terminal, as a pager reads from the terminal.
+    let pager = format!(
+        "cat > '{}'; printf '{PAGER_READY}' >&2; head -c 1 <&2 > /dev/null",
+        shown.display()
+    );
+    OnTerminal::start_with_env(
+        scratch,
+        &["--profile", profile.to_str().unwrap()],
+        &[("PAGER", &pager)],
+    )
+}
+
+#[test]
+fn control_t_shows_the_conversation_in_the_pager_and_the_screen_comes_back() {
+    let server = ModelServer::start(vec![text("The dates are fixed."), text("Test added.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = start_with_saving_pager(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+    let before_the_pager = halter.written.seen.len();
+
+    halter.press("\u{14}");
+    halter.written.wait_for_after(PAGER_READY, before_the_pager);
+    let after_the_pager = halter.written.seen.len();
+    // The terminal is back in its normal mode for the pager, so a key reaches it with Enter.
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_after(ENTER_ALTERNATE_SCREEN, after_the_pager);
+    // The pager left anything on the alternate screen, so it is cleared and drawn again.
+    halter.written.wait_for_after(CLEAR_SCREEN, after_the_pager);
+    halter.press("add a test\r");
+    halter.written.wait_until("the second prompt's end", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    let shown = std::fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
+    for wanted in ["fix the dates", "The dates are fixed."] {
+        assert!(shown.contains(wanted), "{wanted:?} in {shown:?}");
+    }
+}
+
+#[test]
+fn a_terminate_signal_while_the_pager_is_open_ends_it_and_gives_the_terminal_back() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = start_with_saving_pager(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+    let before_the_pager = halter.written.seen.len();
+    halter.press("\u{14}");
+    halter.written.wait_for_after(PAGER_READY, before_the_pager);
+
+    // The pager waits for a key that never comes, so only Halter can end it.
+    let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+}
+
+#[test]
+fn control_y_sends_the_latest_reply_to_the_clipboard() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+
+    halter.press("\u{19}");
+    // OSC 52 with "The dates are fixed." in base64.
+    halter
+        .written
+        .wait_for("\u{1b}]52;c;VGhlIGRhdGVzIGFyZSBmaXhlZC4=\u{7}");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]
