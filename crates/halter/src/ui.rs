@@ -11,6 +11,7 @@ mod editor;
 mod exit_print;
 mod foreground;
 mod git_branch;
+mod glyphs;
 mod item_lines;
 mod key_list;
 mod key_names;
@@ -48,6 +49,7 @@ use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::run::profile;
 use crate::signals::{Request, Signals, exit_at_once};
 use crate::ui::background::Shade;
+use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
 use crate::ui::state::{Action, State};
 use crate::ui::terminal::Mouse;
@@ -222,6 +224,11 @@ async fn run_both(
         variable("COLORTERM").as_deref(),
         variable("TERM").as_deref(),
     );
+    let glyphs = Glyphs::from_locale(
+        variable("LC_ALL").as_deref(),
+        variable("LC_CTYPE").as_deref(),
+        variable("LANG").as_deref(),
+    );
     // Asked for whatever the theme, so a later /theme auto has the answer. The screen's other
     // settings, the mouse above all, come after, so nothing else is reported meanwhile.
     let background = match colour_support {
@@ -252,6 +259,7 @@ async fn run_both(
         state.use_settings(settings, settings_problem);
         state.colour_support = colour_support;
         state.background = background;
+        state.glyphs = glyphs;
         let ran = driver::run_screen(
             &mut screen,
             &mut state,
