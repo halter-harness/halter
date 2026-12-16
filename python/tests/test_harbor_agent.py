@@ -21,6 +21,7 @@ from harbor.agents.installed.base import (
     ApiUsageLimitError,
     ContextWindowExceededError,
     ModelNotFoundError,
+    NetworkConnectionError,
     NonZeroAgentExitCodeError,
     OutputTokenExceededError,
     UnknownApiError,
@@ -28,12 +29,15 @@ from harbor.agents.installed.base import (
 from harbor.models.agent.context import AgentContext
 
 from halter_harness import harbor_agent
+from halter_harness.error_classes import COUNTED_FOR_CLASS, Counted
 from halter_harness.harbor_agent import (
     BINARY,
     CERTIFICATES,
     INSTRUCTION,
     PROFILE,
     HalterAgent,
+    HalterBaseline,
+    HalterCandidate,
     error_for_last_line,
     stop_command,
 )
@@ -100,8 +104,10 @@ def setup_files(tmp_path: Path) -> dict[str, Path]:
     return {"binaries": binaries, "profile": profile, "logs": logs}
 
 
-def make_agent(files: dict[str, Path], **settings: Any) -> HalterAgent:
-    return HalterAgent(
+def make_agent(
+    files: dict[str, Path], form: type[HalterAgent] = HalterAgent, **settings: Any
+) -> HalterAgent:
+    return form(
         logs_dir=files["logs"],
         binaries=str(files["binaries"]),
         profile=str(files["profile"]),
@@ -141,9 +147,9 @@ def test_an_early_ending_gets_its_harbor_error(reason: str, error: type) -> None
         ("auth_failed", AgentAuthenticationError),
         ("model_not_found", ModelNotFoundError),
         ("context_too_long", ContextWindowExceededError),
-        ("bad_request", UnknownApiError),
+        ("bad_request", NonZeroAgentExitCodeError),
         ("bad_reply", UnknownApiError),
-        ("certificate_rejected", NonZeroAgentExitCodeError),
+        ("certificate_rejected", NetworkConnectionError),
         ("a_failure_added_later", NonZeroAgentExitCodeError),
     ],
 )
@@ -411,3 +417,35 @@ def test_the_stop_command_does_nothing_when_halter_never_started(
     local_paths: dict[str, Path],
 ) -> None:
     assert subprocess.run(["sh", "-c", stop_command()], timeout=3).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("form", "name"),
+    [
+        (HalterAgent, "halter"),
+        (HalterBaseline, "halter-baseline"),
+        (HalterCandidate, "halter-candidate"),
+    ],
+)
+def test_each_named_form_reports_its_name_to_harbor(
+    setup_files: dict[str, Path], form: type[HalterAgent], name: str
+) -> None:
+    assert make_agent(setup_files, form).to_agent_info().name == name
+
+
+@pytest.mark.parametrize("form", [HalterBaseline, HalterCandidate])
+def test_a_named_form_runs_like_the_adapter(
+    setup_files: dict[str, Path], form: type[HalterAgent]
+) -> None:
+    agent = make_agent(setup_files, form, max_seconds=600)
+    plain = make_agent(setup_files, max_seconds=600)
+    assert (agent.command(), agent.session_env()) == (plain.command(), plain.session_env())
+
+
+def test_the_eval_tool_grades_a_malformed_request_and_loses_a_rejected_certificate() -> None:
+    # The eval tool's table grades a malformed request and loses a rejected certificate.
+    graded = error_for_last_line("halter: prompt ended: model_error (bad_request)")
+    lost = error_for_last_line("halter: prompt ended: model_error (certificate_rejected)")
+    assert graded is not None and lost is not None
+    assert COUNTED_FOR_CLASS[graded.__name__] is Counted.GRADED
+    assert COUNTED_FOR_CLASS[lost.__name__] is Counted.LOST
