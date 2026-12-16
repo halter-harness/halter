@@ -20,7 +20,7 @@ use ratatui::crossterm::terminal::{
 use tokio::sync::mpsc::Sender;
 
 use crate::ui::ansi_text::ansi_text;
-use crate::ui::clipboard::copy_code;
+use crate::ui::clipboard::{Clipboard, Copied};
 use crate::ui::foreground::OpenProgram;
 use crate::ui::item_lines::conversation_lines;
 use crate::ui::key_names::KeyNames;
@@ -45,7 +45,13 @@ pub(crate) struct Handover {
     pub(crate) open_program: Arc<OpenProgram>,
     /// Where the look the user chose is kept, or why there is nowhere to keep it.
     pub(crate) settings_file: Result<PathBuf, String>,
+    /// Where copies go.
+    pub(crate) clipboard: Clipboard,
 }
+
+/// The note when a copy reached no clipboard, which replaces the one that said it was sent.
+const NOT_COPIED: &str =
+    "nothing was copied: this terminal ignores copies from programs. Hold fn and drag to select";
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
 const FRAME: Duration = Duration::from_millis(33);
@@ -175,14 +181,15 @@ fn do_screen_action(
             }
         }
         ScreenAction::Copy(text) => {
-            let out = screen.backend_mut();
-            out.write_all(copy_code(&text).as_bytes())?;
-            out.flush()?;
+            if handover.clipboard.copy(&text, screen.backend_mut())? == Copied::Nowhere {
+                state.note = Some(NOT_COPIED.to_owned());
+            }
         }
         ScreenAction::CopyMeterCommand => {
-            let out = screen.backend_mut();
-            out.write_all(copy_code(&facts.meter_command).as_bytes())?;
-            out.flush()?;
+            let command = &facts.meter_command;
+            if handover.clipboard.copy(command, screen.backend_mut())? == Copied::Nowhere {
+                state.note = Some(NOT_COPIED.to_owned());
+            }
         }
         ScreenAction::Redraw => redraw_everything(screen)?,
         ScreenAction::Editor(text) => {

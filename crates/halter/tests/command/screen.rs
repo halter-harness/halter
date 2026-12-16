@@ -180,6 +180,9 @@ impl OnTerminal {
             .env("COLORTERM", "truecolor")
             // A UTF-8 locale, as terminals set, so the marks are drawn as themselves.
             .env("LANG", "C.UTF-8")
+            // Seen as a remote session, so copies go only to the terminal and never reach the
+            // clipboard of the machine the tests run on.
+            .env("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
             .envs(env.iter().copied())
             .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
             .stdout(Stdio::from(pty.slave.try_clone().unwrap()))

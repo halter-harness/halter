@@ -50,6 +50,7 @@ use crate::price_list;
 use crate::run::{profile, utc_day};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
+use crate::ui::clipboard::Clipboard;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
 use crate::ui::state::{Action, State};
@@ -364,6 +365,9 @@ async fn run_both(
         mouse,
         pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
         settings_file: ui_settings_path(),
+        clipboard: Clipboard::for_this_machine(std::env::consts::OS, |name| {
+            std::env::var(name).ok()
+        }),
     };
     let (settings, settings_problem) = match &handover.settings_file {
         Ok(path) => settings::read(path),
