@@ -13,6 +13,11 @@ pub(crate) struct KeyNames {
     pub(crate) quit: &'static str,
     /// Escape, pressed twice to stop a run.
     pub(crate) escape: &'static str,
+    /// Control with O, which steps to the next view.
+    pub(crate) view: &'static str,
+    /// The keys that scroll a page: page up and page down, which a Mac without them sends as fn with
+    /// the up and down arrows.
+    pub(crate) page: &'static str,
     /// The key that goes back to the newest line: End, which a Mac without one sends as fn
     /// with the right arrow.
     pub(crate) newest: &'static str,
@@ -25,6 +30,8 @@ pub(crate) const MAC: KeyNames = KeyNames {
     stop: "⌃C",
     quit: "⌃D",
     newest: "fn→",
+    view: "⌃O",
+    page: "fn↑ fn↓",
     escape: "esc",
 };
 
@@ -35,6 +42,8 @@ pub(crate) const OTHER: KeyNames = KeyNames {
     stop: "ctrl+c",
     quit: "ctrl+d",
     newest: "end",
+    view: "ctrl+o",
+    page: "pgup pgdn",
     escape: "esc",
 };
 

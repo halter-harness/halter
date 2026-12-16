@@ -16,6 +16,7 @@ use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, plain,
 };
 use crate::ui::key_names::KeyNames;
+use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::state::{Activity, ConversationView, State};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, marks};
@@ -89,21 +90,30 @@ pub(crate) fn draw(
     }
     let width = usize::from(area.width);
     put(buffer, area, 1, &header(facts, width, theme));
-    let writing_rows = writing_rows(state, area);
-    // The writing area sits above an empty row and the status line.
-    let writing_top = area.height - 2 - writing_rows;
+    let spacing = Spacing::for_rows(area.height);
+    let pad = spacing.padding();
+    let writing_rows = writing_rows(state, area, spacing);
+    // The writing area sits above an empty row, when there is room for one, and the status
+    // line.
+    let writing_top = area.height - 1 - pad - writing_rows;
     // Messages waiting to be read sit above the writing area, with an empty row between.
     let unread = waiting_lines(state, width, look);
     let room = writing_top.saturating_sub(HEADER_ROWS + 3);
     let unread_rows = u16::try_from(unread.len()).unwrap_or(u16::MAX).min(room);
-    let unread_top = writing_top - unread_rows - u16::from(unread_rows > 0);
+    let unread_top = writing_top - unread_rows - u16::from(unread_rows > 0) * pad;
     for (row, line) in (unread_top..).zip(unread.iter().take(usize::from(unread_rows))) {
         put(buffer, area, row, line);
     }
-    // An empty row always parts the conversation from what is below it.
-    let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - 1 - HEADER_ROWS);
+    // An empty row parts the conversation from what is below it, when there is room for one.
+    let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
     let lines = if state.has_prompts() {
-        conversation_lines(&state.items, state.activity, now, width, theme)
+        let layout = Layout {
+            view: state.view,
+            spacing,
+        };
+        let drawn = conversation_lines(&state.items, state.activity, now, width, layout, theme);
+        state.set_item_starts(drawn.item_starts);
+        drawn.lines
     } else {
         start_lines(facts, state.instructions.as_ref(), width, look)
     };
@@ -112,7 +122,7 @@ pub(crate) fn draw(
         rows: usize::from(conversation.height),
     });
     put_lines(buffer, conversation, &lines, state.top_line());
-    draw_writing(frame, state, writing_top, writing_rows, look);
+    draw_writing(frame, state, writing_top, writing_rows, pad, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
 }
@@ -294,7 +304,7 @@ fn cell(text: &str, width: usize) -> String {
 
 /// How many rows the writing area takes: what is written plus an empty row above and below,
 /// up to a third of the window.
-fn writing_rows(state: &State, area: Rect) -> u16 {
+fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
     let text_width = writing_text_width(usize::from(area.width)).max(1);
     let wrapped: usize = state
         .writing
@@ -302,8 +312,11 @@ fn writing_rows(state: &State, area: Rect) -> u16 {
         .iter()
         .map(|line| display_width(line).div_ceil(text_width).max(1))
         .sum();
-    let most = usize::from(area.height / 3).saturating_sub(2).max(1);
-    u16::try_from(wrapped.clamp(1, most)).unwrap_or(1) + 2
+    let padding = 2 * spacing.padding();
+    let most = usize::from(area.height / 3)
+        .saturating_sub(usize::from(padding))
+        .max(1);
+    u16::try_from(wrapped.clamp(1, most)).unwrap_or(1) + padding
 }
 
 /// The columns the writing area's text can use: from where text starts to a column before the
@@ -313,7 +326,7 @@ fn writing_text_width(width: usize) -> usize {
 }
 
 /// The writing area: a quiet panel with a bar on its left whose colour says whose turn it is.
-fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, look: &Look) {
+fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: u16, look: &Look) {
     let theme = &look.theme;
     let area = frame.area();
     let fill = Style::new().bg(theme.writing_fill);
@@ -336,9 +349,9 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, look:
     }
     let text = Rect::new(
         u16::try_from(TEXT_START).unwrap_or(0),
-        top + 1,
+        top + pad,
         u16::try_from(writing_text_width(usize::from(area.width))).unwrap_or(0),
-        rows - 2,
+        rows - 2 * pad,
     );
     let cursor = Style::new().bg(theme.text).fg(theme.background);
     if state.writing.is_empty() {
@@ -424,6 +437,22 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         plain(note)
     } else if state.scrolled_to.is_some() {
         format!("scrolled up · {} back to the newest", keys.newest)
+    } else if state.view != View::Folded {
+        let what = match state.view {
+            View::Full => "folds",
+            View::Outline | View::Folded => "shows more",
+        };
+        let then = match state.activity {
+            Activity::Idle => format!("{} scroll", keys.page),
+            Activity::Waiting(_) | Activity::Working => {
+                format!("{} {} stop", keys.escape, keys.escape)
+            }
+        };
+        format!(
+            "view: {} · {} {what} · {then}",
+            state.view.name(),
+            keys.view
+        )
     } else {
         match state.activity {
             Activity::Idle => format!(
@@ -572,7 +601,7 @@ mod tests {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::style::Color;
 
     use super::*;
@@ -1349,6 +1378,8 @@ mod tests {
             }
             state.take_key(KeyEvent::from(KeyCode::Enter));
         }
+        // A draft of several lines takes the writing area's whole third of the window.
+        state.take_paste("a\nb\nc\nd");
 
         let drawn_text = text(&drawn(&mut state, 60, 12, "00:01.000"));
 
@@ -1401,6 +1432,50 @@ mod tests {
         let mut state = finished_run(&folder);
         assert!(!state.counting());
         assert_fixture("run-done", &drawn(&mut state, 100, 46, "00:50.000"));
+    }
+
+    fn control(letter: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn the_outline_shows_each_step_on_one_line_with_its_result_at_the_right() {
+        let folder = Folder::new("outline");
+        let mut state = finished_run(&folder);
+        state.take_key(control('o'));
+        state.take_key(control('o'));
+        assert_eq!(state.view, View::Outline);
+
+        let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+        assert_fixture("run-outline", &buffer);
+        let drawn_text = text(&buffer);
+        assert!(
+            drawn_text.contains("view: outline · ⌃O shows more · fn↑ fn↓ scroll"),
+            "{drawn_text}"
+        );
+    }
+
+    #[test]
+    fn a_window_under_24_rows_drops_the_empty_rows() {
+        let folder = Folder::new("compact");
+        let mut state = finished_run(&folder);
+
+        assert_fixture("run-compact", &drawn(&mut state, 100, 22, "00:50.000"));
+    }
+
+    #[test]
+    fn the_full_view_says_so_and_how_to_fold() {
+        let folder = Folder::new("full");
+        let mut state = finished_run(&folder);
+        state.take_key(control('o'));
+
+        let drawn_text = text(&drawn(&mut state, 100, 38, "00:50.000"));
+
+        assert!(
+            drawn_text.contains("view: full · ⌃O folds · fn↑ fn↓ scroll"),
+            "{drawn_text}"
+        );
     }
 
     #[test]

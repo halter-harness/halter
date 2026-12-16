@@ -18,6 +18,7 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
+use crate::ui::layout::View;
 
 /// The most of a running command's output kept for the screen, which shows only its newest
 /// lines.
@@ -189,6 +190,12 @@ pub(crate) struct State {
     pub(crate) scrolled_to: Option<usize>,
     // The conversation's lines and the rows it had at the last draw, which scrolling counts in.
     last_view: ConversationView,
+    /// How much of each step the conversation shows.
+    pub(crate) view: View,
+    // Where each item started among the lines at the last draw.
+    item_starts: Vec<usize>,
+    // The item to keep at the top after the view changed while scrolled up.
+    keep_at_top: Option<usize>,
     /// What the whole session had used at the end of its latest prompt.
     pub(crate) session_totals: Option<Totals>,
     /// What became of the project's AGENTS.md, once the session has started.
@@ -253,6 +260,9 @@ impl State {
             note: None,
             scrolled_to: None,
             last_view: ConversationView::default(),
+            view: View::default(),
+            item_starts: Vec::new(),
+            keep_at_top: None,
             session_totals: None,
             instructions: None,
             streaming: false,
@@ -563,6 +573,10 @@ impl State {
                 self.copy_latest_reply();
                 None
             }
+            KeyCode::Char('o') if control => {
+                self.next_view();
+                None
+            }
             KeyCode::Char('l') if control => {
                 self.screen_action = Some(ScreenAction::Redraw);
                 None
@@ -600,6 +614,7 @@ impl State {
             // line being written.
             KeyCode::End if self.scrolled_to.is_some() => {
                 self.scrolled_to = None;
+                self.keep_at_top = None;
                 None
             }
             _ => {
@@ -635,6 +650,25 @@ impl State {
         self.scrolled_to = self.scrolled_to.filter(|top| *top < newest_top);
     }
 
+    /// Steps to the next view. A reader scrolled up keeps the item at the top of the screen
+    /// there, once the screen has drawn the new view.
+    fn next_view(&mut self) {
+        self.view = self.view.next();
+        self.keep_at_top = self.scrolled_to.map(|top| {
+            self.item_starts
+                .partition_point(|start| *start <= top)
+                .saturating_sub(1)
+        });
+    }
+
+    /// Takes in where each item starts among the lines about to be drawn, before `set_view`.
+    pub(crate) fn set_item_starts(&mut self, item_starts: Vec<usize>) {
+        if let Some(item) = self.keep_at_top.take() {
+            self.scrolled_to = item_starts.get(item).copied().or(self.scrolled_to);
+        }
+        self.item_starts = item_starts;
+    }
+
     /// The first line the screen shows: where the user scrolled to, or the start of the newest
     /// page.
     pub(crate) fn top_line(&self) -> usize {
@@ -647,11 +681,13 @@ impl State {
     }
 
     fn scroll_up(&mut self, rows: usize) {
+        self.keep_at_top = None;
         let top = self.top_line().saturating_sub(rows);
         self.scrolled_to = (top < self.newest_top()).then_some(top);
     }
 
     fn scroll_down(&mut self, rows: usize) {
+        self.keep_at_top = None;
         if let Some(top) = self.scrolled_to {
             let top = top + rows;
             self.scrolled_to = (top < self.newest_top()).then_some(top);
@@ -807,6 +843,7 @@ impl State {
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.scrolled_to = None;
+        self.keep_at_top = None;
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
@@ -1632,6 +1669,56 @@ mod tests {
         typed(&mut state, ".");
 
         assert_eq!(written(&state), "fix the dates\nand the times.");
+    }
+
+    #[test]
+    fn a_reader_scrolled_up_keeps_the_same_item_at_the_top_when_the_view_changes() {
+        let mut state = working();
+        state.set_item_starts(vec![0, 5, 10, 20]);
+        state.set_view(ConversationView {
+            lines: 30,
+            rows: 10,
+        });
+        // Line 12 is inside the third item, which starts at line 10.
+        state.scrolled_to = Some(12);
+
+        state.take_key(control('o'));
+        state.set_item_starts(vec![0, 3, 6, 9]);
+        state.set_view(ConversationView {
+            lines: 40,
+            rows: 10,
+        });
+
+        assert_eq!(state.view, View::Full);
+        assert_eq!(state.top_line(), 6);
+    }
+
+    #[test]
+    fn a_key_that_moves_the_view_before_the_next_draw_wins_over_the_kept_item() {
+        let mut state = working();
+        state.set_item_starts(vec![0, 5, 10, 20]);
+        state.set_view(ConversationView {
+            lines: 30,
+            rows: 10,
+        });
+        state.scrolled_to = Some(12);
+
+        state.take_key(control('o'));
+        state.take_key(press(KeyCode::End));
+        state.set_item_starts(vec![0, 3, 6, 9]);
+
+        assert_eq!(state.scrolled_to, None);
+    }
+
+    #[test]
+    fn a_view_changed_at_the_newest_line_keeps_following_it() {
+        let mut state = working();
+        state.set_item_starts(vec![0, 5]);
+
+        state.take_key(control('o'));
+        state.set_item_starts(vec![0, 1]);
+
+        assert_eq!(state.scrolled_to, None);
     }
 
     #[test]

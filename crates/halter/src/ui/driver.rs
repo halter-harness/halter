@@ -23,6 +23,7 @@ use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::copy_code;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::item_lines::conversation_lines;
+use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, Look, draw};
 use crate::ui::state::{Action, ScreenAction, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -129,14 +130,20 @@ fn do_screen_action(
     match action {
         ScreenAction::Pager => {
             let width = usize::from(screen.size()?.width);
-            let lines = conversation_lines(
+            // The pager is for reading all of it, so it shows the full view.
+            let everything = Layout {
+                view: View::Full,
+                spacing: Spacing::Roomy,
+            };
+            let conversation = conversation_lines(
                 &state.items,
                 state.activity,
                 clock.now(),
                 width,
+                everything,
                 &look.theme,
             );
-            let text = ansi_text(&lines, &look.theme);
+            let text = ansi_text(&conversation.lines, &look.theme);
             terminal::give_back();
             let shown = pager::show(
                 &handover.pager,
