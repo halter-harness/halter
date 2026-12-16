@@ -202,10 +202,7 @@
       "properties": {
         "backend": {
           "description": "The provider's own id for the backend that answered, or none when it sends none.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "blocks": {
           "description": "The text and tool calls in the reply.",
@@ -1043,10 +1040,7 @@
         },
         "window_tokens": {
           "description": "The size of the model's context window in tokens, or none when the profile doesn't say.",
-          "type": [
-            "integer",
-            "null"
-          ],
+          "type": "integer",
           "format": "uint64",
           "minimum": 0
         }

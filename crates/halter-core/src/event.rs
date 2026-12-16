@@ -103,8 +103,10 @@ pub enum Entry {
         model: String,
         /// The provider's own id for the backend that answered, or none when it sends none.
         // Left out of the line when absent, so a reply without it reads and writes the same
-        // bytes as before the field existed.
+        // bytes as before the field existed. The schema then has no null for it either, since
+        // the reader would refuse a null it cannot write back.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
         backend: Option<String>,
         /// The reply as the provider sent it, to be sent back on later turns.
         provider_content: ProviderContent,
