@@ -2,14 +2,14 @@
    ◆ halter   ~/code/dates · main                              deepseek-flash
 
 
-      Reading
-
       ⌃O             change the view: outline, folded or full
       trackpad       scroll
       fn↑ fn↓        scroll a page
       fn→            back to the newest line
       ⌃T             the conversation in your pager
       ⌃Y             copy the latest reply
+      drag           select text and copy it
+      ⧉              copy what is beside it
       ⌃L             redraw the screen
       ?              this list
 

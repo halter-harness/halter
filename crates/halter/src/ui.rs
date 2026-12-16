@@ -22,6 +22,7 @@ mod reply_text;
 #[cfg(test)]
 mod sample;
 mod screen;
+mod selection;
 mod settings;
 mod slash_command;
 mod state;

@@ -63,6 +63,8 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
                 (keys.newest.to_owned(), "back to the newest line"),
                 (keys.pager.to_owned(), "the conversation in your pager"),
                 (keys.copy.to_owned(), "copy the latest reply"),
+                ("drag".to_owned(), "select text and copy it"),
+                ("⧉".to_owned(), "copy what is beside it"),
                 (keys.redraw.to_owned(), "redraw the screen"),
                 ("?".to_owned(), "this list"),
             ],

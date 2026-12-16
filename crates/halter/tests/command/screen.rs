@@ -624,6 +624,26 @@ fn control_y_sends_the_latest_reply_to_the_clipboard() {
 }
 
 #[test]
+fn a_drag_over_a_reply_sends_the_selection_to_the_clipboard() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    // A press at the top left, a drag to the bottom right and a release: everything shown is
+    // selected, the reply with it.
+    halter.press("\u{1b}[<0;1;1M\u{1b}[<32;100;38M\u{1b}[<0;100;38m");
+    // The selection goes to the clipboard with OSC 52; which text it holds is tested on the
+    // screen state, where the cells are known.
+    halter.written.wait_for("\u{1b}]52;c;");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn a_click_on_a_code_blocks_icon_sends_its_code_to_the_clipboard() {
     let server = ModelServer::start(vec![text("Run this:\n```sh\ncargo test\n```")]);
     let scratch = Scratch::new(&server.base_url);
