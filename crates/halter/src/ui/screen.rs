@@ -475,13 +475,16 @@ fn meter_spans(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Span
         None => None,
     };
     if let Some(share) = window_share {
-        // At least one cell is lit, so the bar reads as a bar from the start.
-        let lit = share_cells(share).max(1);
+        // The bar lights halves of a cell, as close to the share as they get, so it says
+        // what the number says.
+        let halves = share_halves(share);
+        let (full, half) = (halves / 2, halves % 2);
         parts.push(vec![
             Span::styled("context ", faint),
-            Span::styled(marks::METER.repeat(lit), Style::new().fg(theme.teal)),
+            Span::styled(marks::METER.repeat(full), Style::new().fg(theme.teal)),
+            Span::styled(marks::METER_HALF.repeat(half), Style::new().fg(theme.teal)),
             Span::styled(
-                marks::METER.repeat(usize::from(METER_CELLS) - lit),
+                marks::METER.repeat(usize::from(METER_CELLS) - full - half),
                 Style::new().fg(theme.rail),
             ),
             Span::styled(format!(" {}", window_percent(share)), quiet),
@@ -535,11 +538,11 @@ fn cache_spans(share: f64, cold: Option<ColdCache>, theme: &Theme) -> Vec<Span<'
     }
 }
 
-/// How many of the bar's cells a share lights, to the nearest cell.
-fn share_cells(share: f64) -> usize {
-    let lit = share * f64::from(METER_CELLS);
-    (1..=METER_CELLS)
-        .filter(|cell| f64::from(*cell) - 0.5 <= lit)
+/// How many halves of the bar's cells a share lights: the nearest count, from none to all.
+fn share_halves(share: f64) -> usize {
+    let lit = share * f64::from(2 * METER_CELLS);
+    (1..=2 * METER_CELLS)
+        .filter(|half| f64::from(*half) - 0.5 <= lit)
         .count()
 }
 
@@ -1062,13 +1065,45 @@ mod tests {
     }
 
     #[test]
-    fn a_share_lights_the_nearest_count_of_cells() {
-        assert_eq!(share_cells(0.0), 0);
-        assert_eq!(share_cells(0.06), 0);
-        assert_eq!(share_cells(0.07), 1);
-        assert_eq!(share_cells(0.5), 4);
-        assert_eq!(share_cells(1.0), 8);
-        assert_eq!(share_cells(1.7), 8);
+    fn the_context_bar_lights_what_its_number_says() {
+        let bar = |share: f64| {
+            let row = MeterRow {
+                seq: 3,
+                prompt: 1,
+                turn: 1,
+                outcome: halter_core::meter::CallOutcome::Reply,
+                usage: None,
+                request_tokens: None,
+                cache_read_share: None,
+                cost_usd: None,
+                session_cost_usd: None,
+                window_share: Some(share),
+                cold: None,
+            };
+            let spans = meter_spans(Some(&row), &facts(), &DARK);
+            let lit: String = spans[1..3]
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            (lit, spans[4].content.to_string())
+        };
+
+        assert_eq!(bar(0.01), (String::new(), " 1%".to_owned()));
+        assert_eq!(bar(0.004), (String::new(), " 0.4%".to_owned()));
+        assert_eq!(bar(0.5), ("━━━━".to_owned(), " 50%".to_owned()));
+        assert_eq!(bar(0.25), ("━━".to_owned(), " 25%".to_owned()));
+        assert_eq!(bar(0.31), ("━━╸".to_owned(), " 31%".to_owned()));
+    }
+
+    #[test]
+    fn a_share_lights_the_nearest_count_of_half_cells() {
+        assert_eq!(share_halves(0.0), 0);
+        assert_eq!(share_halves(0.01), 0, "1% lights nothing");
+        assert_eq!(share_halves(0.03), 0);
+        assert_eq!(share_halves(0.04), 1);
+        assert_eq!(share_halves(0.5), 8);
+        assert_eq!(share_halves(1.0), 16);
+        assert_eq!(share_halves(1.7), 16);
     }
 
     /// A folder of its own for one test, removed when the test ends.

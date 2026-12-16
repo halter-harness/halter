@@ -90,6 +90,8 @@ pub(crate) mod marks {
     pub(crate) const HALTER: &str = "◆";
     /// One cell of the context bar in the status line.
     pub(crate) const METER: &str = "━";
+    /// Half a cell of the context bar, its left half lit.
+    pub(crate) const METER_HALF: &str = "╸";
 }
 
 #[cfg(test)]
