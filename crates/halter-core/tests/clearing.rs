@@ -3,7 +3,7 @@
 
 use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
 use halter_core::event::{Entry, Line, ToolStatus};
-use halter_core::model::{ModelFailure, Provider, ProviderContent, StopReason, Usage};
+use halter_core::model::{Block, ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::ContextSettings;
 use serde_json::json;
 
@@ -53,10 +53,17 @@ impl Record {
 
     /// A reply whose request the provider counted as `request_tokens`, with no output.
     fn reply(&mut self, request_tokens: Option<u64>) {
+        self.reply_saying(request_tokens, "");
+    }
+
+    /// A reply that says `text`, whose request the provider counted as `request_tokens`.
+    fn reply_saying(&mut self, request_tokens: Option<u64>, text: &str) {
         self.push(Entry::AssistantMessage {
             turn: 1,
             stop: StopReason::ToolUse,
-            blocks: Vec::new(),
+            blocks: vec![Block::Text {
+                text: text.to_owned(),
+            }],
             usage: request_tokens.map(|tokens| Usage {
                 input_tokens: tokens,
                 cache_read_tokens: 0,
@@ -113,7 +120,8 @@ impl Record {
 #[test]
 fn nothing_is_cleared_under_the_threshold() {
     let mut record = Record::new();
-    record.reply(Some(5_000));
+    // The reply's own text is already in the size the provider reported with it.
+    record.reply_saying(Some(5_000), &"y".repeat(16_000));
     for _ in 0..4 {
         record.result(4_000);
     }
@@ -179,6 +187,14 @@ fn past_the_whole_window_a_batch_of_any_size_is_cleared() {
         .expect("a batch is due past the window");
     assert_eq!(batch.through_seq, oldest);
     assert_eq!(batch.results, 1);
+
+    // At exactly the window the minimum still holds.
+    record.lines.truncate(2);
+    record.reply(Some(19_997));
+    record.result(4);
+    record.result(4);
+    record.result(4);
+    assert_eq!(record.before_turn(), None);
 }
 
 #[test]
@@ -212,6 +228,30 @@ fn output_cleared_since_the_last_call_is_taken_off_the_estimate() {
     // 7,000 + 16,008 bytes added - 8,000 bytes cleared is 9,002 tokens. Counting the cleared
     // bytes would make it 11,002 and clear the two results kept before.
     assert_eq!(record.before_turn(), None);
+    record.lines.pop();
+    record.lines.pop();
+    record.result(12_000);
+    record.result(4);
+    // 7,000 + 28,004 bytes - 8,000 bytes is 12,001 tokens: the two kept before go now.
+    assert_eq!(record.before_turn().map(|batch| batch.results), Some(2));
+}
+
+#[test]
+fn a_call_cut_off_before_its_request_was_counted_says_nothing_about_the_size() {
+    let mut record = Record::new();
+    record.reply(Some(9_000));
+    for _ in 0..4 {
+        record.result(4_000);
+    }
+    record.push(Entry::ModelCallStopped {
+        turn: 2,
+        attempt: 1,
+        usage: Some(Usage::default()),
+        cost_usd: None,
+    });
+
+    // Still 13,000 tokens, from the reply and the results after it.
+    assert!(record.before_turn().is_some());
 }
 
 #[test]

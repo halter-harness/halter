@@ -47,24 +47,10 @@ pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64
 }
 
 /// The batch that would let a request the provider refused as too long be tried again, or none
-/// when nothing is left to clear or this turn was already tried again after such a refusal.
-///
-/// `lines` end before the line of the failure in hand.
+/// when nothing is left to clear. Right after such a clear only the newest `keep_results` are
+/// left, so a second refusal in the same turn finds nothing and the prompt ends.
 pub fn batch_after_too_long(lines: &[Line], settings: &ContextSettings) -> Option<Batch> {
     let chain = chain(lines).ok()?;
-    let tried_again = since_last_reply(&chain).any(|line| {
-        matches!(
-            line.entry,
-            Entry::ModelCallFailed {
-                failure: ModelFailure::ContextTooLong,
-                retry_in_ms: Some(_),
-                ..
-            }
-        )
-    });
-    if tried_again {
-        return None;
-    }
     batch(&chain, settings)
 }
 
@@ -123,15 +109,6 @@ fn retry_promised(chain: &[&Line]) -> bool {
         }
     }
     false
-}
-
-/// The lines after the last reply, or after line 0 when there is none yet.
-fn since_last_reply<'a>(chain: &'a [&'a Line]) -> impl Iterator<Item = &'a &'a Line> {
-    let start = chain
-        .iter()
-        .rposition(|line| matches!(line.entry, Entry::AssistantMessage { .. }))
-        .map_or(1, |at| at + 1);
-    chain.iter().skip(start)
 }
 
 /// The next request's size in tokens, estimated as `batch_before_turn` says.
