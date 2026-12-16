@@ -26,7 +26,7 @@ use crate::ui::item_lines::conversation_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
-use crate::ui::state::{Action, ScreenAction, State};
+use crate::ui::state::{Action, Focus, ScreenAction, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
 
@@ -52,6 +52,10 @@ const FRAME: Duration = Duration::from_millis(33);
 
 /// How often the counter of a model call that has sent nothing back moves on.
 const TICK: Duration = Duration::from_secs(1);
+
+/// The terminal's bell. Most terminals show it as a badge or a notification on a window that is
+/// out of sight.
+const BELL: &[u8] = b"\x07";
 
 /// Runs the screen until the session has ended, which is when `events` closes, and leaves in
 /// `state` what the screen showed last.
@@ -81,6 +85,9 @@ pub(crate) fn run_screen(
                 Ok(event) => {
                     state.take_event(event);
                     changed = true;
+                    if let Some(action) = state.screen_action.take() {
+                        do_screen_action(screen, state, handover, clock, action)?;
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
@@ -114,9 +121,9 @@ pub(crate) fn run_screen(
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
                 TerminalEvent::Mouse(mouse) => state.take_mouse(mouse),
-                TerminalEvent::Resize(..)
-                | TerminalEvent::FocusGained
-                | TerminalEvent::FocusLost => {}
+                TerminalEvent::Resize(..) => {}
+                TerminalEvent::FocusGained => state.focus = Focus::In,
+                TerminalEvent::FocusLost => state.focus = Focus::Out,
             }
         }
     }
@@ -192,6 +199,11 @@ fn do_screen_action(
             if let Err(problem) = kept {
                 state.note = Some(problem);
             }
+        }
+        ScreenAction::Bell => {
+            let out = screen.backend_mut();
+            out.write_all(BELL)?;
+            out.flush()?;
         }
     }
     Ok(())

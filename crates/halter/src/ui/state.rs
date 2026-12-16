@@ -160,6 +160,19 @@ pub(crate) enum ScreenAction {
     Editor(String),
     /// Keep this setting for the next session.
     Remember(Setting),
+    /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
+    Bell,
+}
+
+/// Whether the terminal's window has the user's attention, as a terminal that reports focus
+/// says. One that doesn't report it is taken to have it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Focus {
+    /// The window is the one being used.
+    #[default]
+    In,
+    /// The user is in another window.
+    Out,
 }
 
 /// A page shown in place of the conversation and the writing area.
@@ -220,6 +233,8 @@ pub(crate) struct State {
     pub(crate) colour_support: ColourSupport,
     /// The terminal's background, which the auto theme matches.
     pub(crate) background: Shade,
+    /// Whether the window has the user's attention.
+    pub(crate) focus: Focus,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
     /// The page shown in place of the conversation and the writing area, if any.
@@ -303,6 +318,7 @@ impl State {
             theme: ThemeName::default(),
             colour_support: ColourSupport::default(),
             background: Shade::default(),
+            focus: Focus::default(),
             spacing: None,
             page: None,
             page_top: 0,
@@ -434,6 +450,10 @@ impl State {
                     seconds: seconds_between(started, line.ts),
                 });
                 self.activity = Activity::Idle;
+                match self.focus {
+                    Focus::In => {}
+                    Focus::Out => self.screen_action = Some(ScreenAction::Bell),
+                }
             }
             Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
                 text: cleared_words(*results),
@@ -2355,6 +2375,22 @@ mod tests {
             state.screen_action.take(),
             Some(ScreenAction::Remember(Setting::Theme(ThemeName::Light)))
         );
+    }
+
+    #[test]
+    fn a_prompt_that_ends_out_of_focus_rings_the_bell_once() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+        state.focus = Focus::Out;
+
+        state.take_event(prompt_ended(2, "00:05.000"));
+
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Bell));
+        state.focus = Focus::In;
+        state.take_event(prompt_started(3, "00:06.000", "and the leap years?"));
+        state.take_event(prompt_ended(4, "00:09.000"));
+        assert_eq!(state.screen_action, None);
     }
 
     #[test]

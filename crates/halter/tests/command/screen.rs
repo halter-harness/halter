@@ -45,6 +45,18 @@ const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
+/// Asks the terminal to say when its window gains and loses focus.
+const REPORT_FOCUS: &str = "\u{1b}[?1004h";
+
+/// Stops the reports of focus.
+const STOP_REPORTING_FOCUS: &str = "\u{1b}[?1004l";
+
+/// What a terminal sends when its window loses focus, once asked to report it.
+const FOCUS_LOST: &str = "\u{1b}[O";
+
+/// The terminal's bell.
+const BELL: &str = "\u{7}";
+
 /// Halter's question for the terminal's background colour.
 const ASK_BACKGROUND: &str = "\u{1b}]11;?";
 
@@ -340,6 +352,28 @@ fn a_light_terminal_gets_the_light_theme() {
         written.find(ASK_BACKGROUND) < written.find(TAKE_MOUSE),
         "{written:?}"
     );
+}
+
+#[test]
+fn a_prompt_that_ends_while_the_window_is_out_of_focus_rings_the_bell() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+
+    halter.press(FOCUS_LOST);
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let reported = written.find(REPORT_FOCUS).expect("focus was reported");
+    let bell = written.find(BELL).expect("the bell rang");
+    let stopped = written
+        .rfind(STOP_REPORTING_FOCUS)
+        .expect("focus reports stopped");
+    assert!(reported < bell && bell < stopped, "{written:?}");
+    assert_eq!(written.matches(BELL).count(), 1, "{written:?}");
 }
 
 #[test]
