@@ -1,15 +1,15 @@
-//! Which characters the terminal can show: every one, or only plain ASCII when its locale isn't
-//! UTF-8, where each mark has a plain stand-in.
+//! Which marks the terminal can show: Halter's own, or plain ASCII stand-ins when its locale
+//! isn't UTF-8.
 
 use ratatui::buffer::Buffer;
 
-/// The characters the screen may use.
+/// The marks the screen may use.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Glyphs {
-    /// Any character, as a UTF-8 locale shows.
+    /// Halter's own marks, as a UTF-8 locale shows.
     #[default]
     Unicode,
-    /// Plain ASCII only, for a locale that isn't UTF-8.
+    /// Plain ASCII stand-ins for the marks, for a locale that isn't UTF-8.
     Plain,
 }
 
@@ -35,35 +35,31 @@ impl Glyphs {
         }
     }
 
-    /// `text` as these characters allow: unchanged, or with each character past ASCII
-    /// replaced by its plain stand-in. Escape codes are ASCII, so they pass through.
+    /// `text` as these characters allow: unchanged, or with each of Halter's marks replaced by
+    /// its plain stand-in. Other text, such as a path or a reply, is left as written, so a
+    /// command printed for copying still names the same folder.
     pub(crate) fn text(self, text: String) -> String {
         match self {
             Glyphs::Unicode => text,
             Glyphs::Plain => text
                 .chars()
-                .map(|character| {
-                    if character.is_ascii() {
-                        character
-                    } else {
-                        stand_in(character)
-                    }
-                })
+                .map(|character| stand_in(character).unwrap_or(character))
                 .collect(),
         }
     }
 
-    /// Makes every cell of `buffer` one these characters allow. A character two cells wide
-    /// becomes one stand-in, and the cell after it stays blank, as it already is.
+    /// Replaces each of Halter's marks in `buffer` with its plain stand-in, when these
+    /// characters need it. Every mark and stand-in is one cell wide.
     pub(crate) fn cells(self, buffer: &mut Buffer) {
         match self {
             Glyphs::Unicode => {}
             Glyphs::Plain => {
                 for cell in &mut buffer.content {
-                    let symbol = cell.symbol();
-                    if !symbol.is_ascii() {
-                        let first = symbol.chars().next().map_or('?', stand_in);
-                        cell.set_char(first);
+                    let mut characters = cell.symbol().chars();
+                    if let (Some(mark), None) = (characters.next(), characters.next())
+                        && let Some(plain) = stand_in(mark)
+                    {
+                        cell.set_char(plain);
                     }
                 }
             }
@@ -71,12 +67,13 @@ impl Glyphs {
     }
 }
 
-/// The plain stand-in for a character past ASCII, one column wide like the marks it stands for.
-fn stand_in(character: char) -> char {
-    match character {
+/// The plain stand-in for one of Halter's marks, one column wide like the mark, or none for
+/// any other character.
+fn stand_in(character: char) -> Option<char> {
+    let plain = match character {
         '┃' | '│' => '|',
         '┆' => ':',
-        '●' | '◆' => '*',
+        '●' | '◆' | '•' => '*',
         '±' => '%',
         '↳' | '→' => '>',
         '←' => '<',
@@ -90,8 +87,9 @@ fn stand_in(character: char) -> char {
         '·' => '.',
         '⌃' | '↑' => '^',
         '⇧' => 'S',
-        _ => '?',
-    }
+        _ => return None,
+    };
+    Some(plain)
 }
 
 #[cfg(test)]
@@ -136,17 +134,20 @@ mod tests {
             marks::METER_HALF,
         ] {
             let plain = Glyphs::Plain.text(mark.to_owned());
-            assert!(
-                plain.is_ascii() && !plain.contains('?'),
-                "{mark} became {plain}"
-            );
+            assert!(plain.is_ascii(), "{mark} became {plain}");
             assert_eq!(plain.len(), mark.chars().count(), "{mark} became {plain}");
         }
         assert_eq!(
             Glyphs::Plain.text("\u{1b}[1m● done · 2 s\u{1b}[0m".to_owned()),
             "\u{1b}[1m* done . 2 s\u{1b}[0m"
         );
-        assert_eq!(Glyphs::Plain.text("日本".to_owned()), "??");
+        // A list item's bullet, from a reply.
+        assert_eq!(Glyphs::Plain.text("• one".to_owned()), "* one");
+        // Words and paths are left as written.
+        assert_eq!(
+            Glyphs::Plain.text("--session-dir /Users/josé/日本".to_owned()),
+            "--session-dir /Users/josé/日本"
+        );
         // The start screen's table and the Mac's key names.
         assert_eq!(
             Glyphs::Plain.text("┌┬┐├┼┤└┴┘ ⌃↑↓⇧←→".to_owned()),
@@ -156,9 +157,9 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_buffer_holds_only_ascii_with_a_wide_character_kept_one_cell() {
+    fn a_plain_buffer_swaps_the_marks_and_keeps_other_characters() {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 1));
-        buffer.set_string(0, 0, "│日●x", ratatui::style::Style::new());
+        buffer.set_string(0, 0, "│日●é", ratatui::style::Style::new());
 
         Glyphs::Plain.cells(&mut buffer);
 
@@ -167,7 +168,7 @@ mod tests {
             .iter()
             .map(ratatui::buffer::Cell::symbol)
             .collect();
-        assert_eq!(symbols, "|? *x   ");
+        assert_eq!(symbols, "|日 *é   ");
         let mut untouched = Buffer::empty(Rect::new(0, 0, 2, 1));
         untouched.set_string(0, 0, "●", ratatui::style::Style::new());
         Glyphs::Unicode.cells(&mut untouched);
