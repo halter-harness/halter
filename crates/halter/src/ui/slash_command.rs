@@ -152,6 +152,16 @@ pub(crate) fn choices(text: &str) -> Vec<Choice> {
     }
 }
 
+/// The writing after Tab on `choice`, a row listed for `text`: the command's name, followed by
+/// a space when it takes a choice, or the command and the whole choice.
+pub(crate) fn completed(text: &str, choice: &Choice) -> String {
+    match (text.split_once(' '), choice.then) {
+        (Some((name, _)), _) => format!("{name} {}", choice.label),
+        (None, Then::Fill(name)) => name.to_owned(),
+        (None, Then::Run(_)) => choice.label.to_owned(),
+    }
+}
+
 /// The choices that start with `typed`.
 fn starting_with(choices: &[Choice], typed: &str) -> Vec<Choice> {
     choices

@@ -13,13 +13,13 @@
       ↑ ↓            earlier prompts               fn→            back to the newest line
       ⌃G             write in your editor          ⌃T             the conversation in your pager
       /              commands                      ⌃Y             copy the latest reply
-                                                   ⌃L             redraw the screen
-      While Halter works                           ?              this list
-
-      return         add a message                 Leaving
-      esc esc        stop the run
-      ⌃C             stop the run at once          ⌃D             quit when nothing is typed
-                                                   ⌃C ⌃C          quit when nothing runs or is
+      tab            complete a command            ⌃L             redraw the screen
+                                                   ?              this list
+      While Halter works
+                                                   Leaving
+      return         add a message
+      esc esc        stop the run                  ⌃D             quit when nothing is typed
+      ⌃C             stop the run at once          ⌃C ⌃C          quit when nothing runs or is
                                                                   typed
                                                    /quit          quit
 
