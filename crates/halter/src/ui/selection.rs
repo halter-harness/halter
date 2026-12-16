@@ -224,7 +224,9 @@ mod tests {
         assert_eq!(text.word_at(spot(1, 6)), None);
         // The mark is not part of the word beside it.
         assert_eq!(text.word_at(spot(1, 0)), None);
-        assert_eq!(text.selected(text.word_at(spot(1, 3)).unwrap()), "one");
+        assert_eq!(text.word_at(spot(1, 3)), Some(from(spot(1, 3), spot(1, 5))));
+        // A word at the screen's left edge, where nothing marks the row.
+        assert_eq!(text.word_at(spot(0, 2)), Some(from(spot(0, 0), spot(0, 5))));
 
         assert_eq!(
             text.selected(text.row_at(spot(1, 9)).unwrap()),
