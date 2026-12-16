@@ -23,8 +23,9 @@ use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::copy_code;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::item_lines::conversation_lines;
+use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
-use crate::ui::screen::{Facts, Look, draw};
+use crate::ui::screen::{Facts, draw};
 use crate::ui::state::{Action, ScreenAction, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
@@ -66,7 +67,7 @@ pub(crate) fn run_screen(
     screen: &mut Screen,
     state: &mut State,
     facts: &Facts,
-    look: &Look,
+    keys: &KeyNames,
     handover: &Handover,
     clock: &impl Clock,
     events: &Receiver<Event>,
@@ -90,7 +91,7 @@ pub(crate) fn run_screen(
         let ticking = state.counting() && since_frame >= TICK;
         if (changed || ticking) && since_frame >= FRAME {
             execute!(screen.backend_mut(), BeginSynchronizedUpdate)?;
-            screen.draw(|frame| draw(frame, state, facts, look, now))?;
+            screen.draw(|frame| draw(frame, state, facts, keys, now))?;
             execute!(screen.backend_mut(), EndSynchronizedUpdate)?;
             changed = false;
             last_frame = Some(now);
@@ -108,7 +109,7 @@ pub(crate) fn run_screen(
                         let _ = actions.blocking_send(action);
                     }
                     if let Some(action) = state.screen_action.take() {
-                        do_screen_action(screen, state, look, handover, clock, action)?;
+                        do_screen_action(screen, state, handover, clock, action)?;
                     }
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
@@ -125,7 +126,6 @@ pub(crate) fn run_screen(
 fn do_screen_action(
     screen: &mut Screen,
     state: &mut State,
-    look: &Look,
     handover: &Handover,
     clock: &impl Clock,
     action: ScreenAction,
@@ -133,6 +133,7 @@ fn do_screen_action(
     match action {
         ScreenAction::Pager => {
             let width = usize::from(screen.size()?.width);
+            let theme = state.theme.colours();
             // The pager is for reading all of it, so it shows the full view.
             let everything = Layout {
                 view: View::Full,
@@ -144,9 +145,9 @@ fn do_screen_action(
                 clock.now(),
                 width,
                 everything,
-                &look.theme,
+                &theme,
             );
-            let text = ansi_text(&conversation.lines, &look.theme);
+            let text = ansi_text(&conversation.lines, &theme);
             terminal::give_back();
             let shown = pager::show(
                 &handover.pager,

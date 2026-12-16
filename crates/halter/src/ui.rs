@@ -45,7 +45,7 @@ use crate::exit::Outcome;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::run::profile;
 use crate::signals::{Request, Signals, exit_at_once};
-use crate::ui::screen::{Facts, Look};
+use crate::ui::screen::Facts;
 use crate::ui::state::{Action, State};
 use crate::ui::terminal::Mouse;
 use crate::{OpenArgs, build_info};
@@ -121,7 +121,13 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         id: &session_id,
         resume_command: &resume_command,
     };
-    let print = exit_print::exit_print(&state, &session, SystemClock.now(), width, &theme::DARK);
+    let print = exit_print::exit_print(
+        &state,
+        &session,
+        SystemClock.now(),
+        width,
+        &state.theme.colours(),
+    );
     let mut out = std::io::stdout().lock();
     // A terminal that has gone since the screen closed cannot show the conversation, and the
     // record still holds all of it.
@@ -210,10 +216,7 @@ async fn run_both(
         .map_err(|error| Outcome::CannotRun(format!("cannot set up the terminal: {error}")))?;
     let (events, screen_events) = std_mpsc::channel::<Event>();
     let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
-    let look = Look {
-        theme: theme::DARK,
-        keys: key_names::this_machine(),
-    };
+    let keys = key_names::this_machine();
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = std::env::temp_dir().join(format!("halter-{}.md", facts.session_id));
     let handover = driver::Handover {
@@ -235,7 +238,7 @@ async fn run_both(
             &mut screen,
             &mut state,
             &facts,
-            &look,
+            &keys,
             &handover,
             &SystemClock,
             &screen_events,

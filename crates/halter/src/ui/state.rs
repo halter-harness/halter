@@ -21,6 +21,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::layout::{Spacing, View};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
+use crate::ui::theme::ThemeName;
 
 /// The rows a page key scrolls a page shown in place of the conversation by.
 const PAGE_ROWS: usize = 10;
@@ -212,6 +213,8 @@ pub(crate) struct State {
     last_view: ConversationView,
     /// How much of each step the conversation shows.
     pub(crate) view: View,
+    /// The theme the screen is drawn in.
+    pub(crate) theme: ThemeName,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
     /// The page shown in place of the conversation and the writing area, if any.
@@ -292,6 +295,7 @@ impl State {
             scrolled_to: None,
             last_view: ConversationView::default(),
             view: View::default(),
+            theme: ThemeName::default(),
             spacing: None,
             page: None,
             page_top: 0,
@@ -774,6 +778,10 @@ impl State {
                 self.spacing = Some(spacing);
                 self.screen_action = Some(ScreenAction::Remember(Setting::Spacing(spacing)));
             }
+            SlashCommand::Theme(theme) => {
+                self.theme = theme;
+                self.screen_action = Some(ScreenAction::Remember(Setting::Theme(theme)));
+            }
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Quit => return Some(Action::Quit),
@@ -1072,6 +1080,7 @@ impl State {
     pub(crate) fn use_settings(&mut self, settings: Settings, problem: Option<String>) {
         self.view = settings.view.unwrap_or_default();
         self.spacing = settings.spacing;
+        self.theme = settings.theme.unwrap_or_default();
         self.note = problem;
     }
 
@@ -2283,12 +2292,12 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 5);
+        assert_eq!(choices.len(), 6);
         assert_eq!(chosen, 0);
 
-        state.take_key(press(KeyCode::Down));
-        state.take_key(press(KeyCode::Down));
-        state.take_key(press(KeyCode::Down));
+        for _ in 0..4 {
+            state.take_key(press(KeyCode::Down));
+        }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
 
         assert_eq!(state.page, Some(Page::Keys));
@@ -2318,6 +2327,19 @@ mod tests {
     }
 
     #[test]
+    fn slash_theme_light_draws_in_the_light_theme_and_keeps_it() {
+        let mut state = State::new();
+        typed(&mut state, "/theme light");
+        state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(state.theme, ThemeName::Light);
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::Theme(ThemeName::Light)))
+        );
+    }
+
+    #[test]
     fn the_next_view_key_is_not_kept() {
         let mut state = State::new();
         state.take_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -2334,6 +2356,7 @@ mod tests {
             Settings {
                 view: Some(View::Full),
                 spacing: Some(Spacing::Compact),
+                theme: Some(ThemeName::Light),
             },
             Some("ui.toml is not TOML".to_owned()),
         );
@@ -2342,6 +2365,7 @@ mod tests {
 
         assert_eq!(state.view, View::Full);
         assert_eq!(state.spacing, Some(Spacing::Compact));
+        assert_eq!(state.theme, ThemeName::Light);
         assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
 
         state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
@@ -2367,10 +2391,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..6 {
+        for _ in 0..7 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 4);
+        assert_eq!(state.command_list().1, 5);
 
         typed(&mut state, "v");
 

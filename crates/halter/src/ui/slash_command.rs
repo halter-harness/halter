@@ -1,6 +1,7 @@
 //! The commands typed after a slash in the writing area, and the list that offers them.
 
 use crate::ui::layout::{Spacing, View};
+use crate::ui::theme::ThemeName;
 
 /// A command the writing area runs instead of sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,6 +10,8 @@ pub(crate) enum SlashCommand {
     View(View),
     /// Spaces the screen this way, whatever the window's size.
     Spacing(Spacing),
+    /// Draws the screen in this theme.
+    Theme(ThemeName),
     /// Shows the key list.
     Help,
     /// Shows the meter's row for every model call.
@@ -38,7 +41,7 @@ pub(crate) enum Then {
 }
 
 /// The commands, in the order the list shows them.
-const COMMANDS: [Choice; 5] = [
+const COMMANDS: [Choice; 6] = [
     Choice {
         label: "/view",
         about: "how much of each step to show: outline, folded or full",
@@ -48,6 +51,11 @@ const COMMANDS: [Choice; 5] = [
         label: "/spacing",
         about: "roomy or compact",
         then: Then::Fill("/spacing "),
+    },
+    Choice {
+        label: "/theme",
+        about: "dark or light",
+        then: Then::Fill("/theme "),
     },
     Choice {
         label: "/status",
@@ -99,6 +107,20 @@ const SPACINGS: [Choice; 2] = [
     },
 ];
 
+/// The choices after `/theme`.
+const THEMES: [Choice; 2] = [
+    Choice {
+        label: "dark",
+        about: "light text on dark ink",
+        then: Then::Run(SlashCommand::Theme(ThemeName::Dark)),
+    },
+    Choice {
+        label: "light",
+        about: "dark text on a pale background",
+        then: Then::Run(SlashCommand::Theme(ThemeName::Light)),
+    },
+];
+
 /// Whether `text` is a command rather than words for the model. A space before the slash
 /// sends it as words.
 pub(crate) fn is_command(text: &str) -> bool {
@@ -134,6 +156,7 @@ fn arguments(name: &str) -> &'static [Choice] {
     match name {
         "/view" => &VIEWS,
         "/spacing" => &SPACINGS,
+        "/theme" => &THEMES,
         _ => &[],
     }
 }
@@ -186,7 +209,7 @@ mod tests {
     fn a_slash_alone_lists_every_command() {
         assert_eq!(
             labels("/"),
-            ["/view", "/spacing", "/status", "/help", "/quit"]
+            ["/view", "/spacing", "/theme", "/status", "/help", "/quit"]
         );
     }
 
