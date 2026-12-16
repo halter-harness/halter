@@ -173,3 +173,27 @@ def test_two_families_joined_by_a_repository_are_one_project(tmp_path: Path):
     }
     projects = {task.project for task in read(tmp_path, family_of)}
     assert projects == {"example.com/x + f + g"}
+
+
+def test_a_family_named_before_its_repository_still_joins_the_repository(tmp_path: Path):
+    write_task(tmp_path, "a", "example/a", "https://example.com/x")
+    write_task(tmp_path, "b", "example/b", "https://example.com/x")
+    write_task(tmp_path, "c", "example/c")
+    family_of = {
+        ("example-bench", "example/a"): "a-family",
+        ("example-bench", "example/c"): "a-family",
+    }
+    projects = {task.project for task in read(tmp_path, family_of)}
+    assert projects == {"a-family + example.com/x"}
+
+
+def test_every_task_harbor_cant_load_is_reported(tmp_path: Path):
+    for folder in ("a", "b"):
+        write_task(tmp_path, folder, f"example/{folder}")
+        (tmp_path / folder / "instruction.md").unlink()
+    write_task(tmp_path, "c", "example/c")
+    write_task(tmp_path, "d", "example/c")
+    write_task(tmp_path, "e", "example/c")
+    refused = read_pool(dataset(tmp_path), {})
+    assert isinstance(refused, PoolRefused)
+    assert len(refused.reasons) == 4

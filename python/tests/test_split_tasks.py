@@ -240,3 +240,30 @@ def test_one_task_name_in_two_benchmarks_is_refused(
     assert "task example/cli-flag is in both example-bench and shell-bench" in (
         capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize("option", ["--dataset", "--checks", "--families", "--seed", "--out"])
+def test_each_required_option_is_required(
+    setup: Setup, option: str, capsys: pytest.CaptureFixture[str]
+):
+    arguments = setup.arguments(setup.write_checks())
+    while option in arguments:
+        start = arguments.index(option)
+        width = 5 if option == "--dataset" else 2
+        del arguments[start : start + width]
+    with pytest.raises(SystemExit) as stopped:
+        main(arguments)
+    assert stopped.value.code == 2
+    assert option in capsys.readouterr().err
+
+
+def test_the_removed_share_is_compared_without_rounding(setup: Setup):
+    # One task of nine removed is 11.1%: allowed at 12% and refused at 11%.
+    for number in range(5):
+        name = f"shell/extra-{number}"
+        setup._task("family-tasks", name, None)
+    setup.unexpected["nop shell/fix-git"] = 1
+    jobs = setup.write_checks()
+    assert main([*setup.arguments(jobs), "--most-removed-percent", "11"]) == 1
+    assert not setup.out.exists()
+    assert main([*setup.arguments(jobs), "--most-removed-percent", "12"]) == 0
