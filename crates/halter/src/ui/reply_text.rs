@@ -383,6 +383,23 @@ mod tests {
     }
 
     #[test]
+    fn two_backticks_or_a_backtick_after_a_backtick_fence_make_no_code_block() {
+        assert_eq!(text(&reply_rows("``\nnext", 20, &DARK)), ["``", "next"]);
+        let words = reply_rows("``` a`b\nnext", 20, &DARK);
+        assert_eq!(words.len(), 2);
+        assert!(words.iter().flatten().all(|span| span.style.bg.is_none()));
+        assert_eq!(
+            text(&reply_rows("~~~ a`b\nnext", 20, &DARK)),
+            [" a`b", " next", ""]
+        );
+    }
+
+    #[test]
+    fn four_stars_with_nothing_between_are_shown_as_written() {
+        assert_eq!(text(&reply_rows("a **** b", 20, &DARK)), ["a **** b"]);
+    }
+
+    #[test]
     fn a_mark_with_no_partner_is_shown_as_written() {
         assert_eq!(text(&reply_rows("a ` b ** c", 40, &DARK)), ["a ` b ** c"]);
     }
