@@ -1,8 +1,8 @@
 """Every number of a result that its task rows decide: the paired differences, the decision, the
 task lists and each arm's card.
 
-`halter-result` calls this to write a result, and the checker calls it again on a result's own
-rows, so a number that no longer matches its rows is caught.
+The numbers depend on nothing but the rows and the settings, so the same rows always give the
+same numbers, and a result can be worked out again from its own rows.
 """
 
 import math

@@ -10,13 +10,14 @@ from halter_harness.paired_tasks import paired_tasks
 
 
 def test_cost_per_solve_divides_the_graded_cost_by_the_solves_and_leaves_lost_tries_out() -> None:
-    tries = [graded(1, cost_usd=0.3), graded(0, cost_usd=0.2), lost(cost_usd=5.0), graded(1, 0.1)]
+    spent = lost(cost_usd=5.0, tokens={"uncached_input": 9, "cached_input": 0, "output": 1})
+    tries = [graded(1, cost_usd=0.3), graded(0, cost_usd=0.2), spent, graded(1, cost_usd=0.1)]
     assert cost_per_solve(tries) == pytest.approx(0.6 / 2)
 
 
 def test_a_try_with_no_cost_counts_as_costing_nothing() -> None:
     no_cost = graded(1)
-    del no_cost["cost_usd"]
+    del no_cost["cost_usd"], no_cost["tokens"]
     assert cost_per_solve([no_cost, graded(1, cost_usd=0.4)]) == pytest.approx(0.2)
 
 

@@ -91,6 +91,16 @@ def test_a_task_with_no_graded_try_in_an_arm_leaves_both_arms_and_is_listed() ->
     assert numbers["arms"]["candidate"]["graded_tries"] == 2
 
 
+def test_cost_per_solve_is_compared_on_the_tasks_graded_in_both_arms_only() -> None:
+    rows = task_rows("t1", [graded(1, cost_usd=0.2)], [graded(1, cost_usd=0.1)])
+    rows += task_rows("t2", [graded(1, cost_usd=0.2)], [graded(1, cost_usd=0.1)])
+    # The baseline's dear solve on a task the candidate lost would raise its cost per solve.
+    rows += task_rows("gone", [graded(1, cost_usd=5.0)], [lost()])
+    numbers = result_numbers(rows, settings(claim=Claim.COST))
+    assert numbers["cost_per_solve_difference"]["estimate"] == pytest.approx(-0.1)
+    assert numbers["arms"]["baseline"]["cost"]["per_solve_usd"] == pytest.approx(5.4 / 3)
+
+
 def test_a_candidate_that_loses_many_more_tries_is_vetoed() -> None:
     rows = []
     for number in range(20):
@@ -167,7 +177,8 @@ def card_rows() -> list[dict[str, Any]]:
                 graded(1, cost_usd=0.1, minutes=5, end_reason="completed"),
                 graded(1, cost_usd=0.1, minutes=6, end_reason="completed",
                        fetched_task_source=True),
-                lost(cost_usd=0.05, end_reason="model_error"),
+                lost(cost_usd=0.05, end_reason="model_error",
+                     tokens={"uncached_input": 50, "cached_input": 0, "output": 5}),
             ],
             [graded(0), graded(0), graded(0)],
         )
@@ -204,9 +215,9 @@ def test_the_card_numbers_of_an_arm_match_a_count_by_hand() -> None:
         "total_usd": pytest.approx(1.05),
         "per_trial_usd": pytest.approx(1.05 / 8),
         "per_solve_usd": pytest.approx(1.0 / 4),
-        "trials_without_tokens": 1,
+        "trials_without_tokens": 0,
     }
-    assert card["tokens"] == {"uncached_input": 700, "cached_input": 2100, "output": 140}
+    assert card["tokens"] == {"uncached_input": 750, "cached_input": 2100, "output": 145}
     assert card["ended_at_task_time_limit"] == 1
     assert card["source_fetches"] == 1
     assert card["patches_not_applied"] == 1

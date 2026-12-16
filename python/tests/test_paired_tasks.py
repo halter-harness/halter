@@ -51,6 +51,20 @@ def test_a_task_whose_arms_name_different_projects_is_refused() -> None:
         paired_tasks(rows)
 
 
+@pytest.mark.parametrize("dropped", ["tokens", "cost_usd"])
+def test_a_try_with_tokens_or_a_cost_alone_is_refused(dropped: str) -> None:
+    half = graded(1)
+    del half[dropped]
+    with pytest.raises(ValueError, match="tokens or a cost alone"):
+        paired_tasks(task_rows("alpha", [graded(1)], [half]))
+
+
+def test_a_try_with_neither_tokens_nor_a_cost_is_accepted() -> None:
+    bare = graded(1)
+    del bare["tokens"], bare["cost_usd"]
+    assert paired_tasks(task_rows("alpha", [graded(1)], [bare]))[0].candidate == (bare,)
+
+
 def test_rewards_and_pass_rate_leave_lost_tries_out() -> None:
     tries = [graded(1), lost(), graded(0), graded(1)]
     assert rewards(tries) == [1, 0, 1]

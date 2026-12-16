@@ -47,11 +47,16 @@ class PairedTask:
 def paired_tasks(task_rows: Sequence[dict[str, Any]]) -> list[PairedTask]:
     """Return one entry per task, sorted by benchmark and task name.
 
-    Raises ValueError when a task lacks a row for an arm, has two rows for one arm, or names two
-    projects.
+    Raises ValueError when a task lacks a row for an arm, has two rows for one arm, names two
+    projects, or has a try with a cost but no tokens or tokens but no cost. A try's cost is worked
+    out from its tokens, so a try without tokens is one whose cost nobody knows.
     """
     rows_of: defaultdict[tuple[str, str], dict[str, dict[str, Any]]] = defaultdict(dict)
     for row in task_rows:
+        if any(("tokens" in one_try) != ("cost_usd" in one_try) for one_try in row["tries"]):
+            raise ValueError(
+                f"{row['benchmark']}/{row['task']} has a try with tokens or a cost alone"
+            )
         arms = rows_of[(row["benchmark"], row["task"])]
         if row["arm"] in arms:
             raise ValueError(f"{row['benchmark']}/{row['task']} has two {row['arm']} rows")

@@ -16,7 +16,8 @@ from halter_harness.project_bootstrap import percentile_interval, project_draws
 def cost_per_solve(tries: Sequence[Try]) -> float:
     """Return the cost of the graded tries over the number that passed, or infinity for none.
 
-    A try without a cost counts as costing nothing; the result counts those tries apart.
+    A try without a cost counts as costing nothing. Only a try with no token counts lacks one, and
+    the card counts those tries.
     """
     cost, solved = _graded_cost_and_solved(tries)
     return cost / solved if solved else math.inf
