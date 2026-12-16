@@ -183,6 +183,8 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
                 id: &facts.session_id,
                 prompts: state.prompt_count(),
                 meter_command: &facts.meter_command,
+                copy_key: look.keys.copy,
+                prices_known: facts.prices_known,
             };
             let rows = state.meter_rows();
             (status_page_lines(&session, &rows, width, &look.theme), None)

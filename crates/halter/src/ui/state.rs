@@ -155,6 +155,8 @@ pub(crate) enum ScreenAction {
     Pager,
     /// Put this text on the system clipboard.
     Copy(String),
+    /// Put the command that prints the session's meter on the system clipboard.
+    CopyMeterCommand,
     /// Draw every cell again, as after a command wrote over the screen.
     Redraw,
     /// Open this text in the user's editor, and give it back with `take_edited`.
@@ -743,6 +745,10 @@ impl State {
                 self.page_top = self.page_top.saturating_sub(PAGE_ROWS);
             }
             KeyCode::PageDown => self.page_top += PAGE_ROWS,
+            KeyCode::Char('y') if control && self.page == Some(Page::Status) => {
+                self.screen_action = Some(ScreenAction::CopyMeterCommand);
+                self.note = Some("sent the halter meter command to the clipboard".to_owned());
+            }
             _ => {}
         }
         false

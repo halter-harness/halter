@@ -31,6 +31,10 @@ pub(crate) struct Session<'a> {
     pub(crate) prompts: usize,
     /// The command that prints the same table for this session.
     pub(crate) meter_command: &'a str,
+    /// The key that copies the command.
+    pub(crate) copy_key: &'a str,
+    /// Whether the profile gives prices, without which no call has a cost.
+    pub(crate) prices_known: bool,
 }
 
 /// The status page for a window `width` columns wide. Columns that don't fit are left out
@@ -93,9 +97,17 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
-    lines.push(Line::default());
-    lines.push(Line::default());
     let words = width.saturating_sub(TEXT_START + MARGIN).max(1);
+    if !session.prices_known {
+        lines.push(Line::default());
+        let text = "No cost is shown, since the profile has no prices. Add a \
+                    [price_usd_per_million_tokens] table to it for the next session.";
+        for piece in wrap(text, words) {
+            lines.push(indented(vec![Span::styled(piece, faint)]));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::default());
     for text in wrap("The same table for any finished session:", words) {
         lines.push(indented(vec![Span::styled(text, faint)]));
     }
@@ -105,6 +117,11 @@ pub(crate) fn status_page_lines(
             Style::new().fg(theme.text),
         )]));
     }
+    lines.push(Line::default());
+    lines.push(indented(vec![
+        Span::styled(session.copy_key.to_owned(), Style::new().fg(theme.quiet)),
+        Span::styled(" copies the command", faint),
+    ]));
     lines
 }
 
@@ -269,6 +286,8 @@ mod tests {
         id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
         prompts: 2,
         meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90",
+        copy_key: "⌃Y",
+        prices_known: true,
     };
 
     fn row(prompt: u32, turn: u32, request: u32, cache_read: u32) -> MeterRow {

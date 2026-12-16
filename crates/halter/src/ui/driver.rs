@@ -86,7 +86,7 @@ pub(crate) fn run_screen(
                     state.take_event(event);
                     changed = true;
                     if let Some(action) = state.screen_action.take() {
-                        do_screen_action(screen, state, handover, clock, action)?;
+                        do_screen_action(screen, state, facts, handover, clock, action)?;
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -116,7 +116,7 @@ pub(crate) fn run_screen(
                         let _ = actions.blocking_send(action);
                     }
                     if let Some(action) = state.screen_action.take() {
-                        do_screen_action(screen, state, handover, clock, action)?;
+                        do_screen_action(screen, state, facts, handover, clock, action)?;
                     }
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
@@ -133,6 +133,7 @@ pub(crate) fn run_screen(
 fn do_screen_action(
     screen: &mut Screen,
     state: &mut State,
+    facts: &Facts,
     handover: &Handover,
     clock: &impl Clock,
     action: ScreenAction,
@@ -171,6 +172,11 @@ fn do_screen_action(
         ScreenAction::Copy(text) => {
             let out = screen.backend_mut();
             out.write_all(copy_code(&text).as_bytes())?;
+            out.flush()?;
+        }
+        ScreenAction::CopyMeterCommand => {
+            let out = screen.backend_mut();
+            out.write_all(copy_code(&facts.meter_command).as_bytes())?;
             out.flush()?;
         }
         ScreenAction::Redraw => redraw_everything(screen)?,
