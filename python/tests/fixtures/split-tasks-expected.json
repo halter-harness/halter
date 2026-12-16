@@ -1,0 +1,246 @@
+{
+  "schema_version": 1,
+  "seed": 20261216,
+  "datasets": [
+    {
+      "benchmark": "example-bench",
+      "name": "example/example-bench",
+      "version": "1.0",
+      "content_digest": "sha256:8d0b8405ad8e326ed6724b1bcd12d565203bc426231e20bbb5e119222ea32f2b"
+    },
+    {
+      "benchmark": "shell-bench",
+      "name": "example/shell-bench",
+      "version": "2.1",
+      "content_digest": "sha256:89235d8b7377f422ad33e9331134d829f803ab0d4d0122766d5be98ee6f72afc"
+    }
+  ],
+  "tasks": [
+    {
+      "benchmark": "example-bench",
+      "name": "example/cli-flag",
+      "digest": "sha256:658917e70c17de6b36227e6d47998031fa34935da535f340e133eb41e65c0f80",
+      "project": "example.com/team/cli",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "example-bench",
+      "name": "example/parser-empty-input",
+      "digest": "sha256:c2f33b387665f5febfc2f45e740e9a7fa37d991fc3f4321720e03bc85586aad9",
+      "project": "example.com/team/parser",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "example-bench",
+      "name": "example/parser-unicode",
+      "digest": "sha256:2ec26574919dda0079d6076f2b4ea346316bcac1de56dee4668261f7112447a2",
+      "project": "example.com/team/parser",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "example-bench",
+      "name": "example/cache-size",
+      "digest": "sha256:e761097b8cf4b67991425205685be6cfdccd2057265ec88824efcbb27717b724",
+      "project": "example.com/team/cache",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "example-bench",
+      "name": "example/log-rotation",
+      "digest": "sha256:34e8b6229044f43f8772687709e80ee1a6b466ea750083c7d0f58d5f238c6f03",
+      "project": "example/log-rotation",
+      "split": "removed",
+      "removed_because": "the reference solution check ended with VerifierTimeoutError",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "error": "VerifierTimeoutError"
+          },
+          {
+            "error": "VerifierTimeoutError"
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "shell-bench",
+      "name": "shell/fix-git",
+      "digest": "sha256:026acc64bc5823b7af7089af7391bbfde0fbb4fc10e078e69d2bf9a12d193c60",
+      "project": "shell/fix-git",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "shell-bench",
+      "name": "shell/sort-names",
+      "digest": "sha256:3732e4ea9113f1c4cadfd185a05efef2244535623f9686edf46f0f418ecf0947",
+      "project": "shell/sort-names",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "shell-bench",
+      "name": "shell/count-lines",
+      "digest": "sha256:84f81435334bcd1812526d06371be9bb3cb2745128c23c52719457ccd04cde23",
+      "project": "counting",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "shell-bench",
+      "name": "shell/count-words",
+      "digest": "sha256:69723e4c5574e27209c433e8ba5c381585c6209fc609696dab1301bfad0a8d19",
+      "project": "counting",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    }
+  ]
+}
