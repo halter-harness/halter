@@ -1536,6 +1536,38 @@ mod tests {
     }
 
     #[test]
+    fn down_inside_a_text_brought_back_moves_the_cursor_and_keeps_the_text() {
+        let mut state = sent(&["a\nb"]);
+        state.take_key(press(KeyCode::Up));
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.writing.cursor().0, 0);
+
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(written(&state), "a\nb");
+        assert_eq!(state.writing.cursor().0, 1);
+
+        state.take_key(key(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(
+            written(&state),
+            "a\nb",
+            "Shift with Down brings nothing back"
+        );
+    }
+
+    #[test]
+    fn down_with_nothing_brought_back_moves_the_cursor() {
+        let mut state = State::new();
+        typed(&mut state, "one");
+        state.take_key(control('j'));
+        typed(&mut state, "two");
+        state.take_key(press(KeyCode::Up));
+
+        state.take_key(press(KeyCode::Down));
+
+        assert_eq!(state.writing.cursor().0, 1);
+    }
+
+    #[test]
     fn a_text_brought_back_and_sent_is_the_newest_after() {
         let mut state = sent(&["first", "second"]);
         state.take_key(press(KeyCode::Up));
