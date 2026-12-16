@@ -1,6 +1,8 @@
 //! Lays out one frame: the header, the conversation or the start table, the writing area and
 //! the status line.
 
+use std::ops::Range;
+
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use jiff::Timestamp;
@@ -19,6 +21,7 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::reply_text::COPY_ICON;
+use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
 use crate::ui::status_page::{self, status_page_lines};
@@ -83,8 +86,20 @@ pub(crate) fn draw(
     keys: &KeyNames,
     now: Timestamp,
 ) {
-    draw_everything(frame, state, facts, keys, now);
-    state.glyphs.cells(frame.buffer_mut());
+    let marked = draw_everything(frame, state, facts, keys, now);
+    let buffer = frame.buffer_mut();
+    state.glyphs.cells(buffer);
+    state.set_screen_text(ScreenText::read(buffer, marked, TEXT_START));
+    if let Some(selection) = state.selection {
+        let area = buffer.area;
+        for row in area.top()..area.bottom() {
+            for column in area.left()..area.right() {
+                if selection.holds(Spot { row, column }) {
+                    buffer[(column, row)].modifier.insert(Modifier::REVERSED);
+                }
+            }
+        }
+    }
 }
 
 fn draw_everything(
@@ -93,7 +108,7 @@ fn draw_everything(
     facts: &Facts,
     keys: &KeyNames,
     now: Timestamp,
-) {
+) -> Range<u16> {
     let look = &Look {
         theme: state.colours(),
         keys: *keys,
@@ -108,13 +123,13 @@ fn draw_everything(
             Style::new().fg(theme.quiet),
         );
         buffer.set_line(0, 0, &line, area.width);
-        return;
+        return 0..0;
     }
     let width = usize::from(area.width);
     put(buffer, area, 1, &header(facts, width, theme));
     if let Some(page) = state.page {
         draw_page(frame, page, state, facts, look);
-        return;
+        return 0..0;
     }
     let spacing = state
         .spacing
@@ -186,6 +201,7 @@ fn draw_everything(
     draw_writing(frame, state, writing_top, writing_rows, pad, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
+    conversation.top()..conversation.bottom()
 }
 
 /// A page in place of the conversation and the writing area, scrolled where it is too long
@@ -1657,6 +1673,141 @@ mod tests {
         state
     }
 
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn at_ms(ms: i64) -> Timestamp {
+        Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_drag_selects_text_highlights_it_and_copies_it_on_release() {
+        let mut state = finished();
+        let screen = text(&drawn(&mut state, 80, 30, "00:50.000"));
+        let reply = screen
+            .lines()
+            .position(|line| line.contains("The check let"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        let row = u16::try_from(reply).unwrap();
+        let left = MouseButton::Left;
+
+        // From the reply's first word, over the mark, to the end of the next row.
+        state.take_mouse(mouse(MouseEventKind::Down(left), 6, row), at_ms(0));
+        state.take_mouse(mouse(MouseEventKind::Drag(left), 40, row + 1), at_ms(10));
+        assert_eq!(state.screen_action, None);
+        let buffer = drawn(&mut state, 80, 30, "00:50.000");
+        assert!(buffer[(6, row)].modifier.contains(Modifier::REVERSED));
+        assert!(buffer[(79, row)].modifier.contains(Modifier::REVERSED));
+        assert!(!buffer[(41, row + 1)].modifier.contains(Modifier::REVERSED));
+        state.take_mouse(mouse(MouseEventKind::Up(left), 40, row + 1), at_ms(20));
+
+        let Some(ScreenAction::Copy(copied)) = state.screen_action.take() else {
+            panic!("nothing was copied");
+        };
+        let lines: Vec<&str> = screen.lines().collect();
+        assert_eq!(
+            copied,
+            format!(
+                "{}\n{}",
+                lines[reply]
+                    .chars()
+                    .skip(6)
+                    .collect::<String>()
+                    .trim_end_matches([' ', '⧉']),
+                lines[reply + 1]
+                    .chars()
+                    .skip(6)
+                    .take(35)
+                    .collect::<String>()
+                    .trim_end()
+            )
+        );
+        assert!(!copied.contains('●') && !copied.contains('│'), "{copied}");
+        assert_eq!(
+            state.note.as_deref(),
+            Some("sent the selection to the clipboard")
+        );
+
+        // The highlight stays until the next key.
+        assert!(state.selection.is_some());
+        state.take_key(KeyEvent::from(KeyCode::Char('x')));
+        assert_eq!(state.selection, None);
+    }
+
+    #[test]
+    fn a_click_that_does_not_move_selects_nothing() {
+        let mut state = finished();
+        drawn(&mut state, 80, 30, "00:50.000");
+        let left = MouseButton::Left;
+
+        state.take_mouse(mouse(MouseEventKind::Down(left), 10, 5), at_ms(0));
+        state.take_mouse(mouse(MouseEventKind::Up(left), 10, 5), at_ms(10));
+
+        assert_eq!(state.selection, None);
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn two_quick_presses_copy_a_word_and_three_the_row() {
+        let mut state = finished();
+        let screen = text(&drawn(&mut state, 80, 30, "00:50.000"));
+        let row = u16::try_from(
+            screen
+                .lines()
+                .position(|line| line.contains("The check let"))
+                .unwrap(),
+        )
+        .unwrap();
+        let down = |state: &mut State, ms| {
+            state.take_mouse(
+                mouse(MouseEventKind::Down(MouseButton::Left), 11, row),
+                at_ms(ms),
+            );
+            state.take_mouse(
+                mouse(MouseEventKind::Up(MouseButton::Left), 11, row),
+                at_ms(ms),
+            );
+        };
+
+        down(&mut state, 0);
+        down(&mut state, 300);
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Copy("check".to_owned()))
+        );
+        down(&mut state, 600);
+        let Some(ScreenAction::Copy(row_text)) = state.screen_action.take() else {
+            panic!("the row was not copied");
+        };
+        assert!(row_text.starts_with("The check let day 30"), "{row_text}");
+
+        // A press that comes too late starts again.
+        down(&mut state, 1200);
+        down(&mut state, 1800);
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn the_wheel_drops_a_selection() {
+        let mut state = finished();
+        drawn(&mut state, 80, 30, "00:50.000");
+        let left = MouseButton::Left;
+        state.take_mouse(mouse(MouseEventKind::Down(left), 6, 5), at_ms(0));
+        state.take_mouse(mouse(MouseEventKind::Drag(left), 20, 6), at_ms(10));
+
+        state.take_mouse(mouse(MouseEventKind::ScrollUp, 6, 5), at_ms(20));
+
+        assert_eq!(state.selection, None);
+        state.take_mouse(mouse(MouseEventKind::Up(left), 20, 6), at_ms(30));
+        assert_eq!(state.screen_action, None);
+    }
+
     #[test]
     fn the_icon_beside_a_prompt_a_reply_or_a_command_copies_it_in_any_view() {
         let folder = Folder::new("icons");
@@ -1680,7 +1831,7 @@ mod tests {
                 ),
             ] {
                 let (column, row) = icon_beside(&screen, words, true);
-                state.take_mouse(left_click_at(column - 1, row));
+                state.take_mouse(left_click_at(column - 1, row), Timestamp::UNIX_EPOCH);
                 assert_eq!(
                     state.screen_action.take(),
                     Some(ScreenAction::Copy(copied.to_owned())),
@@ -1691,7 +1842,7 @@ mod tests {
                     Some(format!("sent {what} to the clipboard").as_str())
                 );
                 // A click on the words themselves copies nothing.
-                state.take_mouse(left_click_at(8, row));
+                state.take_mouse(left_click_at(8, row), Timestamp::UNIX_EPOCH);
                 assert_eq!(state.screen_action, None);
             }
         }
@@ -2080,7 +2231,7 @@ mod tests {
         assert_eq!(rows[12].trim(), "", "{end}");
 
         // A click on the command, where the scrolled page drew it, copies it.
-        state.take_mouse(left_click(9));
+        state.take_mouse(left_click(9), Timestamp::UNIX_EPOCH);
         assert_eq!(
             state.screen_action,
             Some(ScreenAction::Copy(
@@ -2149,7 +2300,7 @@ mod tests {
         // and the block's inside the panel.
         let (column, row) = icon_beside(&screen, "make", false);
 
-        state.take_mouse(left_click_at(column, row));
+        state.take_mouse(left_click_at(column, row), Timestamp::UNIX_EPOCH);
         assert_eq!(
             state.screen_action,
             Some(ScreenAction::Copy("all:\n\tcargo build".to_owned()))
@@ -2173,11 +2324,11 @@ mod tests {
         let screen = text(&drawn(&mut state, 80, 30, "00:05.000"));
         let (column, label) = icon_beside(&screen, "sh ", false);
 
-        state.take_mouse(left_click_at(column, label + 1));
+        state.take_mouse(left_click_at(column, label + 1), Timestamp::UNIX_EPOCH);
         assert_eq!(state.screen_action, None);
-        state.take_mouse(left_click_at(column - 3, label));
+        state.take_mouse(left_click_at(column - 3, label), Timestamp::UNIX_EPOCH);
         assert_eq!(state.screen_action, None);
-        state.take_mouse(left_click_at(column + 1, label));
+        state.take_mouse(left_click_at(column + 1, label), Timestamp::UNIX_EPOCH);
         assert_eq!(
             state.screen_action,
             Some(ScreenAction::Copy("cargo test".to_owned()))
