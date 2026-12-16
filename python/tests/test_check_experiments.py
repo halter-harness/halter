@@ -161,9 +161,13 @@ def test_split_file_that_breaks_its_schema_is_reported(experiments: Path):
     assert "example-pool.json: tasks/2" in problems_of(experiments)
 
 
-def test_split_file_that_is_not_json_is_reported(experiments: Path):
+def test_split_file_that_is_not_json_is_reported_and_the_others_still_checked(experiments: Path):
     (experiments / "splits" / "broken.json").write_text("{")
-    assert "broken.json: not valid JSON" in problems_of(experiments)
+    path = experiments / SPLIT
+    path.write_text(path.read_text().replace('"seed": 7', '"seed": -1'))
+    problems = problems_of(experiments)
+    assert "broken.json: not valid JSON" in problems
+    assert "example-pool.json: seed" in problems
 
 
 def test_split_file_changed_after_the_result_is_reported(experiments: Path):
@@ -174,15 +178,31 @@ def test_split_file_changed_after_the_result_is_reported(experiments: Path):
     )
 
 
-def test_result_naming_another_split_file_is_reported(experiments: Path):
-    edit_result(experiments, ["split", "file"], "splits/other-pool.json")
-    assert "names split file 'splits/other-pool.json'" in problems_of(experiments)
+# A wrong value is tried on each side of the right one, so only a check for equality passes.
+@pytest.mark.parametrize("wrong_hash", ["0" * 64, "f" * 64])
+def test_result_with_another_split_file_hash_is_reported(experiments: Path, wrong_hash: str):
+    edit_result(experiments, ["split", "sha256"], wrong_hash)
+    assert "splits/example-pool.json changed after the result was written" in problems_of(
+        experiments
+    )
+
+
+@pytest.mark.parametrize("wrong_file", ["splits/a-pool.json", "splits/z-pool.json"])
+def test_result_naming_another_split_file_is_reported(experiments: Path, wrong_file: str):
+    edit_result(experiments, ["split", "file"], wrong_file)
+    assert f"names split file {wrong_file!r}" in problems_of(experiments)
 
 
 def test_result_naming_another_split_is_reported(experiments: Path):
     edit_result(experiments, ["split", "split"], "held-out")
     edit_result(experiments, ["decision"], {"outcome": "not-proven", "decided_by": "no-rule"})
     assert "names split 'held-out', the plan another" in problems_of(experiments)
+
+
+def test_held_out_result_of_a_dev_plan_is_reported(experiments: Path):
+    edit_plan(experiments, 'split = "dev"', 'split = "held-out"')
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    assert "names split 'dev', the plan another" in problems_of(experiments)
 
 
 def test_result_of_a_version_1_plan_is_reported(experiments: Path):
@@ -194,6 +214,18 @@ def test_result_of_a_version_1_plan_is_reported(experiments: Path):
 def test_plan_changed_after_result_is_reported(experiments: Path):
     edit_plan(experiments, "cost_cap_usd = 50", "cost_cap_usd = 500")
     assert "changed after its result" in problems_of(experiments)
+
+
+@pytest.mark.parametrize("wrong_hash", ["0" * 64, "f" * 64])
+def test_result_with_another_plan_hash_is_reported(experiments: Path, wrong_hash: str):
+    edit_result(experiments, ["plan_sha256"], wrong_hash)
+    assert "changed after its result" in problems_of(experiments)
+
+
+def test_result_of_a_task_check_plan_is_reported(experiments: Path):
+    shutil.copy(FIXTURES / "task-checks.toml", experiments / NAME / "plan.toml")
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    assert "only a version 2 comparison plan can have a result" in problems_of(experiments)
 
 
 def test_version_1_result_is_reported(experiments: Path):
