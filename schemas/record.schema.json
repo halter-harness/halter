@@ -785,6 +785,10 @@
           "description": "The SHA-256 of the profile as applied, in lowercase hex. Two sessions with the same hash\nran with the same settings.",
           "type": "string"
         },
+        "project_instructions": {
+          "description": "What became of the workspace's AGENTS.md, or none when it has none. Every request in the\nsession uses this copy, so a file changed on disk does not change a resumed session.",
+          "$ref": "#/$defs/ProjectInstructions"
+        },
         "prompt": {
           "description": "The system prompt.",
           "$ref": "#/$defs/PromptCopy"
@@ -1146,6 +1150,59 @@
       "required": [
         "schema_version",
         "model"
+      ]
+    },
+    "ProjectInstructions": {
+      "description": "What became of the workspace's AGENTS.md, as line 0 stores it.",
+      "oneOf": [
+        {
+          "description": "The file was read, and its text goes at the top of the first user message.",
+          "type": "object",
+          "properties": {
+            "bytes_cut": {
+              "description": "How many bytes were cut from the end, or 0.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "sha256": {
+              "description": "The SHA-256 of `text`, in lowercase hex.",
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "read"
+            },
+            "text": {
+              "description": "The text as sent, after any cut.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "text",
+            "sha256",
+            "bytes_cut"
+          ]
+        },
+        {
+          "description": "The file is there but was not used, for the reason given.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "description": "Why, in words for the person running the session.",
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "not_used"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
       ]
     },
     "PromptCopy": {

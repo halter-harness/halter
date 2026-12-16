@@ -103,7 +103,7 @@ fn a_file_that_is_not_utf8_is_not_used() {
 fn a_long_file_is_cut_at_the_last_line_end_within_the_limit() {
     let scratch = Scratch::new();
     let whole: String = (1..=5_000)
-        .map(|number| format!("rule {number}\n"))
+        .flat_map(|number| ["rule ".to_owned(), number.to_string(), "\n".to_owned()])
         .collect();
     assert!(whole.len() > MAX_INSTRUCTIONS_BYTES);
     scratch.write(whole.as_bytes());

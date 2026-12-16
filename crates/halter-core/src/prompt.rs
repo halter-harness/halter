@@ -22,6 +22,9 @@ pub(crate) fn system_prompt() -> PromptCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_instructions::{
+        INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
+    };
     use crate::tool::shell::{
         DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
         LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, SESSION_LIMIT_REASON,
@@ -62,6 +65,18 @@ mod tests {
             (
                 "Reason for a slow disk",
                 DISK_TOO_SLOW_REASON.as_bytes().to_vec(),
+            ),
+            (
+                "Opening line of the project instructions",
+                INSTRUCTIONS_OPEN.as_bytes().to_vec(),
+            ),
+            (
+                "Closing line of the project instructions",
+                INSTRUCTIONS_CLOSE.as_bytes().to_vec(),
+            ),
+            (
+                "Note for cut project instructions",
+                INSTRUCTIONS_CUT_NOTE.as_bytes().to_vec(),
             ),
         ]
     }

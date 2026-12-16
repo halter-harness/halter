@@ -18,8 +18,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             manifest
                 .project_instructions
                 .as_ref()
-                .map(instructions_line)
-                .unwrap_or_default()
+                .map_or_else(String::new, instructions_line)
         ),
         Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
