@@ -1,0 +1,56 @@
+//! Takes the terminal over for the screen, and gives it back the same way on every way out.
+
+use std::io::{self, Stdout, Write};
+use std::panic;
+
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use ratatui::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::crossterm::{cursor, execute};
+
+/// The terminal, drawn on through standard output.
+pub(crate) type Screen = Terminal<CrosstermBackend<Stdout>>;
+
+/// Switches to the alternate screen in raw mode with pasted text marked, and makes a panic put
+/// the terminal back before its message is printed.
+///
+/// On failure the terminal is put back before the error is returned.
+pub(crate) fn take_over() -> io::Result<Screen> {
+    restore_on_panic();
+    let taken = enable_raw_mode()
+        .and_then(|()| execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste))
+        .and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout())));
+    if taken.is_err() {
+        give_back();
+    }
+    taken
+}
+
+/// Puts the terminal back as it was found: leaves the alternate screen, turns raw mode off,
+/// stops marking pasted text and shows the cursor.
+///
+/// Every way out calls this: a quit, a panic, and the signals that end Halter. It is safe to
+/// call more than once and from any thread, and it carries on past a step that fails, since a
+/// terminal that is gone cannot be put back anyway.
+pub(crate) fn give_back() {
+    let mut out = io::stdout();
+    // Each step is tried even when one before it failed, so as much as possible is undone.
+    let _ = execute!(out, DisableBracketedPaste);
+    let _ = execute!(out, LeaveAlternateScreen);
+    let _ = execute!(out, cursor::Show);
+    let _ = out.flush();
+    let _ = disable_raw_mode();
+}
+
+/// Makes a panic put the terminal back before the panic's own message is printed, so the
+/// message lands on the normal screen and the terminal is usable afterwards.
+fn restore_on_panic() {
+    let print_panic = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        give_back();
+        print_panic(info);
+    }));
+}

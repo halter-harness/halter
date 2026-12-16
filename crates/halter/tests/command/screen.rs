@@ -1,0 +1,231 @@
+//! `halter` with no command, on a pseudo-terminal: the screen comes up, takes a prompt, and gives
+//! the terminal back on every way out.
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::process::{Child, Output, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use crate::model_server::{ModelServer, text};
+use crate::scratch::{Scratch, finish};
+use halter_core::event::{EndReason, Entry};
+use nix::pty::{Winsize, openpty};
+use nix::sys::signal::{Signal, kill};
+use nix::sys::termios::{LocalFlags, tcgetattr};
+use nix::unistd::Pid;
+
+/// Leaves the alternate screen.
+const LEAVE_ALTERNATE_SCREEN: &str = "\u{1b}[?1049l";
+
+/// Enters the alternate screen.
+const ENTER_ALTERNATE_SCREEN: &str = "\u{1b}[?1049h";
+
+/// Shows the cursor.
+const SHOW_CURSOR: &str = "\u{1b}[?25h";
+
+/// What the test writes to mark the end of halter's output.
+const END_MARK: &str = "[end of the test's output]";
+
+/// What halter has written to its terminal so far, read by a thread of its own.
+struct Written {
+    chunks: Receiver<Vec<u8>>,
+    seen: Vec<u8>,
+}
+
+impl Written {
+    /// Starts reading the terminal through its other end.
+    fn read_from(mut screen: File) -> Written {
+        let (sender, chunks) = mpsc::channel();
+        // The read ends with an error once every copy of the terminal's own end is closed. A
+        // process started meanwhile by another test may hold a copy for a while, so nothing
+        // waits for that.
+        thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(count @ 1..) = screen.read(&mut chunk) {
+                if sender.send(chunk[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Written {
+            chunks,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Waits until halter has written `wanted`.
+    fn wait_for(&mut self, wanted: &str) {
+        self.wait_until(wanted, || false);
+    }
+
+    /// Reads until halter has written `wanted` or `done` holds. Fails after 3 seconds with no
+    /// output instead of hanging.
+    fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
+        while !(self.text().contains(wanted) || done()) {
+            let chunk = self.chunks.recv_timeout(Duration::from_secs(3));
+            let chunk = chunk.unwrap_or_else(|_| {
+                panic!(
+                    "halter did not get to {wanted:?} within 3 seconds: {:?}",
+                    self.text()
+                )
+            });
+            self.seen.extend(chunk);
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.seen).into_owned()
+    }
+}
+
+/// `halter` running on a pseudo-terminal of 100 by 38.
+struct OnTerminal {
+    child: Child,
+    // The terminal's own end, kept open to read its settings after halter has gone.
+    terminal: OwnedFd,
+    keyboard: File,
+    written: Written,
+}
+
+impl OnTerminal {
+    fn start(scratch: &Scratch) -> OnTerminal {
+        let size = Winsize {
+            ws_row: 38,
+            ws_col: 100,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pty = openpty(&size, None).unwrap();
+        let profile = scratch.path().join("profile.toml");
+        let sessions = scratch.sessions();
+        let mut command = scratch.halter(&[
+            "--profile",
+            profile.to_str().unwrap(),
+            "--session-dir",
+            sessions.to_str().unwrap(),
+        ]);
+        let child = command
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
+            .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
+            .stderr(Stdio::from(pty.slave.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        OnTerminal {
+            child,
+            terminal: pty.slave,
+            keyboard: File::from(pty.master.try_clone().unwrap()),
+            written: Written::read_from(File::from(pty.master)),
+        }
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.keyboard.write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn signal(&self, signal: Signal) {
+        kill(Pid::from_raw(self.child.id().cast_signed()), signal).unwrap();
+    }
+
+    /// Waits for halter to end, checks the terminal is back in its normal mode, and returns
+    /// how halter ended with everything it wrote.
+    fn end(self) -> (Output, String) {
+        let OnTerminal {
+            child,
+            terminal,
+            keyboard,
+            mut written,
+        } = self;
+        let ended = finish(child);
+        let settings = tcgetattr(&terminal).unwrap();
+        assert!(
+            settings
+                .local_flags
+                .contains(LocalFlags::ICANON | LocalFlags::ECHO),
+            "the terminal is still in raw mode"
+        );
+        // Halter has gone, so everything it wrote is on its way already, and a mark written
+        // from the terminal's own end arrives after all of it.
+        File::from(terminal).write_all(END_MARK.as_bytes()).unwrap();
+        written.wait_for(END_MARK);
+        drop(keyboard);
+        (ended, written.text().replace(END_MARK, ""))
+    }
+}
+
+/// Checks that the last thing halter did to the screen was to leave the alternate screen and
+/// show the cursor.
+fn assert_terminal_given_back(written: &str) {
+    let entered = written
+        .rfind(ENTER_ALTERNATE_SCREEN)
+        .expect("the screen was taken over");
+    let left = written
+        .rfind(LEAVE_ALTERNATE_SCREEN)
+        .expect("the alternate screen was left");
+    let shown = written.rfind(SHOW_CURSOR).expect("the cursor was shown");
+    assert!(entered < left && left < shown, "{written:?}");
+}
+
+#[test]
+fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    // The screen redraws only the cells that change, so the reply's words can arrive in
+    // pieces. The record says when the prompt has ended.
+    halter.written.wait_until("the prompt's end", || {
+        scratch.record().contains("prompt_ended")
+    });
+    halter.press("\u{4}");
+    let (ended, written) = halter.end();
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    let session = scratch.session_id();
+    assert!(
+        written.contains(&format!("halter resume {session}")),
+        "{written:?}"
+    );
+    let lines = scratch.lines();
+    assert!(matches!(
+        &lines.last().unwrap().entry,
+        Entry::PromptEnded {
+            end: EndReason::Completed,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_terminate_signal_gives_the_terminal_back() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+
+    halter.written.wait_for("Say what you want done");
+    halter.signal(Signal::SIGTERM);
+    let (ended, written) = halter.end();
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+}
+
+#[test]
+fn a_hang_up_gives_the_terminal_back() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+
+    halter.written.wait_for("Say what you want done");
+    halter.signal(Signal::SIGHUP);
+    let (ended, written) = halter.end();
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+}

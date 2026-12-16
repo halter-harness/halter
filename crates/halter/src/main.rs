@@ -4,6 +4,7 @@
 mod adapter;
 mod drive;
 mod exit;
+mod halter_home;
 mod meter;
 mod meter_line;
 mod output;
@@ -11,9 +12,9 @@ mod private_process;
 mod prompt_text;
 mod resume;
 mod run;
-mod sessions_dir;
 mod signals;
 mod text_log;
+mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,12 +32,36 @@ const COMMIT: &str = env!("HALTER_COMMIT");
 /// Whether the source differed from that commit when it was built. Set by `build.rs`.
 const DIRTY: bool = matches!(env!("HALTER_DIRTY").as_bytes(), b"true");
 
-/// Halter, an open-source agent harness.
+/// Halter, an open-source agent harness. With no command, it opens a session in the terminal.
 #[derive(Parser)]
-#[command(name = "halter", version = version_line())]
+#[command(name = "halter", version = version_line(), args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+    #[command(flatten)]
+    open: OpenArgs,
+}
+
+/// What `halter` with no command takes: the flags of `halter run`, with the profile optional.
+#[derive(Args)]
+struct OpenArgs {
+    /// The profile to use [default: `$HALTER_HOME/profile.toml`, or `~/.halter/profile.toml`]
+    #[arg(long, value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// Replace the profile's model id.
+    #[arg(long, value_name = "ID")]
+    model: Option<String>,
+    /// Replace the profile's endpoint.
+    #[arg(long, value_name = "URL")]
+    base_url: Option<String>,
+    /// Where the tools work.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    workspace: PathBuf,
+    /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
+    #[arg(long, value_name = "DIR")]
+    session_dir: Option<PathBuf>,
+    #[command(flatten)]
+    caps: CapArgs,
 }
 
 #[derive(Subcommand)]
@@ -101,6 +126,17 @@ struct CommonArgs {
     /// A plain log for a person, or one JSON event per line.
     #[arg(long, value_enum, default_value_t = OutputForm::Text)]
     output: OutputForm,
+    #[command(flatten)]
+    caps: CapArgs,
+}
+
+/// The caps every command that runs prompts takes.
+#[derive(Args)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "each field is named after the flag it reads, such as --max-turns"
+)]
+struct CapArgs {
     /// The most model calls the prompt may make.
     #[arg(long, value_name = "N", default_value_t = 150)]
     max_turns: u32,
@@ -123,13 +159,14 @@ fn version_line() -> String {
     reason = "the command writes its last line straight to the terminal"
 )]
 fn main() -> ExitCode {
-    let command = Cli::parse().command;
+    let cli = Cli::parse();
     let outcome = match private_process::make_private() {
         Err(problem) => Outcome::CannotRun(problem),
-        Ok(()) => match command {
-            Command::Run(args) => run::run(args),
-            Command::Resume(args) => resume::resume(args),
-            Command::Meter(args) => meter::meter(args),
+        Ok(()) => match cli.command {
+            Some(Command::Run(args)) => run::run(args),
+            Some(Command::Resume(args)) => resume::resume(args),
+            Some(Command::Meter(args)) => meter::meter(args),
+            None => ui::open(cli.open),
         },
     };
     let (status, last_line) = outcome.status_and_last_line();
@@ -137,7 +174,7 @@ fn main() -> ExitCode {
     ExitCode::from(status)
 }
 
-impl CommonArgs {
+impl CapArgs {
     /// The caps the flags give.
     fn limits(&self) -> Limits {
         Limits {

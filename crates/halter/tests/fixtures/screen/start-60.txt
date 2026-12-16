@@ -1,0 +1,38 @@
+
+   ◆ halter   ~/code/dates · main          deepseek-flash
+
+
+      Halter 0.2.0
+
+      ─────────────┬─────────────────────────┬───────────
+       model       │ deepseek-flash          │ from ~/.h
+      ─────────────┼─────────────────────────┼───────────
+       project     │ ~/code/dates · main     │
+      ─────────────┼─────────────────────────┼───────────
+       session     │ 0193f2a1                │ new
+      ─────────────┴─────────────────────────┴───────────
+
+
+      Say what you want done and press return.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ┃
+   ┃    Say what you want done
+   ┃
+
+                            context ━━━━━━━━ 0%   $0.0000

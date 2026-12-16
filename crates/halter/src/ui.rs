@@ -1,0 +1,207 @@
+//! The terminal UI: `halter` with no command opens a session that stays open on a full screen,
+//! takes prompts one after another, and gives the terminal back as it found it.
+
+mod driver;
+mod git_branch;
+mod item_lines;
+mod key_names;
+#[cfg(test)]
+mod sample;
+mod screen;
+mod state;
+mod terminal;
+mod theme;
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc as std_mpsc;
+use std::thread;
+
+use halter_core::clock::SystemClock;
+use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::adapter::Adapter;
+use crate::exit::Outcome;
+use crate::halter_home::{profile_path, sessions_dir};
+use crate::run::profile;
+use crate::signals::{Request, Signals, exit_at_once};
+use crate::ui::screen::{Facts, Look};
+use crate::ui::state::Action;
+use crate::{OpenArgs, build_info};
+
+/// Opens a session on the full screen and runs it until the user quits or a signal ends it.
+pub(crate) fn open(args: OpenArgs) -> Outcome {
+    match try_open(args) {
+        Ok(outcome) | Err(outcome) => outcome,
+    }
+}
+
+fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
+    check_terminal(
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        std::env::var_os("TERM")
+            .as_deref()
+            .and_then(|term| term.to_str()),
+    )?;
+    let profile_file = profile_path(args.profile).map_err(Outcome::CannotRun)?;
+    let profile = profile(&profile_file, args.model, args.base_url)?;
+    let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
+    // A version 7 id starts with the time, so session folders list in the order they began.
+    let session_id = Uuid::now_v7().to_string();
+    let facts = Facts {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        model: profile.model.id.clone(),
+        profile: with_home_as_tilde(&profile_file, home.as_deref()),
+        folder: with_home_as_tilde(&workspace, home.as_deref()),
+        branch: git_branch::branch(&workspace),
+        session_id: session_id.clone(),
+        window_known: profile.model.window_tokens.is_some(),
+        prices_known: profile.price_usd_per_million_tokens.is_some(),
+    };
+    let setup = SessionSetup {
+        profile,
+        workspace,
+        limits: args.caps.limits(),
+        sessions_dir: sessions_dir(args.session_dir).map_err(Outcome::CannotRun)?,
+        halter: build_info(),
+        session_id: session_id.clone(),
+        clock: SystemClock,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
+    let outcome = runtime.block_on(async move {
+        let signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
+        let handle = open_session(setup, model).map_err(Outcome::from)?;
+        Ok::<_, Outcome>(run_both(handle, signals, facts).await)
+    });
+    runtime.shutdown_background();
+    Ok(match outcome? {
+        Ok(()) => Outcome::Shown(format!(
+            "session closed; carry it on with: halter resume {session_id}"
+        )),
+        Err(outcome) => outcome,
+    })
+}
+
+/// Refuses to open the screen without a terminal on both standard input and output, or on a
+/// terminal that cannot draw one.
+fn check_terminal(both_terminals: bool, term: Option<&str>) -> Result<(), Outcome> {
+    if both_terminals && term != Some("dumb") {
+        return Ok(());
+    }
+    Err(Outcome::CannotRun(
+        "halter needs a terminal that can draw a full screen; for scripts, use halter run"
+            .to_owned(),
+    ))
+}
+
+/// A path with the home folder at its start written as `~`, as a person writes it.
+fn with_home_as_tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// Runs the screen on a thread of its own and the session on this one, until the session has
+/// ended. Each signal closes the session; a second one exits at once.
+async fn run_both(
+    mut handle: OpenSessionHandle,
+    mut signals: Signals,
+    facts: Facts,
+) -> Result<(), Outcome> {
+    let mut screen = terminal::take_over()
+        .map_err(|error| Outcome::CannotRun(format!("cannot set up the terminal: {error}")))?;
+    let (events, screen_events) = std_mpsc::channel::<Event>();
+    let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
+    let look = Look {
+        theme: theme::DARK,
+        keys: key_names::this_machine(),
+    };
+    let screen_thread = thread::spawn(move || {
+        driver::run_screen(
+            &mut screen,
+            &facts,
+            &look,
+            &SystemClock,
+            &screen_events,
+            &screen_actions,
+        )
+    });
+    loop {
+        tokio::select! {
+            event = handle.events.recv() => match event {
+                // The screen may have failed already, and then nobody draws the event.
+                Some(event) => { let _ = events.send(event); }
+                None => break,
+            },
+            action = actions.recv() => {
+                let command = match action {
+                    Some(Action::Send(text)) => Command::Message(text),
+                    Some(Action::Cancel) => Command::Cancel,
+                    // A screen that has gone ends the session as a quit does.
+                    Some(Action::Quit) | None => Command::Close,
+                };
+                // The send fails only once the session has ended, and then its events close.
+                let _ = handle.commands.send(command).await;
+            }
+            request = signals.next() => match request {
+                Request::Cancel => { let _ = handle.commands.send(Command::Close).await; }
+                Request::ExitAtOnce => {
+                    terminal::give_back();
+                    exit_at_once();
+                }
+            },
+        }
+    }
+    drop(events);
+    let finished = handle.finish().await;
+    let screen = screen_thread.join();
+    terminal::give_back();
+    match (finished, screen) {
+        (Err(error), _) => Err(error.into()),
+        (Ok(()), Err(_)) => Err(Outcome::Bug("the screen's thread panicked".to_owned())),
+        (Ok(()), Ok(Err(error))) => {
+            Err(Outcome::CannotRun(format!("the terminal failed: {error}")))
+        }
+        (Ok(()), Ok(Ok(()))) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_screen_needs_two_terminals_that_can_draw() {
+        assert!(check_terminal(true, Some("xterm-256color")).is_ok());
+        assert!(check_terminal(true, None).is_ok());
+        assert!(check_terminal(false, Some("xterm-256color")).is_err());
+        assert!(check_terminal(true, Some("dumb")).is_err());
+    }
+
+    #[test]
+    fn a_path_under_home_starts_with_a_tilde() {
+        let home = Path::new("/home/example");
+        assert_eq!(
+            with_home_as_tilde(Path::new("/home/example/code/dates"), Some(home)),
+            "~/code/dates"
+        );
+        assert_eq!(with_home_as_tilde(home, Some(home)), "~");
+        assert_eq!(
+            with_home_as_tilde(Path::new("/srv/dates"), Some(home)),
+            "/srv/dates"
+        );
+        assert_eq!(
+            with_home_as_tilde(Path::new("/srv/dates"), None),
+            "/srv/dates"
+        );
+    }
+}

@@ -1,4 +1,5 @@
-//! Ctrl-C and the terminate signal, which a run treats as a request to cancel.
+//! Ctrl-C, the terminate signal and, in the terminal UI, the hang-up signal, which Halter
+//! treats as a request to cancel.
 
 use std::process;
 
@@ -13,6 +14,9 @@ use crate::exit::CANCELLED;
 pub(crate) struct Signals {
     interrupt: Signal,
     terminate: Signal,
+    // Listened for only by the terminal UI. A run keeps the default, so `nohup halter run`
+    // still ignores a hang-up.
+    hang_up: Option<Signal>,
     received: u32,
 }
 
@@ -33,16 +37,34 @@ impl Signals {
         Ok(Signals {
             interrupt: signal(SignalKind::interrupt()).map_err(listen_problem)?,
             terminate: signal(SignalKind::terminate()).map_err(listen_problem)?,
+            hang_up: None,
             received: 0,
         })
+    }
+
+    /// Starts listening for SIGHUP too, which comes when the terminal's window is closed.
+    pub(crate) fn listen_with_hang_up() -> Result<Signals, String> {
+        let mut signals = Signals::listen()?;
+        let hang_up = signal(SignalKind::hangup())
+            .map_err(|error| format!("cannot listen for SIGHUP: {error}"))?;
+        signals.hang_up = Some(hang_up);
+        Ok(signals)
     }
 
     /// Waits for the next signal and says what it asks for: the first a cancel, any later one
     /// an exit.
     pub(crate) async fn next(&mut self) -> Request {
+        let hang_up = &mut self.hang_up;
+        let hang_up = async move {
+            match hang_up {
+                Some(hang_up) => hang_up.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             Some(()) = self.interrupt.recv() => {}
             Some(()) = self.terminate.recv() => {}
+            Some(()) = hang_up => {}
             // Both streams end only when the runtime shuts down, when no signal can come.
             else => std::future::pending().await,
         }
