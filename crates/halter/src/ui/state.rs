@@ -1,6 +1,7 @@
 //! What the terminal UI shows, built from the session's events and the keys pressed. It holds
 //! no terminal code, so tests drive it with events and keys alone.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use halter_core::event::{EndReason, Entry, Line, ToolStatus, Totals};
@@ -197,7 +198,11 @@ impl State {
                 }
                 self.streaming = true;
             }
-            Event::ToolOutput { call_seq, text, .. } => self.take_output(call_seq, &text),
+            Event::ToolOutput {
+                call_seq,
+                text,
+                bytes_skipped,
+            } => self.take_output(call_seq, &text, bytes_skipped),
         }
     }
 
@@ -277,7 +282,7 @@ impl State {
                 self.activity = Activity::Idle;
             }
             Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
-                text: cleared_words(*results, self.meter.as_ref()),
+                text: cleared_words(*results),
             }),
             Entry::UserMessage { .. } | Entry::SessionResumed { .. } => {}
         }
@@ -373,7 +378,9 @@ impl State {
     }
 
     /// Adds a piece of a running command's output to its step, keeping only the newest part.
-    fn take_output(&mut self, call_seq: u64, text: &str) {
+    /// Output dropped before the piece is marked on a line of its own, so the pieces either
+    /// side of the gap are never joined into a line the command didn't print.
+    fn take_output(&mut self, call_seq: u64, text: &str, bytes_skipped: u64) {
         let running = self.items.iter_mut().rev().find_map(|item| match item {
             Item::Command {
                 seq,
@@ -384,6 +391,10 @@ impl State {
             _ => None,
         });
         if let Some(live) = running {
+            if bytes_skipped > 0 {
+                // Writing to a String never fails.
+                let _ = write!(live, "\n… {bytes_skipped} bytes skipped\n");
+            }
             live.push_str(text);
             if live.len() > LIVE_BYTES {
                 let mut start = live.len() - LIVE_BYTES;
@@ -545,15 +556,10 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
         .collect()
 }
 
-/// What a clear of old results says: how many, and how full the context was before it.
-fn cleared_words(results: u32, meter: Option<&MeterRow>) -> String {
+/// What a clear of old results says.
+fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
-    let full = meter
-        .and_then(|row| row.window_share)
-        .map_or_else(String::new, |share| {
-            format!(" The context was {:.0}% full.", share * 100.0)
-        });
-    format!("Cleared {results} old tool {noun} to make room.{full}")
+    format!("Cleared {results} old tool {noun} to make room.")
 }
 
 /// What a failed model call notice says: why, and what happens next.
@@ -1010,10 +1016,14 @@ mod tests {
     }
 
     fn output(call_seq: u64, text: &str) -> Event {
+        skipped_output(call_seq, text, 0)
+    }
+
+    fn skipped_output(call_seq: u64, text: &str, bytes_skipped: u64) -> Event {
         Event::ToolOutput {
             call_seq,
             text: text.to_owned(),
-            bytes_skipped: 0,
+            bytes_skipped,
         }
     }
 
@@ -1066,17 +1076,26 @@ mod tests {
     }
 
     #[test]
-    fn a_clear_says_how_many_results_and_how_full_the_context_was() {
-        assert_eq!(
-            cleared_words(1, None),
-            "Cleared 1 old tool result to make room."
-        );
+    fn skipped_output_is_marked_between_the_pieces_either_side() {
         let mut state = working();
-        state.take_event(reply(3, "00:01.000", "Done.", 3000));
+        state.take_event(crate::ui::sample::command_started(
+            3,
+            "00:01.000",
+            "call-1",
+            "make",
+        ));
+        state.take_event(output(3, "compil"));
+        state.take_event(skipped_output(3, "ed with 3 errors\n", 50_000));
         assert_eq!(
-            cleared_words(212, state.meter.as_ref()),
-            "Cleared 212 old tool results to make room. The context was 2% full."
+            live_of(&state),
+            ["compil\n… 50000 bytes skipped\ned with 3 errors\n"]
         );
+    }
+
+    #[test]
+    fn a_clear_says_how_many_results_it_cleared() {
+        assert_eq!(cleared_words(1), "Cleared 1 old tool result to make room.");
+        let mut state = working();
         state.take_event(line(
             4,
             "00:02.000",
@@ -1085,7 +1104,7 @@ mod tests {
         ));
         assert!(matches!(
             state.items.last(),
-            Some(Item::Notice { text }) if text.starts_with("Cleared 2 old tool results")
+            Some(Item::Notice { text }) if text == "Cleared 2 old tool results to make room."
         ));
     }
 }

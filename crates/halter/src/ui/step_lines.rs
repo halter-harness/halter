@@ -207,18 +207,22 @@ fn rail_spans(spans: Vec<Span<'static>>, theme: &Theme) -> Line<'static> {
     Line::from(row)
 }
 
-/// The last few lines of a running command's output. A line still being written counts.
+/// The last few lines of a running command's output. A line still being written counts, and
+/// a carriage return starts its line again, as a progress counter's does on a terminal.
 fn newest_lines(live: &str) -> Vec<String> {
-    let text = plain(live);
-    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let lines: Vec<&str> = live
+        .trim_end_matches('\n')
+        .split('\n')
+        .map(|written| {
+            let whole = written.trim_end_matches('\r');
+            whole.rsplit('\r').next().unwrap_or(whole)
+        })
+        .collect();
     if lines == [""] {
         return Vec::new();
     }
     let skip = lines.len().saturating_sub(LIVE_LINES);
-    lines[skip..]
-        .iter()
-        .map(|line| (*line).to_owned())
-        .collect()
+    lines[skip..].iter().map(|line| plain(line)).collect()
 }
 
 /// A line of output beside the dashed rail of a step that still runs.
@@ -564,5 +568,7 @@ mod tests {
             newest_lines(&seven),
             ["line 3", "line 4", "line 5", "line 6", "part"]
         );
+        assert_eq!(newest_lines("  1%\r  5%\r 20%"), [" 20%"]);
+        assert_eq!(newest_lines("a\r\nb\r\n"), ["a", "b"]);
     }
 }
