@@ -312,8 +312,11 @@ impl State {
 
     /// Takes in one event from the session.
     pub(crate) fn take_event(&mut self, event: Event) {
-        // A new line in the record is a new step, which the status line's hints follow.
-        if matches!(event, Event::Recorded(_)) {
+        // A new line in the record is a new step, which the status line's hints follow. Line 0
+        // comes as the screen opens, so a note from opening stays until the first real step.
+        if let Event::Recorded(line) = &event
+            && !matches!(line.entry, Entry::SessionStarted(_))
+        {
             self.note = None;
         }
         match event {
@@ -2335,9 +2338,14 @@ mod tests {
             Some("ui.toml is not TOML".to_owned()),
         );
 
+        state.take_event(session_started());
+
         assert_eq!(state.view, View::Full);
         assert_eq!(state.spacing, Some(Spacing::Compact));
         assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
+
+        state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+        assert_eq!(state.note, None);
     }
 
     #[test]

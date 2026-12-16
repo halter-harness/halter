@@ -56,9 +56,12 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     (Settings { view, spacing }, problem)
 }
 
-/// Keeps `setting` in the file at `path`, with the rest of the file as it was, and creates
-/// the file and its folder when they don't exist. The file is replaced whole, so a crash part
-/// way leaves the old one.
+/// Keeps `setting` in the file at `path`, with the file's other keys and values, and creates
+/// the file and its folder when they don't exist. Comments in the file are not kept, since
+/// Halter writes the file and nobody needs to edit it by hand.
+///
+/// The file is replaced whole, so a crash part way leaves the old one. Two sessions that save
+/// at the same moment each write a whole file, and the later one wins.
 pub(crate) fn remember(path: &Path, setting: Setting) -> Result<(), String> {
     let mut table = read_table(path)?;
     let (key, name) = match setting {
@@ -93,13 +96,14 @@ fn read_table(path: &Path) -> Result<Table, String> {
         .map_err(|error| format!("{} is not TOML: {}", path.display(), error.message()))
 }
 
-/// Writes `text` to a file beside `path` and renames it over `path`.
+/// Writes `text` to a file beside `path`, named for this process so another session's save
+/// can't write into it, and renames it over `path`.
 fn write_whole(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let mut beside = path.as_os_str().to_owned();
-    beside.push(".new");
+    beside.push(format!(".{}.new", std::process::id()));
     let mut file = fs::File::create(&beside)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
@@ -162,7 +166,8 @@ mod tests {
                 None
             )
         );
-        assert!(!folder.path().join("home").join("ui.toml.new").exists());
+        let left: Vec<_> = fs::read_dir(folder.path().join("home")).unwrap().collect();
+        assert_eq!(left.len(), 1, "only ui.toml is left: {left:?}");
     }
 
     #[test]
