@@ -52,7 +52,8 @@ pub(crate) enum Item {
         end: Option<StepEnd>,
     },
     /// A tool call that never ran: the model named no known tool or gave input that does not
-    /// fit, or the prompt ended before the call's turn came.
+    /// fit, or the prompt ended before the call's turn came. An edit refused before it started
+    /// is an `Edit` with its failure instead.
     NotRun {
         /// The tool the model named.
         name: String,
@@ -145,6 +146,8 @@ struct Call {
     id: String,
     name: String,
     input: String,
+    // The file an edit names, kept for an edit that fails before it starts.
+    path: Option<String>,
 }
 
 /// What an edit's diff is worked out from.
@@ -321,25 +324,24 @@ impl State {
     /// Puts a tool call's end on its step, or adds a step for a call that never started.
     fn end_step(&mut self, call_id: &str, ended: StepEnd) {
         let running_edit = self.running_edit.take();
+        // Only a step still running is matched, since a provider may use an id again on a
+        // later turn.
         let step = self.items.iter_mut().rev().find_map(|item| match item {
             Item::Command {
-                call_id: id, end, ..
+                call_id: id,
+                end: end @ None,
+                ..
             } if id == call_id => Some((end, None)),
             Item::Edit {
                 call_id: id,
                 path,
                 diff,
-                end,
+                end: end @ None,
             } if id == call_id => Some((end, Some((path.as_str(), diff)))),
             _ => None,
         });
         let Some((end, edit)) = step else {
-            let call = self.calls.iter().find(|call| call.id == call_id);
-            self.items.push(Item::NotRun {
-                name: call.map_or_default(|call| call.name.clone()),
-                input: call.map_or_default(|call| call.input.clone()),
-                reason: ended.output,
-            });
+            self.add_unstarted_step(call_id, ended);
             return;
         };
         if let (Some((path, diff)), Some(change)) = (edit, running_edit)
@@ -358,6 +360,30 @@ impl State {
             ));
         }
         *end = Some(ended);
+    }
+
+    /// Adds the step for a call that ended without starting: an edit refused before it
+    /// touched the file, or a call that never ran.
+    fn add_unstarted_step(&mut self, call_id: &str, ended: StepEnd) {
+        let call = self.calls.iter().find(|call| call.id == call_id);
+        let item = match call {
+            Some(Call {
+                name,
+                path: Some(path),
+                ..
+            }) if name == "edit" && ended.status == ToolStatus::Failed => Item::Edit {
+                call_id: call_id.to_owned(),
+                path: path.clone(),
+                diff: None,
+                end: Some(ended),
+            },
+            _ => Item::NotRun {
+                name: call.map_or_default(|call| call.name.clone()),
+                input: call.map_or_default(|call| call.input.clone()),
+                reason: ended.output,
+            },
+        };
+        self.items.push(item);
     }
 
     /// Whether something on screen counts seconds, so the screen redraws each second.
@@ -469,6 +495,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 id: id.clone(),
                 name: name.clone(),
                 input: input.to_string(),
+                path: input["path"].as_str().map(str::to_owned),
             }),
             Block::MalformedToolCall {
                 id,
@@ -479,6 +506,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 id: id.clone(),
                 name: name.clone(),
                 input: arguments.replace('\n', " "),
+                path: None,
             }),
         })
         .collect()
@@ -864,5 +892,76 @@ mod tests {
             state.items.get(2),
             Some(Item::NotRun { reason, .. }) if reason == "the prompt ended first"
         ));
+    }
+
+    #[test]
+    fn an_edit_refused_before_it_starts_is_a_failed_edit() {
+        let mut state = working();
+        let edit = serde_json::json!({"path": "src/dates.py", "old_text": "gone", "new_text": "x"});
+        state.take_event(crate::ui::sample::reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[("call-1", "edit", edit)],
+        ));
+        state.take_event(crate::ui::sample::call_finished(
+            4,
+            "00:01.010",
+            "call-1",
+            "failed",
+            "old_text was not found in src/dates.py",
+            None,
+            None,
+        ));
+
+        assert!(matches!(
+            state.items.last(),
+            Some(Item::Edit { path, diff: None, end: Some(end), .. })
+                if path == "src/dates.py" && end.status == ToolStatus::Failed
+        ));
+    }
+
+    #[test]
+    fn an_id_used_again_on_a_later_turn_leaves_the_ended_step_alone() {
+        let mut state = working();
+        let shell = serde_json::json!({"command": "make"});
+        for event in [
+            crate::ui::sample::reply_with_calls(3, "00:01.000", "", &[("call_0", "shell", shell)]),
+            crate::ui::sample::command_started(4, "00:01.010", "call_0", "make"),
+            crate::ui::sample::call_finished(
+                5,
+                "00:01.020",
+                "call_0",
+                "completed",
+                "exit code 0\nok",
+                Some(0),
+                Some(10),
+            ),
+            crate::ui::sample::reply_with_calls(
+                6,
+                "00:02.000",
+                "",
+                &[("call_0", "read_file", serde_json::json!({}))],
+            ),
+            crate::ui::sample::call_finished(
+                7,
+                "00:02.010",
+                "call_0",
+                "rejected",
+                "there is no tool called read_file",
+                None,
+                None,
+            ),
+        ] {
+            state.take_event(event);
+        }
+
+        assert!(matches!(
+            &state.items[1],
+            Item::Command { end: Some(end), .. } if end.exit_code == Some(0)
+        ));
+        assert!(
+            matches!(state.items.last(), Some(Item::NotRun { name, .. }) if name == "read_file")
+        );
     }
 }
