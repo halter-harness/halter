@@ -4,9 +4,9 @@
 //! Usage: `cargo run -p halter-models --example clearing_check -- MODEL KEY_VARIABLE [BASE_URL]`
 //!
 //! `KEY_VARIABLE` names the environment variable that holds the API key. The key itself is never
-//! printed. The run makes five calls with made-up command output and costs well under a dollar.
+//! printed. The run makes six calls with made-up command output and costs well under a dollar.
 //!
-//! It answers three questions the API's docs leave open:
+//! It answers these questions, which the API's docs leave open:
 //!
 //! 1. Is the lowest trigger, one token, accepted? The first call that asks for a clear fails if
 //!    not.
@@ -14,6 +14,13 @@
 //!    whose server cleared a different number of results than asked.
 //! 3. Does the prompt cache hold between two batches? The call after a clear should read the
 //!    whole of the call before it from the cache.
+//! 4. Does the reported prompt size count the prompt after the clear? Halter's clearing rule
+//!    estimates the next request from it.
+//! 5. Is a `keep` of 0 accepted? A profile may keep no results, and a new prompt can then clear
+//!    every one.
+//!
+//! Whether the window itself is checked after the clear needs a request past the window, which
+//! costs dollars, so this check does not make one.
 
 #![expect(
     clippy::print_stdout,
@@ -38,9 +45,9 @@ const TASK: &str = "Call the shell tool with the command `echo 1`. After each re
 
 const USAGE: &str = "usage: clearing_check MODEL KEY_VARIABLE [BASE_URL]";
 
-/// How many results the record has cleared before each of the five calls: none, none, the
-/// first, still the first, then the first two.
-const CLEARED_BEFORE_CALL: [usize; 5] = [0, 0, 1, 1, 2];
+/// How many results the record has cleared before each call: none, none, the first, still the
+/// first, the first two, then all five.
+const CLEARED_BEFORE_CALL: [usize; 6] = [0, 0, 1, 1, 2, 5];
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -72,7 +79,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Makes the five calls and returns each one's usage.
+/// Makes the calls and returns each one's usage.
 async fn run(model: &AnthropicModel) -> Result<Vec<Usage>, ModelFailure> {
     let mut request = ModelRequest {
         system: "You are a careful assistant. Use tools when asked to.".to_owned(),
@@ -96,6 +103,9 @@ async fn run(model: &AnthropicModel) -> Result<Vec<Usage>, ModelFailure> {
         mark_cleared(&mut request, cleared);
         let reply = ask(model, &request, call + 1, cleared).await?;
         usages.push(reply.usage.unwrap_or_default());
+        if call + 1 == CLEARED_BEFORE_CALL.len() {
+            break;
+        }
         let Some(id) = first_call_id(&reply) else {
             println!("The model called no tool, so the check stops here.");
             return Ok(usages);
@@ -139,7 +149,7 @@ fn first_call_id(reply: &ModelReply) -> Option<String> {
     })
 }
 
-/// About 3,000 tokens of made-up log, so the cache has a prefix long enough to keep.
+/// About 3,800 tokens of made-up log, so the cache has a prefix long enough to keep.
 fn made_up_output(number: usize) -> String {
     let mut output = format!("{number}\n");
     for line in 1..=300 {
@@ -191,6 +201,19 @@ fn print_verdicts(usages: &[Usage]) {
     println!(
         "3. The cache held between batches: {}, call 4 read {read} of call 3's {before} prompt \
          tokens from the cache.",
-        if held { "yes" } else { "no" }
+        yes_or_no(held)
     );
+    // Call 3 adds a result of about 3,800 tokens and clears one of the same size, so counted
+    // after the clear its prompt is close to call 2's, and counted before it is 3,800 more.
+    let (second, third) = (prompt_tokens(&usages[1]), prompt_tokens(&usages[2]));
+    println!(
+        "4. The reported prompt counts it after the clear: {}, call 2 sent {second} tokens and \
+         call 3 {third}.",
+        yes_or_no(third < second + 1_900)
+    );
+    println!("5. A keep of 0 was accepted: yes, call 6 cleared every result.");
+}
+
+fn yes_or_no(answer: bool) -> &'static str {
+    if answer { "yes" } else { "no" }
 }

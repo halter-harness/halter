@@ -202,7 +202,8 @@ pub enum Message {
     },
 }
 
-/// The line the model is shown in place of a result's output once it was cleared.
+/// The line the model is shown in place of a result's output once it was cleared, where Halter
+/// replaces the output itself. A provider that clears on its server shows its own line.
 pub const CLEARED_LINE: &str =
     "[Old tool output cleared to save context. Run the command again if you need it.]";
 
@@ -224,7 +225,8 @@ pub struct ToolResult {
 }
 
 impl ToolResult {
-    /// The text the model is shown for this result: the output, or `CLEARED_LINE` once cleared.
+    /// The text an adapter that replaces cleared output itself shows the model: the output, or
+    /// `CLEARED_LINE` once cleared.
     pub fn shown(&self) -> &str {
         if self.cleared {
             CLEARED_LINE

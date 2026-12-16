@@ -64,9 +64,10 @@ pub enum ContextError {
 ///   provider reuses in a later reply cannot pick up an earlier result.
 /// - A result is marked as an error unless its status is `completed`.
 /// - A result whose line is at or before the `through_seq` of a `context_cleared` line on the
-///   chain is marked as cleared, so the adapters show the cleared line in place of its output.
-///   A clear changes the request once, at its first cleared result, and each later request
-///   only adds to the end again.
+///   chain is marked as cleared, so the adapter has it cleared: by showing the cleared line in
+///   place of its output, or by asking the provider's server to clear it. A clear changes the
+///   request once, at its first cleared result, and each later request only adds to the end
+///   again.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let chain = chain(lines)?;
     let Some((first, rest)) = chain.split_first() else {
