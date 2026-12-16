@@ -347,6 +347,10 @@ impl State {
                 ..
             } => {
                 self.session_totals = Some(*session_totals);
+                // A prompt that ends early records the messages it did not read just before
+                // this line, so they join the conversation here and not after the next prompt.
+                self.place_read_messages();
+                self.stop_armed = false;
                 let started = self.prompt_started.take().unwrap_or(line.ts);
                 self.items.push(Item::End {
                     end: end.clone(),
@@ -696,7 +700,11 @@ impl State {
     /// Drops the waiting message a prompt started from: one sent just as the last prompt ended
     /// starts the next one instead.
     fn message_became_a_prompt(&mut self, text: &str) {
-        if let Some(index) = self.waiting.iter().position(|message| message.text == text) {
+        if let Some(index) = self
+            .waiting
+            .iter()
+            .position(|message| !message.recorded && message.text == text)
+        {
             self.waiting.remove(index);
         }
     }
@@ -1273,6 +1281,56 @@ mod tests {
         state.take_event(prompt_started(4, "00:05.000", "now the docs"));
 
         assert_eq!(state.waiting, []);
+    }
+
+    #[test]
+    fn a_message_recorded_as_a_prompt_ends_joins_that_prompt() {
+        let mut state = working();
+        typed(&mut state, "also check leap years");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "also check leap years"}),
+        ));
+
+        state.take_event(prompt_ended(4, "00:02.000"));
+
+        assert_eq!(state.waiting, []);
+        let last_two = &state.items[state.items.len() - 2..];
+        assert!(
+            matches!(&last_two[0], Item::Message { text } if text == "also check leap years"),
+            "{last_two:?}"
+        );
+        assert!(matches!(last_two[1], Item::End { .. }), "{last_two:?}");
+    }
+
+    #[test]
+    fn a_recorded_message_is_not_taken_for_a_prompt_with_the_same_text() {
+        let mut state = working();
+        typed(&mut state, "continue");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(line(
+            3,
+            "00:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "continue"}),
+        ));
+
+        state.take_event(prompt_started(4, "00:02.000", "continue"));
+
+        assert_eq!(state.waiting.len(), 1);
+    }
+
+    #[test]
+    fn an_armed_stop_ends_with_its_prompt() {
+        let mut state = working();
+        state.take_key(press(KeyCode::Esc));
+
+        state.take_event(prompt_ended(3, "00:02.000"));
+
+        assert!(!state.stop_armed);
     }
 
     #[test]
