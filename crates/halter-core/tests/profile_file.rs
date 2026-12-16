@@ -1,5 +1,7 @@
 //! Reads profile files the way a user writes them, good and bad.
 
+use std::path::Path;
+
 use halter_core::model::{Effort, Provider};
 use halter_core::profile::{ContextSettings, Prices, Profile, ProfileError};
 
@@ -448,4 +450,24 @@ fn the_hash_follows_the_settings_not_the_file_layout() {
 
     let copy: Profile = serde_json::from_str(EXAMPLE_JSON).unwrap();
     assert_eq!(copy.sha256(), profile.sha256());
+}
+
+// Benchmark runs load these profiles, so a mistake in one would only show inside the sandbox.
+#[test]
+fn the_benchmark_profiles_load_and_name_the_window() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harbor");
+    let mut loaded = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let profile = read(&text).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            assert!(profile.model.window_tokens.is_some(), "{path:?}");
+            loaded += 1;
+        }
+    }
+    assert!(loaded > 0);
 }
