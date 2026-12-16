@@ -36,8 +36,25 @@ pub struct Record {
     // Set while a line is being written and left set if the write fails, because the file may
     // then end in half a line, and a line written after it would land in the middle.
     stopped: bool,
-    // Kept only to hold the lock: closing this file releases it.
-    _lock: File,
+    // Kept only to hold the lock until the record is dropped.
+    _lock: SessionLock,
+}
+
+/// The lock on a session's folder, given up when this is dropped.
+///
+/// A process that starts a command forks first, and until the command starts, the copy of the
+/// process holds a copy of every open file, this one too. Closing this file alone would leave
+/// the lock with that copy for a moment, so dropping this unlocks the file first, which frees it
+/// for every copy.
+#[derive(Debug)]
+struct SessionLock(File);
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // An unlock that fails leaves the lock to be freed when the file closes, just after this,
+        // or when the last copy of it closes. Nothing more can be done in a drop.
+        let _ = self.0.unlock();
+    }
 }
 
 /// A record opened again, with the lines already in it.
@@ -401,7 +418,7 @@ fn create_sessions_dir(sessions_dir: &Path) -> Result<(), RecordError> {
 }
 
 /// Takes the session's lock, or reports that another process holds it.
-fn take_lock(folder: &Path) -> Result<File, RecordError> {
+fn take_lock(folder: &Path) -> Result<SessionLock, RecordError> {
     let path = folder.join(LOCK_FILE);
     let lock = OpenOptions::new()
         .write(true)
@@ -411,7 +428,7 @@ fn take_lock(folder: &Path) -> Result<File, RecordError> {
         .open(&path)
         .map_err(io_error("open", &path))?;
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(SessionLock(lock)),
         Err(TryLockError::WouldBlock) => Err(RecordError::InUse {
             folder: folder.to_owned(),
         }),
@@ -570,6 +587,24 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Reco
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_dropped_lock_is_free_even_while_a_copy_of_its_file_is_open() {
+        let folder = std::env::temp_dir().join(format!("halter-lock-{}", std::process::id()));
+        // Left over only if an earlier run of this test was killed; a missing folder is fine.
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let lock = take_lock(&folder).unwrap();
+        // A copy of the same open file, as a forked process holds until its command starts.
+        let copy = lock.0.try_clone().unwrap();
+
+        drop(lock);
+        let again = take_lock(&folder);
+
+        drop(copy);
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(again.is_ok(), "{again:?}");
+    }
 
     // A record's own file is opened for appending, so to make a write fail this builds a record
     // around a file opened only for reading. Every write to it fails at once.
