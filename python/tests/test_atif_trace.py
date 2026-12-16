@@ -283,3 +283,26 @@ def test_reading_refuses_a_broken_line_before_the_last(tmp_path: Path):
     record.write_text("\n".join([lines[0], "{not json", *lines[1:]]) + "\n")
     with pytest.raises(RecordNotTraceable, match="line 2 is not JSON"):
         read_record(record)
+
+
+def test_cache_writes_count_in_the_prompt_tokens_of_a_step_and_of_the_totals():
+    usage = {
+        "input_tokens": 100,
+        "cache_read_tokens": 20,
+        "cache_write_tokens": 7,
+        "output_tokens": 9,
+    }
+    ended = {
+        "seq": 60,
+        "ts": "2027-01-10T10:00:01.000Z",
+        "type": "prompt_ended",
+        "prompt": 1,
+        "reason": "completed",
+        "prompt_totals": {"turns": 1, "usage": usage, "cost_usd": 0.1},
+        "session_totals": {"turns": 1, "usage": usage, "cost_usd": 0.1},
+    }
+    lines = [fixture_lines()[0], reply(1, [{"type": "text", "text": "Hi."}], usage=usage), ended]
+    document = trace_from_record(lines)
+    assert document["steps"][1]["metrics"]["prompt_tokens"] == 127
+    assert document["steps"][1]["extra"]["cache_write_tokens"] == 7
+    assert document["final_metrics"]["total_prompt_tokens"] == 127
