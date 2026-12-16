@@ -27,6 +27,8 @@ pub(crate) struct Theme {
     pub(crate) band_fill: Color,
     /// The fill behind the writing area.
     pub(crate) writing_fill: Color,
+    /// The fill behind the chosen row of a list.
+    pub(crate) chosen_fill: Color,
     /// The fill behind a line an edit took out.
     pub(crate) removed_fill: Color,
     /// The fill behind a line an edit put in.
@@ -46,6 +48,7 @@ pub(crate) const DARK: Theme = Theme {
     rail: rgb(0x4a, 0x5b, 0x65),
     band_fill: rgb(0x27, 0x21, 0x17),
     writing_fill: rgb(0x1c, 0x23, 0x28),
+    chosen_fill: rgb(0x27, 0x31, 0x38),
     removed_fill: rgb(0x30, 0x1d, 0x1b),
     added_fill: rgb(0x17, 0x29, 0x1f),
 };
@@ -149,6 +152,18 @@ mod tests {
                 let ratio = contrast(text, fill);
                 assert!(ratio >= 4.5, "{text:?} on {fill:?} is {ratio:.2} to 1");
             }
+        }
+    }
+
+    #[test]
+    fn the_chosen_rows_text_reads_on_its_fill() {
+        let theme = DARK;
+        for text in [theme.text, theme.quiet] {
+            let ratio = contrast(text, theme.chosen_fill);
+            assert!(
+                ratio >= 4.5,
+                "{text:?} on the chosen fill is {ratio:.2} to 1"
+            );
         }
     }
 }

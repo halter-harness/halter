@@ -10,6 +10,7 @@ mod exit_print;
 mod foreground;
 mod git_branch;
 mod item_lines;
+mod key_list;
 mod key_names;
 mod layout;
 mod outline_lines;
@@ -17,6 +18,7 @@ mod pager;
 #[cfg(test)]
 mod sample;
 mod screen;
+mod slash_command;
 mod state;
 mod step_lines;
 mod terminal;

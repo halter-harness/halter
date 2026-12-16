@@ -1,0 +1,247 @@
+//! The commands typed after a slash in the writing area, and the list that offers them.
+
+use crate::ui::layout::{Spacing, View};
+
+/// A command the writing area runs instead of sending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlashCommand {
+    /// Shows this view.
+    View(View),
+    /// Spaces the screen this way, whatever the window's size.
+    Spacing(Spacing),
+    /// Shows the key list.
+    Help,
+    /// Leaves Halter.
+    Quit,
+}
+
+/// One row of the list above the writing area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Choice {
+    /// What the row offers, as it would be typed.
+    pub(crate) label: &'static str,
+    /// What it does, in a few words.
+    pub(crate) about: &'static str,
+    /// What Enter on the row does.
+    pub(crate) then: Then,
+}
+
+/// What Enter on a row of the list does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// Runs the command.
+    Run(SlashCommand),
+    /// Puts the command's name in the writing area, so its choices are listed next.
+    Fill(&'static str),
+}
+
+/// The commands, in the order the list shows them.
+const COMMANDS: [Choice; 4] = [
+    Choice {
+        label: "/view",
+        about: "how much of each step to show: outline, folded or full",
+        then: Then::Fill("/view "),
+    },
+    Choice {
+        label: "/spacing",
+        about: "roomy or compact",
+        then: Then::Fill("/spacing "),
+    },
+    Choice {
+        label: "/help",
+        about: "every key",
+        then: Then::Run(SlashCommand::Help),
+    },
+    Choice {
+        label: "/quit",
+        about: "leave Halter",
+        then: Then::Run(SlashCommand::Quit),
+    },
+];
+
+/// The choices after `/view`.
+const VIEWS: [Choice; 3] = [
+    Choice {
+        label: "outline",
+        about: "one line for each step",
+        then: Then::Run(SlashCommand::View(View::Outline)),
+    },
+    Choice {
+        label: "folded",
+        about: "long output and diffs folded",
+        then: Then::Run(SlashCommand::View(View::Folded)),
+    },
+    Choice {
+        label: "full",
+        about: "everything, as the model got it",
+        then: Then::Run(SlashCommand::View(View::Full)),
+    },
+];
+
+/// The choices after `/spacing`.
+const SPACINGS: [Choice; 2] = [
+    Choice {
+        label: "roomy",
+        about: "an empty row between steps",
+        then: Then::Run(SlashCommand::Spacing(Spacing::Roomy)),
+    },
+    Choice {
+        label: "compact",
+        about: "no empty rows, for a small window",
+        then: Then::Run(SlashCommand::Spacing(Spacing::Compact)),
+    },
+];
+
+/// Whether `text` is a command rather than words for the model. A space before the slash
+/// sends it as words.
+pub(crate) fn is_command(text: &str) -> bool {
+    text.starts_with('/')
+}
+
+/// The rows the list shows for what has been typed: the commands whose names start with it,
+/// or once a command and a space are typed, that command's choices that start with what
+/// follows. Nothing is listed past that, or for text that is not a command.
+pub(crate) fn choices(text: &str) -> Vec<Choice> {
+    if !is_command(text) {
+        return Vec::new();
+    }
+    match text.split_once(' ') {
+        None if !text.contains(char::is_whitespace) => starting_with(&COMMANDS, text),
+        Some((name, typed)) if !typed.contains(char::is_whitespace) => {
+            starting_with(arguments(name), typed)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The choices that start with `typed`.
+fn starting_with(choices: &[Choice], typed: &str) -> Vec<Choice> {
+    choices
+        .iter()
+        .filter(|choice| choice.label.starts_with(typed))
+        .copied()
+        .collect()
+}
+
+/// The choices a command takes after its name, or none.
+fn arguments(name: &str) -> &'static [Choice] {
+    match name {
+        "/view" => &VIEWS,
+        "/spacing" => &SPACINGS,
+        _ => &[],
+    }
+}
+
+/// Reads a whole command as typed, or says in a few words why it is not one.
+pub(crate) fn parse(text: &str) -> Result<SlashCommand, String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let Some((name, rest)) = words.split_first() else {
+        return Err(format!("{text} is not a command"));
+    };
+    let Some(command) = COMMANDS.iter().find(|command| command.label == *name) else {
+        return Err(format!(
+            "{name} is not a command · a space first sends it as words"
+        ));
+    };
+    match (command.then, rest) {
+        (Then::Run(run), []) => Ok(run),
+        (Then::Run(_), _) => Err(format!("{name} takes nothing after it")),
+        (Then::Fill(_), [argument]) => arguments(name)
+            .iter()
+            .find(|choice| choice.label == *argument)
+            .and_then(|choice| match choice.then {
+                Then::Run(run) => Some(run),
+                Then::Fill(_) => None,
+            })
+            .ok_or_else(|| takes(name)),
+        (Then::Fill(_), _) => Err(takes(name)),
+    }
+}
+
+/// What a command that takes one of its choices says when it got something else.
+fn takes(name: &str) -> String {
+    let labels: Vec<&str> = arguments(name).iter().map(|choice| choice.label).collect();
+    match labels.split_last() {
+        Some((last, [])) => format!("{name} takes {last}"),
+        Some((last, others)) => format!("{name} takes {} or {last}", others.join(", ")),
+        None => format!("{name} takes nothing after it"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(text: &str) -> Vec<&'static str> {
+        choices(text).iter().map(|choice| choice.label).collect()
+    }
+
+    #[test]
+    fn a_slash_alone_lists_every_command() {
+        assert_eq!(labels("/"), ["/view", "/spacing", "/help", "/quit"]);
+    }
+
+    #[test]
+    fn the_list_keeps_the_commands_that_start_with_what_is_typed() {
+        assert_eq!(labels("/s"), ["/spacing"]);
+        assert_eq!(labels("/x"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_command_and_a_space_list_its_choices() {
+        assert_eq!(labels("/view "), ["outline", "folded", "full"]);
+        assert_eq!(labels("/view f"), ["folded", "full"]);
+        assert_eq!(labels("/spacing c"), ["compact"]);
+    }
+
+    #[test]
+    fn nothing_is_listed_for_words_or_for_a_finished_command() {
+        assert_eq!(labels(" /view"), Vec::<&str>::new());
+        assert_eq!(labels("fix /view"), Vec::<&str>::new());
+        assert_eq!(labels("/view full more"), Vec::<&str>::new());
+        assert_eq!(labels("/help "), Vec::<&str>::new());
+        assert_eq!(labels("/view\nfull"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_whole_command_is_read_with_its_choice() {
+        assert_eq!(
+            parse("/view outline"),
+            Ok(SlashCommand::View(View::Outline))
+        );
+        assert_eq!(parse("/view  full "), Ok(SlashCommand::View(View::Full)));
+        assert_eq!(
+            parse("/spacing compact"),
+            Ok(SlashCommand::Spacing(Spacing::Compact))
+        );
+        assert_eq!(parse("/help"), Ok(SlashCommand::Help));
+        assert_eq!(parse("/quit"), Ok(SlashCommand::Quit));
+    }
+
+    #[test]
+    fn a_wrong_command_says_why_and_how_to_send_words() {
+        assert_eq!(
+            parse("/usr/bin is missing"),
+            Err("/usr/bin is not a command · a space first sends it as words".to_owned())
+        );
+        assert_eq!(
+            parse("/view sideways"),
+            Err("/view takes outline, folded or full".to_owned())
+        );
+        assert_eq!(
+            parse("/spacing"),
+            Err("/spacing takes roomy or compact".to_owned())
+        );
+        assert_eq!(
+            parse("/quit now"),
+            Err("/quit takes nothing after it".to_owned())
+        );
+    }
+
+    #[test]
+    fn only_a_slash_at_the_very_start_makes_a_command() {
+        assert!(is_command("/view"));
+        assert!(!is_command(" /view"));
+        assert!(!is_command("look at /etc/hosts"));
+    }
+}
