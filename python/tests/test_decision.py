@@ -51,6 +51,11 @@ def test_a_score_claim_is_not_proven_when_either_lower_edge_is_not_above_zero(
     assert (decision.outcome, decision.decided_by) == (Outcome.NOT_PROVEN, DecidedBy.NO_RULE)
 
 
+def test_a_lower_edge_just_above_zero_is_kept() -> None:
+    edge = Interval(3.0, 0.5, 6.0)
+    assert decide(Claim.SCORE, Split.HELD_OUT, evidence(score=edge)).outcome is Outcome.KEEP
+
+
 def test_a_lower_edge_of_exactly_zero_is_not_above_zero() -> None:
     edge = Interval(6.0, 0.0, 12.0)
     assert decide(Claim.SCORE, Split.HELD_OUT, evidence(score=edge)).outcome is Outcome.NOT_PROVEN

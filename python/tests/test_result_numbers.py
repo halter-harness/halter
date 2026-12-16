@@ -3,6 +3,7 @@
 import json
 import math
 import random
+import statistics
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from made_up_runs import same_build_run
 from halter_harness.decision import Claim, Split
 from halter_harness.paired_tasks import Arm
 from halter_harness.result_numbers import Relabelling, Settings, result_numbers
+from halter_harness.student_t import t_percentile
 
 
 def settings(
@@ -151,12 +153,48 @@ def test_the_development_split_says_whether_to_confirm_and_held_out_does_not() -
 
 
 def test_each_benchmark_with_two_tasks_gets_its_own_interval() -> None:
-    rows = rewards_rows([([0], [1]), ([0], [0]), ([1], [1])], benchmark="bench-a")
-    rows += rewards_rows([([0], [1])], benchmark="bench-b")
+    rows = rewards_rows([([0], [1]), ([1], [1])], benchmark="bench-a")
+    rows += task_rows("lone", [graded(0)], [graded(1)], benchmark="bench-b")
     per_benchmark = result_numbers(rows, settings())["paired_difference"]["per_benchmark"]
     assert [entry["benchmark"] for entry in per_benchmark] == ["bench-a"]
-    assert per_benchmark[0]["tasks"] == 3
-    assert per_benchmark[0]["estimate"] == pytest.approx(100 / 3)
+    assert per_benchmark[0]["tasks"] == 2
+    assert per_benchmark[0]["estimate"] == pytest.approx(50.0)
+
+
+def t_edges(values: list[float], probability: float) -> tuple[float, float]:
+    mean = statistics.fmean(values)
+    half_width = t_percentile(probability, len(values) - 1) * statistics.stdev(values)
+    half_width /= math.sqrt(len(values))
+    return mean - half_width, mean + half_width
+
+
+def test_both_arms_losing_tries_give_each_share_and_a_90_percent_interval() -> None:
+    rows = task_rows("t1", [graded(1), lost(), graded(0)], [lost(), lost(), graded(1)])
+    rows += task_rows("t2", [graded(0), graded(1), graded(1)], [graded(1), lost(), graded(0)])
+    rows += task_rows("t3", [graded(1)] * 3, [graded(0)] * 3)
+    lost_tries = result_numbers(rows, settings())["lost_tries_difference"]
+    assert lost_tries["baseline_percent"] == pytest.approx(100 / 9)
+    assert lost_tries["candidate_percent"] == pytest.approx(300 / 9)
+    # Candidate minus baseline share by task: 2/3 - 1/3, 1/3 - 0 and 0 - 0.
+    differences = [100 / 3, 100 / 3, 0.0]
+    assert lost_tries["estimate"] == pytest.approx(200 / 9)
+    lower, upper = t_edges(differences, 0.95)
+    assert lost_tries["paired_t"] == {"lower": pytest.approx(lower), "upper": pytest.approx(upper)}
+
+
+def test_the_score_difference_is_a_90_percent_paired_t_interval() -> None:
+    rows = rewards_rows([([0, 0], [1, 1]), ([0, 1], [1, 1]), ([1, 1], [1, 0])])
+    paired = result_numbers(rows, settings())["paired_difference"]
+    lower, upper = t_edges([100.0, 50.0, -50.0], 0.95)
+    assert paired["paired_t"] == {"lower": pytest.approx(lower), "upper": pytest.approx(upper)}
+
+
+def test_a_try_with_neither_tokens_nor_cost_adds_nothing_to_the_cost() -> None:
+    rows = task_rows("t1", [graded(1, cost_usd=0.3), lost()], [graded(1)])
+    rows += task_rows("t2", [graded(0, cost_usd=0.2)], [graded(1)])
+    cost = result_numbers(rows, settings())["arms"]["baseline"]["cost"]
+    assert cost["total_usd"] == pytest.approx(0.5)
+    assert cost["trials_without_tokens"] == 1
 
 
 def card_rows() -> list[dict[str, Any]]:
@@ -177,7 +215,7 @@ def card_rows() -> list[dict[str, Any]]:
             [
                 graded(1, cost_usd=0.1, minutes=5, end_reason="completed"),
                 graded(1, cost_usd=0.1, minutes=6, end_reason="completed",
-                       fetched_task_source=True),
+                       fetched_task_source=True, patch_applied=False),
                 lost(cost_usd=0.05, end_reason="model_error",
                      tokens={"uncached_input": 50, "cached_input": 0, "output": 5}),
             ],
@@ -203,7 +241,11 @@ def test_the_card_numbers_of_an_arm_match_a_count_by_hand() -> None:
     assert card["lost_tries"] == {"ApiOverloadedError": 1}
     # Task pass rates 2/3, 1 and 0.
     assert card["score"]["percent"] == pytest.approx(100 * (2 / 3 + 1 + 0) / 3)
-    assert card["score"]["lower"] < card["score"]["percent"] < card["score"]["upper"]
+    lower, upper = t_edges([200 / 3, 100.0, 0.0], 0.975)
+    assert (card["score"]["lower"], card["score"]["upper"]) == (
+        pytest.approx(lower),
+        pytest.approx(upper),
+    )
     assert card["per_benchmark"] == [
         {"benchmark": "bench-a", "percent": pytest.approx(100 * (2 / 3 + 1) / 2)},
         {"benchmark": "bench-b", "percent": 0.0},
@@ -221,7 +263,8 @@ def test_the_card_numbers_of_an_arm_match_a_count_by_hand() -> None:
     assert card["tokens"] == {"uncached_input": 750, "cached_input": 2100, "output": 145}
     assert card["ended_at_task_time_limit"] == 1
     assert card["source_fetches"] == 1
-    assert card["patches_not_applied"] == 1
+    # One try had its patch applied and two did not.
+    assert card["patches_not_applied"] == 2
     # Minutes 1, 5, 6, 10, 20, 30, 40, 50.
     assert card["median_minutes"] == 15.0
     # Five graded tries ended as completed, and the grader failed two of them.
