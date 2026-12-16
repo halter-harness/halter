@@ -21,6 +21,9 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::layout::{Spacing, View};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 
+/// The rows a page key scrolls the key list by.
+const KEY_LIST_PAGE: usize = 10;
+
 /// The most of a running command's output kept for the screen, which shows only its newest
 /// lines.
 const LIVE_BYTES: usize = 4096;
@@ -201,6 +204,11 @@ pub(crate) struct State {
     pub(crate) spacing: Option<Spacing>,
     /// Whether the key list is shown in place of the conversation.
     pub(crate) key_list_open: bool,
+    /// The first line of the key list shown, for a window too short to show all of it. The
+    /// screen keeps it within the list as it draws.
+    pub(crate) key_list_top: usize,
+    /// Whether the whole key list fitted at the last draw.
+    pub(crate) key_list_fits: bool,
     // The row of the command list that Enter picks.
     chosen: usize,
     // Where each item started among the lines at the last draw.
@@ -274,6 +282,8 @@ impl State {
             view: View::default(),
             spacing: None,
             key_list_open: false,
+            key_list_top: 0,
+            key_list_fits: true,
             chosen: 0,
             item_starts: Vec::new(),
             keep_at_top: None,
@@ -595,11 +605,12 @@ impl State {
                 None
             }
             KeyCode::Down if !choices.is_empty() => {
-                self.chosen = (self.chosen(&choices) + 1).min(choices.len() - 1);
+                // Kept within the list when read, as the list may shrink before then.
+                self.chosen = self.chosen(&choices) + 1;
                 None
             }
             KeyCode::Char('?') if text.is_empty() => {
-                self.key_list_open = true;
+                self.open_key_list();
                 None
             }
             KeyCode::Esc => self.escape(stop_armed),
@@ -669,21 +680,33 @@ impl State {
         }
     }
 
-    /// Takes a key while the key list is shown: Esc, Enter, q and ? close it, Ctrl+C and
-    /// Ctrl+D close it and then do what they always do, and other keys do nothing. Says
-    /// whether the key goes on to the usual handling.
+    /// Takes a key while the key list is shown: Esc, Enter, q and ? close it, the arrows and
+    /// the page keys scroll it, Ctrl+C and Ctrl+D close it and then do what they always do,
+    /// and other keys do nothing. Says whether the key goes on to the usual handling.
     fn key_in_key_list(&mut self, code: KeyCode, control: bool) -> bool {
         match code {
             KeyCode::Char('c' | 'd') if control => {
                 self.key_list_open = false;
-                true
+                return true;
             }
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => {
                 self.key_list_open = false;
-                false
             }
-            _ => false,
+            KeyCode::Up => self.key_list_top = self.key_list_top.saturating_sub(1),
+            KeyCode::Down => self.key_list_top += 1,
+            KeyCode::PageUp => {
+                self.key_list_top = self.key_list_top.saturating_sub(KEY_LIST_PAGE);
+            }
+            KeyCode::PageDown => self.key_list_top += KEY_LIST_PAGE,
+            _ => {}
         }
+        false
+    }
+
+    /// Shows the key list from its top.
+    fn open_key_list(&mut self) {
+        self.key_list_open = true;
+        self.key_list_top = 0;
     }
 
     /// The command list's chosen row, kept within the rows it has now.
@@ -730,7 +753,7 @@ impl State {
         match command {
             SlashCommand::View(view) => self.change_view(view),
             SlashCommand::Spacing(spacing) => self.spacing = Some(spacing),
-            SlashCommand::Help => self.key_list_open = true,
+            SlashCommand::Help => self.open_key_list(),
             SlashCommand::Quit => return Some(Action::Quit),
         }
         None
@@ -745,6 +768,16 @@ impl State {
 
     /// Takes in a mouse event: the wheel scrolls.
     pub(crate) fn take_mouse(&mut self, mouse: MouseEvent) {
+        if self.key_list_open {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    self.key_list_top = self.key_list_top.saturating_sub(WHEEL_ROWS);
+                }
+                MouseEventKind::ScrollDown => self.key_list_top += WHEEL_ROWS,
+                _ => {}
+            }
+            return;
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp => self.scroll_up(WHEEL_ROWS),
             MouseEventKind::ScrollDown => self.scroll_down(WHEEL_ROWS),
@@ -2361,5 +2394,40 @@ mod tests {
 
         assert_eq!(state.take_key(control('c')), Some(Action::Cancel));
         assert!(!state.key_list_open);
+    }
+
+    #[test]
+    fn shift_enter_in_a_command_starts_a_new_line_instead_of_running_it() {
+        let mut state = State::new();
+        typed(&mut state, "/quit");
+
+        assert_eq!(
+            state.take_key(key(KeyCode::Enter, KeyModifiers::SHIFT)),
+            None
+        );
+        assert_eq!(state.text(), "/quit\n");
+    }
+
+    #[test]
+    fn the_wheel_and_the_arrows_scroll_the_key_list() {
+        let mut state = State::new();
+        typed(&mut state, "?");
+        state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::PageDown));
+        assert_eq!(state.key_list_top, 11);
+        state.take_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(state.key_list_top, 11 - WHEEL_ROWS);
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.key_list_top, 10 - WHEEL_ROWS);
+
+        state.take_key(press(KeyCode::Esc));
+        typed(&mut state, "?");
+
+        assert_eq!(state.key_list_top, 0);
     }
 }

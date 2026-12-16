@@ -105,12 +105,11 @@ pub(crate) fn choices(text: &str) -> Vec<Choice> {
     if !is_command(text) {
         return Vec::new();
     }
+    // No label holds a space or a line break, so text with more of them than this matches
+    // nothing.
     match text.split_once(' ') {
-        None if !text.contains(char::is_whitespace) => starting_with(&COMMANDS, text),
-        Some((name, typed)) if !typed.contains(char::is_whitespace) => {
-            starting_with(arguments(name), typed)
-        }
-        _ => Vec::new(),
+        None => starting_with(&COMMANDS, text),
+        Some((name, typed)) => starting_with(arguments(name), typed),
     }
 }
 

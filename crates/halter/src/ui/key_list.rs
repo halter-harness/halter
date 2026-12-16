@@ -182,6 +182,18 @@ mod tests {
     }
 
     #[test]
+    fn the_two_lists_go_side_by_side_from_99_columns() {
+        let side_by_side = |width| {
+            text(&key_list_lines(width, &MAC, &DARK))
+                .iter()
+                .any(|row| row.contains("Writing") && row.contains("Reading"))
+        };
+
+        assert!(side_by_side(99));
+        assert!(!side_by_side(98));
+    }
+
+    #[test]
     fn a_narrow_window_shows_one_list_under_the_other() {
         let rows = text(&key_list_lines(60, &OTHER, &DARK));
 

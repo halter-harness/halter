@@ -140,7 +140,7 @@ pub(crate) fn draw(
 
 /// The key list in place of the conversation and the writing area, with how the list reads
 /// on the other kind of keyboard at its foot.
-fn draw_key_list(frame: &mut Frame, state: &State, facts: &Facts, look: &Look) {
+fn draw_key_list(frame: &mut Frame, state: &mut State, facts: &Facts, look: &Look) {
     let area = frame.area();
     let width = usize::from(area.width);
     let buffer = frame.buffer_mut();
@@ -152,7 +152,10 @@ fn draw_key_list(frame: &mut Frame, state: &State, facts: &Facts, look: &Look) {
         area.width,
         foot.saturating_sub(HEADER_ROWS + 2),
     );
-    put_lines(buffer, list, &lines, 0);
+    let rows = usize::from(list.height);
+    state.key_list_top = state.key_list_top.min(lines.len().saturating_sub(rows));
+    state.key_list_fits = lines.len() <= rows;
+    put_lines(buffer, list, &lines, state.key_list_top);
     let elsewhere = cut(
         look.keys.elsewhere,
         width.saturating_sub(TEXT_START + MARGIN),
@@ -541,6 +544,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         format!("{} again to stop{stays}", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
+    } else if state.key_list_open && !state.key_list_fits {
+        format!("{} closes · ↑ ↓ {} scroll", keys.escape, keys.page)
     } else if state.key_list_open {
         format!("{} closes", keys.escape)
     } else if !state.command_list().0.is_empty() {
@@ -1794,5 +1799,33 @@ mod tests {
         state.spacing = Some(Spacing::Compact);
 
         assert_eq!(writing_rows(&mut state), 1);
+    }
+
+    #[test]
+    fn a_short_window_scrolls_the_key_list_to_its_end() {
+        let mut state = finished();
+        typed(&mut state, "?");
+        let top = text(&drawn(&mut state, 80, 24, "00:50.000"));
+        assert!(!top.contains("/quit"), "{top}");
+        assert!(top.contains("esc closes · ↑ ↓ fn↑ fn↓ scroll"), "{top}");
+
+        for _ in 0..5 {
+            state.take_key(KeyEvent::from(KeyCode::PageDown));
+        }
+
+        assert_fixture("key-list-short", &drawn(&mut state, 80, 24, "00:50.000"));
+    }
+
+    #[test]
+    fn a_list_with_too_little_room_shows_the_rows_around_the_chosen_one() {
+        let mut state = finished();
+        state.spacing = Some(Spacing::Roomy);
+        typed(&mut state, "/");
+        state.take_key(KeyEvent::from(KeyCode::Down));
+
+        assert_fixture(
+            "command-list-short",
+            &drawn(&mut state, 60, 16, "00:50.000"),
+        );
     }
 }
