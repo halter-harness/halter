@@ -23,7 +23,15 @@ from halter_harness.error_classes import (
     GRADER_GAVE_NO_REWARD,
     Counted,
 )
-from halter_harness.job_folder import Job, JobRefused, Tokens, Trial, read_job
+from halter_harness.job_folder import (
+    CheckTry,
+    Job,
+    JobRefused,
+    Tokens,
+    Trial,
+    read_check_job,
+    read_job,
+)
 
 START = datetime(2027, 1, 10, 9, 0, tzinfo=UTC)
 DIGEST = "sha256:" + "a" * 64
@@ -41,6 +49,7 @@ class MadeUpTrial:
     tokens: tuple[int, int, int] | None = (1000, 600, 50)
     minutes: int = 12
     with_lock: bool = True
+    digest: str = DIGEST
 
 
 def write_trial(job: Path, trial: MadeUpTrial) -> None:
@@ -93,7 +102,7 @@ def trial_lock(trial: MadeUpTrial) -> TrialLock:
     """The lock Harbor writes for a planned trial."""
     agent = AgentConfig(name=trial.agent)
     return TrialLock(
-        task=TaskLock(name=trial.task, type="local", digest=DIGEST),
+        task=TaskLock(name=trial.task, type="local", digest=trial.digest),
         agent=agent,
         environment=TrialConfig(task=TaskConfig(path=Path("x")), agent=agent).environment,
         verifier=VerifierLock(),
@@ -105,9 +114,10 @@ def write_job(
     trials: list[MadeUpTrial],
     planned: int | None = None,
     finished: bool = True,
+    name: str = "example-job",
 ) -> Path:
     """Write a job folder holding the trials, with `planned` trials in its lock."""
-    job = tmp_path / "example-job"
+    job = tmp_path / name
     job.mkdir()
     planned_trials = [trial_lock(MadeUpTrial())] * (len(trials) if planned is None else planned)
     lock = JobLock(
@@ -325,3 +335,70 @@ def test_the_table_counts_each_class_as_harbor_does_but_a_cancel(name: str):
         assert COUNTED_FOR_CLASS[name] is Counted.UNFINISHED
     else:
         assert (COUNTED_FOR_CLASS[name] is Counted.GRADED) == harbor_counts_reward
+
+
+def read_checks(tmp_path: Path, trials: list[MadeUpTrial]) -> tuple[CheckTry, ...]:
+    """Read a check job of these trials, which must be readable."""
+    tries = read_check_job(write_job(tmp_path, trials))
+    assert isinstance(tries, tuple), tries
+    return tries
+
+
+def test_a_check_try_keeps_the_reward_and_the_task_lock_digest(tmp_path: Path):
+    (only,) = read_checks(tmp_path, [MadeUpTrial(agent="nop", rewards={"reward": 0})])
+    assert only == CheckTry(
+        trial_name="fix-the-parser__aaaaaaa",
+        task_name="fix-the-parser",
+        task_digest=DIGEST,
+        agent_name="nop",
+        reward=0,
+        error=None,
+    )
+
+
+@pytest.mark.parametrize("reward", [0.5, 2, -1])
+def test_a_check_try_keeps_any_reward(tmp_path: Path, reward: float):
+    (only,) = read_checks(tmp_path, [MadeUpTrial(rewards={"reward": reward})])
+    assert (only.reward, only.error) == (reward, None)
+
+
+@pytest.mark.parametrize("exception", ["ApiRateLimitError", "AgentTimeoutError", "NewError"])
+def test_a_check_try_that_ended_with_any_class_keeps_the_class(tmp_path: Path, exception: str):
+    (only,) = read_checks(tmp_path, [MadeUpTrial(rewards={"reward": 1}, exception=exception)])
+    assert (only.reward, only.error) == (None, exception)
+
+
+@pytest.mark.parametrize("rewards", [None, {}, {"tests_passed": 1}])
+def test_a_check_try_whose_grader_wrote_no_reward_is_an_error(
+    tmp_path: Path, rewards: dict[str, float | int] | None
+):
+    (only,) = read_checks(tmp_path, [MadeUpTrial(rewards=rewards)])
+    assert (only.reward, only.error) == (None, GRADER_GAVE_NO_REWARD)
+
+
+def test_check_tries_come_in_order_of_their_names(tmp_path: Path):
+    names = ["c-task__ccccccc", "a-task__aaaaaaa", "b-task__bbbbbbb"]
+    tries = read_checks(tmp_path, [MadeUpTrial(name=name) for name in names])
+    assert [check.trial_name for check in tries] == sorted(names)
+
+
+def test_a_cancelled_check_leaves_the_check_job_unfinished(tmp_path: Path):
+    job = write_job(tmp_path, [MadeUpTrial(rewards=None, exception="CancelledError")])
+    refused = read_check_job(job)
+    assert isinstance(refused, JobRefused)
+    assert "ended with CancelledError, so the job has not finished" in "\n".join(refused.reasons)
+
+
+def test_a_check_job_with_planned_trials_missing_is_refused(tmp_path: Path):
+    refused = read_check_job(write_job(tmp_path, [MadeUpTrial()], planned=2, finished=False))
+    assert isinstance(refused, JobRefused)
+    assert refused.reasons == (
+        "the job has not finished",
+        "2 trials were planned and 1 have a result",
+    )
+
+
+def test_a_check_trial_folder_without_its_lock_is_refused(tmp_path: Path):
+    refused = read_check_job(write_job(tmp_path, [MadeUpTrial(with_lock=False)]))
+    assert isinstance(refused, JobRefused)
+    assert refused.reasons[0].startswith("fix-the-parser__aaaaaaa: not a Harbor trial folder")

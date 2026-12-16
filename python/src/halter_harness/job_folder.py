@@ -5,13 +5,13 @@ no Harbor type, so the rest of the tool depends on the records alone.
 """
 
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from harbor.models.job.lock import LOCK_FILENAME, JobLock, TrialLock
+from harbor.models.job.lock import LOCK_FILENAME, JobLock, TaskLock, TrialLock
 from harbor.models.job.result import JobResult
 from harbor.models.trial.result import TrialResult
 from pydantic import ValidationError
@@ -92,6 +92,22 @@ class _Outcome:
     lost_class: str | None
 
 
+@dataclass(frozen=True)
+class CheckTry:
+    """One try of a task check: the reward the grader wrote, or the class the trial ended with.
+
+    Exactly one of reward and error is set. A check keeps any reward, so a task check can say
+    which unexpected number removed a task.
+    """
+
+    trial_name: str
+    task_name: str
+    task_digest: str
+    agent_name: str
+    reward: float | None
+    error: str | None
+
+
 def read_job(folder: Path) -> Job | JobRefused:
     """Read every trial of a finished job, or say why the job can't be counted.
 
@@ -99,6 +115,35 @@ def read_job(folder: Path) -> Job | JobRefused:
     with a class the eval tool's table does not list, and when a reward is anything but pass,
     fail or a crashed grader's -1.
     """
+    read = _read_folder(folder, lambda trial_folder: _read_trial(folder.name, trial_folder))
+    if isinstance(read, JobRefused):
+        return read
+    lock, trials = read
+    return Job(
+        name=folder.name,
+        lock_sha256=_sha256_of(folder / LOCK_FILENAME),
+        harbor_version=lock.harbor.version,
+        trials=tuple(sorted(trials, key=lambda trial: trial.trial_name)),
+    )
+
+
+def read_check_job(folder: Path) -> tuple[CheckTry, ...] | JobRefused:
+    """Read every try of a finished task-check job, in order of trial name.
+
+    A check job is refused while any planned trial has no result or was cancelled. Any other
+    class and any reward are kept as they are, since each one is an outcome of the check.
+    """
+    read = _read_folder(folder, _read_check_try)
+    if isinstance(read, JobRefused):
+        return read
+    _, tries = read
+    return tuple(sorted(tries, key=lambda check: check.trial_name))
+
+
+def _read_folder[T](
+    folder: Path, read_trial: Callable[[Path], T | str]
+) -> tuple[JobLock, list[T]] | JobRefused:
+    """Read each trial of a finished job with `read_trial`, or say why the job can't be read."""
     try:
         lock = JobLock.model_validate_json((folder / LOCK_FILENAME).read_text())
         job_result = JobResult.model_validate_json((folder / RESULT_FILENAME).read_text())
@@ -106,11 +151,11 @@ def read_job(folder: Path) -> Job | JobRefused:
         return JobRefused(folder, (f"not a Harbor job folder: {error}",))
 
     reasons: list[str] = []
-    trials: list[Trial] = []
+    trials: list[T] = []
     trial_count = 0
     for trial_folder in _trial_folders(folder):
         trial_count += 1
-        read = _read_trial(folder.name, trial_folder)
+        read = read_trial(trial_folder)
         if isinstance(read, str):
             reasons.append(read)
         else:
@@ -123,12 +168,7 @@ def read_job(folder: Path) -> Job | JobRefused:
         reasons.append(f"{len(lock.trials)} trials were planned and {trial_count} have a result")
     if reasons:
         return JobRefused(folder, tuple(reasons))
-    return Job(
-        name=folder.name,
-        lock_sha256=_sha256_of(folder / LOCK_FILENAME),
-        harbor_version=lock.harbor.version,
-        trials=tuple(sorted(trials, key=lambda trial: trial.trial_name)),
-    )
+    return lock, trials
 
 
 def _trial_folders(job_folder: Path) -> Iterator[Path]:
@@ -138,17 +178,49 @@ def _trial_folders(job_folder: Path) -> Iterator[Path]:
             yield path
 
 
-def _read_trial(job_name: str, folder: Path) -> Trial | str:
-    """Read one trial folder into a record, or say why it can't be counted."""
-    result_path = folder / RESULT_FILENAME
+def _load_trial(folder: Path) -> tuple[TrialResult, TaskLock] | str:
+    """Load a trial's result and the lock of its task, or say why they can't be read."""
     try:
-        result = TrialResult.model_validate_json(result_path.read_text())
+        result = TrialResult.model_validate_json((folder / RESULT_FILENAME).read_text())
         # The trial's lock holds the digest of the task's content as the trial ran it.
         task_lock = TrialLock.model_validate_json((folder / LOCK_FILENAME).read_text()).task
     except (OSError, ValidationError) as error:
         return f"{folder.name}: not a Harbor trial folder: {error}"
     if result.step_results:
         return f"{folder.name}: a trial in several steps is not one this tool can count"
+    return result, task_lock
+
+
+def _read_check_try(folder: Path) -> CheckTry | str:
+    """Read one trial of a task-check job, or say why it can't be read."""
+    loaded = _load_trial(folder)
+    if isinstance(loaded, str):
+        return loaded
+    result, task_lock = loaded
+    reward: float | None = None
+    error = _exception_class(result)
+    if error is not None and COUNTED_FOR_CLASS.get(error) is Counted.UNFINISHED:
+        return f"{folder.name}: ended with {error}, so the job has not finished"
+    if error is None:
+        reward = _rewards(result).get(REWARD_KEY)
+        if reward is None:
+            error = GRADER_GAVE_NO_REWARD
+    return CheckTry(
+        trial_name=result.trial_name,
+        task_name=result.task_name,
+        task_digest=task_lock.digest,
+        agent_name=result.agent_info.name,
+        reward=reward,
+        error=error,
+    )
+
+
+def _read_trial(job_name: str, folder: Path) -> Trial | str:
+    """Read one trial folder into a record, or say why it can't be counted."""
+    loaded = _load_trial(folder)
+    if isinstance(loaded, str):
+        return loaded
+    result, task_lock = loaded
     if result.started_at is None or result.finished_at is None:
         return f"{folder.name}: the trial has no start or end time"
     outcome = _outcome(result)
@@ -170,7 +242,7 @@ def _read_trial(job_name: str, folder: Path) -> Trial | str:
         started_at=result.started_at,
         finished_at=result.finished_at,
         minutes=(result.finished_at - result.started_at).total_seconds() / 60,
-        result_sha256=_sha256_of(result_path),
+        result_sha256=_sha256_of(folder / RESULT_FILENAME),
         agent_dir=folder / "agent",
     )
 
