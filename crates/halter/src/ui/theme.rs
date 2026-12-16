@@ -21,6 +21,8 @@ pub(crate) struct Theme {
     pub(crate) green: Color,
     /// Failed and stop: a cold cache.
     pub(crate) red: Color,
+    /// Names from code inside a reply.
+    pub(crate) sand: Color,
     /// The line that ties one prompt's steps together, and the start table's rules.
     pub(crate) rail: Color,
     /// The fill behind the user's prompt.
@@ -45,6 +47,7 @@ pub(crate) const DARK: Theme = Theme {
     teal: rgb(0x63, 0xc7, 0xb8),
     green: rgb(0x94, 0xcf, 0x8f),
     red: rgb(0xf0, 0x8f, 0x7d),
+    sand: rgb(0xd8, 0xc7, 0xa0),
     rail: rgb(0x4a, 0x5b, 0x65),
     band_fill: rgb(0x27, 0x21, 0x17),
     writing_fill: rgb(0x1c, 0x23, 0x28),
@@ -146,6 +149,7 @@ mod tests {
             theme.teal,
             theme.green,
             theme.red,
+            theme.sand,
         ];
         for fill in fills {
             for text in texts {
