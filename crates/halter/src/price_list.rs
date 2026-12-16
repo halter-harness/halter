@@ -40,7 +40,9 @@ pub(crate) fn newest(
 ) -> ProviderList {
     let path = folder.join(format!("{provider}.json"));
     let kept = read_kept(&path);
+    // A list written after `now`, as by a clock that was set ahead, says nothing of its age.
     if let Some((list, modified)) = &kept
+        && *modified <= now
         && now.duration_since(*modified) < FRESH_FOR
     {
         return list.clone();
@@ -110,9 +112,11 @@ pub(crate) fn download(url: &str) -> Result<String, String> {
         .enable_all()
         .build()
         .map_err(|error| format!("cannot start the download: {error}"))?;
-    runtime
-        .block_on(halter_models::download_text(url, DOWNLOAD_WAIT, MOST_BYTES))
-        .map_err(|error| error.to_string())
+    let text = runtime.block_on(halter_models::download_text(url, DOWNLOAD_WAIT, MOST_BYTES));
+    // A name lookup that outlasts the wait runs on a thread of its own, which a plain drop of
+    // the runtime would wait for.
+    runtime.shutdown_background();
+    text.map_err(|error| error.to_string())
 }
 
 /// `provider`'s newest list as of `now`, kept in Halter's home folder. Without a home folder
@@ -178,6 +182,22 @@ mod tests {
         assert_eq!(list.catalog, "models.dev, downloaded");
         assert_eq!(list.date, utc_day(written));
         assert_eq!(list.download_failed, None);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_list_written_after_now_is_downloaded_again() {
+        let folder = folder("ahead");
+        let written = kept(&folder, LIST, "2027-03-01T10:00:00Z");
+
+        let list = newest(
+            "anthropic",
+            &folder,
+            written - SignedDuration::from_hours(1),
+            |_| Ok(r#"{"models": {}}"#.to_owned()),
+        );
+
+        assert_eq!(list.models, serde_json::json!({}));
         fs::remove_dir_all(folder).unwrap();
     }
 
