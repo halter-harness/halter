@@ -188,3 +188,24 @@ async fn an_edit_that_makes_git_s_folder_pointer_is_refused() {
     assert!(is_refused(&refused), "{refused:?}");
     assert!(!scratch.path("work/.git/commondir").exists());
 }
+
+#[tokio::test]
+async fn no_edit_is_made_while_the_workspace_looks_like_a_bare_repository() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::create_dir(scratch.path("work/objects")).unwrap();
+    let target = scratch.path("work/notes.txt");
+    let refused = edit(
+        &scratch.sandboxed(),
+        request(&scratch, &target, "", "first\n"),
+    )
+    .await;
+    assert!(is_refused(&refused), "{refused:?}");
+    assert!(!target.exists());
+    let plain = edit(
+        &scratch.unsandboxed(),
+        request(&scratch, &target, "", "first\n"),
+    )
+    .await;
+    assert!(is_made(&plain), "{plain:?}");
+}

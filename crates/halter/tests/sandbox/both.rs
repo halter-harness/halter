@@ -108,6 +108,29 @@ async fn a_missing_protected_path_cannot_be_made_and_leaves_nothing_behind() {
 }
 
 #[tokio::test]
+async fn no_command_runs_once_the_workspace_looks_like_a_bare_repository() {
+    let scratch = Scratch::new();
+    let mut shell = scratch.sandboxed();
+    let planted = run(
+        &mut shell,
+        "echo 'ref: refs/heads/main' > HEAD; mkdir objects refs",
+    )
+    .await;
+    assert_eq!(planted.ending, Ending::Exited(0));
+    let refused = run(&mut shell, "echo ran > ran.txt").await;
+    match &refused.ending {
+        Ending::CouldNotStart(problem) => {
+            assert!(problem.contains("bare Git repository"), "{problem}");
+        }
+        other => panic!("the command was not refused: {other:?}"),
+    }
+    assert!(!scratch.path("work/ran.txt").exists());
+    // The check belongs to the sandbox: the same command runs with none.
+    let plain = run(&mut scratch.unsandboxed(), "echo ran > ran.txt").await;
+    assert_eq!(plain.ending, Ending::Exited(0));
+}
+
+#[tokio::test]
 async fn a_file_in_a_hidden_folder_cannot_be_read() {
     let scratch = Scratch::new();
     let key = scratch.path("home/.ssh/id_test");
