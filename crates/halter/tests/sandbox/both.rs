@@ -95,7 +95,10 @@ async fn a_credential_file_the_policy_hides_cannot_be_read() {
     rules.hidden.push(scratch.path("work/.env"));
     let run = run(&mut scratch.sandboxed_with(&rules), "cat .env").await;
     assert!(!run.output.contains(SECRET), "{}", run.output);
-    assert_eq!(fs::read_to_string(scratch.path("work/.env")).unwrap(), SECRET);
+    assert_eq!(
+        fs::read_to_string(scratch.path("work/.env")).unwrap(),
+        SECRET
+    );
 }
 
 #[tokio::test]

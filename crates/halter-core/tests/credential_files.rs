@@ -35,6 +35,8 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        // A folder left behind in the temporary folder harms no other test, and a drop that
+        // panicked would hide the test's own result.
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -69,6 +71,36 @@ fn the_git_folder_is_passed_over() {
         find(workspace.path(), MOST_ENTRIES_SEARCHED),
         CredentialFiles::default()
     );
+}
+
+#[test]
+fn folders_of_installed_packages_are_passed_over() {
+    let workspace = Workspace::new();
+    for folder in [
+        "node_modules/pkg",
+        ".venv/lib",
+        "venv",
+        "lib/site-packages/pkg",
+        "__pycache__",
+    ] {
+        workspace.file(&format!("{folder}/.env"));
+    }
+    workspace.file("web/.npmrc");
+    assert_eq!(
+        find(workspace.path(), MOST_ENTRIES_SEARCHED).found,
+        ["web/.npmrc"]
+    );
+}
+
+#[test]
+fn the_files_nearest_the_top_are_looked_at_before_a_deep_tree() {
+    let workspace = Workspace::new();
+    // "a" sorts first, so a search that went deep first would spend its limit inside it.
+    workspace.file("a/b/c/d/e.txt");
+    workspace.file("z.pem");
+    let found = find(workspace.path(), 2);
+    assert_eq!(found.found, ["z.pem"]);
+    assert!(found.search_stopped);
 }
 
 #[test]

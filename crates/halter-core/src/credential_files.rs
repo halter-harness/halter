@@ -4,6 +4,7 @@
 //! name is not found. What it finds is named to the user before the session starts and listed
 //! in line 0; the user's policy can hide those files from commands.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,8 +32,19 @@ const NAMES: &[&str] = &[
 /// The endings that make a name a credential file.
 const ENDINGS: &[&str] = &[".pem", ".key", ".tfvars"];
 
-/// The `.env` variants that are templates checked in for others to copy, with no values.
-const ENV_TEMPLATES: &[&str] = &[".example", ".sample", ".template", ".dist"];
+/// The last parts of a `.env` variant that mark a template checked in for others to copy, with
+/// no values, as in `.env.example` or `.env.local.example`.
+const ENV_TEMPLATES: &[&str] = &["example", "sample", "template", "dist"];
+
+/// Folders that hold installed packages rather than the project's own files. A credential file
+/// in one belongs to a package, and a search through one would spend its limit there.
+const PACKAGE_FOLDERS: &[&str] = &[
+    "node_modules",
+    ".venv",
+    "venv",
+    "site-packages",
+    "__pycache__",
+];
 
 /// The credential files found in a workspace, as line 0 lists them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -45,13 +57,15 @@ pub struct CredentialFiles {
 }
 
 /// Searches `workspace` for credential files, looking at no more than `most_entries` files and
-/// folders. The `.git` folder is passed over, links are named but never followed, and a folder
-/// that cannot be read is passed over.
+/// folders. The search goes a level at a time, so the files nearest the top are looked at
+/// before a deep tree uses up the limit. The `.git` folder and folders of installed packages
+/// are passed over, links are named but never followed, and a folder that cannot be read is
+/// passed over.
 pub fn find(workspace: &Path, most_entries: usize) -> CredentialFiles {
     let mut found = Vec::new();
     let mut searched = 0;
-    let mut folders: Vec<PathBuf> = vec![workspace.to_owned()];
-    while let Some(folder) = folders.pop() {
+    let mut folders: VecDeque<PathBuf> = VecDeque::from([workspace.to_owned()]);
+    while let Some(folder) = folders.pop_front() {
         for entry in sorted_entries(&folder) {
             if searched == most_entries {
                 found.sort();
@@ -63,8 +77,8 @@ pub fn find(workspace: &Path, most_entries: usize) -> CredentialFiles {
             searched += 1;
             let path = folder.join(&entry.name);
             if entry.is_folder {
-                if entry.name != ".git" {
-                    folders.push(path);
+                if entry.name != ".git" && !PACKAGE_FOLDERS.contains(&entry.name.as_str()) {
+                    folders.push_back(path);
                 }
             } else if holds_credentials(&entry.name)
                 && let Ok(inside) = path.strip_prefix(workspace)
@@ -112,9 +126,8 @@ fn holds_credentials(name: &str) -> bool {
         return true;
     }
     if let Some(variant) = name.strip_prefix(".env.") {
-        return !ENV_TEMPLATES
-            .iter()
-            .any(|template| variant == &template[1..]);
+        let last_part = variant.rsplit('.').next().unwrap_or(variant);
+        return !ENV_TEMPLATES.contains(&last_part);
     }
     ENDINGS
         .iter()
@@ -131,6 +144,7 @@ mod tests {
             ".env",
             ".env.local",
             ".env.production",
+            ".env.example.local",
             "server.pem",
             "tls.key",
             "prod.tfvars",
@@ -151,6 +165,8 @@ mod tests {
             ".env.sample",
             ".env.template",
             ".env.dist",
+            ".env.local.example",
+            ".env.production.template",
             "environment.py",
             "env",
             "id_rsa.pub",
