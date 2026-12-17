@@ -7,8 +7,9 @@ use crate::policy::{Policy, PolicyRule, SourcedRule};
 use crate::sandbox_setting::SandboxSetting;
 use crate::tool::output_file::OUTPUTS_VARIABLE;
 use crate::tool::shell::{BASH_STARTUP_VARIABLE, GIT_PROMPT_VARIABLE};
+use crate::when_asked::WhenAsked;
 
-/// The boundary for `sandbox` and `policy`, when Halter's own environment holds the variables
+/// The boundary for `sandbox`, `when_asked` and `policy`, when Halter's own environment holds the variables
 /// named in `environment` and the session takes those in `hidden_env` out of every command's.
 ///
 /// In the `outside` setting Halter applies none of the policy's limits, so the boundary lists no
@@ -16,6 +17,7 @@ use crate::tool::shell::{BASH_STARTUP_VARIABLE, GIT_PROMPT_VARIABLE};
 /// environment less the held-back names.
 pub(crate) fn session_boundary(
     sandbox: SandboxSetting,
+    when_asked: WhenAsked,
     policy: &Policy,
     hidden_env: &[String],
     environment: &[String],
@@ -30,6 +32,7 @@ pub(crate) fn session_boundary(
     };
     Boundary {
         sandbox,
+        when_asked: Some(when_asked),
         sandbox_tool: None,
         writable: Vec::new(),
         protected: Vec::new(),
@@ -136,7 +139,13 @@ mod tests {
 
     #[test]
     fn the_os_sandbox_records_the_policys_hosts_ports_and_rules() {
-        let boundary = session_boundary(SandboxSetting::Os, &policy_with_everything(), &[], &[]);
+        let boundary = session_boundary(
+            SandboxSetting::Os,
+            WhenAsked::Ask,
+            &policy_with_everything(),
+            &[],
+            &[],
+        );
 
         assert_eq!(boundary.allowed_hosts, ["pypi.org"]);
         assert!(boundary.loopback);
@@ -153,8 +162,13 @@ mod tests {
 
     #[test]
     fn the_outside_sandbox_records_no_host_port_or_rule() {
-        let boundary =
-            session_boundary(SandboxSetting::Outside, &policy_with_everything(), &[], &[]);
+        let boundary = session_boundary(
+            SandboxSetting::Outside,
+            WhenAsked::Ask,
+            &policy_with_everything(),
+            &[],
+            &[],
+        );
 
         assert_eq!(boundary.allowed_hosts, Vec::<String>::new());
         assert!(!boundary.loopback);

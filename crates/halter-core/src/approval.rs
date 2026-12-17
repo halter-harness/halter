@@ -1,0 +1,161 @@
+//! The questions a session asks before a call runs or a refused host is allowed, the
+//! reviewer's answers and the decisions, as the record keeps them.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// What a session asks about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Question {
+    /// Whether to run a command the gate stopped. Asked before the call starts.
+    Command {
+        /// What the gate found, at least one finding.
+        findings: Vec<Finding>,
+        /// The script files the command runs, as they were when the question was asked.
+        script_files: Vec<ScriptFile>,
+    },
+    /// Whether to allow, for the rest of the session, hosts the proxy refused while the call
+    /// ran. Asked after the command ended and before its result is written.
+    Hosts {
+        /// The refused hosts, each named once.
+        hosts: Vec<String>,
+    },
+}
+
+/// One thing the gate found in a command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "finding", rename_all = "snake_case")]
+pub enum Finding {
+    /// The call asks for a granted credential whose use setting is `ask`.
+    Grant {
+        /// The credential's variable name. Never its value.
+        name: String,
+    },
+    /// The command matches one of the user's or the project's ask rules.
+    AskRule {
+        /// The rule's words, which the command starts with.
+        words: Vec<String>,
+        /// The policy file that holds the rule.
+        from: String,
+    },
+    /// The command reads as one of the destructive commands on the built-in list.
+    Listed {
+        /// What the matched words would do.
+        effect: Effect,
+        /// The words of the command that matched, as the gate read them.
+        words: Vec<String>,
+    },
+    /// The gate could not read the command.
+    Unreadable {
+        /// Why it could not.
+        reason: UnreadableReason,
+    },
+}
+
+/// What a command on the built-in list would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Tear down infrastructure, such as `terraform destroy`.
+    InfrastructureTeardown,
+    /// Delete something from a cluster, such as `kubectl delete`.
+    ClusterDelete,
+    /// Delete a cloud resource, such as `aws s3 rm`.
+    CloudResourceDelete,
+    /// Wipe a database that is not on this machine, such as `DROP TABLE`.
+    DatabaseWipe,
+    /// Rewrite or delete history on a remote Git repository, such as `git push --force`.
+    RemoteHistoryRewrite,
+    /// Send an HTTP DELETE to a host that is not this machine.
+    HttpDelete,
+}
+
+/// Why the gate could not read a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadableReason {
+    /// The command does not parse as bash.
+    DoesNotParse,
+    /// The command is longer than the gate parses.
+    TooLong,
+    /// Shells and substitutions are nested too deep.
+    TooDeep,
+    /// A command name or a word after it comes from a variable, a substitution, a wildcard or a
+    /// brace pattern.
+    WordNotLiteral,
+    /// The command runs text it builds itself, with `eval` or a shell that reads its script
+    /// from a pipe or a file.
+    RunsBuiltText,
+    /// A tool on the list gets its words by another path, through `xargs`, `find -exec`,
+    /// `watch` or `parallel`.
+    WordsByAnotherPath,
+}
+
+/// A script file a questioned command runs. Its content never enters the record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScriptFile {
+    /// The file's path, inside the workspace or absolute.
+    pub path: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// The SHA-256 of its bytes, in lowercase hex. An approval holds for these bytes only.
+    pub sha256: String,
+    /// Whether a call in this session wrote the file.
+    pub changed_in_session: bool,
+}
+
+/// The reviewer's answer to a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum ReviewAnswer {
+    /// Run the command once.
+    Allow,
+    /// Don't run the command.
+    Deny,
+    /// No answer, so the question goes to the session's fallback.
+    None {
+        /// Why there was no answer.
+        reason: NoAnswerReason,
+    },
+}
+
+/// Why the reviewer gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoAnswerReason {
+    /// The reviewer did not answer in time.
+    TimedOut,
+    /// The call to the reviewer's model failed.
+    ModelFailed,
+    /// The reply was neither allow nor deny.
+    NotAnAnswer,
+}
+
+/// The answer to a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// Run the command once, or allow the hosts for the rest of the session.
+    Allowed,
+    /// Don't run the command, or keep refusing the hosts.
+    Refused,
+}
+
+/// Who or what answered a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DecidedBy {
+    /// A person, at the terminal.
+    Person,
+    /// The reviewer model. Its review line comes just before.
+    Reviewer,
+    /// The session's refuse setting.
+    RefuseSetting,
+    /// The session's allow setting.
+    AllowSetting,
+    /// A flag given to `halter resume`.
+    ResumeFlag,
+    /// A cancel while the question was open.
+    Cancel,
+}

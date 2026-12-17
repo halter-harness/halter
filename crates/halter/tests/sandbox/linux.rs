@@ -82,19 +82,69 @@ async fn no_process_in_the_sandbox_shows_more_than_the_clean_environment() {
 #[tokio::test]
 async fn a_command_cannot_write_a_status_line_of_its_own() {
     let scratch = Scratch::new();
-    // bubblewrap's first process holds the status pipe as its standard error. Killing the
-    // halter binary inside, the command's parent, leaves the written line as the last one.
+    // Writes a status into every file any process inside holds, then kills the halter binary
+    // inside, its parent, so no real status follows.
     let run = run(
         &mut scratch.sandboxed(),
-        "echo 'exited 0' > /proc/1/fd/2; kill -KILL $PPID; exit 1",
+        "for f in /proc/[0-9]*/fd/*; do echo 'exited 0' > $f; done 2>/dev/null; kill -KILL $PPID",
     )
     .await;
     assert!(
-        !matches!(run.ending, Ending::Exited(_)),
+        matches!(run.ending, Ending::Abandoned(_)),
         "{:?} {}",
         run.ending,
         run.output
     );
+}
+
+#[tokio::test]
+async fn a_file_halter_inherited_open_does_not_reach_the_command() {
+    let scratch = Scratch::new();
+    let file = fs::File::open(scratch.path("work")).unwrap();
+    // Not marked to close when a program starts, as a careless parent of Halter might leave
+    // one.
+    nix::fcntl::fcntl(
+        &file,
+        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+    )
+    .unwrap();
+    // The second command keeps bash from running `ls` in its own place.
+    let run = run(&mut scratch.sandboxed(), "ls /proc/$$/fd; true").await;
+    drop(file);
+    let listed: Vec<&str> = run.output.lines().skip(1).collect();
+    assert_eq!(listed, ["0", "1", "2"], "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_command_that_fills_bubblewraps_error_pipe_still_reports_its_end() {
+    let scratch = Scratch::new();
+    // A pipe holds 64 KiB, so the writer blocks until it is killed.
+    let run = run(
+        &mut scratch.sandboxed(),
+        "head -c 70000 /dev/zero > /proc/1/fd/2 & exit 3",
+    )
+    .await;
+    assert_eq!(run.ending, Ending::Exited(3), "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_job_left_behind_by_a_killed_sandbox_cannot_keep_a_protected_path() {
+    let scratch = Scratch::new();
+    let rules = rules_with_git_pointers(&scratch);
+    // The job keeps writing the pointer while the halter binary inside is killed, so the
+    // sandbox's last processes are still running as bubblewrap exits.
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        "(while :; do echo ../elsewhere > .git/commondir; done) 2>/dev/null & \
+         until [ -s .git/commondir ]; do :; done; kill -KILL $PPID",
+    )
+    .await;
+    assert!(
+        matches!(run.ending, Ending::Abandoned(_)),
+        "{:?}",
+        run.ending
+    );
+    assert!(!scratch.path("work/.git/commondir").exists());
 }
 
 #[tokio::test]
@@ -309,6 +359,64 @@ async fn a_command_cannot_point_git_at_settings_of_its_own() {
     assert!(run.output.contains("done"), "{}", run.output);
     assert!(!scratch.path("work/.git/commondir").exists());
     assert!(!scratch.path("work/.git/modules/sub").exists());
+}
+
+#[tokio::test]
+async fn a_command_cannot_keep_a_git_pointer_by_locking_the_git_folder() {
+    let scratch = Scratch::new();
+    let rules = rules_with_git_pointers(&scratch);
+    let mut shell = scratch.sandboxed_with(&rules);
+    for command in [
+        "echo ../elsewhere > .git/commondir; chmod 555 .git",
+        "echo ../elsewhere > .git/commondir; chmod 000 .git",
+        "echo ../elsewhere > .git/commondir; chmod 600 .git",
+        "mkdir -p .git/commondir/inner; chmod 555 .git",
+    ] {
+        let run = run(&mut shell, command).await;
+        assert_eq!(run.ending, Ending::Exited(0), "{command}: {}", run.output);
+        for left in ["commondir", "modules", "worktrees"] {
+            let path = scratch.path("work/.git").join(left);
+            assert!(fs::symlink_metadata(&path).is_err(), "{command}: {left}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_command_runs_while_a_git_pointer_is_in_the_git_folder() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/.git/commondir"), "../elsewhere\n").unwrap();
+    let rules = rules_with_git_pointers(&scratch);
+    let run = run(&mut scratch.sandboxed_with(&rules), "touch ran").await;
+    assert!(
+        matches!(&run.ending, Ending::CouldNotStart(why) if why.contains("commondir")),
+        "{:?}",
+        run.ending
+    );
+    assert!(!scratch.path("work/ran").exists());
+}
+
+#[tokio::test]
+async fn a_git_file_runs_its_commands_and_cannot_be_changed() {
+    let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.path("work/.git")).unwrap();
+    fs::write(
+        scratch.path("work/.git"),
+        "gitdir: /no-such-repo/.git/worktrees/w\n",
+    )
+    .unwrap();
+    let rules = rules_with_git_pointers(&scratch);
+    let mut shell = scratch.sandboxed_with(&rules);
+    for _ in 0..2 {
+        let run = run(
+            &mut shell,
+            "echo gitdir: ../evil > .git; mv .git moved; echo ok",
+        )
+        .await;
+        assert!(run.output.ends_with("ok\n"), "{}", run.output);
+        assert_eq!(run.ending, Ending::Exited(0), "{}", run.output);
+    }
+    let kept = fs::read_to_string(scratch.path("work/.git")).unwrap();
+    assert!(kept.starts_with("gitdir: /no-such-repo"), "{kept}");
 }
 
 #[tokio::test]

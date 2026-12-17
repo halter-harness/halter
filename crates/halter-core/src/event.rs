@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
 use crate::boundary::Boundary;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
@@ -121,6 +122,51 @@ pub enum Entry {
         backend: Option<String>,
         /// The reply as the provider sent it, to be sent back on later turns.
         provider_content: ProviderContent,
+    },
+    /// A call needs a decision before it runs, or before its result is written.
+    ///
+    /// A question about a command comes before the call's `tool_call_started` line, since
+    /// nothing has run. A question about hosts comes between that line and the call's result,
+    /// since the command has run.
+    ApprovalRequested {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// The SHA-256 of the call's input as the reply holds it, in lowercase hex. An approval
+        /// holds for this input only.
+        input_sha256: String,
+        /// What is asked.
+        question: Question,
+    },
+    /// The reviewer model answered a question, or gave no answer. It follows the question for
+    /// the same call.
+    ApprovalReviewed {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// The reviewer's profile file.
+        profile: String,
+        /// The model the profile names.
+        model: String,
+        /// What the reviewer said.
+        #[serde(flatten)]
+        answer: ReviewAnswer,
+        /// The tokens the review used.
+        usage: Usage,
+        /// What the review cost in US dollars, from the reviewer's prices, or none without them.
+        cost_usd: Option<f64>,
+        /// How long the review took.
+        took_ms: u64,
+    },
+    /// A question was answered. It follows the question for the same call, and the review
+    /// line when the reviewer decided.
+    ApprovalDecided {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// The answer.
+        decision: Decision,
+        /// Who or what answered.
+        decided_by: DecidedBy,
+        /// How long the session waited for the answer, across every process that held it.
+        waited_ms: u64,
     },
     /// A tool is about to run. Written before the tool starts, so a resume knows it may have run.
     ToolCallStarted {

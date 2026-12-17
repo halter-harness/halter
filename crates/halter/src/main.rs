@@ -191,8 +191,8 @@ fn version_line() -> String {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    // This mode's standard error is the pipe that carries its status, so it skips the last
-    // line every other command prints there.
+    // This mode's standard error is bubblewrap's, which Halter reads only for why a sandbox
+    // never started, so it skips the last line every other command prints there.
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
         let grace = std::time::Duration::from_millis(args.grace_ms);

@@ -674,7 +674,7 @@ fn a_record_with_a_boundary_opens_whole() {
     let session = write_boundary_session(&scratch, |_| {});
 
     let reopened = Record::open(scratch.sessions(), session).unwrap();
-    assert_eq!(reopened.lines.len(), 11);
+    assert_eq!(reopened.lines.len(), 19);
     assert_eq!(reopened.bytes_cut, 0);
     let Entry::SessionStarted(manifest) = &reopened.lines[0].entry else {
         panic!("line 0 is {:?}", reopened.lines[0].entry);

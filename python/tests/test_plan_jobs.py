@@ -14,6 +14,7 @@ from halter_harness.job_files import RESUMED_CLASSES, RETRIED_CLASSES
 from halter_harness.plan_jobs import Refused, main, model_host, write_job_files
 
 REPO_EXPERIMENTS = Path(__file__).parents[2] / "experiments"
+FIXTURES = Path(__file__).parent / "fixtures"
 BASELINE_COMMIT = "2" * 40
 CANDIDATE_COMMIT = "5" * 40
 
@@ -374,6 +375,12 @@ def test_a_plan_that_is_not_toml_is_refused(repository: Repository):
     repository.plan = "kind = "
 
     assert "plan.toml: can't be read" in repository.refusal()
+
+
+def test_a_measurement_plan_is_refused_as_having_no_jobs(repository: Repository):
+    repository.plan = (FIXTURES / "measurement.toml").read_text()
+
+    assert "a measurement runs no Harbor jobs" in repository.refusal()
 
 
 def test_a_plan_naming_a_missing_split_is_refused(repository: Repository):

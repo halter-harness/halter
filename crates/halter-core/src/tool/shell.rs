@@ -328,13 +328,19 @@ impl Shell {
                     environment,
                     outputs: self.outputs.path(),
                 };
-                let start = bubblewrap.start(GRACE.as_millis());
-                let run = match bubblewrap_run::start(&sandboxed, &start, command) {
-                    Ok(running) => running.finish(limit, clock, cancel, saver, &mut live).await,
-                    Err(ending) => (ending, Capped::default()),
-                };
-                start.restore_protected();
-                run
+                match bubblewrap.start(GRACE.as_millis()) {
+                    Ok(start) => {
+                        let run = match bubblewrap_run::start(&sandboxed, &start, command) {
+                            Ok(running) => {
+                                running.finish(limit, clock, cancel, saver, &mut live).await
+                            }
+                            Err(ending) => (ending, Capped::default()),
+                        };
+                        start.restore_protected();
+                        run
+                    }
+                    Err(problem) => (Ending::CouldNotStart(problem), Capped::default()),
+                }
             }
         };
         live.finish();

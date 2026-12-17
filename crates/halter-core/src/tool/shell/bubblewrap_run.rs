@@ -5,14 +5,14 @@
 //! halter binary inside stops everything when Halter closes the stop pipe.
 
 use std::ffi::OsString;
-use std::fmt::Write as _;
-use std::fs::File;
-use std::io::{self, PipeWriter, Read, Write};
+use std::io::{self, PipeWriter};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::pin::pin;
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::sync::PoisonError;
 
+use command_fds::{CommandFdExt, FdMapping};
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
@@ -21,8 +21,8 @@ use super::{
     Capped, DRAIN, Ending, GRACE, OutputCap, Reading, STARTING, TimeLimit, drain, read_into,
 };
 use crate::clock::Clock;
-use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart};
-use crate::sandbox::entry_status::EntryStatus;
+use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, INFO_PIPE};
+use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE, STOP_PIPE};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputSaver};
 
@@ -39,21 +39,26 @@ pub(super) struct Running {
     output: Receiver,
 }
 
-/// bubblewrap and the two pipes that talk to the halter binary inside.
+/// bubblewrap and the pipes that talk to it and to the halter binary inside.
 struct Sandbox {
     bubblewrap: Child,
+    // Only the halter binary inside writes it.
     status: Receiver,
-    // The status line starts with it. Only the halter binary inside is told it.
-    key: String,
+    // bubblewrap's standard error. A command can write to it too, so it is read only when the
+    // command never started.
+    messages: Receiver,
+    // bubblewrap writes the process id of its first process inside here.
+    info: Receiver,
     // Closing it asks the halter binary inside to stop everything.
     stop: Option<PipeWriter>,
 }
 
 /// Starts bubblewrap with `start`'s arguments for `command`, or says why it could not start.
 ///
-/// bubblewrap starts with only the clean environment and with no open files but its three
-/// pipes, since the halter binary inside starts with bubblewrap's environment. It is killed
-/// when the returned value is dropped, and when the thread that called this ends.
+/// bubblewrap starts with only the clean environment, since the halter binary inside starts
+/// with bubblewrap's environment. Any file Halter itself inherited open reaches bubblewrap
+/// too, and the halter binary inside closes it before bash starts. It is killed when the
+/// returned value is dropped, and when the thread that called this ends.
 pub(super) fn start(
     sandboxed: &Sandboxed<'_>,
     start: &BubblewrapStart,
@@ -63,16 +68,29 @@ pub(super) fn start(
     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
     let (output, output_writer) = io::pipe().map_err(could_not_start)?;
-    let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
+    let (messages, messages_writer) = io::pipe().map_err(could_not_start)?;
     let (status, status_writer) = io::pipe().map_err(could_not_start)?;
-    let status = Receiver::from_owned_fd(status.into()).map_err(could_not_start)?;
-    let (stop_reader, mut stop) = io::pipe().map_err(could_not_start)?;
-    let key = status_key().map_err(could_not_start)?;
-    // The halter binary inside reads the key before it starts bash, so the pipe is empty again
-    // by the time a command could look at it. The pipe holds far more than one line, so this
-    // write does not wait.
-    stop.write_all(format!("{key}\n").as_bytes())
-        .map_err(could_not_start)?;
+    let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
+    let (info, info_writer) = io::pipe().map_err(could_not_start)?;
+    let receiver = |reader: io::PipeReader| Receiver::from_owned_fd(reader.into());
+    let output = receiver(output).map_err(could_not_start)?;
+    let messages = receiver(messages).map_err(could_not_start)?;
+    let status = receiver(status).map_err(could_not_start)?;
+    let info = receiver(info).map_err(could_not_start)?;
+    let mappings = vec![
+        FdMapping {
+            parent_fd: OwnedFd::from(status_writer),
+            child_fd: STATUS_PIPE,
+        },
+        FdMapping {
+            parent_fd: OwnedFd::from(stop_reader),
+            child_fd: STOP_PIPE,
+        },
+        FdMapping {
+            parent_fd: OwnedFd::from(info_writer),
+            child_fd: INFO_PIPE,
+        },
+    ];
     let mut bubblewrap = Command::new(sandboxed.bubblewrap.program());
     bubblewrap
         .args(start.arguments())
@@ -86,37 +104,28 @@ pub(super) fn start(
         )
         .env(super::GIT_PROMPT_VARIABLE, "0")
         .env(OUTPUTS_VARIABLE, sandboxed.outputs)
-        .stdin(stop_reader)
+        .stdin(Stdio::null())
         .stdout(output_writer)
-        .stderr(status_writer)
+        .stderr(messages_writer)
+        .fd_mappings(mappings)
+        .map_err(|collision| Ending::CouldNotStart(collision.to_string()))?
         // Keeps a Ctrl-C in the terminal from reaching the sandbox, as with a plain command.
         .process_group(0)
         .kill_on_drop(true);
     let child = bubblewrap.spawn().map_err(could_not_start)?;
+    // The command holds Halter's copies of the pipe ends given to bubblewrap. Dropping it
+    // closes them, so the status pipe ends when the halter binary inside ends.
+    drop(bubblewrap);
     Ok(Running {
         sandbox: Sandbox {
             bubblewrap: child,
             status,
-            key,
+            messages,
+            info,
             stop: Some(stop),
         },
         output,
     })
-}
-
-/// A new key for one sandbox's status line: 16 bytes from the kernel's random source, in hex.
-///
-/// It is a secret the command must not guess, not an id a test would need to know, so it
-/// comes from the kernel and not from the id source passed around.
-fn status_key() -> io::Result<String> {
-    let mut bytes = [0_u8; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    let mut key = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        // Writing to a String cannot fail.
-        let _ = write!(key, "{byte:02x}");
-    }
-    Ok(key)
 }
 
 impl Running {
@@ -154,6 +163,7 @@ impl Running {
                     ending
                 }
             };
+            self.sandbox.wait_until_gone(clock).await;
             drain(&mut read, &mut reading, clock).await;
             ending
         };
@@ -173,14 +183,24 @@ impl Sandbox {
                 return Ending::Abandoned(format!("waiting for bubblewrap failed: {error}"));
             }
         };
-        let text = self.status_text(clock).await;
-        match EntryStatus::read(&text, &self.key) {
-            Ok(EntryStatus::Exited(code)) => Ending::Exited(code),
-            Ok(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
-            Err(message) if message.is_empty() => Ending::Abandoned(format!(
+        let abandoned = || {
+            Ending::Abandoned(format!(
                 "the sandbox ended without saying how the command ended ({status})"
-            )),
-            Err(message) => Ending::CouldNotStart(message),
+            ))
+        };
+        match EntryReport::read(&read_all(&mut self.status, clock).await) {
+            EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
+            EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
+            EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
+            EntryReport::Started => abandoned(),
+            // Nothing inside ever ran, so what bubblewrap wrote says why.
+            EntryReport::NotStarted => {
+                let messages = read_all(&mut self.messages, clock).await;
+                match messages.trim() {
+                    "" => abandoned(),
+                    message => Ending::CouldNotStart(message.to_owned()),
+                }
+            }
         }
     }
 
@@ -192,23 +212,114 @@ impl Sandbox {
             _ = self.bubblewrap.wait() => {}
             () = clock.sleep(GRACE) => {}
         }
-        // A kill to bubblewrap ends everything inside at once. It fails only when bubblewrap
-        // has already been reaped, and then there is nothing left to kill.
+        // A kill to bubblewrap ends everything inside. It fails only when bubblewrap has
+        // already been reaped, and then there is nothing left to kill.
         let _ = self.bubblewrap.start_kill();
         // The kill cannot be ignored, so this returns at once, and it reaps bubblewrap.
         let _ = self.bubblewrap.wait().await;
     }
 
-    /// Everything written to the status pipe. bubblewrap and the processes inside hold its only
-    /// writing ends, and both have exited, so the read ends at once; `DRAIN` bounds it all the
-    /// same.
-    async fn status_text(&mut self, clock: &impl Clock) -> String {
-        let mut bytes = Vec::new();
-        let read = self.status.read_to_end(&mut bytes);
+    /// Waits, at most `GRACE`, until bubblewrap's first process inside has ended, once
+    /// bubblewrap itself has.
+    ///
+    /// bubblewrap can exit as soon as the halter binary inside has, and the kernel then ends
+    /// the rest of the sandbox a moment later. Until it has, a process inside could still write
+    /// a protected path. The first process ends last, so its end means nothing is left.
+    async fn wait_until_gone(&mut self, clock: &impl Clock) {
+        let info = read_all(&mut self.info, clock).await;
+        let Some(pid) = first_process(&info) else {
+            return;
+        };
+        let mut bound = pin!(clock.sleep(GRACE));
         tokio::select! {
-            _ = read => {}
-            () = clock.sleep(DRAIN) => {}
+            watched = until_ended(pid) => {
+                // A process that could not be watched may still be running, so the whole
+                // bound is waited out instead.
+                if !watched {
+                    bound.await;
+                }
+            }
+            () = &mut bound => {}
         }
-        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// The process id of bubblewrap's first process inside, from the JSON it wrote on the info
+/// pipe. None when bubblewrap wrote nothing, which happens when it failed before the sandbox
+/// was made.
+fn first_process(info: &str) -> Option<i32> {
+    let info: serde_json::Value = serde_json::from_str(info).ok()?;
+    i32::try_from(info.get("child-pid")?.as_i64()?).ok()
+}
+
+/// Returns true once the process `pid` has ended, or at once when it has already gone. Returns
+/// false when it cannot be watched, or has not ended within `GRACE`.
+#[cfg(target_os = "linux")]
+async fn until_ended(pid: i32) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
+    use rustix::process::{Pid, PidfdFlags, pidfd_open};
+
+    let Some(pid) = Pid::from_raw(pid) else {
+        return false;
+    };
+    let pidfd = match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(pidfd) => pidfd,
+        Err(Errno::SRCH) => return true,
+        Err(_) => return false,
+    };
+    // The wait runs on a thread of its own, with its own bound, so a process id that the
+    // kernel gave to another process meanwhile costs at most `GRACE` and never leaves a thread
+    // waiting.
+    let waited = tokio::task::spawn_blocking(move || {
+        let Ok(bound) = Timespec::try_from(GRACE) else {
+            return false;
+        };
+        let mut watch = [PollFd::new(&pidfd, PollFlags::IN)];
+        // A pidfd turns readable when its process ends.
+        matches!(poll(&mut watch, Some(&bound)), Ok(ready) if ready > 0)
+    });
+    waited.await.unwrap_or(false)
+}
+
+/// bubblewrap runs only on Linux, so there is never a process to wait for elsewhere.
+#[cfg(not(target_os = "linux"))]
+async fn until_ended(_pid: i32) -> bool {
+    true
+}
+
+/// Everything written to a pipe whose writers have all exited. The read ends at once; `DRAIN`
+/// bounds it all the same.
+async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
+    let mut bytes = Vec::new();
+    let read = pipe.read_to_end(&mut bytes);
+    tokio::select! {
+        _ = read => {}
+        () = clock.sleep(DRAIN) => {}
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_process_is_read_from_bubblewraps_info() {
+        let info = "{\n    \"child-pid\": 4242,\n    \"pid-namespace\": 4026532303\n}\n";
+        assert_eq!(first_process(info), Some(4242));
+    }
+
+    #[test]
+    fn info_without_a_process_id_names_none() {
+        for info in [
+            "",
+            "{",
+            "{}",
+            "{\"child-pid\": \"4242\"}",
+            "{\"child-pid\": 99999999999}",
+        ] {
+            assert_eq!(first_process(info), None, "{info}");
+        }
     }
 }
