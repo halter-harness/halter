@@ -2,6 +2,7 @@
 //! exit status.
 
 mod adapter;
+mod credential_warning;
 mod drive;
 mod environment_names;
 mod exit;

@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::model_server::{ModelServer, Reply, said_then_tool_call, text, tool_call};
 use crate::scratch::{KEY, RUN_TEST, Scratch, end_of, finish, last_error_line, output, statuses};
 use halter_core::boundary::{Boundary, EnvironmentNames, PolicyFile};
+use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
@@ -275,6 +276,37 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
                 held_back: vec!["EXAMPLE_API_KEY".to_owned()],
                 granted: Vec::new(),
             },
+            credential_files: CredentialFiles::default(),
+        }
+    );
+}
+
+#[test]
+fn credential_files_in_the_workspace_are_named_before_the_session_and_in_line_0() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    std::fs::write(scratch.workspace().join(".env"), "made-up").unwrap();
+    std::fs::create_dir_all(scratch.workspace().join("deploy")).unwrap();
+    std::fs::write(scratch.workspace().join("deploy/prod.tfvars"), "made-up").unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("usually mean they hold credentials: .env, deploy/prod.tfvars."),
+        "{stderr}"
+    );
+    assert_eq!(
+        first_boundary(&scratch).credential_files,
+        CredentialFiles {
+            found: vec![".env".to_owned(), "deploy/prod.tfvars".to_owned()],
+            search_stopped: false,
         }
     );
 }
