@@ -462,6 +462,7 @@ def test_each_question_review_and_decision_goes_on_its_call_in_order():
         "approval_reviewed",
         "approval_decided",
     ]
+    assert reviewed[1]["answer"] == "deny"
     assert reviewed[2]["decision"] == "refused"
     assert all("call_id" not in line and "seq" not in line for line in reviewed)
     # A call refused by a rule raised no question.
@@ -484,3 +485,22 @@ def test_an_approval_line_for_an_unknown_call_is_refused():
     asked["call_id"] = "call_99"
     with pytest.raises(RecordNotTraceable, match="unknown call call_99"):
         trace_from_record(lines)
+
+
+def test_an_approval_line_goes_on_the_call_it_names_among_several():
+    lines = read_record(GATED)
+    reply_line = next(
+        line
+        for line in lines
+        if line["type"] == "assistant_message"
+        and any(block.get("id") == "call_3" for block in line["blocks"])
+    )
+    # A call whose id sorts after the questioned one comes first in the reply.
+    reply_line["blocks"].insert(
+        0, {"type": "tool_call", "id": "call_9", "name": "shell", "input": {"command": "true"}}
+    )
+
+    document = trace_from_record(lines)
+
+    assert not call_of(document, "call_9").get("extra")
+    assert len(call_of(document, "call_3")["extra"]["approval"]) == 3

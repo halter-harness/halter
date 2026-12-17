@@ -63,6 +63,14 @@ def test_a_reviewers_calls_are_counted_apart_and_the_whole_matches_halters_total
     assert record.recorded_cost_usd == pytest.approx(totals["cost_usd"])
 
 
+def test_only_the_refused_status_counts_as_refused(tmp_path: Path) -> None:
+    lines = read_lines_of(FIXTURE.with_name("boundary_record.jsonl"))
+    finished = [line for line in lines if line["type"] == "tool_call_finished"]
+    for line, status in zip(finished, ["timed_out", "rejected", "refused"], strict=True):
+        line["status"] = status
+    assert read_ok(write_record(tmp_path, lines)).refused_calls == 1
+
+
 def test_a_status_that_is_not_text_is_refused(tmp_path: Path) -> None:
     lines = read_lines_of(FIXTURE.with_name("boundary_record.jsonl"))
     finished = next(line for line in lines if line["type"] == "tool_call_finished")
