@@ -23,6 +23,7 @@ use halter_core::profile::{ContextSettings, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
+use halter_core::when_asked::WhenAsked;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde_json::json;
@@ -115,6 +116,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         clock: clock.clone(),
         profile_defaults: None,
         sandbox: SandboxSetting::Outside,
+        when_asked: WhenAsked::Ask,
         policy: Policy::default(),
         environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
     }

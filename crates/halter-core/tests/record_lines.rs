@@ -1,12 +1,15 @@
 //! Reads made-up session records line by line and writes each line back.
 
+use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
 use halter_core::event::{EndReason, Entry, Line, SCHEMA_VERSION, ToolStatus};
 use halter_core::model::ModelFailure;
 use halter_core::network_use::HostRefusal;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::when_asked::WhenAsked;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
-/// A session in the os setting, with a command refused by a rule, a refused host and a resume.
+/// A session in the os setting, with a command refused by a rule, a refused host the person
+/// allowed, a resume, and a command the reviewer refused.
 const BOUNDARY_RECORD: &str = include_str!("fixtures/boundary_record.jsonl");
 
 fn parse(text: &str) -> Line {
@@ -79,6 +82,7 @@ fn the_boundary_record_holds_its_settings_a_refused_call_and_the_hosts() {
     };
     let boundary = manifest.boundary.as_ref().unwrap();
     assert_eq!(boundary.sandbox, SandboxSetting::Os);
+    assert_eq!(boundary.when_asked, Some(WhenAsked::Review));
     assert_eq!(boundary.environment.held_back, ["EXAMPLE_TOKEN"]);
     assert_eq!(boundary.rules.len(), 4);
     assert!(boundary.loopback);
@@ -93,9 +97,9 @@ fn the_boundary_record_holds_its_settings_a_refused_call_and_the_hosts() {
     let Entry::ToolCallFinished {
         network: Some(network),
         ..
-    } = &lines[6].entry
+    } = &lines[8].entry
     else {
-        panic!("line 6 is {:?}", lines[6].entry);
+        panic!("line 8 is {:?}", lines[8].entry);
     };
     assert_eq!(network.reached, ["pypi.org", "files.pythonhosted.org"]);
     assert_eq!(network.refused[0].host, "metrics.example.org");
@@ -103,13 +107,105 @@ fn the_boundary_record_holds_its_settings_a_refused_call_and_the_hosts() {
     let Entry::SessionResumed {
         boundary: Some(resumed),
         ..
-    } = &lines[7].entry
+    } = &lines[9].entry
     else {
-        panic!("line 7 is {:?}", lines[7].entry);
+        panic!("line 9 is {:?}", lines[9].entry);
     };
     assert!(
         resumed
             .allowed_hosts
             .contains(&"metrics.example.org".to_owned())
     );
+}
+
+#[test]
+fn the_boundary_record_holds_a_host_question_and_a_reviewed_command_question() {
+    let lines: Vec<Line> = BOUNDARY_RECORD.lines().map(parse).collect();
+    let Entry::ApprovalRequested {
+        call_id,
+        question: Question::Hosts { hosts },
+        ..
+    } = &lines[6].entry
+    else {
+        panic!("line 6 is {:?}", lines[6].entry);
+    };
+    assert_eq!(
+        (call_id.as_str(), hosts.as_slice()),
+        ("call_2", ["metrics.example.org".to_owned()].as_slice())
+    );
+    assert!(matches!(
+        &lines[7].entry,
+        Entry::ApprovalDecided {
+            decision: Decision::Allowed,
+            decided_by: DecidedBy::Person,
+            waited_ms: 7_380,
+            ..
+        }
+    ));
+
+    let Entry::ApprovalRequested {
+        question: Question::Command {
+            findings,
+            script_files,
+        },
+        ..
+    } = &lines[12].entry
+    else {
+        panic!("line 12 is {:?}", lines[12].entry);
+    };
+    assert_eq!(
+        findings[1],
+        Finding::Grant {
+            name: "DEPLOY_TOKEN".to_owned()
+        }
+    );
+    assert_eq!(script_files[0].path, "Makefile");
+    assert!(!script_files[0].changed_in_session);
+    let Entry::ApprovalReviewed {
+        model,
+        answer,
+        usage,
+        took_ms,
+        ..
+    } = &lines[13].entry
+    else {
+        panic!("line 13 is {:?}", lines[13].entry);
+    };
+    assert_eq!(
+        (model.as_str(), *answer, usage.output_tokens, *took_ms),
+        ("example-reviewer-1", ReviewAnswer::Deny, 12, 2_180)
+    );
+    assert!(matches!(
+        &lines[14].entry,
+        Entry::ApprovalDecided {
+            decision: Decision::Refused,
+            decided_by: DecidedBy::Reviewer,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &lines[15].entry,
+        Entry::ToolCallFinished {
+            status: ToolStatus::RefusedByBoundary,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_boundary_written_before_the_answer_setting_reads_with_none_and_writes_back_the_same() {
+    let mut line_0: serde_json::Value =
+        serde_json::from_str(BOUNDARY_RECORD.lines().next().unwrap()).unwrap();
+    line_0["boundary"]
+        .as_object_mut()
+        .unwrap()
+        .remove("when_asked");
+    let text = line_0.to_string();
+
+    let line = parse(&text);
+    let Entry::SessionStarted(manifest) = &line.entry else {
+        panic!("line 0 is {:?}", line.entry);
+    };
+    assert_eq!(manifest.boundary.as_ref().unwrap().when_asked, None);
+    assert!(!serde_json::to_string(&line).unwrap().contains("when_asked"));
 }

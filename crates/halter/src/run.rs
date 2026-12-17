@@ -6,6 +6,7 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::manifest::ProfileDefaults;
 use halter_core::profile::Profile;
 use halter_core::session::{SessionSetup, start};
+use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -53,6 +54,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         clock: SystemClock,
         profile_defaults,
         sandbox,
+        // With nobody at a terminal, a question waits for `halter resume`.
+        when_asked: policy.when_asked.unwrap_or(WhenAsked::Wait),
         policy,
         environment_names: environment_names(),
     };

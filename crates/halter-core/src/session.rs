@@ -35,6 +35,7 @@ use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
+use crate::when_asked::WhenAsked;
 
 /// How many events wait for a slow client before the loop waits for it.
 const EVENT_BUFFER: usize = 64;
@@ -68,6 +69,8 @@ pub struct SessionSetup<C> {
     pub profile_defaults: Option<ProfileDefaults>,
     /// Which sandbox holds the commands.
     pub sandbox: SandboxSetting,
+    /// Who answers a call that needs a decision, until a resume sets another.
+    pub when_asked: WhenAsked,
     /// The policy read for the workspace, which line 0 records with the sandbox.
     pub policy: Policy,
     /// The names of the variables in Halter's environment, which line 0 records as passed to
@@ -367,6 +370,7 @@ fn create<C: Clock, M>(
     manifest.profile_defaults = setup.profile_defaults;
     manifest.boundary = Some(session_boundary(
         setup.sandbox,
+        setup.when_asked,
         &setup.policy,
         &hidden_env,
         &setup.environment_names,
