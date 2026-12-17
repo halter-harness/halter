@@ -294,7 +294,8 @@ async fn until_ended(_pid: i32) -> bool {
 
 /// Everything written to a pipe whose writers have all exited. The read ends at once; `DRAIN`
 /// bounds it all the same.
-async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
+/// Reads `pipe` until every writer has closed it, for at most `DRAIN`.
+pub(super) async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
     let mut bytes = Vec::new();
     let read = pipe.read_to_end(&mut bytes);
     tokio::select! {
