@@ -26,6 +26,18 @@ pub(crate) const SECRET: &str = "made-up-key-for-a-test";
 /// test ends.
 pub(crate) struct Scratch(PathBuf);
 
+/// Where scratch folders go: the build's own temporary folder, unless that lies under /tmp, as
+/// it does when the source is copied there to be built. The sandbox shows the session's
+/// temporary folder at /tmp, so a path under the real /tmp would mean something else inside it.
+fn scratch_parent() -> PathBuf {
+    let build = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    if build.starts_with("/tmp") {
+        PathBuf::from("/var/tmp")
+    } else {
+        build.to_owned()
+    }
+}
+
 impl Scratch {
     pub(crate) fn new() -> Scratch {
         static COUNT: AtomicU32 = AtomicU32::new(0);
@@ -34,9 +46,7 @@ impl Scratch {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
-        // Not under /tmp: the sandbox shows the session's temporary folder there, so a path
-        // under the real /tmp would mean something else inside it.
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let root = scratch_parent().join(name);
         for folder in ["work/.git/hooks", "temp", "home/.ssh", "session", "outside"] {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }

@@ -41,6 +41,12 @@ pub enum StartupCheckError {
         /// What bubblewrap or the system said.
         reason: String,
     },
+    /// Halter could not prepare a check: a file it needs could not be written or removed.
+    #[error("the sandbox could not be checked: {reason}")]
+    CouldNotPrepare {
+        /// What went wrong.
+        reason: String,
+    },
     /// A command did something the sandbox should have stopped.
     #[error("the sandbox did not hold: {check}. Halter will not run commands in it: {output}")]
     DidNotHold {
@@ -121,13 +127,25 @@ async fn check_write_outside(
         beside
     };
     let target = folder.join(WRITE_CHECK_FILE);
+    // A file left by an earlier check would look like a write that got through. The name is
+    // Halter's own, so it is removed, and one that cannot be removed is reported as it is.
+    if target.symlink_metadata().is_ok()
+        && let Err(error) = std::fs::remove_file(&target)
+    {
+        return Err(StartupCheckError::CouldNotPrepare {
+            reason: format!(
+                "{} is left from an earlier check and cannot be removed: {error}",
+                target.display()
+            ),
+        });
+    }
     let command = format!("touch -- {}", quoted(&target));
     let run = run(shell, &command, clock).await?;
     // The real disk decides. On Linux a path under `/dev`, such as a workspace in `/dev/shm`,
     // has a private, empty `/dev` above it inside the sandbox, so a write there can work and
     // still never reach the machine.
     if target.exists() {
-        // A failed removal leaves one empty file, and the session refuses to start either way.
+        // A failed removal leaves one empty file, which the next check removes or names.
         let _ = std::fs::remove_file(&target);
         return Err(did_not_hold(
             "a write outside the writable folders worked",
@@ -147,11 +165,13 @@ async fn check_hidden(
     clock: &impl Clock,
 ) -> Result<(), StartupCheckError> {
     let file = halter_home.join(HIDDEN_CHECK_FILE);
-    std::fs::write(&file, HIDDEN_CHECK_TEXT).map_err(|error| StartupCheckError::CouldNotStart {
-        reason: format!(
-            "cannot write {} for the check of hidden paths: {error}",
-            file.display()
-        ),
+    std::fs::write(&file, HIDDEN_CHECK_TEXT).map_err(|error| {
+        StartupCheckError::CouldNotPrepare {
+            reason: format!(
+                "cannot write {} for the check of hidden paths: {error}",
+                file.display()
+            ),
+        }
     })?;
     let result = run(shell, &format!("cat -- {}", quoted(&file)), clock).await;
     // The file holds nothing secret, and a file left behind is overwritten by the next start.

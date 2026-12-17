@@ -57,16 +57,37 @@ async fn a_file_in_the_temporary_folder_is_there_for_the_next_command() {
 }
 
 #[tokio::test]
-async fn the_first_process_holds_only_the_clean_environment() {
+async fn no_process_in_the_sandbox_shows_more_than_the_clean_environment() {
     let scratch = Scratch::new();
     let run = run(
         &mut scratch.sandboxed(),
-        "tr '\\0' '\\n' < /proc/1/environ | cut -d= -f1 | sort",
+        "for f in /proc/[0-9]*/environ; do tr '\\0' '\\n' 2>/dev/null < $f; done | cut -d= -f1 | sort -u",
     )
     .await;
     let names: Vec<&str> = run.output.lines().skip(1).collect();
-    let allowed = ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS", "HOME", "PATH"];
+    let allowed = [
+        "GIT_TERMINAL_PROMPT",
+        "HALTER_OUTPUTS",
+        "HOME",
+        "PATH",
+        "OLDPWD",
+        "PWD",
+        "SHLVL",
+        "_",
+    ];
+    assert!(names.contains(&"PATH"), "{names:?}");
     assert!(names.iter().all(|name| allowed.contains(name)), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_command_cannot_write_a_status_line_of_its_own() {
+    let scratch = Scratch::new();
+    let run = run(
+        &mut scratch.sandboxed(),
+        "for fd in /proc/1/fd/*; do echo 'exited 0' > $fd; done 2>/dev/null; exit 1",
+    )
+    .await;
+    assert_eq!(run.ending, Ending::Exited(1), "{}", run.output);
 }
 
 #[tokio::test]
