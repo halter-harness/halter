@@ -1022,8 +1022,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// Runs one call and writes its lines. Returns the reason the prompt ends, if the call was
     /// cut off by a cancel or by the prompt's time running out. What the call was `asked`
-    /// before a resume comes first: a refused call gets its result, and an open question fails
-    /// with `WaitingForDecision`. A shell call then meets the gate; one allowed before is not
+    /// before a resume comes first: a refused call gets its result, and a question a resume left
+    /// open for the reviewer goes to it, or to its fallback. A shell call then meets the gate; one allowed before is not
     /// asked about again, but a refuse rule still stops it.
     async fn run_call(
         &mut self,
@@ -1045,8 +1045,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     reviewed,
                 } => {
                     let input = match &call.checked {
-                        Checked::Shell { input, .. } if self.review.is_some() => input.clone(),
-                        Checked::Shell { .. } | Checked::Edit { .. } | Checked::Rejected(_) => {
+                        Checked::Shell { input, .. } => input.clone(),
+                        Checked::Edit { .. } | Checked::Rejected(_) => {
                             return Err(SessionError::WaitingForDecision {
                                 call_id: call.id,
                                 finding: findings_text(&findings),
