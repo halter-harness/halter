@@ -60,6 +60,15 @@ pub(crate) fn checked_sandbox(
     }
 }
 
+/// The access `--read-only`, or line 0's record of it, gives the workspace.
+pub(crate) fn workspace_access(read_only: bool) -> WorkspaceAccess {
+    if read_only {
+        WorkspaceAccess::ReadOnly
+    } else {
+        WorkspaceAccess::Writable
+    }
+}
+
 /// Why `--read-only` is refused in the `outside` setting.
 const READ_ONLY_OUTSIDE: &str = "--read-only needs --sandbox os: only the sandbox can keep \
     commands from changing the workspace";
