@@ -21,6 +21,7 @@ mod price_list;
 mod private_process;
 mod prompt_text;
 mod resume;
+mod reviewer_choice;
 mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
@@ -82,8 +83,8 @@ struct OpenArgs {
     /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
-    /// Who answers when the gate stops a command: ask, refuse or allow [default: the policy
-    /// file's `when_asked`, or ask]
+    /// Who answers when the gate stops a command: ask, refuse, allow, review or review,refuse
+    /// [default: the policy file's `when_asked`, or ask]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
@@ -162,8 +163,8 @@ struct ResumeArgs {
     /// The session's next prompt, once its last one has ended, or "-" to read it from standard
     /// input. Leave it out to finish a prompt that was cut off.
     prompt: Option<String>,
-    /// Who answers when the gate stops a command from here on: wait, refuse or allow
-    /// [default: the policy file's `when_asked`, or wait]
+    /// Who answers when the gate stops a command from here on: wait, refuse, allow, review or
+    /// review,refuse [default: the policy file's `when_asked`, or wait]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
     /// Run the command the session waits on, once. CALL is the id its last line names
@@ -196,8 +197,8 @@ struct RunArgs {
     /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
-    /// Who answers when the gate stops a command: wait, refuse or allow [default: the policy
-    /// file's `when_asked`, or wait]
+    /// Who answers when the gate stops a command: wait, refuse, allow, review or review,refuse
+    /// [default: the policy file's `when_asked`, or wait]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
     #[command(flatten)]

@@ -51,6 +51,7 @@ pub(crate) fn session_boundary(
             .collect(),
         environment: environment_names(hidden_env, environment),
         credential_files: CredentialFiles::default(),
+        reviewer: None,
     }
 }
 

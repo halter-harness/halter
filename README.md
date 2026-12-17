@@ -54,6 +54,15 @@ halter run - --profile profile.toml --output json < task.txt   # JSON lines, one
 
 Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sessions` when that is set. Its `record.jsonl` holds every step, and with `--output json` standard output carries the same lines. Ctrl-C or SIGTERM cancels the prompt, and a second one exits at once. The exit status is 0 when the prompt completed, 1 when it stopped at a cap or the model stopped short, 2 when the command could not run, 3 when the model provider kept failing, 4 when the record could not be read or written, 5 when a command the gate stopped waits for a decision and 130 when it was cancelled. A run that exits with 5 names the call in its last line; `halter resume <session> --allow <call>` or `--refuse <call>` answers it and carries on.
 
+With `--when-asked review`, a reviewer model answers the gate's questions in your place. Name its profile in `$HALTER_HOME/policy.toml`, outside the workspace:
+
+```toml
+[review]
+profile = "~/.halter/reviewer.toml"
+```
+
+The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model.
+
 `halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
 
 Commands run in the workspace with your own permissions. Nothing is sandboxed yet.

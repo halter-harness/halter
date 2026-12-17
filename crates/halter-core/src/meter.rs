@@ -54,6 +54,9 @@ pub enum CallOutcome {
     Failed,
     /// The call was stopped part way, by a cancel or the prompt's time running out.
     Stopped,
+    /// A call to the reviewer model about a gate question, which may be another model with its
+    /// own prices and window.
+    Review,
 }
 
 /// A call whose cache read was under half the previous request.
@@ -77,7 +80,9 @@ struct Previous {
 /// Works out one row for each model call in `lines`, in record order.
 ///
 /// `lines` start with line 0, which holds the profile's prices and window. Every reply, failed
-/// call and stopped call gets a row, with or without token counts.
+/// call and stopped call gets a row, with or without token counts, and so does each review, on a
+/// row of its own. A review is left out of the cache check and has no window share, since the
+/// reviewer's request is not the session's.
 pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     let (has_prices, window_tokens) = match lines.first().map(|line| &line.entry) {
         Some(Entry::SessionStarted(manifest)) => (
@@ -88,52 +93,36 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     };
     let mut rows = Vec::new();
     let mut prompt = 0;
+    let mut latest_turn = 0;
     let mut call_started = lines.first().map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
     let mut previous: Option<Previous> = None;
     let mut cache_seen = false;
     let mut cleared_since_previous = false;
     let mut session_cost_usd = has_prices.then_some(0.0);
     for line in lines {
-        let (turn, outcome, usage, cost_usd) = match &line.entry {
-            Entry::PromptStarted { prompt: number, .. } => {
-                prompt = *number;
-                continue;
-            }
-            Entry::TurnStarted { .. } => {
-                call_started = line.ts;
-                continue;
-            }
-            Entry::ContextCleared { .. } => {
-                cleared_since_previous = true;
-                continue;
-            }
-            Entry::AssistantMessage {
-                turn,
-                usage,
-                cost_usd,
-                ..
-            } => (*turn, CallOutcome::Reply, *usage, *cost_usd),
-            Entry::ModelCallFailed {
-                turn,
-                usage,
-                cost_usd,
-                ..
-            } => (*turn, CallOutcome::Failed, *usage, *cost_usd),
-            Entry::ModelCallStopped {
-                turn,
-                usage,
-                cost_usd,
-                ..
-            } => (*turn, CallOutcome::Stopped, *usage, *cost_usd),
-            Entry::SessionStarted(_)
-            | Entry::UserMessage { .. }
-            | Entry::ToolCallStarted { .. }
-            | Entry::ToolCallFinished { .. }
-            | Entry::SessionResumed { .. }
-            | Entry::ApprovalRequested { .. }
-            | Entry::ApprovalReviewed { .. }
-            | Entry::ApprovalDecided { .. }
-            | Entry::PromptEnded { .. } => continue,
+        if let Entry::PromptStarted { prompt: number, .. } = &line.entry {
+            prompt = *number;
+        }
+        if let Entry::TurnStarted { turn, .. } = &line.entry {
+            latest_turn = *turn;
+            call_started = line.ts;
+        }
+        if let Entry::ContextCleared { .. } = &line.entry {
+            cleared_since_previous = true;
+        }
+        if let Entry::ApprovalReviewed {
+            usage, cost_usd, ..
+        } = &line.entry
+        {
+            // A review with no cost makes the session's cost unknown, as in its totals.
+            session_cost_usd = session_cost_usd
+                .zip(*cost_usd)
+                .map(|(total, cost)| total + cost);
+            let at = (prompt, latest_turn);
+            rows.push(review_row(line.seq, at, usage, *cost_usd, session_cost_usd));
+        }
+        let Some((turn, outcome, usage, cost_usd)) = call_ended(&line.entry) else {
+            continue;
         };
         session_cost_usd = add_cost(session_cost_usd, outcome, usage.as_ref(), cost_usd);
         let request_tokens = usage.as_ref().map(tokens_in_request);
@@ -181,6 +170,67 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     rows
 }
 
+/// The turn, outcome, tokens and cost of a session model call that `entry` ends, or none for
+/// any other line.
+fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<f64>)> {
+    match entry {
+        Entry::AssistantMessage {
+            turn,
+            usage,
+            cost_usd,
+            ..
+        } => Some((*turn, CallOutcome::Reply, *usage, *cost_usd)),
+        Entry::ModelCallFailed {
+            turn,
+            usage,
+            cost_usd,
+            ..
+        } => Some((*turn, CallOutcome::Failed, *usage, *cost_usd)),
+        Entry::ModelCallStopped {
+            turn,
+            usage,
+            cost_usd,
+            ..
+        } => Some((*turn, CallOutcome::Stopped, *usage, *cost_usd)),
+        Entry::SessionStarted(_)
+        | Entry::PromptStarted { .. }
+        | Entry::UserMessage { .. }
+        | Entry::TurnStarted { .. }
+        | Entry::ContextCleared { .. }
+        | Entry::ToolCallStarted { .. }
+        | Entry::ToolCallFinished { .. }
+        | Entry::SessionResumed { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalReviewed { .. }
+        | Entry::ApprovalDecided { .. }
+        | Entry::PromptEnded { .. } => None,
+    }
+}
+
+/// The row of one review, in the turn whose call it answered about. It has no window share and
+/// no cache check, since its request is not the session's.
+fn review_row(
+    seq: u64,
+    (prompt, turn): (u32, u32),
+    usage: &Usage,
+    cost_usd: Option<f64>,
+    session_cost_usd: Option<f64>,
+) -> MeterRow {
+    MeterRow {
+        seq,
+        prompt,
+        turn,
+        outcome: CallOutcome::Review,
+        usage: Some(*usage),
+        request_tokens: Some(tokens_in_request(usage)),
+        cache_read_share: cache_read_share(usage),
+        cost_usd,
+        session_cost_usd,
+        window_share: None,
+        cold: None,
+    }
+}
+
 /// Adds one call to the session's cost, the same way the prompt's totals count it: a reply with
 /// no token counts makes the cost unknown from then on, and a failed or stopped call with none
 /// adds nothing, since it may have cost nothing.
@@ -192,7 +242,7 @@ fn add_cost(
 ) -> Option<f64> {
     match (outcome, usage) {
         (CallOutcome::Reply, None) => None,
-        (CallOutcome::Failed | CallOutcome::Stopped, None) => total,
+        (CallOutcome::Failed | CallOutcome::Stopped | CallOutcome::Review, None) => total,
         (_, Some(_)) => total.map(|total| total + cost_usd.unwrap_or_default()),
     }
 }

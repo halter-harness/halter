@@ -18,6 +18,11 @@ pub(crate) enum WhenAskedChoice {
     Refuse,
     /// Nobody answers, and the call runs.
     Allow,
+    /// The reviewer the policy names answers, and the person answers what it doesn't.
+    Review,
+    /// The reviewer the policy names answers, and a question it doesn't answer is refused.
+    #[value(name = "review,refuse")]
+    ReviewRefuse,
 }
 
 /// Whether a person can answer at a terminal while the session runs.
@@ -56,6 +61,7 @@ pub(crate) fn when_asked_setting(
         None => policy.when_asked.unwrap_or(WhenAsked::Ask),
         Some(WhenAskedChoice::Refuse) => WhenAsked::Refuse,
         Some(WhenAskedChoice::Allow) => WhenAsked::Allow,
+        Some(WhenAskedChoice::Review | WhenAskedChoice::ReviewRefuse) => WhenAsked::Review,
     };
     Ok(match (setting, answering) {
         (WhenAsked::Ask | WhenAsked::Wait, Answering::AtTheTerminal) => WhenAsked::Ask,
@@ -156,6 +162,23 @@ mod tests {
         assert_eq!(
             when_asked_setting(Some(WhenAskedChoice::Wait), &policy(None), Answering::Later).ok(),
             Some(WhenAsked::Wait)
+        );
+    }
+
+    #[test]
+    fn both_review_flags_set_review_anywhere() {
+        for flag in [WhenAskedChoice::Review, WhenAskedChoice::ReviewRefuse] {
+            for answering in [Answering::AtTheTerminal, Answering::Later] {
+                assert_eq!(
+                    when_asked_setting(Some(flag), &policy(Some(WhenAsked::Refuse)), answering)
+                        .ok(),
+                    Some(WhenAsked::Review)
+                );
+            }
+        }
+        assert_eq!(
+            WhenAskedChoice::from_str("review,refuse", false).ok(),
+            Some(WhenAskedChoice::ReviewRefuse)
         );
     }
 

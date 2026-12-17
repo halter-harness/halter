@@ -12,6 +12,7 @@ pub(crate) fn meter_line(row: &MeterRow) -> String {
         CallOutcome::Reply => {}
         CallOutcome::Failed => parts.push("failed".to_owned()),
         CallOutcome::Stopped => parts.push("stopped".to_owned()),
+        CallOutcome::Review => parts.push("review".to_owned()),
     }
     match (row.usage, row.request_tokens) {
         (Some(usage), Some(request)) => {
@@ -172,6 +173,18 @@ mod tests {
         assert_eq!(
             meter_line(&failed),
             "turn 12  stopped  tokens not reported\n"
+        );
+    }
+
+    #[test]
+    fn a_review_has_a_line_of_its_own() {
+        let mut review = row();
+        review.outcome = CallOutcome::Review;
+        review.window_share = None;
+        review.cold = None;
+        assert_eq!(
+            meter_line(&review),
+            "turn 12  review  request 48,210  cache 97%  output 1,204  $0.0019  session $0.0231\n"
         );
     }
 
