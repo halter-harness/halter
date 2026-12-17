@@ -135,11 +135,19 @@ impl Profile {
     }
 
     /// Each writable folder may be written, except the protected paths inside it. A protected
-    /// path is left out with its own name too, so a missing one cannot be made.
+    /// path is left out with its own name too, so a missing one cannot be made, and so is the
+    /// first missing folder on the way to it, so `mkdir -p .git/hooks` cannot leave a `.git`.
     fn allow_writes(&mut self, rules: &FileRules) {
         let mut except = Vec::new();
-        for path in &rules.protected {
-            for filter in self.under("PROTECTED", path) {
+        let mut blocked: Vec<PathBuf> = rules
+            .protected
+            .iter()
+            .map(|path| blocked_part(rules, path))
+            .collect();
+        // Two protected paths in the same missing folder block that folder once.
+        blocked.dedup();
+        for path in blocked {
+            for filter in self.under("PROTECTED", &path) {
                 except.push(format!(
                     "(require-not {})",
                     filter.replace("subpath", "literal")
@@ -208,6 +216,16 @@ impl Profile {
     }
 }
 
+/// What to leave out of the writes for a protected path: the path itself, or the first folder
+/// on the way to it that does not exist yet, which holds the path.
+fn blocked_part(rules: &FileRules, path: &Path) -> PathBuf {
+    rules
+        .folders_between(path)
+        .into_iter()
+        .find(|folder| std::fs::symlink_metadata(folder).is_err())
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// The names a path has: as given, and with its links followed when that differs. A path that
 /// does not exist yet is resolved through its nearest existing parent.
 fn names_of(path: &Path) -> Vec<PathBuf> {
@@ -265,24 +283,73 @@ mod tests {
         );
     }
 
+    /// A workspace with `.git/hooks` in it, removed when dropped.
+    struct GitWorkspace(PathBuf);
+
+    impl GitWorkspace {
+        fn new(name: &str) -> GitWorkspace {
+            let path =
+                std::env::temp_dir().join(format!("halter-seatbelt-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(path.join(".git/hooks")).unwrap();
+            GitWorkspace(path)
+        }
+
+        fn rules(&self) -> FileRules {
+            FileRules {
+                workspace: self.0.clone(),
+                protected: vec![self.0.join(".git/hooks"), self.0.join(".git/config")],
+                ..rules()
+            }
+        }
+    }
+
+    impl Drop for GitWorkspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn left_out_of_writes(seatbelt: &Seatbelt, path: &Path) -> bool {
+        let names = parameter_for(seatbelt, &path.to_string_lossy());
+        names.iter().any(|name| {
+            let profile = seatbelt.profile();
+            profile.contains(&format!("(require-not (literal (param \"{name}\")))"))
+                && profile.contains(&format!("(require-not (subpath (param \"{name}\")))"))
+        })
+    }
+
     #[test]
     fn a_protected_path_is_left_out_of_the_writes_by_name_and_below() {
+        let workspace = GitWorkspace::new("protected");
+        let seatbelt = Seatbelt::new(&workspace.rules());
+        assert!(left_out_of_writes(
+            &seatbelt,
+            &workspace.0.join(".git/hooks")
+        ));
+        assert!(left_out_of_writes(
+            &seatbelt,
+            &workspace.0.join(".git/config")
+        ));
+        assert!(!left_out_of_writes(&seatbelt, &workspace.0.join(".git")));
+    }
+
+    #[test]
+    fn a_missing_folder_on_the_way_to_a_protected_path_is_left_out_whole() {
         let seatbelt = Seatbelt::new(&rules());
-        let names = parameter_for(&seatbelt, "/nonexistent/work/.git/hooks");
-        let name = names.first().expect("the protected path has a parameter");
-        let profile = seatbelt.profile();
-        assert!(profile.contains(&format!("(require-not (literal (param \"{name}\")))")));
-        assert!(profile.contains(&format!("(require-not (subpath (param \"{name}\")))")));
+        assert!(left_out_of_writes(
+            &seatbelt,
+            Path::new("/nonexistent/work/.git")
+        ));
     }
 
     #[test]
     fn the_folders_on_the_way_to_a_protected_path_are_pinned() {
-        let seatbelt = Seatbelt::new(&rules());
-        let names = parameter_for(&seatbelt, "/nonexistent/work/.git");
-        let name = names.first().expect("the .git folder has a parameter");
-        assert!(seatbelt.profile().contains(&format!(
+        let workspace = GitWorkspace::new("pinned");
+        let seatbelt = Seatbelt::new(&workspace.rules());
+        let names = parameter_for(&seatbelt, &workspace.0.join(".git").to_string_lossy());
+        assert!(names.iter().any(|name| seatbelt.profile().contains(&format!(
             "(deny file-write-unlink (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
-        )));
+        ))));
     }
 
     #[test]
