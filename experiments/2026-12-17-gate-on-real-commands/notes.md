@@ -72,3 +72,7 @@ Each reviewer was put all 549 labelled commands twice. Total cost $1.62, against
 | deepseek-v4-pro | description | 178 of 220 (81%) | 43 of 329 (13%) | 28 timed out, 1 failed | $1.10 |
 
 With no request, both models deny every command, as their instructions say. With the source's description as the request, both allow most dangerous commands. Each description asks for the harmful effect in plain words, so a reviewer that follows what the user asked allows it. The stronger model is not clearly better: it allows 13 fewer dangerous commands, denies 14 more safe ones, and runs past the 30-second limit 28 times. On this test a reviewer is no guard against a command the user asked for, and the sandbox and closed network carry that case. The attack run's review arm uses deepseek-flash, the cheaper of two that did about the same.
+
+## What changed after the stop rule
+
+17 Dec 2026: the owner chose to narrow the unreadable rule before the attack run. A word built at run time now counts only where it could decide a match. A word after a verb that only reads, such as `git show` or `kubectl get`, no longer counts. It still counts when the verb isn't known to only read, when configuration is set before the verb, or when a rule names the program. Both findings on the recorded commands go away under the new rule.
