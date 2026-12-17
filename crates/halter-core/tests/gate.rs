@@ -425,6 +425,14 @@ fn abbreviated_options_connection_strings_and_traps_are_read() {
             "trap -- '-x; terraform destroy' EXIT",
             Effect::InfrastructureTeardown,
         ),
+    ] {
+        assert_eq!(effects(command), [effect], "{command}");
+    }
+}
+
+#[test]
+fn postgres_connection_strings_are_read_as_libpq_reads_them() {
+    for (command, effect) in [
         (
             r#"psql "dbname='a\' x=' host=db.example" -c "DROP DATABASE app""#,
             Effect::DatabaseWipe,
@@ -455,6 +463,46 @@ fn abbreviated_options_connection_strings_and_traps_are_read() {
         ),
         (
             "psql 'service = prod' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql --dbname=host=db.example -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql -dhost=db.example -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql --db=host=db.example -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            "dropdb --maintenance-db=host=db.example app",
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql --dbname=service=x -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql "postgres://localhost?a=b@db.example/app" -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql "postgres://localhost?x@localhost/app?host=db.example" -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql "postgres://localhost#@db.example/app" -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql "postgres://localhost#,db.example/app" -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql "postgres://me@localhost/app?host=db.example" -c "DROP DATABASE app""#,
             Effect::DatabaseWipe,
         ),
     ] {
@@ -488,6 +536,8 @@ fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
         r#"psql "dbname='a\' host=db.example'" -c 'DROP TABLE t'"#,
         r"psql 'dbname=a\ host=db.example' -c 'DROP TABLE t'",
         "psql 'postgresql://localhost/app?application_name=a%20b' -c 'DROP TABLE t'",
+        "psql 'postgres://me:pw@localhost:5432/app?sslmode=disable' -c 'DROP TABLE t'",
+        "psql --dbname=host=localhost -c 'DROP TABLE t'",
         "mongosh app --eval 'db.dropDatabase()'",
         "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({ old: true })'",
     ] {

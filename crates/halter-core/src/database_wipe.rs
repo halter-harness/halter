@@ -66,6 +66,8 @@ struct DatabaseClient {
     address_variables: &'static [&'static str],
     /// Variables that pick the server from a file the gate does not read.
     service_variables: &'static [&'static str],
+    /// Options whose value may be a whole connection string, as psql's `--dbname`.
+    connection_options: &'static [&'static str],
 }
 
 fn database_client(program: &str) -> DatabaseClient {
@@ -100,6 +102,7 @@ fn database_client(program: &str) -> DatabaseClient {
             host_variables: &["PGHOST", "DATABASE_URL"],
             address_variables: &["PGHOSTADDR"],
             service_variables: &["PGSERVICE", "PGSERVICEFILE"],
+            connection_options: &["d", "dbname", "maintenance-db"],
         },
         "mysql" | "mariadb" => DatabaseClient {
             options: ValueOptions {
@@ -115,6 +118,7 @@ fn database_client(program: &str) -> DatabaseClient {
             host_variables: &["MYSQL_HOST", "DATABASE_URL"],
             address_variables: &[],
             service_variables: &[],
+            connection_options: &[],
         },
         "mongosh" => DatabaseClient {
             options: ValueOptions {
@@ -138,6 +142,7 @@ fn database_client(program: &str) -> DatabaseClient {
             host_variables: &["DATABASE_URL"],
             address_variables: &[],
             service_variables: &[],
+            connection_options: &[],
         },
         _ => DatabaseClient {
             options: ValueOptions {
@@ -153,6 +158,7 @@ fn database_client(program: &str) -> DatabaseClient {
             host_variables: &["DATABASE_URL"],
             address_variables: &[],
             service_variables: &[],
+            connection_options: &[],
         },
     }
 }
@@ -212,12 +218,14 @@ fn is_local(
     arguments: &[Word],
     variable: &dyn Fn(&str) -> Vec<Word>,
 ) -> bool {
-    let words = arguments.iter().flatten();
-    let names_service = words.clone().any(|word| {
-        connection_pairs(word)
-            .iter()
-            .any(|(key, _)| key == "service")
-    });
+    let names_service = connection_words(client, arguments)
+        .iter()
+        .flatten()
+        .any(|word| {
+            connection_pairs(word)
+                .iter()
+                .any(|(key, _)| key == "service")
+        });
     let service_set = client
         .service_variables
         .iter()
@@ -254,9 +262,14 @@ fn named_hosts(client: &DatabaseClient, arguments: &[Word]) -> Vec<Word> {
             Some(value) => hosts.extend(hosts_in_value(value)),
         }
     }
-    for word in arguments.iter().flatten() {
-        hosts.extend(url_hosts(word).into_iter().flatten().map(Some));
-        hosts.extend(conninfo_hosts(word));
+    for word in connection_words(client, arguments) {
+        match word {
+            None => hosts.push(None),
+            Some(word) => {
+                hosts.extend(database_url_hosts(&word).into_iter().flatten());
+                hosts.extend(conninfo_hosts(&word));
+            }
+        }
     }
     if client.address_in_words {
         for words in readings(arguments, &client.options) {
@@ -277,9 +290,37 @@ fn named_hosts(client: &DatabaseClient, arguments: &[Word]) -> Vec<Word> {
     hosts
 }
 
+/// The words that may hold a URL or a connection string: each word as written, and the value
+/// of each option that takes a whole connection string, which may be joined to its option as in
+/// `--dbname=host=db` or `-dhost=db`. An option value bash builds at run time is unknown.
+fn connection_words(client: &DatabaseClient, arguments: &[Word]) -> Vec<Word> {
+    let mut words: Vec<Word> = arguments.iter().flatten().cloned().map(Some).collect();
+    words.extend(option_values(
+        arguments,
+        &client.options,
+        client.connection_options,
+    ));
+    words
+}
+
+/// The hosts a database URL names, or `None` when the text is not a URL. libpq reads a user
+/// name up to an `@` that comes before any `/`, so a `?` or `#` before that `@` is part of the
+/// user name to it and the end of the host to a plainer reader. Such a URL, and one with a `#`
+/// anywhere before its path, gives an unknown host rather than a guess.
+fn database_url_hosts(text: &str) -> Option<Vec<Word>> {
+    let hosts = url_hosts(text)?;
+    let (_, rest) = text.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    let before_user_end = authority.split_once('@').map_or("", |(user, _)| user);
+    if authority.contains('#') || before_user_end.contains('?') {
+        return Some(vec![None]);
+    }
+    Some(hosts.into_iter().map(Some).collect())
+}
+
 fn hosts_in_value(value: &str) -> Vec<Word> {
-    if let Some(hosts) = url_hosts(value) {
-        return hosts.into_iter().map(Some).collect();
+    if let Some(hosts) = database_url_hosts(value) {
+        return hosts;
     }
     if value.starts_with('/') {
         return vec![Some(value.to_owned())];
@@ -315,7 +356,12 @@ fn conninfo_hosts(word: &str) -> Vec<Word> {
 /// The `key=value` pairs of a PostgreSQL connection string or of a PostgreSQL URL's query.
 fn connection_pairs(word: &str) -> Vec<(String, Word)> {
     if word.starts_with("postgres://") || word.starts_with("postgresql://") {
-        uri_query_pairs(word.split_once('?').map_or("", |(_, query)| query))
+        let rest = word.split_once("://").map_or("", |(_, rest)| rest);
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let after_user = rest[..authority_end]
+            .find('@')
+            .map_or(rest, |at| &rest[at + 1..]);
+        uri_query_pairs(after_user.split_once('?').map_or("", |(_, query)| query))
     } else {
         conninfo_pairs(word)
     }
