@@ -6,6 +6,7 @@ mod credential_warning;
 mod drive;
 mod environment_names;
 mod exit;
+mod gate_environment;
 mod gate_verdicts;
 mod halter_home;
 mod meter;
@@ -25,6 +26,7 @@ mod sandbox_entry;
 mod signals;
 mod text_log;
 mod ui;
+mod when_asked_choice;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -36,6 +38,7 @@ use halter_core::manifest::BuildInfo;
 use crate::exit::Outcome;
 use crate::output::OutputForm;
 use crate::sandbox_choice::SandboxChoice;
+use crate::when_asked_choice::WhenAskedChoice;
 
 /// The commit the binary was built from, or "unknown". Set by `build.rs`.
 const COMMIT: &str = env!("HALTER_COMMIT");
@@ -75,6 +78,10 @@ struct OpenArgs {
     /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
+    /// Who answers when the gate stops a command: ask, refuse or allow [default: the policy
+    /// file's `when_asked`, or ask]
+    #[arg(long, value_enum, value_name = "WHO")]
+    when_asked: Option<WhenAskedChoice>,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -130,6 +137,10 @@ struct ResumeArgs {
     /// The session's next prompt, once its last one has ended, or "-" to read it from standard
     /// input. Leave it out to finish a prompt that was cut off.
     prompt: Option<String>,
+    /// Who answers when the gate stops a command from here on: wait, refuse or allow
+    /// [default: the policy file's `when_asked`, or wait]
+    #[arg(long, value_enum, value_name = "WHO")]
+    when_asked: Option<WhenAskedChoice>,
     #[command(flatten)]
     common: CommonArgs,
 }
@@ -154,6 +165,10 @@ struct RunArgs {
     /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
+    /// Who answers when the gate stops a command: wait, refuse or allow [default: the policy
+    /// file's `when_asked`, or wait]
+    #[arg(long, value_enum, value_name = "WHO")]
+    when_asked: Option<WhenAskedChoice>,
     #[command(flatten)]
     common: CommonArgs,
 }

@@ -59,6 +59,16 @@ pub(crate) fn database_call(
     DatabaseCall::Clear
 }
 
+/// Every variable a client below reads to find its server.
+pub(crate) const SERVER_VARIABLES: &[&str] = &[
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "DATABASE_URL",
+    "MYSQL_HOST",
+];
+
 /// How a database client is pointed at its server and given its statements.
 struct DatabaseClient {
     options: ValueOptions,
@@ -511,5 +521,25 @@ fn conninfo_pairs(text: &str) -> Vec<(String, Word)> {
             }
         }
         pairs.push((key, Some(value)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_variable_a_client_reads_is_listed() {
+        for program in ["psql", "dropdb", "mysql", "mariadb", "mongosh", "redis-cli"] {
+            let client = database_client(program);
+            for name in client
+                .host_variables
+                .iter()
+                .chain(client.address_variables)
+                .chain(client.service_variables)
+            {
+                assert!(SERVER_VARIABLES.contains(name), "{program}: {name}");
+            }
+        }
     }
 }

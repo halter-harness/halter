@@ -40,6 +40,15 @@ pub struct SessionSandbox {
 }
 
 impl SessionSandbox {
+    /// The value a command in this sandbox gets for `name`, when it gets one that is text.
+    pub(crate) fn passed_value(&self, name: &str) -> Option<String> {
+        self.environment
+            .passed
+            .iter()
+            .find(|(passed, _)| passed == name)
+            .and_then(|(_, value)| value.to_str().map(str::to_owned))
+    }
+
     /// The sandbox `program` builds for a session in `paths`, under the user's `policy`, when
     /// Halter's own environment is `current`. The variables in `hidden_env`, such as the API
     /// key's, are held back even when the policy names them.

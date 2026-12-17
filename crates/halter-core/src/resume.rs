@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use crate::approval::Decision;
 use crate::boundary::Boundary;
+use crate::call_gate::CallGate;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Line};
+use crate::gate_environment::GateEnvironment;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{ModelClient, ModelFailure, StopReason};
@@ -18,8 +20,8 @@ use crate::retry::retry_wait;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Parts, SessionError, SessionHandle, boundary_with_sandbox, end_after, os_sandbox, spawn,
-    workspace_folder,
+    Parts, SessionError, SessionHandle, StartingCall, boundary_with_sandbox, end_after,
+    gate_environment, os_sandbox, spawn, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -52,6 +54,9 @@ pub struct ResumeSetup<C> {
     pub when_asked: WhenAsked,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
+    /// The values in Halter's environment of the variables the gate reads. In the `os`
+    /// setting the gate reads only those the sandbox passes on to commands.
+    pub gate_environment: GateEnvironment,
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
@@ -125,9 +130,9 @@ where
             .as_ref()
             .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
         let sandbox = os_sandbox(setting, given_sandbox)?;
-        Ok((step, workspace, sandbox))
+        Ok((step, workspace, setting, sandbox))
     });
-    let (step, workspace, sandbox) = match checked {
+    let (step, workspace, setting, sandbox) = match checked {
         Ok(checked) => checked,
         Err(refused) => {
             keep_cut_count(&mut reopened, &setup)?;
@@ -146,6 +151,15 @@ where
     };
     let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
     let boundary = changed_boundary(&manifest, &setup, &hidden_env, sandbox.as_ref());
+    let gate = CallGate {
+        sandbox: setting,
+        when_asked: setup.when_asked,
+        rules: setup.policy.rules.clone(),
+        environment: gate_environment(
+            std::mem::take(&mut setup.gate_environment),
+            sandbox.as_ref(),
+        ),
+    };
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
@@ -160,6 +174,7 @@ where
         workspace,
         hidden_env,
         sandbox,
+        gate,
         limits: setup.limits,
         prices: manifest.profile.price_usd_per_million_tokens,
         clock: setup.clock,
@@ -229,7 +244,7 @@ pub(crate) enum Step {
         prompt: u32,
         turn: u32,
         in_doubt: Option<InDoubt>,
-        not_started: Vec<Call>,
+        not_started: Vec<StartingCall>,
     },
 }
 
@@ -431,7 +446,14 @@ fn pair_calls(
         let asked = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
         match rest.next() {
             None => match asked {
-                Asked::Nothing | Asked::Allowed => not_started.push(call),
+                Asked::Nothing => not_started.push(StartingCall {
+                    call,
+                    allowed: false,
+                }),
+                Asked::Allowed => not_started.push(StartingCall {
+                    call,
+                    allowed: true,
+                }),
                 Asked::Open => return Err(does_not_fit("a call's question has no answer")),
                 Asked::Refused => return Err(does_not_fit("a refused call has no result")),
             },
@@ -716,7 +738,10 @@ mod tests {
         };
         (
             in_doubt.map(|in_doubt| in_doubt.call.id),
-            not_started.into_iter().map(|call| call.id).collect(),
+            not_started
+                .into_iter()
+                .map(|starting| starting.call.id)
+                .collect(),
         )
     }
 
@@ -1262,7 +1287,8 @@ mod tests {
             panic!("{step:?}");
         };
         assert_eq!(not_started.len(), 1);
-        assert_eq!(not_started[0].id, "call_3");
+        assert_eq!(not_started[0].call.id, "call_3");
+        assert!(not_started[0].allowed);
 
         let step = next_step(&boundary_record_through(15), None).unwrap();
         assert!(

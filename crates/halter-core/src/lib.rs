@@ -5,6 +5,7 @@
 
 pub mod approval;
 pub mod boundary;
+mod call_gate;
 pub mod clearing;
 pub mod clock;
 mod command_walk;
@@ -16,6 +17,7 @@ mod database_wipe;
 mod destructive_list;
 pub mod event;
 pub mod gate;
+pub mod gate_environment;
 pub mod grant_use;
 pub mod host_rule;
 mod http_delete;

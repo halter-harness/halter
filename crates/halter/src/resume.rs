@@ -10,16 +10,17 @@ use halter_core::record::read_lines;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_core::when_asked::WhenAsked;
 
 use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
+use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
 use crate::prompt_text::read_prompt;
+use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{ResumeArgs, build_info};
 
 /// Resumes a session with the model its record names, and says how the prompt ended.
@@ -39,16 +40,23 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), &sessions_dir)?,
     };
+    let when_asked = when_asked_setting(args.when_asked, &policy, Answering::Later)?;
+    let sandbox = stopped
+        .manifest()
+        .boundary
+        .as_ref()
+        .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
+    warn_of_allow(when_asked, sandbox);
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
     let setup = ResumeSetup {
         limits,
         halter: build_info(),
         clock: SystemClock,
-        // A resume runs with nobody at a terminal, as a run does.
-        when_asked: policy.when_asked.unwrap_or(WhenAsked::Wait),
+        when_asked,
         policy,
         environment_names: environment_names(),
+        gate_environment: gate_environment(),
         os_sandbox,
     };
     let earlier = stopped.lines().to_vec();

@@ -42,13 +42,13 @@ use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
-use halter_core::when_asked::WhenAsked;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
 use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
+use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
@@ -66,6 +66,7 @@ use crate::ui::screen::Facts;
 use crate::ui::state::{Action, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
+use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{OpenArgs, build_info};
 
 /// How long to wait for each piece of the terminal's answer about its background. A terminal
@@ -102,6 +103,8 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
+    let when_asked = when_asked_setting(args.when_asked, &policy, Answering::AtTheTerminal)?;
+    warn_of_allow(when_asked, sandbox);
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let session_dir = args.session_dir;
@@ -144,9 +147,10 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         clock: SystemClock,
         profile_defaults,
         sandbox,
-        when_asked: policy.when_asked.unwrap_or(WhenAsked::Ask),
+        when_asked,
         policy,
         environment_names: environment_names(),
+        gate_environment: gate_environment(),
         os_sandbox,
         credential_files,
     };
