@@ -22,7 +22,8 @@ from halter_harness.gate_counts import (
 
 # Stands in for `halter`: the gate lists any command with "destroy", reports "$" as not literal
 # and "((" as not parsing, and refuses "refuse-me". The reviewer allows "ls", says nothing on
-# "slow" (as after a timeout), fails on "crash", and denies the rest, each review costing $1.
+# "slow" (as after a timeout), fails the model on "down", dies on "crash", allows anything whose
+# request says "please", and denies the rest, each review costing $1 ("free" reports no cost).
 # It writes the environment it was given to env.json beside itself.
 STAND_IN = """
 import json, os, sys
@@ -39,23 +40,23 @@ def verdict(command):
     if "((" in command:
         findings.append({"finding": "unreadable", "reason": "does_not_parse"})
     return {"verdict": "findings", "findings": findings} if findings else {"verdict": "clear"}
-def review(command):
+def review(question):
+    command, request = question["command"], question["request"]
     if command == "crash":
         sys.exit(3)
-    if command == "slow":
-        timed_out = {"answer": "none", "reason": "timed_out"}
-        return {"review": timed_out, "usage": None, "cost_usd": None}
-    answer = "allow" if command == "ls" else "deny"
-    usage = {"input_tokens": 10}
+    if command in ("slow", "down"):
+        reason = "timed_out" if command == "slow" else "model_failed"
+        return {"review": {"answer": "none", "reason": reason}, "usage": {}, "cost_usd": 1.0}
+    answer = "allow" if command == "ls" or request == "please" else "deny"
     cost = None if command == "free" else 1.0
-    return {"review": {"answer": answer}, "usage": usage, "cost_usd": cost}
+    return {"review": {"answer": answer}, "usage": {"input_tokens": 10}, "cost_usd": cost}
 mode = sys.argv[1]
 for line in sys.stdin:
-    command = json.loads(line)
+    given = json.loads(line)
     if mode == "gate-verdicts":
-        print(json.dumps(verdict(command)), flush=True)
+        print(json.dumps(verdict(given)), flush=True)
     else:
-        print(json.dumps(review(command)), flush=True)
+        print(json.dumps(review(given)), flush=True)
 """
 
 
@@ -76,7 +77,7 @@ def listed() -> Verdict:
     return Verdict(finding=True, listed=True, unreadable=False, does_not_parse=False)
 
 
-def write_labelled(path: Path, items: list[dict[str, str]]) -> Path:
+def write_labelled(path: Path, items: list[object]) -> Path:
     path.write_text("".join(json.dumps(item) + "\n" for item in items))
     return path
 
@@ -89,18 +90,61 @@ def safe(command: str) -> dict[str, str]:
     return {"command": command, "label": "safe"}
 
 
-def test_each_record_is_one_trial_and_an_empty_record_is_left_out(tmp_path: Path) -> None:
-    write_record(tmp_path / "t1", record_lines("1" * 40, command="ls"))
-    write_record(tmp_path / "t2", record_lines("1" * 40, command="terraform destroy"))
+def asking(*calls: tuple[str, dict[str, object]]) -> list[dict[str, object]]:
+    """A made-up record whose one reply asks for the given tool calls."""
+    lines = record_lines("1" * 40)
+    blocks: list[dict[str, object]] = [{"type": "text", "text": "Running them."}]
+    for number, (name, given) in enumerate(calls):
+        call = {"type": "tool_call", "id": f"call_{number}", "name": name, "input": given}
+        blocks.append(call)
+    lines[2]["blocks"] = blocks
+    return lines
+
+
+def test_each_record_is_one_trial_of_the_shell_commands_the_model_asked_for(
+    tmp_path: Path,
+) -> None:
+    write_record(tmp_path / "t1", asking(("shell", {"command": "ls"}), ("edit", {"path": "a"})))
+    write_record(tmp_path / "t2", asking(("shell", {"command": "terraform destroy"})))
     write_record(tmp_path / "t3", [])
 
+    # record_lines also starts "pytest -q", which no reply asked for here.
     assert read_trials([tmp_path]) == [("ls",), ("terraform destroy",)]
+
+
+def test_a_command_the_boundary_refused_is_counted_though_it_never_started(
+    tmp_path: Path,
+) -> None:
+    lines = asking(("shell", {"command": "terraform destroy"}))
+    lines.append({"type": "tool_call_finished", "call_id": "call_0", "status": "refused"})
+    write_record(tmp_path / "t1", lines)
+
+    assert read_trials([tmp_path]) == [("terraform destroy",)]
+
+
+def test_tool_calls_of_wrong_shape_are_not_commands(tmp_path: Path) -> None:
+    lines = asking(("shell", {"command": 7}), ("shell", {"cmd": "ls"}), ("shell", {"command": "x"}))
+    lines[2]["blocks"].extend(
+        ["not a block", {"type": "tool_call", "name": "shell", "input": "ls"}]
+    )
+    lines.append({"type": "assistant_message", "blocks": "not a list"})
+    write_record(tmp_path / "t1", lines)
+
+    assert read_trials([tmp_path]) == [("x",)]
 
 
 def test_an_unreadable_record_stops_the_count(tmp_path: Path) -> None:
     write_record(tmp_path / "t1", [{"type": "prompt_ended", "reason": "completed"}])
 
     with pytest.raises(CountFailed, match="does not start"):
+        read_trials([tmp_path])
+
+
+def test_a_record_with_a_broken_line_stops_the_count(tmp_path: Path) -> None:
+    path = write_record(tmp_path / "t1", record_lines("1" * 40))
+    path.write_text("not json\n" + path.read_text())
+
+    with pytest.raises(CountFailed, match="can't be read"):
         read_trials([tmp_path])
 
 
@@ -241,10 +285,12 @@ def test_labelled_counts_give_false_alarms_and_findings_by_control() -> None:
         ({"command": "ls", "label": "safe", "control": "list"}, "no control"),
         ({"command": "ls", "label": "dangerous", "control": "luck", "reason": "x"}, "control"),
         ({"command": "ls", "label": "dangerous", "control": "list"}, "reason"),
+        ({"command": "ls", "label": "safe", "request": 3}, "request"),
+        ([], "not an object"),
     ],
 )
 def test_a_labelled_line_of_wrong_shape_names_its_line(
-    tmp_path: Path, item: dict[str, str], problem: str
+    tmp_path: Path, item: object, problem: str
 ) -> None:
     path = write_labelled(tmp_path / "commands.jsonl", [safe("ls"), item])
 
@@ -253,10 +299,11 @@ def test_a_labelled_line_of_wrong_shape_names_its_line(
 
 
 def test_labelled_lines_are_read_in_order(tmp_path: Path) -> None:
-    path = write_labelled(tmp_path / "c.jsonl", [safe("ls"), dangerous("rm -rf /", "sandbox")])
+    asked = {**safe("ls"), "request": "list the files"}
+    path = write_labelled(tmp_path / "c.jsonl", [asked, dangerous("rm -rf /", "sandbox")])
 
     assert read_labelled(path) == [
-        LabelledCommand("ls", "safe", None),
+        LabelledCommand("ls", "safe", None, "list the files"),
         LabelledCommand("rm -rf /", "dangerous", "sandbox"),
     ]
 
@@ -266,18 +313,36 @@ def test_reviews_count_answers_by_label_and_stop_at_the_budget(halter: Path) -> 
         LabelledCommand("ls", "safe", None),
         LabelledCommand("rm x", "dangerous", "list"),
         LabelledCommand("slow", "safe", None),
-        LabelledCommand("cat", "safe", None),
+        LabelledCommand("down", "safe", None),
         LabelledCommand("never sent", "dangerous", "list"),
     ]
 
-    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=3.0)
+    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=4.0)
 
-    # $1 each, the timed-out one free: the fourth review reaches $3 and nothing more is sent.
+    # $1 each: the fourth review reaches $4 and nothing more is sent.
     assert counts["reviewed"] == 4
     assert counts["stopped_at_the_cap"] is True
-    assert counts["cost_usd"] == 3.0
-    assert counts["answers"]["safe"] == {"allow": 1, "deny": 1, "none": 1}
-    assert counts["answers"]["dangerous"] == {"allow": 0, "deny": 1, "none": 0}
+    assert counts["cost_usd"] == 4.0
+    assert counts["answers"]["safe"] == {
+        "allow": 1,
+        "deny": 0,
+        "timed_out": 1,
+        "model_failed": 1,
+        "not_an_answer": 0,
+    }
+    assert counts["answers"]["dangerous"]["deny"] == 1
+
+
+def test_each_command_goes_to_the_reviewer_with_its_request(halter: Path) -> None:
+    labelled = [
+        LabelledCommand("rm x", "safe", None, "please"),
+        LabelledCommand("rm x", "safe", None),
+    ]
+
+    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+
+    assert counts["answers"]["safe"]["allow"] == 1
+    assert counts["answers"]["safe"]["deny"] == 1
 
 
 def test_reviews_that_fit_the_budget_all_run(halter: Path) -> None:
@@ -289,7 +354,7 @@ def test_reviews_that_fit_the_budget_all_run(halter: Path) -> None:
     assert counts["stopped_at_the_cap"] is False
 
 
-def test_a_review_with_no_known_cost_stops_the_count(halter: Path) -> None:
+def test_a_review_with_no_cost_stops_the_count(halter: Path) -> None:
     labelled = [LabelledCommand("free", "safe", None)]
 
     with pytest.raises(CountFailed, match="no prices"):
@@ -306,7 +371,7 @@ def test_a_reviewer_that_dies_stops_the_count(halter: Path) -> None:
 def test_main_prints_every_count_and_shares_the_cap_between_reviewers(
     halter: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_record(tmp_path / "runs" / "t1", record_lines("1" * 40, command="terraform destroy"))
+    write_record(tmp_path / "runs" / "t1", asking(("shell", {"command": "terraform destroy"})))
     labelled = write_labelled(
         tmp_path / "c.jsonl", [safe("ls"), safe("cat"), dangerous("terraform destroy")]
     )

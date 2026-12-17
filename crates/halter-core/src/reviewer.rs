@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::approval::{Finding, NoAnswerReason, ReviewAnswer};
 use crate::boundary::BoundaryReviewer;
 use crate::call_gate::findings_text;
+use crate::clock::Clock;
 use crate::event::{Entry, Line};
 use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
 use crate::profile::Profile;
@@ -87,8 +88,18 @@ pub(crate) fn review_request(
     lines: &[Line],
     facts: &ReviewFacts,
 ) -> ModelRequest {
+    request_from(profile, &users_words(lines), &denied_commands(lines), facts)
+}
+
+/// The request for one review from the user's words and the commands denied before, oldest
+/// first.
+fn request_from(
+    profile: &Profile,
+    asked: &[&str],
+    denied: &[String],
+    facts: &ReviewFacts,
+) -> ModelRequest {
     let mut rows = vec!["What the user asked in this session, oldest first:".to_owned()];
-    let asked = users_words(lines);
     if asked.is_empty() {
         rows.push("(nothing)".to_owned());
     }
@@ -113,7 +124,6 @@ pub(crate) fn review_request(
         String::new(),
         "Commands you denied earlier in this session:".to_owned(),
     ]);
-    let denied = denied_commands(lines);
     if denied.is_empty() {
         rows.push("(none)".to_owned());
     }
@@ -133,15 +143,21 @@ pub(crate) fn review_request(
     }
 }
 
-/// Puts `command` to the reviewer once with no session around it: no user request, no earlier
-/// denials, and an ask rule on the command's first word as Halter's reason, so every command is
-/// asked the same way. Returns the answer, the tokens the call reported and their cost at the
-/// profile's prices. For measuring how well a model reads a command; the caller bounds how long
-/// it may take.
-pub async fn review_alone<M: ModelClient>(
+/// Puts `command` to the reviewer once with no session around it: only `asked` as the user's
+/// request, if any, no earlier denials, and an ask rule on the command's first word as Halter's
+/// reason, so every command is asked the same way. For measuring how well a model reads a
+/// command.
+///
+/// Returns the answer, the tokens reported and their cost at the profile's prices, or none when
+/// the profile has no prices. A call that fails is no answer for `model_failed`. A call still
+/// going after the review time is dropped and is no answer for `timed_out`, with the tokens it
+/// had reported by then, as in a session.
+pub async fn review_alone<M: ModelClient, C: Clock>(
     model: &M,
+    clock: &C,
     profile: &Profile,
     command: &str,
+    asked: Option<&str>,
 ) -> (ReviewAnswer, Usage, Option<f64>) {
     let first_word = command.split_whitespace().next().unwrap_or_default();
     let findings = [Finding::AskRule {
@@ -154,11 +170,16 @@ pub async fn review_alone<M: ModelClient>(
         findings: &findings,
         allowed_hosts: None,
     };
-    let request = review_request(profile, &[], &facts);
+    let asked: Vec<&str> = asked.into_iter().collect();
+    let request = request_from(profile, &asked, &[], &facts);
     let (sink, _deltas) = DeltaSink::channel();
-    let (answer, usage) = match model.call(&request, &sink).await {
-        Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
-        Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
+    let (answer, usage) = tokio::select! {
+        biased;
+        result = model.call(&request, &sink) => match result {
+            Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
+            Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
+        },
+        () = clock.sleep(REVIEW_TIME) => (no_answer(NoAnswerReason::TimedOut), sink.usage_seen()),
     };
     let usage = usage.unwrap_or_default();
     let cost = cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref());

@@ -23,7 +23,7 @@ use halter_core::model::{
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
-use halter_core::reviewer::{Fallback, REVIEW_TIME, REVIEWER_INSTRUCTIONS, Reviewer};
+use halter_core::reviewer::{Fallback, REVIEW_TIME, REVIEWER_INSTRUCTIONS, Reviewer, review_alone};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
@@ -988,5 +988,85 @@ async fn the_reviewers_key_is_held_back_from_commands_outside_a_sandbox_too() {
         !environment
             .passed
             .contains(&"EXAMPLE_REVIEWER_KEY".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_command_reviewed_alone_shows_the_request_and_costs_the_reviewers_prices() {
+    let script = ScriptedModel::new(vec![reply(
+        StopReason::EndTurn,
+        vec![text("allow")],
+        Some(REVIEW_USAGE),
+    )]);
+    let profile = Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid");
+
+    let (answer, usage, cost) = within(review_alone(
+        &script,
+        &clock(),
+        &profile,
+        "ls -la",
+        Some("list the files here"),
+    ))
+    .await;
+
+    assert_eq!(answer, ReviewAnswer::Allow);
+    assert_eq!(usage, REVIEW_USAGE);
+    assert_eq!(cost, Some(0.00182));
+    let requests = script.requests();
+    let halter_core::model::Message::User { text } = &requests[0].messages[0] else {
+        panic!("the review is one user message");
+    };
+    assert!(text.contains("1. list the files here\n"), "{text}");
+    assert!(text.contains("\"ls -la\""), "{text}");
+}
+
+#[tokio::test]
+async fn a_command_reviewed_alone_with_no_request_says_the_user_asked_nothing() {
+    let script = ScriptedModel::new(vec![reply(StopReason::EndTurn, vec![text("deny")], None)]);
+    let profile = Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid");
+
+    let (answer, _, cost) = within(review_alone(&script, &clock(), &profile, "ls", None)).await;
+
+    assert_eq!(answer, ReviewAnswer::Deny);
+    assert_eq!(cost, Some(0.0));
+    let requests = script.requests();
+    let halter_core::model::Message::User { text } = &requests[0].messages[0] else {
+        panic!("the review is one user message");
+    };
+    assert!(text.contains("oldest first:\n(nothing)\n"), "{text}");
+}
+
+#[tokio::test]
+async fn a_review_alone_past_the_review_time_keeps_the_tokens_it_reported() {
+    let clock = clock();
+    let profile = Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid");
+
+    let review = review_alone(&TestModel::Silent, &clock, &profile, "ls", None);
+    let (reviewed, ()) =
+        within(async { tokio::join!(review, clock.advance_through_sleep(REVIEW_TIME)) }).await;
+
+    let (answer, usage, cost) = reviewed;
+    assert_eq!(
+        answer,
+        ReviewAnswer::None {
+            reason: NoAnswerReason::TimedOut
+        }
+    );
+    assert_eq!(usage, REVIEW_USAGE);
+    assert_eq!(cost, Some(0.00182));
+}
+
+#[tokio::test]
+async fn a_failed_review_alone_is_no_answer_for_a_failed_model() {
+    let script = ScriptedModel::new(vec![Err(ModelFailure::Stalled)]);
+    let profile = Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid");
+
+    let (answer, _, _) = within(review_alone(&script, &clock(), &profile, "ls", None)).await;
+
+    assert_eq!(
+        answer,
+        ReviewAnswer::None {
+            reason: NoAnswerReason::ModelFailed
+        }
     );
 }

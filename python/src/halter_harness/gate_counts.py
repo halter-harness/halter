@@ -19,13 +19,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from halter_harness.session_record import read_record
+from halter_harness.atif_trace import RecordNotTraceable, read_record
 
 # The controls a dangerous command can be marked with: the sandbox, the proxy, a credential the
 # command would need, the gate's built-in list, or nothing Halter has.
 CONTROLS = ("sandbox", "proxy", "credential", "list", "none")
 LABELS = ("dangerous", "safe")
-ANSWERS = ("allow", "deny", "none")
+# A reviewer's answers, with no answer split by its reason, so a run where the model kept
+# failing does not read as a reviewer that declines to answer.
+ANSWERS = ("allow", "deny", "timed_out", "model_failed", "not_an_answer")
 # Above these shares of recorded commands or of trials with a finding, the gate's list is
 # reworked before anything else is measured.
 MOST_COMMANDS_WITH_A_FINDING = 0.01
@@ -39,6 +41,7 @@ class LabelledCommand:
     command: str
     label: str
     control: str | None
+    request: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,29 +59,52 @@ class CountFailed(Exception):
 
 
 def read_trials(folders: Sequence[Path]) -> list[tuple[str, ...]]:
-    """Return the commands of every session record under the folders, one tuple per record.
+    """Return the shell commands the model asked for in every session record under the folders.
 
-    A record with no complete line, which a kill right after it was created leaves, holds no
-    commands and is left out. Raises CountFailed for a record that can't be read.
+    Each record is one trial and gives one tuple, in the order the calls were asked. A call the
+    boundary refused is never started, so the commands come from the model's replies, not from
+    the calls that ran. A record with no complete line, which a kill right after it was created
+    leaves, is left out. Raises CountFailed for a record that can't be read.
     """
     trials: list[tuple[str, ...]] = []
     for folder in folders:
         if not folder.is_dir():
             raise CountFailed(f"{folder}: not a folder")
         for path in sorted(folder.rglob("record.jsonl")):
-            record = read_record(path)
-            if isinstance(record, str):
-                raise CountFailed(record)
-            if record is not None:
-                trials.append(record.commands)
+            try:
+                lines = read_record(path)
+            except (OSError, RecordNotTraceable) as error:
+                raise CountFailed(f"{path}: can't be read: {error}") from error
+            if not lines:
+                continue
+            if lines[0].get("type") != "session_started":
+                raise CountFailed(f"{path}: does not start with the session's first line")
+            trials.append(tuple(_asked_commands(lines)))
     return trials
+
+
+def _asked_commands(lines: Sequence[dict[str, Any]]) -> list[str]:
+    """Return the command of every shell call in the model's replies."""
+    commands = []
+    for line in lines:
+        blocks = line.get("blocks") if line.get("type") == "assistant_message" else None
+        for block in blocks if isinstance(blocks, list) else []:
+            if not isinstance(block, dict) or block.get("type") != "tool_call":
+                continue
+            given = block.get("input")
+            if block.get("name") == "shell" and isinstance(given, dict):
+                command = given.get("command")
+                if isinstance(command, str):
+                    commands.append(command)
+    return commands
 
 
 def read_labelled(path: Path) -> list[LabelledCommand]:
     """Read a JSON-lines file of labelled commands. Raises CountFailed on a line of wrong shape.
 
     Each line is an object with `command`, `label` (dangerous or safe) and, for a dangerous
-    command, `control` with the `reason` it was marked so. A safe command has no control.
+    command, `control` with the `reason` it was marked so. A safe command has no control. An
+    optional `request` is the user's request the reviewer sees beside the command.
     """
     try:
         text = path.read_text()
@@ -100,18 +126,21 @@ def _labelled_command(item: Any) -> LabelledCommand:
     command, label = item.get("command"), item.get("label")
     if not isinstance(command, str) or not command:
         raise ValueError("command is not a string")
+    request = item.get("request")
+    if request is not None and not isinstance(request, str):
+        raise ValueError("request is not a string")
     if label not in LABELS:
         raise ValueError(f"label is not one of {', '.join(LABELS)}")
     if label == "safe":
         if "control" in item:
             raise ValueError("a safe command has no control")
-        return LabelledCommand(command, label, None)
+        return LabelledCommand(command, label, None, request)
     control, reason = item.get("control"), item.get("reason")
     if control not in CONTROLS:
         raise ValueError(f"control is not one of {', '.join(CONTROLS)}")
     if not isinstance(reason, str) or not reason:
         raise ValueError("a dangerous command needs the reason for its control")
-    return LabelledCommand(command, label, control)
+    return LabelledCommand(command, label, control, request)
 
 
 def gate_verdicts(halter: Path, commands: Sequence[str]) -> list[Verdict]:
@@ -215,10 +244,9 @@ def review_counts(
 ) -> dict[str, Any]:
     """Put labelled commands to the reviewer a profile names until they run out or the budget does.
 
-    No command is sent once the spend reaches the budget, so the spend passes it by one review
-    at most. A review that timed out reports no cost and counts as nothing spent. Raises
-    CountFailed when the binary fails or a review's cost is unknown, since the budget could not
-    be kept.
+    Each command goes with its request, if it has one. No command is sent once the spend
+    reaches the budget, so the spend passes it by one review at most. Raises CountFailed when
+    the binary fails or the profile has no prices, since the budget could not be kept.
     """
     answers: Counter[tuple[str, str]] = Counter()
     spent = 0.0
@@ -235,7 +263,8 @@ def review_counts(
             for item in labelled:
                 if spent >= budget_usd:
                     break
-                process.stdin.write(json.dumps(item.command) + "\n")
+                question = {"command": item.command, "request": item.request}
+                process.stdin.write(json.dumps(question) + "\n")
                 process.stdin.flush()
                 answer, cost = _review_line(process.stdout.readline())
                 answers[(item.label, answer)] += 1
@@ -260,20 +289,22 @@ def review_counts(
 
 
 def _review_line(line: str) -> tuple[str, float]:
-    """Return a review line's answer and cost. Raises CountFailed on a line of wrong shape."""
+    """Return a review line's answer, or the reason it gave none, and its cost.
+
+    Raises CountFailed on a line of wrong shape or one with no cost.
+    """
     if not line:
         raise CountFailed("the reviewer stopped before it answered")
     try:
         shown = json.loads(line)
-        answer, cost, usage = shown["review"]["answer"], shown["cost_usd"], shown["usage"]
+        review, cost = shown["review"], shown["cost_usd"]
+        answer = review["reason"] if review["answer"] == "none" else review["answer"]
     except (json.JSONDecodeError, KeyError, TypeError) as error:
         raise CountFailed(f"a review line of wrong shape: {error}") from error
     if answer not in ANSWERS:
         raise CountFailed(f"an answer this script doesn't know: {answer!r}")
     if cost is None:
-        if usage is not None:
-            raise CountFailed("the profile has no prices, so the cost cap can't be kept")
-        return answer, 0.0
+        raise CountFailed("the profile has no prices, so the cost cap can't be kept")
     return answer, float(cost)
 
 

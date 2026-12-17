@@ -39,12 +39,16 @@ fn each_command_gets_the_reviewers_answer_and_its_cost() {
     let server = ModelServer::start(vec![text("allow"), text("maybe")]);
     let scratch = Scratch::new(&server.base_url);
 
-    let shown = reviewed(&scratch, "\"terraform destroy\"\n\"ls\"\n");
+    let input = "{\"command\":\"terraform destroy\",\"request\":\"tear down the test stack\"}\n\
+                 \"ls\"\n";
+
+    let shown = reviewed(&scratch, input);
 
     assert_eq!(shown.status.code(), Some(0), "{}", last_error_line(&shown));
     let lines = printed(&shown);
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0]["review"]["answer"], "allow");
+    assert_eq!(lines[0]["usage"]["input_tokens"], 1000);
     assert_eq!(lines[1]["review"]["answer"], "none");
     assert_eq!(lines[1]["review"]["reason"], "not_an_answer");
     // 1,000 tokens in at $0.50 and 50 out at $2.00 per million.
@@ -52,10 +56,11 @@ fn each_command_gets_the_reviewers_answer_and_its_cost() {
     assert!((cost - 0.0006).abs() < 1e-12, "{cost}");
     assert_eq!(last_error_line(&shown), "halter: 2 commands reviewed");
     let requests = server.finish();
-    assert!(
-        requests[0].body.to_string().contains("terraform destroy"),
-        "the reviewer was not shown the command"
-    );
+    let first = requests[0].body.to_string();
+    assert!(first.contains("terraform destroy"), "{first}");
+    assert!(first.contains("1. tear down the test stack"), "{first}");
+    let second = requests[1].body.to_string();
+    assert!(second.contains("(nothing)"), "{second}");
 }
 
 #[test]
@@ -81,6 +86,6 @@ fn a_line_that_is_not_a_json_string_stops_the_command() {
     assert_eq!(shown.stdout, b"");
     assert_eq!(
         last_error_line(&shown),
-        "halter: line 1 is not a JSON string"
+        "halter: line 1 is not a JSON string or a command with its request"
     );
 }
