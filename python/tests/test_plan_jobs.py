@@ -290,11 +290,16 @@ def test_the_commands_run_and_resume_each_job_in_phoenix(repository: Repository)
     assert named == list(RESUMED_CLASSES)
 
 
-def test_every_lost_and_cancelled_class_is_resumed_and_no_graded_one():
-    resumed = {"AgentAuthenticationError", "VerifierTimeoutError", "ApiRateLimitError"}
+def test_every_lost_and_cancelled_class_is_resumed_and_no_graded_or_failed_one():
+    resumed = {"AgentAuthenticationError", "RewardFileNotFoundError", "ApiRateLimitError"}
     # Naming any class replaces Harbor's default, which is to run cancelled trials again.
     assert resumed | {"CancelledError"} <= set(RESUMED_CLASSES)
-    for kept in ("NonZeroAgentExitCodeError", "AgentTimeoutError", "ContextWindowExceededError"):
+    for kept in (
+        "NonZeroAgentExitCodeError",
+        "AgentTimeoutError",
+        "ContextWindowExceededError",
+        "VerifierTimeoutError",
+    ):
         assert kept not in RESUMED_CLASSES
 
 

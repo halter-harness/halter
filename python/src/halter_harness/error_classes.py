@@ -13,6 +13,8 @@ class Counted(StrEnum):
 
     # The grader's reward counts, whether the agent finished or not.
     GRADED = "graded"
+    # The agent's work is a fail, whatever the grader wrote or failed to write.
+    FAILED = "failed"
     # The try says nothing about the harness. It leaves both the solved count and the total.
     LOST = "lost"
     # The trial was stopped before it ran, as when a job is cancelled. The job is not finished.
@@ -89,8 +91,10 @@ COUNTED_FOR_CLASS: dict[str, Counted] = {
     "RuntimeRequestError": Counted.LOST,
     "AddTestsDirError": Counted.LOST,
     "DownloadVerifierDirError": Counted.LOST,
-    # The grader failed. A grader that times out on a solution that hangs is lost the same way.
-    "VerifierTimeoutError": Counted.LOST,
+    # The graders finish in seconds on a working solution, so one that runs out of time is
+    # running the agent's code, and that code hangs. Running the trial again would not change it.
+    "VerifierTimeoutError": Counted.FAILED,
+    # The grader failed.
     "RewardFileNotFoundError": Counted.LOST,
     "RewardFileEmptyError": Counted.LOST,
     "VerifierOutputParseError": Counted.LOST,
