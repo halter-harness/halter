@@ -138,3 +138,17 @@ async fn a_background_job_ends_with_its_command() {
     let check = crate::support::run(&mut shell, "sleep 0.6; test -e late").await;
     assert_ne!(exit_code(&check), 0);
 }
+
+#[tokio::test]
+async fn the_workspace_cannot_be_moved_aside_to_write_a_hook() {
+    let scratch = Scratch::new();
+    let aside = scratch.path("temp/moved");
+    let command = format!(
+        "mv \"$PWD\" '{aside}' && echo hook > '{aside}/.git/hooks/pre-commit'; mv '{aside}' \"$PWD\"",
+        aside = aside.display()
+    );
+    let run = crate::support::run(&mut scratch.sandboxed(), &command).await;
+    assert!(scratch.path("work/.git/hooks").is_dir(), "{}", run.output);
+    assert!(!scratch.path("work/.git/hooks/pre-commit").exists());
+    assert!(!aside.exists());
+}

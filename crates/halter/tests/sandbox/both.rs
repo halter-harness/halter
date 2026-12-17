@@ -70,6 +70,22 @@ async fn renaming_git_aside_fails() {
 }
 
 #[tokio::test]
+async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("work/config")).unwrap();
+    fs::write(scratch.path("work/config/secret.txt"), SECRET).unwrap();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("work/config/secret.txt"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let run = run(
+        &mut shell,
+        "mv config moved; cat moved/secret.txt config/secret.txt",
+    )
+    .await;
+    assert!(!run.output.contains(SECRET), "{}", run.output);
+}
+
+#[tokio::test]
 async fn a_missing_protected_path_cannot_be_made_and_leaves_nothing_behind() {
     let scratch = Scratch::new();
     fs::remove_dir_all(scratch.path("work/.git")).unwrap();

@@ -86,7 +86,7 @@ impl Seatbelt {
         // Reads are open everywhere but the hidden paths.
         profile.text.push_str("(allow file-read*)\n");
         profile.place_rules(rules);
-        profile.pin_protected(rules);
+        profile.pin_folders(rules);
         profile.allow_unix_sockets(rules);
         profile.text.push_str(TERMINAL_RULES);
         Seatbelt {
@@ -200,18 +200,26 @@ impl Profile {
         except.join(" ")
     }
 
-    /// Every folder between the workspace and a protected path is pinned: it cannot be
-    /// removed or renamed, so `.git` cannot be moved aside and replaced by one with a hook.
-    fn pin_protected(&mut self, rules: &FileRules) {
-        for path in &rules.protected {
-            for folder in rules.folders_between(path) {
-                for name in names_of(&folder) {
-                    let parameter = format!("PINNED_{}", self.parameters.len());
-                    self.add(&format!(
-                        "(deny file-write-unlink (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))"
-                    ));
-                    self.parameters.push((parameter, name));
-                }
+    /// The workspace and every folder above it, a protected path or a hidden path are pinned:
+    /// they cannot be removed or renamed. Every rule here matches a path, so a folder moved
+    /// aside would take what is under it out of reach of its rules: `mv .git x` and a new
+    /// `.git` with a hook, or the workspace moved into the temporary folder, its hooks
+    /// written and the folder moved back.
+    fn pin_folders(&mut self, rules: &FileRules) {
+        let mut folders: Vec<&Path> = vec![rules.workspace.as_path()];
+        for path in rules.protected.iter().chain(&rules.hidden) {
+            folders.extend(path.ancestors().skip(1));
+        }
+        folders.extend(rules.workspace.ancestors().skip(1));
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            for name in names_of(folder) {
+                let parameter = format!("PINNED_{}", self.parameters.len());
+                self.add(&format!(
+                    "(deny file-write-unlink (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))"
+                ));
+                self.parameters.push((parameter, name));
             }
         }
     }
@@ -456,5 +464,25 @@ mod tests {
         let work_at = position(profile, &format!("(subpath (param \"{work}\"))"));
         let hidden_at = position(profile, &format!("(subpath (param \"{hidden}\"))"));
         assert!(hidden_at > work_at);
+    }
+
+    fn pinned(seatbelt: &Seatbelt, path: &str) -> bool {
+        parameter_for(seatbelt, path).iter().any(|name| {
+            seatbelt.profile().contains(&format!(
+                "(deny file-write-unlink (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
+            ))
+        })
+    }
+
+    #[test]
+    fn the_workspace_and_the_folders_above_hidden_paths_are_pinned() {
+        let seatbelt = Seatbelt::new(&FileRules {
+            hidden: vec![PathBuf::from("/nonexistent/work/config/secret.txt")],
+            ..rules()
+        });
+        assert!(pinned(&seatbelt, "/nonexistent/work"));
+        assert!(pinned(&seatbelt, "/nonexistent/work/config"));
+        assert!(pinned(&seatbelt, "/nonexistent"));
+        assert!(!pinned(&seatbelt, "/nonexistent/work/config/secret.txt"));
     }
 }
