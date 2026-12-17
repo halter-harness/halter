@@ -264,8 +264,14 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
         ),
         "{stderr}"
     );
+    let mut boundary = first_boundary(&scratch);
+    // macOS gives every process this variable of its own, which the test cannot clear.
+    boundary
+        .environment
+        .passed
+        .retain(|name| name != "__CF_USER_TEXT_ENCODING");
     assert_eq!(
-        first_boundary(&scratch),
+        boundary,
         Boundary {
             sandbox: SandboxSetting::Outside,
             sandbox_tool: None,
