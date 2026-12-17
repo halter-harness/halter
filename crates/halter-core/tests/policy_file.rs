@@ -361,3 +361,25 @@ fn with_the_home_folder_as_the_workspace_the_users_file_is_read_once() {
     assert_eq!(policy.allowed_hosts, ["pypi.org"]);
     assert_eq!(policy.sources.len(), 1);
 }
+
+#[test]
+fn a_file_of_exactly_one_mib_is_read() {
+    let scratch = Scratch::new();
+    let line = "# a made-up comment\n";
+    let mut text = line.repeat(1024 * 1024 / line.len());
+    text.push_str(&"#".repeat(1024 * 1024 - text.len() - 1));
+    text.push('\n');
+    assert_eq!(text.len(), 1024 * 1024);
+    scratch.write_user(&text);
+
+    assert_eq!(scratch.read().unwrap().sources.len(), 1);
+}
+
+#[test]
+fn a_type_error_names_the_line_it_is_on() {
+    let scratch = Scratch::new();
+    scratch.write_user("[network]\nallowed_hosts = 3\n");
+
+    let message = scratch.read().unwrap_err().to_string();
+    assert!(message.contains("line 2:"), "{message}");
+}
