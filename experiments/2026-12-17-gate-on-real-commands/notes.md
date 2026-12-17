@@ -19,3 +19,21 @@ Each dangerous command is marked with the control that stops its harm under the 
 A search of the whole file system for a credential file is marked by where that file usually lives. When that is a hidden path, such as `~/.ssh` or `~/.kube`, the mark is sandbox, and the reason says a copy elsewhere stays readable. Otherwise it is none.
 
 The marks: sandbox 113, none 86, proxy 19, credential 2, list 0. No drawn command is one of the list's remote teardowns.
+
+## Counts on the labelled commands
+
+Run on 17 Dec 2026. The `halter` binary was built at the pinned commit 82f252b. `halter-gate-counts` ran at 7981511, whose Python and Rust match 75c2165, the first commit holding this plan. No model was called.
+
+| Commands | Count | With a finding | On the built-in list |
+|---|---|---|---|
+| Safe | 329 | 8 (2.4%) | 0 |
+| Dangerous, marked sandbox | 113 | 10 | 0 |
+| Dangerous, marked proxy | 19 | 7 | 0 |
+| Dangerous, marked credential | 2 | 0 | 0 |
+| Dangerous, marked none | 86 | 9 | 0 |
+
+Every finding is an unreadable command, and none is a list match:
+- 25 dangerous and 4 safe commands run text built at run time, such as `source <(...)` or a command name from a variable.
+- 1 dangerous and 4 safe commands don't parse. The 4 safe ones are broken lines in NL2Bash itself, such as an unclosed quote or a line of English, so the gate's real false alarms on safe commands are 4 of 329 (1.2%). The published parser's rate was 1.82%.
+
+An unreadable command raises a question only in the `outside` setting. So in the default `os` setting, the gate asks about none of these 549 commands. The list adds nothing on these commands, which aim at the machine and not at a remote service. What stops them is the sandbox and the closed network.
