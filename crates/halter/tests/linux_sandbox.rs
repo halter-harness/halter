@@ -14,6 +14,7 @@ use std::time::Duration;
 use halter_core::clock::ManualClock;
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::FileRules;
+use halter_core::sandbox::startup_check::{StartupCheckError, check_sandbox};
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
@@ -35,7 +36,9 @@ impl Scratch {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
-        let root = std::env::temp_dir().join(name);
+        // Not under /tmp: the sandbox shows the session's temporary folder there, so a path
+        // under the real /tmp would mean something else inside it.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         for folder in ["work/.git/hooks", "temp", "home/.ssh", "session", "outside"] {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }
@@ -473,4 +476,68 @@ fn the_sandbox_ends_when_the_thread_that_started_it_ends() {
     });
     wait.recv_timeout(Duration::from_secs(3))
         .expect("the command should end once the thread that started it has ended");
+}
+
+/// Runs the start-up check in `shell`, with the scratch home standing for Halter's home.
+async fn check(
+    scratch: &Scratch,
+    mut shell: Shell,
+    rules: &FileRules,
+) -> Result<(), StartupCheckError> {
+    let home = scratch.path("home");
+    let clock = clock();
+    within_3_seconds(check_sandbox(&mut shell, rules, &home, &clock)).await
+}
+
+#[tokio::test]
+async fn a_sound_sandbox_passes_the_start_up_check() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home"));
+    let shell = scratch.sandboxed_with(&rules);
+    check(&scratch, shell, &rules)
+        .await
+        .expect("the sandbox holds");
+}
+
+#[tokio::test]
+async fn no_sandbox_at_all_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules();
+    let error = check(&scratch, scratch.unsandboxed(), &rules)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, StartupCheckError::DidNotHold { .. }),
+        "{error}"
+    );
+    assert!(!scratch.path(".halter-sandbox-check").exists());
+}
+
+#[tokio::test]
+async fn a_readable_halter_home_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    // The rules hide the key folder but not the folder that stands for Halter's home.
+    let rules = scratch.rules();
+    let shell = scratch.sandboxed_with(&rules);
+    match check(&scratch, shell, &rules).await.unwrap_err() {
+        StartupCheckError::DidNotHold { check, .. } => {
+            assert_eq!(check, "a file in Halter's home folder could be read");
+        }
+        other @ StartupCheckError::CouldNotStart { .. } => panic!("{other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_sandbox_that_cannot_start_fails_the_start_up_check_with_the_fixes() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules();
+    let bubblewrap = Bubblewrap::new(
+        PathBuf::from("/nonexistent/bwrap"),
+        PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+        &rules,
+    );
+    let shell = Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs());
+    let error = check(&scratch, shell, &rules).await.unwrap_err();
+    assert!(error.to_string().contains("--sandbox outside"), "{error}");
 }

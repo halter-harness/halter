@@ -5,3 +5,4 @@ pub mod clean_environment;
 pub mod entry_status;
 pub mod file_rules;
 pub mod hidden_paths;
+pub mod startup_check;

@@ -45,7 +45,8 @@ enum Mount {
     /// A protected path that does not exist yet. An empty read-only file is bound there, so
     /// nothing can be made at that name.
     Blocked(PathBuf),
-    /// A folder shown as an empty, read-only folder.
+    /// A folder shown as an empty, read-only folder. A mount may lie inside it, such as the
+    /// session's saved outputs inside Halter's home.
     HiddenFolder(PathBuf),
     /// A file shown as an empty file.
     HiddenFile(PathBuf),
@@ -73,12 +74,9 @@ impl Mount {
             Mount::Writable(_) | Mount::Pinned(_) => pair("--bind", path),
             Mount::Readable(_) | Mount::Protected(_) => pair("--ro-bind", path),
             Mount::Blocked(_) | Mount::HiddenFile(_) => pair("--ro-bind", "/dev/null".as_ref()),
-            Mount::HiddenFolder(_) => vec![
-                "--tmpfs".into(),
-                path.to_owned(),
-                "--remount-ro".into(),
-                path.to_owned(),
-            ],
+            // Made read-only only once every mount is in place, since a mount inside it needs
+            // a folder made in it first.
+            Mount::HiddenFolder(_) => vec!["--tmpfs".into(), path.to_owned()],
         }
     }
 }
@@ -184,6 +182,11 @@ fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
     ]);
     for mount in mounts {
         layout.extend(mount.arguments());
+    }
+    for mount in mounts {
+        if let Mount::HiddenFolder(path) = mount {
+            layout.extend(["--remount-ro".into(), path.clone().into_os_string()]);
+        }
     }
     layout.push("--chdir".into());
     layout.push(rules.workspace.clone().into_os_string());
