@@ -75,6 +75,22 @@ mod tests {
     }
 
     #[test]
+    fn the_pager_starts_outside_the_workspace() {
+        let folder = scratch_folder("folder");
+        let started = folder.join("started.txt");
+
+        show_on_a_terminal(
+            &format!("cat > /dev/null; pwd > '{}'", started.display()),
+            "text\n",
+        )
+        .unwrap();
+
+        let written = std::fs::read_to_string(&started).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(written, "/\n");
+    }
+
+    #[test]
     fn less_is_asked_to_pass_colours_through() {
         let folder = scratch_folder("less");
         let options = folder.join("options.txt");
