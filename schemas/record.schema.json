@@ -323,6 +323,14 @@
           "description": "The id of the tool call in the reply.",
           "type": "string"
         },
+        "cost_usd": {
+          "description": "What the review cost in US dollars, from the reviewer's prices, or none without them.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "model": {
           "description": "The model the profile names.",
           "type": "string"
@@ -932,7 +940,7 @@
           ]
         },
         "when_asked": {
-          "description": "Who answers a call that needs a decision.",
+          "description": "Who answers a call that needs a decision. None only in a record written before the\nsetting was recorded.",
           "$ref": "#/$defs/WhenAsked"
         },
         "writable": {
@@ -945,7 +953,6 @@
       },
       "required": [
         "sandbox",
-        "when_asked",
         "writable",
         "protected",
         "hidden",
@@ -2366,7 +2373,7 @@
       ]
     },
     "WhenAsked": {
-      "description": "Who answers when a call needs a decision before it runs. Fixed for a whole session.",
+      "description": "Who answers when a call needs a decision before it runs. Fixed while a process holds the\nsession; a resume may set another, and its `session_resumed` line records the change.",
       "oneOf": [
         {
           "description": "The person at the terminal answers.",
