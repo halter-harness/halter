@@ -5,6 +5,7 @@ mod adapter;
 mod drive;
 mod environment_names;
 mod exit;
+mod gate_verdicts;
 mod halter_home;
 mod meter;
 mod meter_line;
@@ -86,6 +87,10 @@ enum Command {
     Resume(ResumeArgs),
     /// Show what each model call of a session used and cost, and whether the cache held.
     Meter(MeterArgs),
+    /// Print the gate's verdict on each command read from standard input, one JSON string per
+    /// line. For measuring the gate.
+    #[command(hide = true)]
+    GateVerdicts,
 }
 
 /// What `halter meter` takes.
@@ -179,6 +184,7 @@ fn main() -> ExitCode {
             Some(Command::Run(args)) => run::run(args),
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
+            Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             None => ui::open(cli.open),
         },
     };

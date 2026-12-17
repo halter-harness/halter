@@ -11,6 +11,7 @@ repository.workspace = true
 crash-points = []
 
 [dependencies]
+brush-parser.workspace = true
 jiff.workspace = true
 nix = { workspace = true, features = ["fs", "process", "signal"] }
 schemars.workspace = true

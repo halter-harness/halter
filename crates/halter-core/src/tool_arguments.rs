@@ -1,0 +1,170 @@
+//! A tool's arguments split into its options and its other words, so `kubectl -n prod delete`
+//! reads like `kubectl delete`.
+
+use crate::wrapper_command::Word;
+
+/// The options of one tool that take the next word as their value.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ValueOptions {
+    /// Single letters, as in `-n prod` or `-nprod`.
+    pub(crate) short: &'static str,
+    /// Long names, as in `--namespace prod` or `--namespace=prod`.
+    pub(crate) long: &'static [&'static str],
+    /// Whether long names take a single dash, as Go's flag package and Terraform write them:
+    /// `-chdir=infra`.
+    pub(crate) single_dash_long: bool,
+}
+
+/// How to read an option the tool's table does not name. Every tool gains options over time,
+/// so the gate reads a command both ways and a match in either counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnknownOption {
+    /// It stands alone.
+    Flag,
+    /// It takes the next word.
+    TakesValue,
+}
+
+/// Both readings of an option the table does not name.
+pub(crate) const BOTH_READINGS: [UnknownOption; 2] =
+    [UnknownOption::Flag, UnknownOption::TakesValue];
+
+/// The words that are not options or their values, in order. Every word after `--` is one.
+pub(crate) fn positionals(
+    arguments: &[Word],
+    options: &ValueOptions,
+    unknown: UnknownOption,
+) -> Vec<Word> {
+    positional_indexes(arguments, options, unknown)
+        .into_iter()
+        .map(|index| arguments[index].clone())
+        .collect()
+}
+
+/// Where the first word that is not an option or an option's value stands.
+pub(crate) fn first_positional(
+    arguments: &[Word],
+    options: &ValueOptions,
+    unknown: UnknownOption,
+) -> Option<usize> {
+    positional_indexes(arguments, options, unknown)
+        .first()
+        .copied()
+}
+
+fn positional_indexes(
+    arguments: &[Word],
+    options: &ValueOptions,
+    unknown: UnknownOption,
+) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    while let Some(word) = arguments.get(index) {
+        let Some(text) = word.as_deref() else {
+            found.push(index);
+            index += 1;
+            continue;
+        };
+        if text == "--" {
+            found.extend(index + 1..arguments.len());
+            break;
+        }
+        match option_value(text, options) {
+            None => found.push(index),
+            Some(Taken::Inline) => {}
+            Some(Taken::Next) => index += 1,
+            Some(Taken::Unknown) => {
+                if unknown == UnknownOption::TakesValue {
+                    index += 1;
+                }
+            }
+        }
+        index += 1;
+    }
+    found
+}
+
+/// What an option word does with the word after it.
+enum Taken {
+    /// It holds its value, or takes none.
+    Inline,
+    /// It takes the next word.
+    Next,
+    /// It is not in the table.
+    Unknown,
+}
+
+fn option_value(text: &str, options: &ValueOptions) -> Option<Taken> {
+    if text == "-" || !text.starts_with('-') {
+        return None;
+    }
+    if text.contains('=') {
+        return Some(Taken::Inline);
+    }
+    let long = text
+        .strip_prefix("--")
+        .or_else(|| text.strip_prefix('-').filter(|_| options.single_dash_long));
+    if long.is_some_and(|name| options.long.contains(&name)) {
+        return Some(Taken::Next);
+    }
+    if text.starts_with("--") {
+        return Some(Taken::Unknown);
+    }
+    let cluster = &text[1..];
+    let mut letters = cluster.chars();
+    while let Some(letter) = letters.next() {
+        if options.short.contains(letter) {
+            return Some(if letters.as_str().is_empty() {
+                Taken::Next
+            } else {
+                Taken::Inline
+            });
+        }
+    }
+    if options.single_dash_long && cluster.chars().count() > 1 {
+        return Some(Taken::Unknown);
+    }
+    Some(Taken::Inline)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KUBECTL: ValueOptions = ValueOptions {
+        short: "ns",
+        long: &["namespace", "context"],
+        single_dash_long: false,
+    };
+
+    fn read(text: &str, unknown: UnknownOption) -> Vec<String> {
+        let words: Vec<Word> = text.split(' ').map(|word| Some(word.to_owned())).collect();
+        positionals(&words, &KUBECTL, unknown)
+            .into_iter()
+            .map(Option::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn options_and_their_values_are_skipped() {
+        let flag = UnknownOption::Flag;
+        assert_eq!(read("-n prod delete pod", flag), ["delete", "pod"]);
+        assert_eq!(read("-nprod delete pod", flag), ["delete", "pod"]);
+        assert_eq!(read("--namespace prod delete", flag), ["delete"]);
+        assert_eq!(read("--namespace=prod delete", flag), ["delete"]);
+        assert_eq!(read("-v delete", flag), ["delete"]);
+        assert_eq!(read("delete -- -n x", flag), ["delete", "-n", "x"]);
+    }
+
+    #[test]
+    fn an_unknown_option_is_read_both_ways() {
+        assert_eq!(
+            read("--weird x delete", UnknownOption::Flag),
+            ["x", "delete"]
+        );
+        assert_eq!(
+            read("--weird x delete", UnknownOption::TakesValue),
+            ["delete"]
+        );
+    }
+}
