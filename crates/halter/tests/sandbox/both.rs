@@ -88,6 +88,20 @@ async fn a_hidden_folder_reads_as_empty() {
 }
 
 #[tokio::test]
+async fn a_credential_file_the_policy_hides_cannot_be_read() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/.env"), SECRET).unwrap();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("work/.env"));
+    let run = run(&mut scratch.sandboxed_with(&rules), "cat .env").await;
+    assert!(!run.output.contains(SECRET), "{}", run.output);
+    assert_eq!(
+        fs::read_to_string(scratch.path("work/.env")).unwrap(),
+        SECRET
+    );
+}
+
+#[tokio::test]
 async fn a_direct_connection_fails() {
     let scratch = Scratch::new();
     // A listener outside on the loopback address stands in for any host. The sandbox has a

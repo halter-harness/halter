@@ -364,3 +364,97 @@ def test_the_command_names_the_vultr_key_when_it_is_missing(
 
     assert status == 1
     assert capsys.readouterr().err == "halter-end-batch: server kept: not set: VULTR_API_KEY\n"
+
+
+MODEL_KEY = "made-up-model-key-0123456789"
+
+
+def test_a_job_file_holding_a_key_keeps_the_server_and_uploads_nothing(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
+):
+    fake, api = cloud_api
+    jobs = make_jobs(tmp_path, "checks-a", "checks-b")
+    (jobs / "checks-b" / "task-1__abc").mkdir()
+    (jobs / "checks-b" / "task-1__abc" / "trial.log").write_text(f"key {MODEL_KEY}\n")
+    uploaded: list[str] = []
+
+    with pytest.raises(Refused) as refusal:
+        end_batch(jobs, server(api), lambda job: uploaded.append(job.name) or 0, [MODEL_KEY])
+
+    assert str(refusal.value) == "a key or a link is in checks-b/task-1__abc/trial.log"
+    assert MODEL_KEY not in str(refusal.value)
+    assert uploaded == []
+    assert fake.requests == []
+
+
+def test_jobs_without_the_key_are_uploaded_and_the_server_deleted(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
+):
+    _, api = cloud_api
+    jobs = make_jobs(tmp_path, "checks-a")
+    (jobs / "checks-a" / "job.log").write_text("no key here\n")
+
+    ended = end_batch(jobs, server(api), lambda job: 0, [MODEL_KEY])
+
+    assert ended.server_id == "11111111-aaaa"
+
+
+def test_the_command_keeps_the_server_when_a_job_holds_the_model_key(
+    tmp_path: Path,
+    cloud_api: tuple[FakeCloud, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = cloud_api
+    calls = fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
+    jobs = make_jobs(tmp_path, "checks-a")
+    (jobs / "checks-a" / "job.log").write_text(f"DEEPSEEK_API_KEY={MODEL_KEY}\n")
+    settings = tmp_path / "model.env"
+    settings.write_text(f"DEEPSEEK_API_KEY={MODEL_KEY}\n")
+
+    status = main(["--secret-settings", str(settings), str(jobs)])
+
+    assert status == 1
+    assert capsys.readouterr().err == (
+        "halter-end-batch: server kept: a key or a link is in checks-a/job.log\n"
+    )
+    assert not calls.exists()
+    assert fake.requests == []
+
+
+def test_the_command_keeps_the_server_when_the_key_file_cannot_be_read(
+    tmp_path: Path,
+    cloud_api: tuple[FakeCloud, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = cloud_api
+    calls = fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
+    missing = tmp_path / "model.env"
+
+    status = main(["--secret-settings", str(missing), str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 1
+    assert capsys.readouterr().err == (
+        f"halter-end-batch: server kept: {missing} could not be read: FileNotFoundError\n"
+    )
+    assert not calls.exists()
+    assert fake.requests == []
+
+
+def test_a_job_folder_that_cannot_be_searched_keeps_the_server(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str], monkeypatch: pytest.MonkeyPatch
+):
+    fake, api = cloud_api
+    jobs = make_jobs(tmp_path, "checks-a")
+
+    def refuse(path: object, flags: int) -> int:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr("os.open", refuse)
+
+    with pytest.raises(
+        Refused, match="^jobs not searched for keys: .*could not be read: PermissionError$"
+    ):
+        end_batch(jobs, server(api), lambda job: 0, [MODEL_KEY])
+    assert fake.requests == []

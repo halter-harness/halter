@@ -20,6 +20,7 @@ use crate::call_gate::{
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
+use crate::credential_files::CredentialFiles;
 use crate::event::{EndReason, Entry, Line, ToolStatus};
 use crate::gate_environment::GateEnvironment;
 use crate::limits::{Limits, Used};
@@ -90,6 +91,8 @@ pub struct SessionSetup<C> {
     /// The sandbox that runs the commands in the `os` setting, already checked. The `outside`
     /// setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
+    /// The credential files found in the workspace, which line 0 lists.
+    pub credential_files: CredentialFiles,
 }
 
 /// What a session tells its client.
@@ -403,7 +406,7 @@ fn create<C: Clock, M>(
         rules: setup.policy.rules.clone(),
         environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
     };
-    manifest.boundary = Some(boundary_with_sandbox(
+    let mut boundary = boundary_with_sandbox(
         session_boundary(
             setup.sandbox,
             setup.when_asked,
@@ -412,7 +415,9 @@ fn create<C: Clock, M>(
             &setup.environment_names,
         ),
         sandbox.as_ref(),
-    ));
+    );
+    boundary.credential_files = setup.credential_files;
+    manifest.boundary = Some(boundary);
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
         record,
