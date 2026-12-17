@@ -12,11 +12,11 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::approval::{DecidedBy, Decision, Finding, Question};
+use crate::approval::{DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer};
 use crate::boundary::Boundary;
 use crate::call_gate::{
-    CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_USER, REFUSED_WITH_NOBODY_TO_ASK,
-    findings_text, refusal,
+    CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER,
+    REFUSED_WITH_NOBODY_TO_ASK, findings_text, refusal,
 };
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
@@ -35,6 +35,10 @@ use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
+use crate::reviewer::{
+    Fallback, REVIEW_TIME, ReviewFacts, Reviewer, answer_in, no_answer, review_request,
+    reviewer_retired,
+};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session_boundary::session_boundary;
@@ -212,6 +216,9 @@ pub enum SessionError {
     /// in.
     #[error("the os setting needs a sandbox, and none was set up")]
     NoSandbox,
+    /// The session is set to `review` and was given no reviewer.
+    #[error("the review setting needs a reviewer, and none was set up")]
+    NoReviewer,
     /// A gated call waits for a person who answers later. The question is the record's last
     /// line and the prompt has not ended, so a resume that carries the decision goes on.
     #[error("call {call_id} waits for a decision: it {finding}")]
@@ -342,12 +349,13 @@ pub fn start<C, M>(
     setup: SessionSetup<C>,
     prompt: String,
     model: M,
+    reviewer: Option<Reviewer<M>>,
 ) -> Result<SessionHandle, SessionError>
 where
     C: Clock + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
-    let (parts, first_line) = create(setup, Mode::Headless, model)?;
+    let (parts, first_line) = create(setup, Mode::Headless, model, reviewer)?;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;
         session.run_prompt(1, prompt).await
@@ -371,12 +379,16 @@ where
 /// # Panics
 ///
 /// When called outside a Tokio runtime, as `tokio::spawn` does.
-pub fn open<C, M>(setup: SessionSetup<C>, model: M) -> Result<OpenSessionHandle, SessionError>
+pub fn open<C, M>(
+    setup: SessionSetup<C>,
+    model: M,
+    reviewer: Option<Reviewer<M>>,
+) -> Result<OpenSessionHandle, SessionError>
 where
     C: Clock + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
-    let (parts, first_line) = create(setup, Mode::Interactive, model)?;
+    let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer)?;
     let (events, commands, task) = spawn_task(parts, move |mut session| async move {
         session.announce(first_line).await;
         session.serve().await
@@ -393,8 +405,10 @@ fn create<C: Clock, M>(
     setup: SessionSetup<C>,
     mode: Mode,
     model: M,
+    reviewer: Option<Reviewer<M>>,
 ) -> Result<(Parts<C, M>, Line), SessionError> {
     let workspace = workspace_folder(&setup.workspace)?;
+    let review = review_setup(setup.when_asked, setup.sandbox, &setup.policy, reviewer)?;
     let Some(workspace_text) = workspace.to_str() else {
         return Err(SessionError::Workspace {
             path: setup.workspace,
@@ -403,7 +417,7 @@ fn create<C: Clock, M>(
     };
     let workspace_text = workspace_text.to_owned();
     let prices = setup.profile.price_usd_per_million_tokens;
-    let hidden_env: Vec<String> = setup.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(&setup.profile, review.as_ref());
     let mut manifest = Manifest::new(
         setup.session_id.clone(),
         setup.halter,
@@ -433,6 +447,9 @@ fn create<C: Clock, M>(
         sandbox.as_ref(),
     );
     boundary.credential_files = setup.credential_files;
+    boundary.reviewer = review
+        .as_ref()
+        .map(|review| review.reviewer.described(&manifest.profile.model.id));
     manifest.boundary = Some(boundary);
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
@@ -447,8 +464,45 @@ fn create<C: Clock, M>(
         prices,
         clock: setup.clock,
         model,
+        review,
     };
     Ok((parts, first_line))
+}
+
+/// The key variables no command may see: the session model's and the reviewer's.
+pub(crate) fn hidden_keys<M>(profile: &Profile, review: Option<&Review<M>>) -> Vec<String> {
+    let reviewer_key = review.and_then(|review| review.reviewer.profile.model.api_key_env.clone());
+    profile
+        .model
+        .api_key_env
+        .iter()
+        .cloned()
+        .chain(reviewer_key)
+        .collect()
+}
+
+/// The session's reviewer with what it is told a command can reach. A session set to `review`
+/// needs a reviewer; under any other setting none is kept.
+pub(crate) fn review_setup<M>(
+    when_asked: WhenAsked,
+    sandbox: SandboxSetting,
+    policy: &Policy,
+    reviewer: Option<Reviewer<M>>,
+) -> Result<Option<Review<M>>, SessionError> {
+    match (when_asked, reviewer) {
+        (WhenAsked::Review, None) => Err(SessionError::NoReviewer),
+        (WhenAsked::Review, Some(reviewer)) => Ok(Some(Review {
+            reviewer,
+            allowed_hosts: match sandbox {
+                SandboxSetting::Os => Some(policy.allowed_hosts.clone()),
+                SandboxSetting::Outside => None,
+            },
+        })),
+        (
+            WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow,
+            Some(_) | None,
+        ) => Ok(None),
+    }
 }
 
 /// The sandbox a session in `setting` runs its commands in: `given` in the `os` setting, where
@@ -499,6 +553,16 @@ pub(crate) struct Parts<C, M> {
     pub(crate) prices: Option<Prices>,
     pub(crate) clock: C,
     pub(crate) model: M,
+    /// The reviewer that answers under `review`, and what it is told a command can reach.
+    pub(crate) review: Option<Review<M>>,
+}
+
+/// A session's reviewer and what it is told a command can reach: the sandbox's hosts, or none
+/// in the `outside` setting.
+#[derive(Debug)]
+pub(crate) struct Review<M> {
+    pub(crate) reviewer: Reviewer<M>,
+    pub(crate) allowed_hosts: Option<Vec<String>>,
 }
 
 /// Starts a one-prompt session's task, which runs `body` on the session, and returns its handle.
@@ -551,6 +615,7 @@ where
         prices: parts.prices,
         clock: parts.clock,
         model: parts.model,
+        review: parts.review,
         inbox: Inbox {
             commands,
             open: true,
@@ -590,6 +655,7 @@ pub(crate) struct Session<C, M> {
     prices: Option<Prices>,
     clock: C,
     model: M,
+    review: Option<Review<M>>,
     inbox: Inbox,
     prompt: u32,
     prompt_started: Timestamp,
@@ -935,6 +1001,17 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 ends = Some(EndReason::TimeCap);
             }
             if ends.is_some() {
+                // A question left open for the reviewer is closed first, so the record never
+                // holds a question its call's result does not answer.
+                if let Asked::Open { asked_at, .. } = asked {
+                    self.write(Entry::ApprovalDecided {
+                        call_id: call.id.clone(),
+                        decision: Decision::Refused,
+                        decided_by: DecidedBy::Cancel,
+                        waited_ms: millis(self.since(asked_at)),
+                    })
+                    .await?;
+                }
                 self.write(not_run(call.id)).await?;
                 continue;
             }
@@ -945,8 +1022,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// Runs one call and writes its lines. Returns the reason the prompt ends, if the call was
     /// cut off by a cancel or by the prompt's time running out. What the call was `asked`
-    /// before a resume comes first: a refused call gets its result, and an open question fails
-    /// with `WaitingForDecision`. A shell call then meets the gate; one allowed before is not
+    /// before a resume comes first: a refused call gets its result, and a question a resume left
+    /// open for the reviewer goes to it, or to its fallback. A shell call then meets the gate; one allowed before is not
     /// asked about again, but a refuse rule still stops it.
     async fn run_call(
         &mut self,
@@ -962,11 +1039,28 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     findings,
                     decided_by,
                 } => return self.write_refusal(call.id, &findings, decided_by).await,
-                Asked::Open { findings, .. } => {
-                    return Err(SessionError::WaitingForDecision {
-                        call_id: call.id,
-                        finding: findings_text(&findings),
-                    });
+                Asked::Open {
+                    findings,
+                    asked_at,
+                    reviewed,
+                } => {
+                    let input = match &call.checked {
+                        Checked::Shell { input, .. } => input.clone(),
+                        Checked::Edit { .. } | Checked::Rejected(_) => {
+                            return Err(SessionError::WaitingForDecision {
+                                call_id: call.id,
+                                finding: findings_text(&findings),
+                            });
+                        }
+                    };
+                    let decided = self
+                        .reviewed_or_fallback(&call.id, &input, &findings, reviewed)
+                        .await?;
+                    asked = Asked::AnsweredOnResume {
+                        findings,
+                        asked_at,
+                        decided,
+                    };
                 }
                 Asked::AnsweredOnResume { .. } => {
                     asked = self.write_resume_decision(&call.id, asked).await?;
@@ -1038,7 +1132,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     finding: findings_text(&findings),
                 });
             }
-            WhenAsked::Ask | WhenAsked::Review => self.wait_for_person(call_id).await?,
+            WhenAsked::Ask => self.wait_for_person(call_id).await?,
+            WhenAsked::Review => {
+                self.reviewed_or_fallback(call_id, input, &findings, None)
+                    .await?
+            }
         };
         let waited = self.since(asked_at);
         self.prompt_started = self
@@ -1046,6 +1144,118 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .checked_add(waited)
             .unwrap_or(self.prompt_started);
         self.decide(call_id, &findings, decided, waited).await
+    }
+
+    /// Puts the question about `call_id` to the reviewer and returns its allow or deny. An
+    /// answer the reviewer already gave, `reviewed`, is used as it is, and a reviewer no longer
+    /// asked is skipped. A question with no answer goes to the fallback: the person, a stop with
+    /// `WaitingForDecision`, or a refusal. No answer never counts as yes. The person may answer
+    /// while the review runs, and a cancel refuses the call.
+    async fn reviewed_or_fallback(
+        &mut self,
+        call_id: &str,
+        input: &serde_json::Value,
+        findings: &[Finding],
+        reviewed: Option<ReviewAnswer>,
+    ) -> Result<(Decision, DecidedBy), SessionError> {
+        let Some(fallback) = self.review.as_ref().map(|review| review.reviewer.fallback) else {
+            return Err(SessionError::NoReviewer);
+        };
+        let answer = match reviewed {
+            Some(answer) => answer,
+            None if reviewer_retired(&self.log.lines) => no_answer(NoAnswerReason::NotAnAnswer),
+            None => match self.review_once(call_id, input, findings).await? {
+                Reviewed::Answer(answer) => answer,
+                Reviewed::ByPerson(decision) => return Ok((decision, DecidedBy::Person)),
+                Reviewed::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
+            },
+        };
+        match answer {
+            ReviewAnswer::Allow => return Ok((Decision::Allowed, DecidedBy::Reviewer)),
+            ReviewAnswer::Deny => return Ok((Decision::Refused, DecidedBy::Reviewer)),
+            ReviewAnswer::None { .. } => {}
+        }
+        match fallback {
+            Fallback::Person => self.wait_for_person(call_id).await,
+            Fallback::Wait => Err(SessionError::WaitingForDecision {
+                call_id: call_id.to_owned(),
+                finding: findings_text(findings),
+            }),
+            Fallback::Refuse => Ok((Decision::Refused, DecidedBy::RefuseSetting)),
+        }
+    }
+
+    /// Asks the reviewer about `call_id` in a fresh context and writes its review. A failed
+    /// call, a reply that is not allow or deny, or `REVIEW_TIME` passing is no answer. A message
+    /// that comes meanwhile is written at once. A cancel, or the person answering the question
+    /// first, drops the call, and the review is written as dropped with the tokens it used.
+    async fn review_once(
+        &mut self,
+        call_id: &str,
+        input: &serde_json::Value,
+        findings: &[Finding],
+    ) -> Result<Reviewed, SessionError> {
+        let Some(review) = self.review.as_ref() else {
+            return Err(SessionError::NoReviewer);
+        };
+        let folder = self.workspace.display().to_string();
+        let facts = ReviewFacts {
+            command: input["command"].as_str().unwrap_or_default(),
+            folder: &folder,
+            findings,
+            allowed_hosts: review.allowed_hosts.as_deref(),
+        };
+        let request = review_request(&review.reviewer.profile, &self.log.lines, &facts);
+        let started = self.clock.now();
+        // The reviewer's text is not shown as it arrives, so its receiver is dropped.
+        let (sink, _deltas) = DeltaSink::channel();
+        let call = review.reviewer.model.call(&request, &sink);
+        let out_of_time = self.clock.sleep(REVIEW_TIME);
+        tokio::pin!(call, out_of_time);
+        let dropped = || no_answer(NoAnswerReason::Dropped);
+        let (reviewed, answer, usage) = loop {
+            tokio::select! {
+                biased;
+                arrival = self.inbox.next() => match arrival {
+                    Arrival::Cancel => break (Reviewed::Cancelled, dropped(), sink.usage_seen()),
+                    Arrival::Message(text) => {
+                        let entry = Entry::UserMessage { prompt: self.prompt, text };
+                        self.log.write_now(&self.clock, entry)?;
+                    }
+                    Arrival::Decide { call_id: answered, decision } => {
+                        if answered == call_id {
+                            break (Reviewed::ByPerson(decision), dropped(), sink.usage_seen());
+                        }
+                    }
+                },
+                () = &mut out_of_time => {
+                    let answer = no_answer(NoAnswerReason::TimedOut);
+                    break (Reviewed::Answer(answer), answer, sink.usage_seen());
+                }
+                result = &mut call => {
+                    let (answer, usage) = match result {
+                        Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
+                        Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
+                    };
+                    break (Reviewed::Answer(answer), answer, usage);
+                }
+                () = self.log.send_one() => {}
+            }
+        };
+        // Tokens a provider never reported add nothing, as for the session's own failed calls.
+        let usage = usage.unwrap_or_default();
+        let profile = &review.reviewer.profile;
+        let entry = Entry::ApprovalReviewed {
+            call_id: call_id.to_owned(),
+            profile: review.reviewer.profile_path.clone(),
+            model: profile.model.id.clone(),
+            answer,
+            usage,
+            cost_usd: cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref()),
+            took_ms: millis(self.since(started)),
+        };
+        self.log.write(&self.clock, entry).await?;
+        Ok(reviewed)
     }
 
     /// Writes the decision a resume carries for `call_id`, and returns what the call was asked
@@ -1117,10 +1327,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let (text, ends) = match decided_by {
             DecidedBy::Cancel => (REFUSED_BY_A_STOP.to_owned(), Some(EndReason::Cancelled)),
             DecidedBy::RefuseSetting => (refusal(REFUSED_WITH_NOBODY_TO_ASK, findings), None),
-            DecidedBy::Person
-            | DecidedBy::Reviewer
-            | DecidedBy::AllowSetting
-            | DecidedBy::ResumeFlag => (refusal(REFUSED_BY_THE_USER, findings), None),
+            DecidedBy::Reviewer => (refusal(REFUSED_BY_THE_REVIEWER, findings), None),
+            DecidedBy::Person | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
+                (refusal(REFUSED_BY_THE_USER, findings), None)
+            }
         };
         let line = finished(call_id, ToolStatus::RefusedByBoundary, text);
         self.write(line).await?;
@@ -1578,6 +1788,8 @@ pub(crate) enum Asked {
     Open {
         findings: Vec<Finding>,
         asked_at: Timestamp,
+        /// What the reviewer already said about it, when a review line follows the question.
+        reviewed: Option<ReviewAnswer>,
     },
     /// An open question that a resume answers, by its flag or by the setting.
     AnsweredOnResume {
@@ -1592,6 +1804,16 @@ enum Answer {
     Allowed,
     /// The call was refused and has its result; the prompt ends for the reason given, if any.
     Refused(Option<EndReason>),
+}
+
+/// How a review ended.
+enum Reviewed {
+    /// The reviewer's answer, or its lack of one.
+    Answer(ReviewAnswer),
+    /// The person answered the question while the review ran.
+    ByPerson(Decision),
+    /// The prompt was stopped while the review ran.
+    Cancelled,
 }
 
 impl Inbox {
@@ -1741,6 +1963,59 @@ fn end_name(end: &EndReason) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named_reviewer() -> Reviewer<()> {
+        Reviewer {
+            model: (),
+            profile_path: "/home/example/.halter/reviewer.toml".to_owned(),
+            profile: Profile::from_toml(
+                "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\n\
+                 id = \"example-reviewer-1\"\nbase_url = \"http://localhost:8081/v1\"\n",
+            )
+            .expect("the profile is valid"),
+            fallback: Fallback::Person,
+        }
+    }
+
+    #[test]
+    fn a_reviewer_is_told_the_sandboxs_hosts_and_is_kept_only_under_review() {
+        let policy = Policy {
+            allowed_hosts: vec!["registry.example.org".to_owned()],
+            ..Policy::default()
+        };
+        let os = review_setup(
+            WhenAsked::Review,
+            SandboxSetting::Os,
+            &policy,
+            Some(named_reviewer()),
+        )
+        .expect("a named reviewer sets up");
+        assert_eq!(
+            os.and_then(|review| review.allowed_hosts),
+            Some(vec!["registry.example.org".to_owned()])
+        );
+        let outside = review_setup(
+            WhenAsked::Review,
+            SandboxSetting::Outside,
+            &policy,
+            Some(named_reviewer()),
+        )
+        .expect("a named reviewer sets up");
+        assert!(outside.is_some_and(|review| review.allowed_hosts.is_none()));
+        for other in [
+            WhenAsked::Ask,
+            WhenAsked::Wait,
+            WhenAsked::Refuse,
+            WhenAsked::Allow,
+        ] {
+            let kept = review_setup(other, SandboxSetting::Os, &policy, Some(named_reviewer()));
+            assert!(matches!(kept, Ok(None)), "{other:?}");
+        }
+        assert!(matches!(
+            review_setup::<()>(WhenAsked::Review, SandboxSetting::Os, &policy, None),
+            Err(SessionError::NoReviewer)
+        ));
+    }
 
     fn piece(text: &str) -> Piece {
         Piece {

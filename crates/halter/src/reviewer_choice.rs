@@ -1,0 +1,255 @@
+//! The reviewer a session set to `review` asks: read from the profile the user's policy names,
+//! with who answers in its place.
+
+use std::path::Path;
+
+use halter_core::manifest::ProfileDefaults;
+use halter_core::policy::Policy;
+use halter_core::profile::Profile;
+use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::when_asked::WhenAsked;
+
+use crate::adapter::Adapter;
+use crate::exit::Outcome;
+use crate::model_catalog::ProviderList;
+use crate::run::profile;
+use crate::when_asked_choice::{Answering, WhenAskedChoice};
+
+/// Said when the reviewer is the session's own model.
+pub(crate) const SAME_MODEL_WARNING: &str = "halter: the reviewer is the model the session \
+runs on; a reviewer at least as strong, from another family, catches more";
+
+/// Who answers a question the reviewer gives no answer to: the refuse setting when the flag
+/// says `review,refuse`, else the person, at the terminal or later.
+pub(crate) fn fallback(flag: Option<WhenAskedChoice>, answering: Answering) -> Fallback {
+    match (flag, answering) {
+        (Some(WhenAskedChoice::ReviewRefuse), _) => Fallback::Refuse,
+        (_, Answering::AtTheTerminal) => Fallback::Person,
+        (_, Answering::Later) => Fallback::Wait,
+    }
+}
+
+/// The reviewer for a session set to `when_asked`, or none for any setting but `review`. Reads
+/// the profile the policy's `[review]` table names, fills its prices from `list_for` as of
+/// `today`, and sets up its adapter with its own key. Fails when the policy names no reviewer,
+/// or its profile or key can't be read, so the session doesn't start.
+pub(crate) fn reviewer(
+    when_asked: WhenAsked,
+    policy: &Policy,
+    fallback: Fallback,
+    today: &str,
+    list_for: impl FnOnce(&'static str) -> ProviderList,
+) -> Result<Option<Reviewer<Adapter>>, Outcome> {
+    match when_asked {
+        WhenAsked::Review => {}
+        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => return Ok(None),
+    }
+    let Some(review) = &policy.review else {
+        return Err(Outcome::CannotRun(
+            "the review setting needs a reviewer: name its profile under [review] in the \
+             policy file"
+                .to_owned(),
+        ));
+    };
+    let (profile, _) = read_profile(&review.profile, today, list_for)?;
+    let model = Adapter::new(&profile.model)
+        .map_err(|error| Outcome::CannotRun(format!("the reviewer: {error}")))?;
+    Ok(Some(Reviewer {
+        model,
+        profile_path: review.profile.display().to_string(),
+        profile,
+        fallback,
+    }))
+}
+
+/// Reads the reviewer's profile as a session's profile is read, with each failure saying it
+/// is the reviewer's.
+fn read_profile(
+    path: &Path,
+    today: &str,
+    list_for: impl FnOnce(&'static str) -> ProviderList,
+) -> Result<(Profile, Option<ProfileDefaults>), Outcome> {
+    profile(path, None, None, today, list_for).map_err(|outcome| {
+        if let Outcome::CannotRun(text) = outcome {
+            Outcome::CannotRun(format!("the reviewer: {text}"))
+        } else {
+            outcome
+        }
+    })
+}
+
+/// `SAME_MODEL_WARNING` when `reviewer` runs on `session_model`, the model id the session runs
+/// on.
+pub(crate) fn same_model_warning<M>(
+    reviewer: Option<&Reviewer<M>>,
+    session_model: &str,
+) -> Option<&'static str> {
+    reviewer
+        .filter(|reviewer| reviewer.profile.model.id == session_model)
+        .map(|_| SAME_MODEL_WARNING)
+}
+
+/// Says `SAME_MODEL_WARNING` on standard error when the reviewer runs on `session_model`.
+#[expect(
+    clippy::print_stderr,
+    reason = "the warning goes to the terminal before the session starts"
+)]
+pub(crate) fn warn_of_same_model<M>(reviewer: Option<&Reviewer<M>>, session_model: &str) {
+    if let Some(warning) = same_model_warning(reviewer, session_model) {
+        eprintln!("{warning}");
+    }
+}
+
+/// The key variables a sandboxed command must not see: the session model's, and the key of the
+/// reviewer the policy names, whichever setting the session runs with. A reviewer profile that
+/// can't be read names no key here; a session set to `review` then fails to start on it.
+pub(crate) fn hidden_keys(session_key: Option<&String>, policy: &Policy) -> Vec<String> {
+    let reviewer_key = policy
+        .review
+        .as_ref()
+        .and_then(|review| std::fs::read_to_string(&review.profile).ok())
+        .and_then(|text| Profile::from_toml(&text).ok())
+        .and_then(|profile| profile.model.api_key_env);
+    session_key
+        .cloned()
+        .into_iter()
+        .chain(reviewer_key)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use halter_core::policy::ReviewSettings;
+
+    use super::*;
+    use crate::model_catalog;
+
+    /// A reviewer profile in a fresh file named after `name`, with no key variable, since a
+    /// test must not depend on the machine's environment.
+    fn profile_file(name: &str, id: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "halter-reviewer-{}-{name}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            format!(
+                "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\nid = \"{id}\"\n\
+                 base_url = \"http://localhost:8081/v1\"\n"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    fn policy_naming(profile: Option<PathBuf>) -> Policy {
+        Policy {
+            review: profile.map(|profile| ReviewSettings {
+                profile,
+                send_files: true,
+            }),
+            ..Policy::default()
+        }
+    }
+
+    fn read(when_asked: WhenAsked, policy: &Policy) -> Result<Option<Reviewer<Adapter>>, Outcome> {
+        reviewer(
+            when_asked,
+            policy,
+            Fallback::Wait,
+            "2026-12-17",
+            model_catalog::built_in,
+        )
+    }
+
+    #[test]
+    fn review_with_no_reviewer_named_does_not_start() {
+        let Err(Outcome::CannotRun(text)) = read(WhenAsked::Review, &policy_naming(None)) else {
+            panic!("a session set to review needs a reviewer");
+        };
+        assert!(text.contains("[review]"), "{text}");
+    }
+
+    #[test]
+    fn a_reviewer_profile_that_cant_be_read_stops_the_session_and_says_whose_it_is() {
+        let missing = std::env::temp_dir().join("halter-reviewer-no-such-profile.toml");
+        let Err(Outcome::CannotRun(text)) = read(WhenAsked::Review, &policy_naming(Some(missing)))
+        else {
+            panic!("an unreadable reviewer profile stops the session");
+        };
+        assert!(
+            text.starts_with("the reviewer: cannot read the profile"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_named_reviewer_is_read_only_under_review() {
+        let path = profile_file("named", "example-reviewer-1");
+        let policy = policy_naming(Some(path.clone()));
+        let read_one = read(WhenAsked::Review, &policy);
+        let none = read(WhenAsked::Wait, &policy);
+        std::fs::remove_file(&path).unwrap();
+        let named = read_one.ok().flatten().expect("the reviewer is read");
+        assert_eq!(named.profile.model.id, "example-reviewer-1");
+        assert_eq!(named.profile_path, path.display().to_string());
+        assert_eq!(named.fallback, Fallback::Wait);
+        assert!(matches!(none, Ok(None)));
+    }
+
+    #[test]
+    fn the_flag_review_refuse_refuses_what_the_reviewer_does_not_answer() {
+        for answering in [Answering::AtTheTerminal, Answering::Later] {
+            assert_eq!(
+                fallback(Some(WhenAskedChoice::ReviewRefuse), answering),
+                Fallback::Refuse
+            );
+        }
+        assert_eq!(
+            fallback(Some(WhenAskedChoice::Review), Answering::AtTheTerminal),
+            Fallback::Person
+        );
+        assert_eq!(fallback(None, Answering::Later), Fallback::Wait);
+    }
+
+    #[test]
+    fn a_reviewer_on_the_sessions_model_is_warned_of() {
+        let path = profile_file("same", "example-model-1");
+        let named = read(WhenAsked::Review, &policy_naming(Some(path.clone())));
+        std::fs::remove_file(&path).unwrap();
+        let named = named.ok().flatten();
+        assert_eq!(
+            same_model_warning(named.as_ref(), "example-model-1"),
+            Some(SAME_MODEL_WARNING)
+        );
+        assert_eq!(same_model_warning(named.as_ref(), "example-model-2"), None);
+        assert_eq!(same_model_warning::<Adapter>(None, "example-model-1"), None);
+    }
+
+    #[test]
+    fn the_reviewers_key_is_hidden_from_commands_whatever_the_setting() {
+        let path =
+            std::env::temp_dir().join(format!("halter-reviewer-{}-keyed.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"example-reviewer-1\"\n\
+             api_key_env = \"EXAMPLE_REVIEWER_KEY\"\neffort = \"low\"\n",
+        )
+        .unwrap();
+        let hidden = hidden_keys(
+            Some(&"EXAMPLE_SESSION_KEY".to_owned()),
+            &policy_naming(Some(path.clone())),
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(hidden, ["EXAMPLE_SESSION_KEY", "EXAMPLE_REVIEWER_KEY"]);
+        assert_eq!(
+            hidden_keys(
+                Some(&"EXAMPLE_SESSION_KEY".to_owned()),
+                &policy_naming(None)
+            ),
+            ["EXAMPLE_SESSION_KEY"]
+        );
+    }
+}

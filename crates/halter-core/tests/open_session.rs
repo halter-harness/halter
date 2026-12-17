@@ -228,7 +228,7 @@ struct Opened {
 impl Opened {
     fn new(scratch: &Scratch, model: impl ModelClient + Send + Sync + 'static) -> Opened {
         Opened {
-            handle: open(setup(scratch), model).expect("the session opens"),
+            handle: open(setup(scratch), model, None).expect("the session opens"),
             lines: Vec::new(),
         }
     }
@@ -448,7 +448,13 @@ async fn a_one_prompt_session_also_reads_a_message_before_it_ends() {
         script: ScriptedModel::new(vec![done("first"), done("leap years too")]),
         permits: Arc::new(Semaphore::new(0)),
     };
-    let mut handle = start(setup(&scratch), "check the dates".to_owned(), model.clone()).unwrap();
+    let mut handle = start(
+        setup(&scratch),
+        "check the dates".to_owned(),
+        model.clone(),
+        None,
+    )
+    .unwrap();
 
     within_patience(async {
         while let Some(event) = handle.events.recv().await {
@@ -643,6 +649,7 @@ async fn a_session_cut_after_any_line_with_a_message_mid_run_resumes_to_the_same
             resume_setup,
             None,
             ByTurnModel(crash_script(&command)),
+            None,
         )
         .unwrap();
         let end = within_patience(async {
@@ -822,7 +829,7 @@ async fn a_message_that_comes_as_a_cap_ends_the_prompt_is_kept_for_the_next_prom
     session_setup.limits.max_turns = 1;
     let model = ScriptedModel::new(vec![filling_reply("true"), done("leap years too")]);
     let mut session = Opened {
-        handle: open(session_setup, model.clone()).unwrap(),
+        handle: open(session_setup, model.clone(), None).unwrap(),
         lines: Vec::new(),
     };
 
@@ -900,7 +907,7 @@ async fn a_message_during_a_retry_wait_is_recorded_and_read_by_a_later_turn() {
         done("leap years too"),
     ]);
     let mut session = Opened {
-        handle: open(session_setup, model.clone()).unwrap(),
+        handle: open(session_setup, model.clone(), None).unwrap(),
         lines: Vec::new(),
     };
 

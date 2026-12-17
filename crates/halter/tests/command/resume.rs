@@ -187,6 +187,31 @@ fn a_policy_file_broken_after_the_run_stops_the_resume_before_the_record_is_touc
     assert_eq!(fs::read(&record).unwrap(), before);
 }
 
+#[test]
+fn a_resume_set_to_review_with_no_reviewer_stops_before_the_record_is_touched() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    let record = scratch
+        .sessions()
+        .join(scratch.session_id())
+        .join("record.jsonl");
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&record)
+        .unwrap()
+        .write_all(b"{\"seq\":9")
+        .unwrap();
+    let before = fs::read(&record).unwrap();
+
+    let second = output(scratch.resume(&[SECOND, "--when-asked", "review"]));
+
+    assert_eq!(second.status.code(), Some(2));
+    let line = last_error_line(&second);
+    assert!(line.contains("needs a reviewer"), "{line}");
+    assert_eq!(fs::read(&record).unwrap(), before);
+}
+
 /// The boundary each `session_resumed` line of the only session records.
 fn resumed_boundaries(scratch: &Scratch) -> Vec<Option<Box<Boundary>>> {
     scratch

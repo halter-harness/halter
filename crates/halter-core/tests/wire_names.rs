@@ -440,13 +440,22 @@ fn review_answers_are_written_under_answer() {
             },
             json!({"answer": "none", "reason": "not_an_answer"}),
         ),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::Dropped,
+            },
+            json!({"answer": "none", "reason": "dropped"}),
+        ),
     ] {
         match answer {
             ReviewAnswer::Allow
             | ReviewAnswer::Deny
             | ReviewAnswer::None {
                 reason:
-                    NoAnswerReason::TimedOut | NoAnswerReason::ModelFailed | NoAnswerReason::NotAnAnswer,
+                    NoAnswerReason::TimedOut
+                    | NoAnswerReason::ModelFailed
+                    | NoAnswerReason::NotAnAnswer
+                    | NoAnswerReason::Dropped,
             } => {}
         }
         assert_eq!(written(&answer), expected);
