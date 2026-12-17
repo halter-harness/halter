@@ -12,8 +12,8 @@
 # http://localhost:6006. Harbor stops a job when Phoenix fails part way, and the job's resume runs
 # the trials it cancelled, without Phoenix if it still does not answer. Then the batch starts
 # itself again as a systemd unit, so it keeps going when the SSH session ends or Ctrl+C is
-# pressed, and a deadline timer ends the batch if it hangs. Each job runs, then gets its one resume, and then
-# halter-end-batch uploads every job to Harbor Hub and deletes the server.
+# pressed, and a deadline timer ends the batch if it hangs. Each job runs, then gets its one
+# resume, and then halter-end-batch uploads every job to Harbor Hub and deletes the server.
 # Follow it with: journalctl -u halter-batch -f
 
 set -euo pipefail
@@ -27,8 +27,9 @@ commands_file="$repo/job-files/batch-commands.txt"
 builds="$repo/builds"
 datasets="$repo/datasets"
 phoenix_image=arizephoenix/phoenix:version-23.0.0
-# Longer than any batch should take, so it only fires when one hangs.
-deadline=40h
+# Hours each experiment adds to the deadline: longer than one experiment should take, so the
+# timer only fires when a batch hangs.
+deadline_hours_per_experiment=40
 
 export PATH="/root/.local/bin:/root/.cargo/bin:$PATH"
 
@@ -115,7 +116,12 @@ plan_batch() {
     echo "halter-plan-jobs printed no job" >&2
     exit 1
   fi
-  # A job gets one resume. Running a batch again would give its jobs a second one.
+  # A job gets one resume. Running a batch again, or naming an experiment twice, would give its
+  # jobs a second one.
+  if [ -n "$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' "$commands_file" | sort | uniq -d)" ]; then
+    echo "An experiment is named twice in this batch" >&2
+    exit 1
+  fi
   local job
   for job in $(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' "$commands_file"); do
     if [ -e "$job" ]; then
@@ -154,7 +160,8 @@ start_phoenix() {
 
 start_batch() {
   if ! systemctl is-active --quiet halter-deadline.timer; then
-    systemd-run --collect --unit halter-deadline --on-active="$deadline" --setenv=HOME=/root \
+    systemd-run --collect --unit halter-deadline --setenv=HOME=/root \
+      --on-active="$((deadline_hours_per_experiment * $#))h" \
       --property=EnvironmentFile="$settings" "$end_batch" "$jobs"
   fi
   # The cloud key stays out of the batch's own environment: only halter-end-batch reads it. The
@@ -214,4 +221,4 @@ if [ "${#experiments[@]}" -eq 0 ]; then
 fi
 plan_batch "${experiments[@]}"
 start_phoenix
-start_batch
+start_batch "${experiments[@]}"
