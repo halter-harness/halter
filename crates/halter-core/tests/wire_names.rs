@@ -3,8 +3,11 @@
 //! Clients and the Python tools match on these names, so a rename is a change to the record
 //! format. Each list names every variant, so a new one fails to compile until it is added here.
 
+use halter_core::boundary::Rule;
 use halter_core::event::{EndReason, ToolStatus};
 use halter_core::model::{Block, Effort, ModelFailure, Provider, StopReason};
+use halter_core::network_use::HostRefusal;
+use halter_core::sandbox_setting::SandboxSetting;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -22,6 +25,7 @@ fn tool_statuses_are_written_in_snake_case() {
         (ToolStatus::NotRun, "not_run"),
         (ToolStatus::Rejected, "rejected"),
         (ToolStatus::Unknown, "unknown"),
+        (ToolStatus::RefusedByBoundary, "refused"),
     ] {
         // A match with no catch-all arm, so a new status does not compile until it is listed.
         match status {
@@ -31,7 +35,8 @@ fn tool_statuses_are_written_in_snake_case() {
             | ToolStatus::Cancelled
             | ToolStatus::NotRun
             | ToolStatus::Rejected
-            | ToolStatus::Unknown => {}
+            | ToolStatus::Unknown
+            | ToolStatus::RefusedByBoundary => {}
         }
         assert_eq!(written(&status), json!(name));
     }
@@ -203,4 +208,74 @@ fn a_malformed_tool_call_keeps_the_text_the_model_wrote() {
     assert_eq!(written(&block), expected);
     let read: Block = serde_json::from_value(expected).unwrap();
     assert_eq!(read, block);
+}
+
+#[test]
+fn sandbox_settings_have_their_written_names() {
+    for (sandbox, name) in [
+        (SandboxSetting::Os, "os"),
+        (SandboxSetting::Outside, "outside"),
+    ] {
+        match sandbox {
+            SandboxSetting::Os | SandboxSetting::Outside => {}
+        }
+        assert_eq!(written(&sandbox), json!(name));
+    }
+}
+
+#[test]
+fn rules_are_written_under_rule_with_their_value() {
+    let words = || vec!["npm".to_owned(), "publish".to_owned()];
+    for (rule, expected) in [
+        (
+            Rule::Frozen {
+                path: "/work/shop/Makefile".to_owned(),
+            },
+            json!({"rule": "frozen", "path": "/work/shop/Makefile"}),
+        ),
+        (
+            Rule::RefusedHost {
+                host: "*.example.net".to_owned(),
+            },
+            json!({"rule": "refused_host", "host": "*.example.net"}),
+        ),
+        (
+            Rule::Refuse { words: words() },
+            json!({"rule": "refuse", "words": ["npm", "publish"]}),
+        ),
+        (
+            Rule::Ask { words: words() },
+            json!({"rule": "ask", "words": ["npm", "publish"]}),
+        ),
+    ] {
+        match &rule {
+            Rule::Frozen { .. }
+            | Rule::RefusedHost { .. }
+            | Rule::Refuse { .. }
+            | Rule::Ask { .. } => {}
+        }
+        assert_eq!(written(&rule), expected);
+        let read: Rule = serde_json::from_value(expected).unwrap();
+        assert_eq!(read, rule);
+    }
+}
+
+#[test]
+fn host_refusals_have_their_written_names() {
+    for (refusal, name) in [
+        (HostRefusal::BadForm, "bad_form"),
+        (HostRefusal::Rule, "rule"),
+        (HostRefusal::NotAllowed, "not_allowed"),
+        (HostRefusal::PrivateAddress, "private_address"),
+        (HostRefusal::LookupFailed, "lookup_failed"),
+    ] {
+        match refusal {
+            HostRefusal::BadForm
+            | HostRefusal::Rule
+            | HostRefusal::NotAllowed
+            | HostRefusal::PrivateAddress
+            | HostRefusal::LookupFailed => {}
+        }
+        assert_eq!(written(&refusal), json!(name));
+    }
 }

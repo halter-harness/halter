@@ -866,6 +866,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             bytes_left_out: run.bytes_left_out,
             output: run.output,
             output_file: run.output_file,
+            network: None,
         })
         .await?;
         Ok(ends)
@@ -977,6 +978,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             duration_ms: Some(millis(self.since(began))),
             bytes_left_out: 0,
             output_file: None,
+            network: None,
         })
         .await
     }
@@ -1335,6 +1337,7 @@ fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
         duration_ms: None,
         bytes_left_out: 0,
         output_file: None,
+        network: None,
     }
 }
 
