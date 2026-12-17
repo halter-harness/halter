@@ -283,6 +283,7 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
             "rules.refused_hosts[0]",
         ),
         ("when_asked = \"allow\"\n", "when_asked"),
+        ("when_asked = \"review\"\n", "when_asked"),
         ("[review]\nprofile = \"reviewer.toml\"\n", "review.profile"),
         (
             "[[project]]\npath = \"~/code/x\"\nhidden = [\".env\", \"../.env\"]\n",
@@ -453,7 +454,9 @@ fn each_answer_but_allow_may_be_the_policys_default() {
         ("refuse", WhenAsked::Refuse),
         ("review", WhenAsked::Review),
     ] {
-        scratch.write_user(&format!("when_asked = \"{word}\"\n"));
+        scratch.write_user(&format!(
+            "when_asked = \"{word}\"\n[review]\nprofile = \"/srv/reviewer.toml\"\n"
+        ));
         assert_eq!(scratch.read().unwrap().when_asked, Some(expected), "{word}");
     }
     scratch.write_user("when_asked = \"yes\"\n");
@@ -470,6 +473,18 @@ fn a_reviewer_profile_a_command_could_write_is_refused() {
     fs::create_dir_all(scratch.home().join("elsewhere")).unwrap();
     // A link outside the workspace that leads into it is followed.
     std::os::unix::fs::symlink(scratch.workspace(), scratch.home().join("shop-link")).unwrap();
+    // A link to something that does not exist yet could be made to lead anywhere by creating
+    // its target, so where it ends cannot be known.
+    std::os::unix::fs::symlink(
+        scratch.workspace().join("missing"),
+        scratch.home().join("dangling"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        scratch.workspace().join("reviewer.toml"),
+        scratch.home().join("dangling-file.toml"),
+    )
+    .unwrap();
     let project = "[[project]]\npath = \"~/code/shop\"\nwritable = [\"~/data/shop\"]\n";
     for profile in [
         "~/code/shop/reviewer.toml",
@@ -478,6 +493,8 @@ fn a_reviewer_profile_a_command_could_write_is_refused() {
         "~/shop-link/reviewer.toml",
         "~/not-there/../code/shop/reviewer.toml",
         "~/elsewhere/../code/shop/reviewer.toml",
+        "~/dangling/reviewer.toml",
+        "~/dangling-file.toml",
     ] {
         scratch.write_user(&format!("[review]\nprofile = \"{profile}\"\n{project}"));
         let error = scratch.read().unwrap_err();

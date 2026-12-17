@@ -404,6 +404,12 @@ fn apply_user_file(
                 .to_owned(),
         ));
     }
+    if file.when_asked == Some(WhenAsked::Review) && file.review.is_none() {
+        return Err(bad(
+            "when_asked",
+            "review needs a [review] table that names the reviewer's profile".to_owned(),
+        ));
+    }
     policy.when_asked = file.when_asked;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")
         .map_err(|(key, problem)| bad(&key, problem))?;
@@ -464,7 +470,7 @@ fn apply_user_file(
             return Err(bad(
                 "review.profile",
                 "it lies in the workspace or a writable folder, where a command could change \
-                 which model answers, or has .. in it"
+                 which model answers, or its place cannot be known"
                     .to_owned(),
             ));
         }
@@ -477,8 +483,8 @@ fn apply_user_file(
 }
 
 /// Whether `profile` lies outside the workspace and each of `writable`, once links are followed
-/// as far as each path exists. A profile path with `..` in it is never taken, since the part
-/// after a missing folder cannot be placed.
+/// as far as each path exists. A profile path with `..` in it, or one that passes through a link
+/// that leads nowhere, is never taken, since where it ends cannot be known.
 fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBuf]) -> bool {
     if profile
         .components()
@@ -486,31 +492,39 @@ fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBu
     {
         return false;
     }
-    let profile = resolved(profile);
+    let Some(profile) = resolved(profile) else {
+        return false;
+    };
     !profile.starts_with(workspace)
         && writable
             .iter()
-            .all(|folder| !profile.starts_with(resolved(folder)))
+            .all(|folder| resolved(folder).is_some_and(|folder| !profile.starts_with(folder)))
 }
 
 /// `path` with the links of its longest part that exists followed, and the rest as written, so a
-/// file that does not exist yet is still placed behind any link above it.
-fn resolved(path: &Path) -> PathBuf {
+/// file that does not exist yet is still placed behind any link above it. None when a part is a
+/// link that leads nowhere, since a command could create what it leads to.
+fn resolved(path: &Path) -> Option<PathBuf> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {
         if let Ok(found) = fs::canonicalize(existing) {
-            return missing
-                .iter()
-                .rev()
-                .fold(found, |path, name| path.join(name));
+            return Some(
+                missing
+                    .iter()
+                    .rev()
+                    .fold(found, |path, name| path.join(name)),
+            );
+        }
+        if fs::symlink_metadata(existing).is_ok() {
+            return None;
         }
         match (existing.parent(), existing.file_name()) {
             (Some(parent), Some(name)) => {
                 missing.push(name);
                 existing = parent;
             }
-            _ => return path.to_owned(),
+            _ => return Some(path.to_owned()),
         }
     }
 }
