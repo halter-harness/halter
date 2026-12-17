@@ -128,6 +128,8 @@ fn retry_promised(chain: &[&Line]) -> bool {
             Entry::SessionStarted(_)
             | Entry::UserMessage { .. }
             | Entry::TurnStarted { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalDecided { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::SessionResumed { .. }
@@ -177,6 +179,8 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::PromptStarted { .. }
         | Entry::UserMessage { .. }
         | Entry::TurnStarted { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalDecided { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::ContextCleared { .. }
@@ -211,6 +215,8 @@ fn text_bytes(entry: &Entry) -> u64 {
         Entry::TurnStarted { .. }
         | Entry::ModelCallFailed { .. }
         | Entry::ModelCallStopped { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalDecided { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }

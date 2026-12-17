@@ -3,6 +3,8 @@
 //! It depends on no HTTP client and on no other Halter crate, so no model provider's code can
 //! reach the loop. The provider adapters live in `halter-models`.
 
+pub mod approval;
+pub mod boundary;
 pub mod clearing;
 pub mod clock;
 pub mod context;
@@ -13,6 +15,7 @@ pub mod limits;
 pub mod manifest;
 pub mod meter;
 pub mod model;
+pub mod network_use;
 pub mod profile;
 pub mod project_instructions;
 mod prompt;

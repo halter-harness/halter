@@ -90,6 +90,7 @@ impl Record {
             duration_ms: Some(1),
             bytes_left_out: 0,
             output_file: None,
+            network: None,
         })
     }
 

@@ -7,14 +7,17 @@ use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::approval::{DecidedBy, Decision, Question};
+use crate::boundary::Boundary;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
+use crate::network_use::NetworkUse;
 
 /// The version of the record format this build writes.
 ///
-/// Adding an optional field or a new kind of line keeps the version. Removing a field, renaming
-/// one or changing what one means raises it. A tool that only reads a record skips what it does
+/// Adding an optional field, a new kind of line or a new way a tool call can end keeps the
+/// version. Removing a field, renaming one or changing what one means raises it. A tool that only reads a record skips what it does
 /// not know. This crate's reader is stricter: it refuses a record in another format, a line it
 /// cannot parse and a field it does not know, because a resume that skipped one could repeat an
 /// action. Only a last line that is not JSON at all is cut off, as a write cut short.
@@ -120,6 +123,31 @@ pub enum Entry {
         /// The reply as the provider sent it, to be sent back on later turns.
         provider_content: ProviderContent,
     },
+    /// A call needs a decision before it runs, or before its result is written.
+    ///
+    /// A question about a command comes before the call's `tool_call_started` line, since
+    /// nothing has run. A question about hosts comes between that line and the call's result,
+    /// since the command has run.
+    ApprovalRequested {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// The SHA-256 of the call's input as the reply holds it, in lowercase hex. An approval
+        /// holds for this input only.
+        input_sha256: String,
+        /// What is asked.
+        question: Question,
+    },
+    /// A question was answered. It follows the question for the same call.
+    ApprovalDecided {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// The answer.
+        decision: Decision,
+        /// Who or what answered.
+        decided_by: DecidedBy,
+        /// How long the session waited for the answer, across every process that held it.
+        waited_ms: u64,
+    },
     /// A tool is about to run. Written before the tool starts, so a resume knows it may have run.
     ToolCallStarted {
         /// The id of the tool call in the reply.
@@ -161,6 +189,13 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "String")]
         output_file: Option<String>,
+        /// The hosts the call's commands reached and were refused through the proxy, or none
+        /// when the session has no proxy.
+        // Left out of the line when absent, so a result without it reads and writes the same
+        // bytes as before the field existed, and the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "NetworkUse")]
+        network: Option<NetworkUse>,
     },
     /// Old tool output was cleared to keep the requests inside the model's window. From here
     /// on, the output of every result up to `through_seq` is replaced in each request by a line
@@ -183,6 +218,11 @@ pub enum Entry {
         calls_in_doubt: Vec<String>,
         /// The caps for this process.
         limits: Limits,
+        /// The boundary this process read, or none when it is the same as line 0's.
+        // Left out of the line when absent, so a resume without it writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Boundary")]
+        boundary: Option<Box<Boundary>>,
     },
     /// A prompt ended. The session can take another prompt after this.
     PromptEnded {
@@ -216,6 +256,12 @@ pub enum ToolStatus {
     Rejected,
     /// The harness stopped while the tool ran, and nobody can tell how far it got.
     Unknown,
+    /// The boundary refused the call: a rule, the refuse setting or a person's answer. Nothing
+    /// ran.
+    // Not the end reason `Refused`, which is the model declining a task, so the code names
+    // the two apart.
+    #[serde(rename = "refused")]
+    RefusedByBoundary,
 }
 
 /// Why a prompt ended.

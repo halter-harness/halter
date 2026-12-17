@@ -221,6 +221,8 @@ impl Messages {
             Entry::SessionStarted(_)
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalDecided { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }

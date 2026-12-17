@@ -121,6 +121,7 @@ where
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt,
         limits: setup.limits,
+        boundary: None,
     };
     let parts = Parts {
         record: reopened.record,
@@ -150,6 +151,7 @@ fn keep_cut_count<C: Clock>(
             bytes_cut: reopened.bytes_cut,
             calls_in_doubt: Vec::new(),
             limits: setup.limits,
+            boundary: None,
         };
         reopened.record.append(setup.clock.now(), entry)?;
     }
@@ -324,6 +326,8 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::UserMessage { .. }
         | Entry::TurnStarted { .. }
         | Entry::AssistantMessage { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalDecided { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::ContextCleared { .. }
@@ -550,6 +554,7 @@ mod tests {
             duration_ms: Some(5),
             bytes_left_out: 0,
             output_file: None,
+            network: None,
         }
     }
 
@@ -578,6 +583,7 @@ mod tests {
                 max_seconds: 60,
                 max_cost_usd: None,
             },
+            boundary: None,
         }
     }
 

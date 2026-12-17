@@ -3,8 +3,11 @@
 //! Clients and the Python tools match on these names, so a rename is a change to the record
 //! format. Each list names every variant, so a new one fails to compile until it is added here.
 
+use halter_core::approval::{DecidedBy, Decision, Effect, Finding, Question, UnreadableReason};
+use halter_core::boundary::{Rule, SandboxSetting, WhenAsked};
 use halter_core::event::{EndReason, ToolStatus};
 use halter_core::model::{Block, Effort, ModelFailure, Provider, StopReason};
+use halter_core::network_use::HostRefusal;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -22,6 +25,7 @@ fn tool_statuses_are_written_in_snake_case() {
         (ToolStatus::NotRun, "not_run"),
         (ToolStatus::Rejected, "rejected"),
         (ToolStatus::Unknown, "unknown"),
+        (ToolStatus::RefusedByBoundary, "refused"),
     ] {
         // A match with no catch-all arm, so a new status does not compile until it is listed.
         match status {
@@ -31,7 +35,8 @@ fn tool_statuses_are_written_in_snake_case() {
             | ToolStatus::Cancelled
             | ToolStatus::NotRun
             | ToolStatus::Rejected
-            | ToolStatus::Unknown => {}
+            | ToolStatus::Unknown
+            | ToolStatus::RefusedByBoundary => {}
         }
         assert_eq!(written(&status), json!(name));
     }
@@ -203,4 +208,190 @@ fn a_malformed_tool_call_keeps_the_text_the_model_wrote() {
     assert_eq!(written(&block), expected);
     let read: Block = serde_json::from_value(expected).unwrap();
     assert_eq!(read, block);
+}
+
+#[test]
+fn boundary_settings_have_their_written_names() {
+    for (sandbox, name) in [
+        (SandboxSetting::Os, "os"),
+        (SandboxSetting::Outside, "outside"),
+    ] {
+        match sandbox {
+            SandboxSetting::Os | SandboxSetting::Outside => {}
+        }
+        assert_eq!(written(&sandbox), json!(name));
+    }
+    for (when_asked, name) in [
+        (WhenAsked::Ask, "ask"),
+        (WhenAsked::Wait, "wait"),
+        (WhenAsked::Refuse, "refuse"),
+    ] {
+        match when_asked {
+            WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse => {}
+        }
+        assert_eq!(written(&when_asked), json!(name));
+    }
+}
+
+#[test]
+fn rules_are_written_under_rule_with_their_value() {
+    let words = || vec!["npm".to_owned(), "publish".to_owned()];
+    for (rule, expected) in [
+        (
+            Rule::Frozen {
+                path: "/work/shop/Makefile".to_owned(),
+            },
+            json!({"rule": "frozen", "path": "/work/shop/Makefile"}),
+        ),
+        (
+            Rule::RefusedHost {
+                host: "*.example.net".to_owned(),
+            },
+            json!({"rule": "refused_host", "host": "*.example.net"}),
+        ),
+        (
+            Rule::Refuse { words: words() },
+            json!({"rule": "refuse", "words": ["npm", "publish"]}),
+        ),
+        (
+            Rule::Ask { words: words() },
+            json!({"rule": "ask", "words": ["npm", "publish"]}),
+        ),
+    ] {
+        match &rule {
+            Rule::Frozen { .. }
+            | Rule::RefusedHost { .. }
+            | Rule::Refuse { .. }
+            | Rule::Ask { .. } => {}
+        }
+        assert_eq!(written(&rule), expected);
+        let read: Rule = serde_json::from_value(expected).unwrap();
+        assert_eq!(read, rule);
+    }
+}
+
+#[test]
+fn findings_are_written_under_effect_beside_their_words() {
+    let unreadable = |reason| Effect::Unreadable { reason };
+    for (effect, name) in [
+        (Effect::InfrastructureTeardown, "infrastructure_teardown"),
+        (Effect::ClusterDelete, "cluster_delete"),
+        (Effect::CloudResourceDelete, "cloud_resource_delete"),
+        (Effect::DatabaseWipe, "database_wipe"),
+        (Effect::RemoteHistoryRewrite, "remote_history_rewrite"),
+        (Effect::HttpDelete, "http_delete"),
+        (Effect::AskRule, "ask_rule"),
+        (unreadable(UnreadableReason::DoesNotParse), "unreadable"),
+    ] {
+        match &effect {
+            Effect::InfrastructureTeardown
+            | Effect::ClusterDelete
+            | Effect::CloudResourceDelete
+            | Effect::DatabaseWipe
+            | Effect::RemoteHistoryRewrite
+            | Effect::HttpDelete
+            | Effect::AskRule
+            | Effect::Unreadable { .. } => {}
+        }
+        let finding = Finding {
+            effect,
+            words: vec!["made-up".to_owned()],
+        };
+        assert_eq!(written(&finding)["effect"], json!(name));
+        assert_eq!(written(&finding)["words"], json!(["made-up"]));
+    }
+    for (reason, name) in [
+        (UnreadableReason::DoesNotParse, "does_not_parse"),
+        (UnreadableReason::TooLong, "too_long"),
+        (UnreadableReason::TooDeep, "too_deep"),
+        (UnreadableReason::WordNotLiteral, "word_not_literal"),
+        (UnreadableReason::RunsBuiltText, "runs_built_text"),
+        (UnreadableReason::WordsFromInput, "words_from_input"),
+    ] {
+        match reason {
+            UnreadableReason::DoesNotParse
+            | UnreadableReason::TooLong
+            | UnreadableReason::TooDeep
+            | UnreadableReason::WordNotLiteral
+            | UnreadableReason::RunsBuiltText
+            | UnreadableReason::WordsFromInput => {}
+        }
+        let finding = Finding {
+            effect: unreadable(reason),
+            words: Vec::new(),
+        };
+        let expected = json!({"effect": "unreadable", "reason": name, "words": []});
+        assert_eq!(written(&finding), expected);
+        let read: Finding = serde_json::from_value(expected).unwrap();
+        assert_eq!(read, finding);
+    }
+}
+
+#[test]
+fn questions_are_written_under_kind() {
+    let command = Question::Command {
+        findings: Vec::new(),
+    };
+    let hosts = Question::Hosts {
+        hosts: vec!["metrics.example.net".to_owned()],
+    };
+    for (question, expected) in [
+        (command, json!({"kind": "command", "findings": []})),
+        (
+            hosts,
+            json!({"kind": "hosts", "hosts": ["metrics.example.net"]}),
+        ),
+    ] {
+        match &question {
+            Question::Command { .. } | Question::Hosts { .. } => {}
+        }
+        assert_eq!(written(&question), expected);
+    }
+}
+
+#[test]
+fn decisions_and_deciders_have_their_written_names() {
+    for (decision, name) in [
+        (Decision::Allowed, "allowed"),
+        (Decision::Refused, "refused"),
+    ] {
+        match decision {
+            Decision::Allowed | Decision::Refused => {}
+        }
+        assert_eq!(written(&decision), json!(name));
+    }
+    for (decided_by, name) in [
+        (DecidedBy::Person, "person"),
+        (DecidedBy::RefuseSetting, "refuse_setting"),
+        (DecidedBy::ResumeFlag, "resume_flag"),
+        (DecidedBy::Cancel, "cancel"),
+    ] {
+        match decided_by {
+            DecidedBy::Person
+            | DecidedBy::RefuseSetting
+            | DecidedBy::ResumeFlag
+            | DecidedBy::Cancel => {}
+        }
+        assert_eq!(written(&decided_by), json!(name));
+    }
+}
+
+#[test]
+fn host_refusals_have_their_written_names() {
+    for (refusal, name) in [
+        (HostRefusal::BadForm, "bad_form"),
+        (HostRefusal::Rule, "rule"),
+        (HostRefusal::NotAllowed, "not_allowed"),
+        (HostRefusal::PrivateAddress, "private_address"),
+        (HostRefusal::LookupFailed, "lookup_failed"),
+    ] {
+        match refusal {
+            HostRefusal::BadForm
+            | HostRefusal::Rule
+            | HostRefusal::NotAllowed
+            | HostRefusal::PrivateAddress
+            | HostRefusal::LookupFailed => {}
+        }
+        assert_eq!(written(&refusal), json!(name));
+    }
 }

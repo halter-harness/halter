@@ -507,7 +507,10 @@ impl State {
                 text: cleared_words(*results),
             }),
             Entry::UserMessage { text, .. } => self.message_recorded(text),
-            Entry::SessionResumed { .. } => {}
+            // The call's result line shows how a question ended.
+            Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalDecided { .. } => {}
         }
         let ends_a_call = matches!(
             line.entry,

@@ -648,3 +648,54 @@ fn a_reader_finds_a_session_that_has_not_written_line_0_not_started() {
         "got {error}"
     );
 }
+
+/// Writes the boundary fixture as a session's record file, byte for byte, and returns its id.
+fn write_boundary_session(
+    scratch: &Scratch,
+    change_line_0: impl FnOnce(&mut serde_json::Value),
+) -> &'static str {
+    let text = include_str!("fixtures/boundary_record.jsonl");
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut line_0: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    change_line_0(&mut line_0);
+    lines[0] = line_0.to_string();
+    let session = "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d91";
+    let folder = scratch.sessions().join(session);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("record.jsonl"), lines.join("\n") + "\n").unwrap();
+    session
+}
+
+#[test]
+fn a_record_with_the_boundary_lines_opens_whole() {
+    let scratch = Scratch::new();
+    let session = write_boundary_session(&scratch, |_| {});
+
+    let reopened = Record::open(scratch.sessions(), session).unwrap();
+    let kinds: Vec<&str> = reopened
+        .lines
+        .iter()
+        .map(|line| match &line.entry {
+            Entry::ApprovalRequested { .. } => "question",
+            Entry::ApprovalDecided { .. } => "decision",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds.iter().filter(|kind| **kind == "question").count(), 2);
+    assert_eq!(kinds.iter().filter(|kind| **kind == "decision").count(), 2);
+    assert_eq!(reopened.bytes_cut, 0);
+}
+
+#[test]
+fn an_unknown_field_inside_a_rule_of_the_boundary_is_refused() {
+    let scratch = Scratch::new();
+    let session = write_boundary_session(&scratch, |line_0| {
+        line_0["boundary"]["rules"][0]["applies_to_edits"] = serde_json::json!(true);
+    });
+
+    let error = Record::open(scratch.sessions(), session).unwrap_err();
+    assert!(
+        matches!(&error, RecordError::UnknownField { line: 0, field, .. } if field == "boundary.rules[0].applies_to_edits"),
+        "got {error}"
+    );
+}
