@@ -13,6 +13,7 @@ mod instructions;
 mod meter;
 mod model_server;
 mod resume;
+mod review_verdicts;
 mod run;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sandbox;
