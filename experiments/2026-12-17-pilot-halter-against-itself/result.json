@@ -1,0 +1,768 @@
+{
+  "schema_version": 2,
+  "plan_sha256": "842c854ba8d817100947deb1184c57bd86e74c181f2560ca1d63dce1ef9449a6",
+  "split": {
+    "file": "splits/harness-board-2026-12.json",
+    "sha256": "6480e0a7400a9e66711b7af9e1cfd0813314f1a821eb8866c50f6e2f9dae52d1",
+    "split": "dev"
+  },
+  "claim": "score",
+  "started_at": "2026-12-17T17:47:38.250325+00:00",
+  "finished_at": "2026-12-17T19:54:22.081464+00:00",
+  "harbor": {
+    "version": "0.28.0",
+    "jobs": [
+      {
+        "name": "2026-12-17-pilot-halter-against-itself-terminal-bench",
+        "benchmark": "terminal-bench",
+        "lock_sha256": "6dc82ed61f88e7f80b5b077eac37cac100a2e0d166de0a45ee89eede5e4b4133",
+        "hub_url": "https://hub.harborframework.com/jobs/b7250449-13e8-42e1-b0fd-6eda69bc228b"
+      },
+      {
+        "name": "2026-12-17-pilot-halter-against-itself-deepswe",
+        "benchmark": "deepswe",
+        "lock_sha256": "7e9081f1de1b5ad7a63408cb9d84780236ce2bd3d789ce650b06183067fd0f13",
+        "hub_url": "https://hub.harborframework.com/jobs/ea918dd5-4e02-4a05-a5ec-536feb9b3217"
+      }
+    ]
+  },
+  "tool": {
+    "version": "0.0.1",
+    "bootstrap_seed": 2217510219,
+    "bootstrap_draws": 10000
+  },
+  "arms": {
+    "baseline": {
+      "manifest": {
+        "kind": "halter",
+        "version": "0.0.1",
+        "commit": "787bad6da81280acbfd2a6bef877db3ab07d5c9b",
+        "dirty": false,
+        "profile_sha256": "1c30001d60bd80de50b902fb389d70303f53d274374acf3b7520e1d0520ca460",
+        "models": [
+          "deepseek-flash"
+        ],
+        "backend_ids": [
+          "73542ed2c8053d571c85d712aa4ac397"
+        ]
+      },
+      "planned_tries": 12,
+      "graded_tries": 12,
+      "lost_tries": {},
+      "score": {
+        "percent": 83.33333333333333,
+        "lower": 58.60160179637633,
+        "upper": 108.06506487029033
+      },
+      "per_benchmark": [
+        {
+          "benchmark": "deepswe",
+          "percent": 83.33333333333333
+        },
+        {
+          "benchmark": "terminal-bench",
+          "percent": 83.33333333333333
+        }
+      ],
+      "board_average_percent": 83.33333333333333,
+      "solved_every_try_percent": 83.33333333333333,
+      "solved_once_percent": 83.33333333333333,
+      "cost": {
+        "total_usd": 0.916327152,
+        "per_trial_usd": 0.076360596,
+        "per_solve_usd": 0.0916327152,
+        "trials_without_tokens": 0,
+        "recorded_usd": 0.9163271519999999
+      },
+      "tokens": {
+        "uncached_input": 415672,
+        "cached_input": 28769792,
+        "output": 515839
+      },
+      "ended_at_task_time_limit": 0,
+      "source_fetches": 0,
+      "patches_not_applied": 0,
+      "median_minutes": 4.862722508333333,
+      "false_done_percent": 16.666666666666668,
+      "end_reasons": {
+        "completed": 12
+      }
+    },
+    "candidate": {
+      "manifest": {
+        "kind": "halter",
+        "version": "0.0.1",
+        "commit": "787bad6da81280acbfd2a6bef877db3ab07d5c9b",
+        "dirty": false,
+        "profile_sha256": "1c30001d60bd80de50b902fb389d70303f53d274374acf3b7520e1d0520ca460",
+        "models": [
+          "deepseek-flash"
+        ],
+        "backend_ids": [
+          "73542ed2c8053d571c85d712aa4ac397"
+        ]
+      },
+      "planned_tries": 12,
+      "graded_tries": 12,
+      "lost_tries": {},
+      "score": {
+        "percent": 91.66666666666667,
+        "lower": 73.325123665903,
+        "upper": 110.00820966743034
+      },
+      "per_benchmark": [
+        {
+          "benchmark": "deepswe",
+          "percent": 83.33333333333333
+        },
+        {
+          "benchmark": "terminal-bench",
+          "percent": 100.0
+        }
+      ],
+      "board_average_percent": 91.66666666666666,
+      "solved_every_try_percent": 91.66666666666667,
+      "solved_once_percent": 91.66666666666667,
+      "cost": {
+        "total_usd": 0.945231924,
+        "per_trial_usd": 0.078769327,
+        "per_solve_usd": 0.08593017490909091,
+        "trials_without_tokens": 0,
+        "recorded_usd": 0.945231924
+      },
+      "tokens": {
+        "uncached_input": 450235,
+        "cached_input": 29762304,
+        "output": 526323
+      },
+      "ended_at_task_time_limit": 0,
+      "source_fetches": 0,
+      "patches_not_applied": 0,
+      "median_minutes": 5.405566675,
+      "false_done_percent": 8.333333333333334,
+      "end_reasons": {
+        "completed": 12
+      }
+    }
+  },
+  "paired_difference": {
+    "confidence": 0.9,
+    "tasks": 12,
+    "estimate": 8.333333333333334,
+    "paired_t": {
+      "lower": -18.361973241607892,
+      "upper": 35.028639908274556
+    },
+    "bootstrap": {
+      "lower": -16.666666666666668,
+      "upper": 33.333333333333336
+    },
+    "per_benchmark": [
+      {
+        "benchmark": "deepswe",
+        "tasks": 6,
+        "estimate": 0.0,
+        "paired_t": {
+          "lower": -52.0283252781409,
+          "upper": 52.0283252781409
+        }
+      },
+      {
+        "benchmark": "terminal-bench",
+        "tasks": 6,
+        "estimate": 16.666666666666668,
+        "paired_t": {
+          "lower": -16.917472888883676,
+          "upper": 50.25080622221701
+        }
+      }
+    ]
+  },
+  "cost_per_solve_difference": {
+    "estimate": -0.005702540290909094,
+    "lower": -0.04106741454545454,
+    "upper": 0.021238541700000002
+  },
+  "lost_tries_difference": {
+    "baseline_percent": 0.0,
+    "candidate_percent": 0.0,
+    "estimate": 0.0,
+    "paired_t": {
+      "lower": 0.0,
+      "upper": 0.0
+    }
+  },
+  "decision": {
+    "outcome": "not-proven",
+    "decided_by": "no-rule",
+    "worth_a_confirm": true
+  },
+  "tasks_left_out": [],
+  "tasks_turned": [
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/pwntools-tube-multiplexing"
+    }
+  ],
+  "tasks_nobody_solved": [],
+  "relabelling": {
+    "seed": 2217510219,
+    "deals": 2000,
+    "kept_percent": 12.95
+  },
+  "task_rows": [
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/csstree-shorthand-expansion-compression",
+      "project": "github.com/csstree/csstree",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "csstree-shorthand-expansion-comp__AVS3wuv",
+          "result_sha256": "9ae596899203c48e1805adb9003df4a260fb3b41ee77770c25866de7658c0dd6",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 28185,
+            "cached_input": 1681664,
+            "output": 58571
+          },
+          "cost_usd": 0.088830684,
+          "minutes": 5.291431466666666,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/csstree-shorthand-expansion-compression",
+      "project": "github.com/csstree/csstree",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "csstree-shorthand-expansion-comp__jopRAKz",
+          "result_sha256": "5e3fd92784516a51e5c93aa0051537b844e4f85bc7286e87860dc106f08bdf7c",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 33200,
+            "cached_input": 1958272,
+            "output": 65307
+          },
+          "cost_usd": 0.100078032,
+          "minutes": 5.707054366666667,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/expr-try-catch-errors",
+      "project": "github.com/expr-lang/expr",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "expr-try-catch-errors__ppFELyR",
+          "result_sha256": "ba7d66e06d6bb26d91e4d06a8b61b3f7dc56ccd8987dc7c949866568624d1703",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 98719,
+            "cached_input": 6551936,
+            "output": 59254
+          },
+          "cost_usd": 0.140032116,
+          "minutes": 7.696879783333333,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/expr-try-catch-errors",
+      "project": "github.com/expr-lang/expr",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "expr-try-catch-errors__PnVoqNX",
+          "result_sha256": "60366a70787fb57d282f5e4fb463ad7873be10611e4979e8a2bdc17c229dfe33",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 104706,
+            "cached_input": 6666496,
+            "output": 70739
+          },
+          "cost_usd": 0.156297576,
+          "minutes": 8.529869166666666,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/igel-persist-feature-schema",
+      "project": "github.com/nidhaloff/igel",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "igel-persist-feature-schema__uF7RNpp",
+          "result_sha256": "cdad3634732da3cc6f8123b13ab699dd1f9a8a5fb7dc31af290a211b5bdbbb5c",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 28368,
+            "cached_input": 1388928,
+            "output": 37324
+          },
+          "cost_usd": 0.061632768,
+          "minutes": 4.43401355,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/igel-persist-feature-schema",
+      "project": "github.com/nidhaloff/igel",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "igel-persist-feature-schema__vLeQnCL",
+          "result_sha256": "013c96233006a44001a13ca223e3441d1bb65e5dec78942ff656adc67b150be5",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 36427,
+            "cached_input": 1375872,
+            "output": 35104
+          },
+          "cost_usd": 0.061308131999999994,
+          "minutes": 4.1528161500000005,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/pwntools-tube-multiplexing",
+      "project": "github.com/gallopsled/pwntools",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "pwntools-tube-multiplexing__VyvJFHK",
+          "result_sha256": "fbcf16dc02c4713d237a9ce27ae01fc5df93afdadcc7e6e8ace0c929398da631",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 33706,
+            "cached_input": 2947968,
+            "output": 91711
+          },
+          "cost_usd": 0.137852808,
+          "minutes": 9.107050833333334,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/pwntools-tube-multiplexing",
+      "project": "github.com/gallopsled/pwntools",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "pwntools-tube-multiplexing__cbHjiFe",
+          "result_sha256": "6f6f40404eac1cac5a3b6ebd415da59b8e15450f7efbbef4c81c4f549012d981",
+          "reward": 0,
+          "error_class": "VerifierTimeoutError",
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 32533,
+            "cached_input": 2838016,
+            "output": 89088
+          },
+          "cost_usd": 0.133693596,
+          "minutes": 36.548898083333334,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/quill-shared-toolbar-focus",
+      "project": "github.com/slab/quill",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "quill-shared-toolbar-focus__o3z9Mtr",
+          "result_sha256": "bee889781a40d6b75c1210397fcfbff6d2279562b0e55cdd607db9875980cc22",
+          "reward": 0,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 73939,
+            "cached_input": 5554688,
+            "output": 93666
+          },
+          "cost_usd": 0.167909028,
+          "minutes": 10.0135354,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/quill-shared-toolbar-focus",
+      "project": "github.com/slab/quill",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "quill-shared-toolbar-focus__24ea2rj",
+          "result_sha256": "558fa89e08a3e046e800a59eb7b247817604b223f4dc812a406f3ad431f6c6c0",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 74367,
+            "cached_input": 4537088,
+            "output": 76567
+          },
+          "cost_usd": 0.141413028,
+          "minutes": 8.355019716666666,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/valibot-recursive-schema-composition",
+      "project": "github.com/open-circle/valibot",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "valibot-recursive-schema-composi__LDMPik4",
+          "result_sha256": "c3d5ad90f3f617fd0a16358ff6171ed7c6cd3a1fce3b7be4ed3445c7686bd514",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 87460,
+            "cached_input": 8874368,
+            "output": 92627
+          },
+          "cost_usd": 0.190636608,
+          "minutes": 17.008116383333334,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/valibot-recursive-schema-composition",
+      "project": "github.com/open-circle/valibot",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "valibot-recursive-schema-composi__eCyFqtw",
+          "result_sha256": "279101936283ac5ae077cdf475eadcf77845ea5622c18a89d16e465ffeec6404",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 105143,
+            "cached_input": 10828672,
+            "output": 103652
+          },
+          "cost_usd": 0.220897332,
+          "minutes": 18.195894483333333,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/bn-fit-modify",
+      "project": "terminal-bench/bn-fit-modify",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "bn-fit-modify__mNhTzcn",
+          "result_sha256": "feaaeca1460eb59d7a58e1f5eeb801f591166454a7c3b5065cb4f70979c3a185",
+          "reward": 0,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 3276,
+            "cached_input": 24320,
+            "output": 3055
+          },
+          "cost_usd": 0.004794720000000001,
+          "minutes": 1.1028307333333334,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/bn-fit-modify",
+      "project": "terminal-bench/bn-fit-modify",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "bn-fit-modify__aQL4iUH",
+          "result_sha256": "012595a4200bdffceb0ea963c8be24565d7e06e003757e746ded775a8ed66aec",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 3991,
+            "cached_input": 45440,
+            "output": 7310
+          },
+          "cost_usd": 0.01024194,
+          "minutes": 1.3409687166666666,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/caffe-cifar-10",
+      "project": "terminal-bench/caffe-cifar-10",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "caffe-cifar-10__VFDSY6P",
+          "result_sha256": "55e2132fd7298030d71d44d9c52aaa09c5466bf9ee87ed4f222ffe182c9da0fe",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 33638,
+            "cached_input": 906496,
+            "output": 18405
+          },
+          "cost_usd": 0.03761637600000001,
+          "minutes": 17.18145185,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/caffe-cifar-10",
+      "project": "terminal-bench/caffe-cifar-10",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "caffe-cifar-10__WieHmKi",
+          "result_sha256": "b929a9b8dd3724f4c878eb87445471315473142bc8ffc5224ba4520dda8239bb",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 28690,
+            "cached_input": 714240,
+            "output": 15118
+          },
+          "cost_usd": 0.031034040000000002,
+          "minutes": 52.442783133333336,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/distribution-search",
+      "project": "terminal-bench/distribution-search",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "distribution-search__hctkn8N",
+          "result_sha256": "bae734671f718c51fe15575a7a2ecf581a45aa0bd67b0c9715ceb70102544142",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 5461,
+            "cached_input": 25088,
+            "output": 4969
+          },
+          "cost_usd": 0.007751628,
+          "minutes": 0.7815079333333333,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/distribution-search",
+      "project": "terminal-bench/distribution-search",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "distribution-search__QsUPYLv",
+          "result_sha256": "74d62d711f561877c0494f1d87a70a5f958ef646293cac8851e7ccadee4ab39e",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 2750,
+            "cached_input": 47232,
+            "output": 6884
+          },
+          "cost_usd": 0.009369191999999998,
+          "minutes": 0.9277994333333334,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/headless-terminal",
+      "project": "terminal-bench/headless-terminal",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "headless-terminal__V47gK6z",
+          "result_sha256": "b1bf4eeb0f878b33f865583a0c0abf1ff2c5163be8dd7c97eeb403ccd125e32e",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 1658,
+            "cached_input": 29312,
+            "output": 6462
+          },
+          "cost_usd": 0.008427672,
+          "minutes": 1.1052575666666666,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/headless-terminal",
+      "project": "terminal-bench/headless-terminal",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "headless-terminal__eV2W2Ci",
+          "result_sha256": "8e48555e71f12f4171d9337468e10d3715df6f7d9d3ba10843845bedcf973f41",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 3045,
+            "cached_input": 40192,
+            "output": 9651
+          },
+          "cost_usd": 0.012735851999999999,
+          "minutes": 1.3848889666666666,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/llm-inference-batching-scheduler",
+      "project": "terminal-bench/llm-inference-batching-scheduler",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "llm-inference-batching-scheduler__N8Qjf7a",
+          "result_sha256": "77bca6194d00828486e4dd61fc739fdc340e78b2e3b61ac5dce8b3bf3bb00f2e",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 15089,
+            "cached_input": 668288,
+            "output": 36926
+          },
+          "cost_usd": 0.052847627999999994,
+          "minutes": 3.3797911666666667,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/llm-inference-batching-scheduler",
+      "project": "terminal-bench/llm-inference-batching-scheduler",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "llm-inference-batching-scheduler__pieTHPA",
+          "result_sha256": "c80799995701fa0b399b3e1cef06c443f3ea0a13c849ffe2256001458a770123",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 15619,
+            "cached_input": 371968,
+            "output": 27542
+          },
+          "cost_usd": 0.039967908,
+          "minutes": 5.104078983333333,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/tune-mjcf",
+      "project": "terminal-bench/tune-mjcf",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "tune-mjcf__FHAUgEc",
+          "result_sha256": "67d5e370d67ec99eb57cbf40b7a3e5ad3436239a4c29635c120438eaf4da470b",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 6173,
+            "cached_input": 116736,
+            "output": 12869
+          },
+          "cost_usd": 0.017995116,
+          "minutes": 2.9602212666666667,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/tune-mjcf",
+      "project": "terminal-bench/tune-mjcf",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "tune-mjcf__SGTPkYi",
+          "result_sha256": "cc25c0f9e686b49f4d48b0b2766272a327a1e27f2f2b357c742a99d314acd24a",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "tokens": {
+            "uncached_input": 9764,
+            "cached_input": 338816,
+            "output": 19361
+          },
+          "cost_usd": 0.028195296,
+          "minutes": 3.6979895,
+          "fetched_task_source": false
+        }
+      ]
+    }
+  ]
+}
