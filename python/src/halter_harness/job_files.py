@@ -22,9 +22,9 @@ SECONDS_ABOVE_LONGEST_LIMIT = 600
 # The board retries a lost try up to twice.
 MOST_RETRIES = 2
 
-# A DeepSWE trial and its grader each take 2 CPUs and 8 GB. Docker runs on a rented server with
-# 128 GB, which leaves room for 14 DeepSWE trials and the system.
-TRIALS_AT_ONCE = {"daytona": 16, "docker": 14, "modal": 16}
+# A DeepSWE trial takes 2 CPUs and 8 GB. Docker runs on a rented server with 24 threads and
+# 128 GB, which fits 12 DeepSWE trials with room for the system.
+TRIALS_AT_ONCE = {"daytona": 16, "docker": 12, "modal": 16}
 
 # The adapter's named form for each arm of a comparison. Harbor stores the name with every trial
 # and the eval tool reads the arm from it.
