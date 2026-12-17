@@ -1,9 +1,13 @@
-//! Reads a made-up session record line by line and writes each line back.
+//! Reads made-up session records line by line and writes each line back.
 
-use halter_core::event::{EndReason, Entry, Line, SCHEMA_VERSION};
+use halter_core::event::{EndReason, Entry, Line, SCHEMA_VERSION, ToolStatus};
 use halter_core::model::ModelFailure;
+use halter_core::network_use::HostRefusal;
+use halter_core::sandbox_setting::SandboxSetting;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
+/// A session in the os setting, with a command refused by a rule, a refused host and a resume.
+const BOUNDARY_RECORD: &str = include_str!("fixtures/boundary_record.jsonl");
 
 fn parse(text: &str) -> Line {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("{error} in line {text}"))
@@ -13,7 +17,7 @@ fn parse(text: &str) -> Line {
 // because that is the order a `serde_json::Value` writes them in.
 #[test]
 fn every_line_is_written_back_byte_for_byte() {
-    for text in RECORD.lines() {
+    for text in RECORD.lines().chain(BOUNDARY_RECORD.lines()) {
         let line = parse(text);
         assert_eq!(serde_json::to_string(&line).unwrap(), text);
     }
@@ -48,5 +52,63 @@ fn the_time_is_written_to_the_millisecond_even_when_it_is_zero() {
     assert!(
         text.contains(r#""ts":"2027-01-10T09:00:00.000Z""#),
         "got {text}"
+    );
+}
+
+#[test]
+fn a_record_from_before_the_boundary_reads_with_none_and_writes_back_without_it() {
+    let first = parse(RECORD.lines().next().unwrap());
+    let Entry::SessionStarted(manifest) = &first.entry else {
+        panic!("line 0 is {:?}", first.entry);
+    };
+    assert_eq!(manifest.boundary, None);
+    assert!(!serde_json::to_string(&first).unwrap().contains("boundary"));
+    let result = RECORD
+        .lines()
+        .map(parse)
+        .find(|line| matches!(line.entry, Entry::ToolCallFinished { .. }))
+        .unwrap();
+    assert!(!serde_json::to_string(&result).unwrap().contains("network"));
+}
+
+#[test]
+fn the_boundary_record_holds_its_settings_a_refused_call_and_the_hosts() {
+    let lines: Vec<Line> = BOUNDARY_RECORD.lines().map(parse).collect();
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is {:?}", lines[0].entry);
+    };
+    let boundary = manifest.boundary.as_ref().unwrap();
+    assert_eq!(boundary.sandbox, SandboxSetting::Os);
+    assert_eq!(boundary.environment.held_back, ["EXAMPLE_TOKEN"]);
+    assert_eq!(boundary.rules.len(), 4);
+
+    assert!(matches!(
+        lines[4].entry,
+        Entry::ToolCallFinished {
+            status: ToolStatus::RefusedByBoundary,
+            ..
+        }
+    ));
+    let Entry::ToolCallFinished {
+        network: Some(network),
+        ..
+    } = &lines[6].entry
+    else {
+        panic!("line 6 is {:?}", lines[6].entry);
+    };
+    assert_eq!(network.reached, ["pypi.org", "files.pythonhosted.org"]);
+    assert_eq!(network.refused[0].host, "metrics.example.org");
+    assert_eq!(network.refused[0].reason, HostRefusal::NotAllowed);
+    let Entry::SessionResumed {
+        boundary: Some(resumed),
+        ..
+    } = &lines[7].entry
+    else {
+        panic!("line 7 is {:?}", lines[7].entry);
+    };
+    assert!(
+        resumed
+            .allowed_hosts
+            .contains(&"metrics.example.org".to_owned())
     );
 }

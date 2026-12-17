@@ -67,6 +67,7 @@ fn finished(call_id: &str, status: ToolStatus, output: &str) -> Entry {
         duration_ms: None,
         bytes_left_out: 0,
         output_file: None,
+        network: None,
     }
 }
 

@@ -359,6 +359,10 @@
           ],
           "format": "int32"
         },
+        "network": {
+          "description": "The hosts the call's commands reached and were refused through the proxy, or none\nwhen the session has no proxy.",
+          "$ref": "#/$defs/NetworkUse"
+        },
         "output": {
           "description": "What the model will be shown.",
           "type": "string"
@@ -422,6 +426,10 @@
       "description": "A new process took over the record.",
       "type": "object",
       "properties": {
+        "boundary": {
+          "description": "The boundary this process read, or none when it is the same as line 0's.",
+          "$ref": "#/$defs/Boundary"
+        },
         "bytes_cut": {
           "description": "How many bytes of a last write that was cut short were cut off the file.",
           "type": "integer",
@@ -712,6 +720,176 @@
         }
       ]
     },
+    "Boundary": {
+      "description": "The boundary a session's commands ran under.",
+      "type": "object",
+      "properties": {
+        "allowed_hosts": {
+          "description": "The hosts a command may reach through the proxy, as the policy wrote them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "environment": {
+          "description": "The names of the environment variables a command starts with, held back and granted.",
+          "$ref": "#/$defs/EnvironmentNames"
+        },
+        "hidden": {
+          "description": "The paths a command can neither read nor write.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "policy_files": {
+          "description": "The policy files that were read, each with its SHA-256.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyFile"
+          }
+        },
+        "protected": {
+          "description": "The paths inside the writable folders that a command may read and may not write.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules": {
+          "description": "The user's and the project's rules, each with the file it came from.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BoundaryRule"
+          }
+        },
+        "sandbox": {
+          "description": "Which sandbox holds the commands.",
+          "$ref": "#/$defs/SandboxSetting"
+        },
+        "sandbox_tool": {
+          "description": "The sandbox program and its version, or none in the `outside` setting.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxTool"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "writable": {
+          "description": "The folders a command may write, after links are followed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "sandbox",
+        "writable",
+        "protected",
+        "hidden",
+        "allowed_hosts",
+        "rules",
+        "policy_files",
+        "environment"
+      ]
+    },
+    "BoundaryRule": {
+      "description": "One of the user's or the project's rules, and the file it came from.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The policy file that holds the rule.",
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A path inside the workspace that commands and edits may not write.",
+          "type": "object",
+          "properties": {
+            "path": {
+              "description": "The path, relative to the workspace.",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string",
+              "const": "frozen"
+            }
+          },
+          "required": [
+            "rule",
+            "path"
+          ]
+        },
+        {
+          "description": "A host the proxy refuses, even when the allowed hosts name it.",
+          "type": "object",
+          "properties": {
+            "host": {
+              "description": "The host, as the policy wrote it.",
+              "type": "string"
+            },
+            "rule": {
+              "type": "string",
+              "const": "refused_host"
+            }
+          },
+          "required": [
+            "rule",
+            "host"
+          ]
+        },
+        {
+          "description": "A command that starts with these words is refused with no question.",
+          "type": "object",
+          "properties": {
+            "rule": {
+              "type": "string",
+              "const": "refuse"
+            },
+            "words": {
+              "description": "The first words of the command.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "rule",
+            "words"
+          ]
+        },
+        {
+          "description": "A command that starts with these words needs a decision.",
+          "type": "object",
+          "properties": {
+            "rule": {
+              "type": "string",
+              "const": "ask"
+            },
+            "words": {
+              "description": "The first words of the command.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "rule",
+            "words"
+          ]
+        }
+      ],
+      "required": [
+        "from"
+      ]
+    },
     "BuildInfo": {
       "description": "Which build of Halter wrote a line.",
       "type": "object",
@@ -794,6 +972,68 @@
         }
       ]
     },
+    "EnvironmentNames": {
+      "description": "The names of the environment variables a command starts with, and of those held back.\n\nOnly names are kept, never values, since a held-back variable may hold a secret.",
+      "type": "object",
+      "properties": {
+        "granted": {
+          "description": "The credentials the user granted to the session by name.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "held_back": {
+          "description": "The variables in Halter's environment that no command receives.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "passed": {
+          "description": "The variables passed to every command, granted ones left out.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "passed",
+        "held_back",
+        "granted"
+      ]
+    },
+    "HostRefusal": {
+      "description": "Why the proxy refused a host.",
+      "oneOf": [
+        {
+          "description": "The host is not a plain name on an allowed port, such as a bare address or a user name\nbefore the host.",
+          "type": "string",
+          "const": "bad_form"
+        },
+        {
+          "description": "One of the refused hosts of the rules names it.",
+          "type": "string",
+          "const": "rule"
+        },
+        {
+          "description": "No allowed host names it.",
+          "type": "string",
+          "const": "not_allowed"
+        },
+        {
+          "description": "The name resolves to an address of this machine, a private network or a metadata\nservice.",
+          "type": "string",
+          "const": "private_address"
+        },
+        {
+          "description": "The name could not be looked up.",
+          "type": "string",
+          "const": "lookup_failed"
+        }
+      ]
+    },
     "Limits": {
       "description": "The caps on one run. Turns count per prompt. Time counts per prompt in this process, so a\nresume that carries a prompt on starts its time again. Cost counts the whole session.",
       "type": "object",
@@ -828,6 +1068,10 @@
       "description": "Line 0 of every session record.\n\nIt stores the profile, the system prompt and the tool specs in full, and every request in the\nsession is built from this copy, after a resume too. A newer build with a reworded prompt or\ntool would otherwise change a history that some providers check.",
       "type": "object",
       "properties": {
+        "boundary": {
+          "description": "The boundary the session's commands run under, or none for a session started before\nHalter had one.",
+          "$ref": "#/$defs/Boundary"
+        },
         "halter": {
           "description": "The build that started the session.",
           "$ref": "#/$defs/BuildInfo"
@@ -1182,6 +1426,48 @@
         "max_output_tokens"
       ]
     },
+    "NetworkUse": {
+      "description": "The hosts the proxy let through and turned away since the previous result line.",
+      "type": "object",
+      "properties": {
+        "reached": {
+          "description": "The hosts reached, each named once.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "refused": {
+          "description": "The hosts refused, each named once with the first reason it was refused for.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RefusedHost"
+          }
+        }
+      },
+      "required": [
+        "reached",
+        "refused"
+      ]
+    },
+    "PolicyFile": {
+      "description": "A policy file that was read when the session started.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Its path.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The SHA-256 of its bytes, in lowercase hex.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
     "Prices": {
       "description": "Prices in US dollars per million tokens, one for each kind of token in `Usage`.",
       "type": "object",
@@ -1390,6 +1676,57 @@
         "message"
       ]
     },
+    "RefusedHost": {
+      "description": "A host the proxy turned away.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "description": "The host as the command asked for it.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it was refused.",
+          "$ref": "#/$defs/HostRefusal"
+        }
+      },
+      "required": [
+        "host",
+        "reason"
+      ]
+    },
+    "SandboxSetting": {
+      "description": "Which sandbox holds a session's commands.",
+      "oneOf": [
+        {
+          "description": "The operating system's sandbox, the proxy and a clean environment.",
+          "type": "string",
+          "const": "os"
+        },
+        {
+          "description": "A container or a virtual machine around Halter is the boundary, so Halter adds none.",
+          "type": "string",
+          "const": "outside"
+        }
+      ]
+    },
+    "SandboxTool": {
+      "description": "The program that builds the sandbox.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Its name, such as `bubblewrap` or `sandbox-exec`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Its version as the program reports it, or `unknown` when it reports none.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ]
+    },
     "StopReason": {
       "description": "Why the model stopped writing.",
       "oneOf": [
@@ -1479,6 +1816,11 @@
           "description": "The harness stopped while the tool ran, and nobody can tell how far it got.",
           "type": "string",
           "const": "unknown"
+        },
+        {
+          "description": "The boundary refused the call before it ran, so nothing ran.",
+          "type": "string",
+          "const": "refused"
         }
       ]
     },
