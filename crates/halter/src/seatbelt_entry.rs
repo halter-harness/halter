@@ -51,7 +51,7 @@ fn run(bash_arguments: &[OsString], grace: Duration) -> Result<u8, String> {
         .args(bash_arguments)
         .spawn()
         .map_err(|error| format!("cannot start bash: {error}"))?;
-    thread::spawn(move || stop_when_asked(&stop, grace));
+    thread::spawn(move || stop_when_asked(stop, grace));
     let ended = bash.wait();
     end_everything();
     let ended = ended.map_err(|error| format!("waiting for bash failed: {error}"))?;
@@ -82,7 +82,7 @@ fn check_signals_stay_inside() -> Result<(), String> {
 /// Waits for SIGTERM, then stops every process in the sandbox.
 ///
 /// This process exits as soon as bash has ended, which ends this thread with it.
-fn stop_when_asked(stop: &SigSet, grace: Duration) {
+fn stop_when_asked(stop: SigSet, grace: Duration) {
     if stop.wait().is_err() {
         return;
     }
