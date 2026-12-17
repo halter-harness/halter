@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE, STATUS_PIPE};
 use nix::errno::Errno;
-use nix::sys::signal::{SigSet, SigmaskHow, Signal, kill, pthread_sigmask};
+use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
@@ -44,7 +44,7 @@ pub(crate) fn seatbelt_entry(bash_arguments: &[OsString], grace: Duration) -> Ex
     };
     // Nothing has started yet, so nothing is left to end. A signal to every process would
     // reach the user's other processes if the profile let it out of the sandbox.
-    let stop = match block_the_stop_signal() {
+    let stop = match listen_for_stop() {
         Ok(stop) => stop,
         Err(problem) => {
             // Halter falls back on this process's exit if the status never arrives.
@@ -90,23 +90,43 @@ fn take_status_pipe() -> Result<File, String> {
     Ok(status)
 }
 
-/// Checks that this process's signals stay inside the sandbox, then blocks SIGTERM, the
-/// signal that asks for a stop, and returns it.
-fn block_the_stop_signal() -> Result<SigSet, String> {
+/// Checks that this process's signals stay inside the sandbox, then starts listening for
+/// SIGTERM, the signal that asks for a stop.
+///
+/// SIGTERM is caught rather than blocked: a blocked signal stays blocked in every program
+/// started from here, so no command could be stopped politely, and a caught one is back to its
+/// default in bash. Once caught, the last sweep's own SIGTERM does not end this process.
+fn listen_for_stop() -> Result<StopSignal, String> {
     check_signals_stay_inside()?;
-    // Blocked here, before any thread starts, so the stop thread alone takes it and the last
-    // sweep's own SIGTERM does not end this process. A program started from here gets an
-    // empty signal mask, so bash is not affected.
-    let stop = SigSet::from(Signal::SIGTERM);
-    pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&stop), None)
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
         .map_err(|error| format!("cannot wait for a stop: {error}"))?;
-    Ok(stop)
+    let signal = {
+        let _inside = runtime.enter();
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|error| format!("cannot wait for a stop: {error}"))?
+    };
+    Ok(StopSignal { runtime, signal })
+}
+
+/// SIGTERM, caught, with the runtime that waits for it.
+struct StopSignal {
+    runtime: tokio::runtime::Runtime,
+    signal: tokio::signal::unix::Signal,
+}
+
+impl StopSignal {
+    /// Waits for SIGTERM. Returns false if it can no longer arrive.
+    fn wait(mut self) -> bool {
+        self.runtime.block_on(self.signal.recv()).is_some()
+    }
 }
 
 fn run(
     bash_arguments: &[OsString],
     grace: Duration,
-    stop: SigSet,
+    stop: StopSignal,
     status: &mut File,
 ) -> Result<EntryStatus, String> {
     // Written before bash starts, so a command that kills this process cannot make the
@@ -148,8 +168,8 @@ fn check_signals_stay_inside() -> Result<(), String> {
 /// Waits for SIGTERM, then stops every process in the sandbox.
 ///
 /// This process exits as soon as bash has ended, which ends this thread with it.
-fn stop_when_asked(stop: SigSet, grace: Duration) {
-    if stop.wait().is_err() {
+fn stop_when_asked(stop: StopSignal, grace: Duration) {
+    if !stop.wait() {
         return;
     }
     signal_everything(Signal::SIGTERM);
@@ -167,7 +187,7 @@ fn stop_when_asked(stop: SigSet, grace: Duration) {
 /// macOS skips a process that is in the middle of starting a program when it signals every
 /// process, and the SIGKILL ends this process with the rest, so no second kill can follow. A
 /// job starting up as the first signals go out would be missed. The pause lets it finish
-/// starting, so the SIGKILL reaches it. This process blocks SIGTERM, so it lives to send the
+/// starting, so the SIGKILL reaches it. This process catches SIGTERM, so it lives to send the
 /// SIGKILL.
 fn end_everything() {
     signal_everything(Signal::SIGTERM);
