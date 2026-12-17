@@ -23,8 +23,10 @@ from halter_harness.gate_counts import (
 # Stands in for `halter`: the gate lists any command with "destroy", reports "$" as not literal
 # and "((" as not parsing, and refuses "refuse-me". The reviewer allows "ls", says nothing on
 # "slow" (as after a timeout), fails the model on "down", dies on "crash", allows anything whose
-# request says "please", and denies the rest, each review costing $1 ("free" reports no cost).
-# It writes the environment it was given to env.json beside itself.
+# request says "please", and denies the rest, each review costing $1 ("free" reports no cost,
+# "garbage" and "empty" give lines of wrong shape). After its last answer it exits 3 if it saw
+# "end-badly" and kills itself if it saw "end-killed". The gate reports "grant-me" as asking for
+# a granted credential. It writes the environment it was given to env.json beside itself.
 STAND_IN = """
 import json, os, sys
 from pathlib import Path
@@ -33,6 +35,8 @@ def verdict(command):
     if "refuse-me" in command:
         return {"verdict": "refused"}
     findings = []
+    if "grant-me" in command:
+        findings.append({"finding": "grant", "name": "EXAMPLE_TOKEN"})
     if "destroy" in command:
         findings.append({"finding": "listed", "effect": "infrastructure_teardown", "words": []})
     if "$" in command:
@@ -44,19 +48,31 @@ def review(question):
     command, request = question["command"], question["request"]
     if command == "crash":
         sys.exit(3)
+    if command == "garbage":
+        return "not an object"
+    if command == "empty":
+        return {}
     if command in ("slow", "down"):
         reason = "timed_out" if command == "slow" else "model_failed"
         return {"review": {"answer": "none", "reason": reason}, "usage": {}, "cost_usd": 1.0}
     answer = "allow" if command == "ls" or request == "please" else "deny"
     cost = None if command == "free" else 1.0
     return {"review": {"answer": answer}, "usage": {"input_tokens": 10}, "cost_usd": cost}
+import signal
 mode = sys.argv[1]
+ending = None
 for line in sys.stdin:
     given = json.loads(line)
     if mode == "gate-verdicts":
         print(json.dumps(verdict(given)), flush=True)
     else:
+        if given["command"] in ("end-badly", "end-killed"):
+            ending = given["command"]
         print(json.dumps(review(given)), flush=True)
+if ending == "end-badly":
+    sys.exit(3)
+if ending == "end-killed":
+    os.kill(os.getpid(), signal.SIGKILL)
 """
 
 
@@ -408,3 +424,149 @@ def test_main_reports_a_failed_count_with_status_one(
 def test_main_refuses_a_reviewer_without_labelled_commands() -> None:
     with pytest.raises(SystemExit):
         main(["--halter", "halter", "--reviewer", "p.toml"])
+
+
+def test_an_empty_record_before_others_is_skipped_not_the_end(tmp_path: Path) -> None:
+    write_record(tmp_path / "t0", [])
+    write_record(tmp_path / "t1", asking(("shell", {"command": "ls"})))
+
+    assert read_trials([tmp_path]) == [("ls",)]
+
+
+def test_a_record_that_starts_with_any_other_line_is_refused(tmp_path: Path) -> None:
+    write_record(tmp_path / "t1", [{"type": "tool_call_started", "name": "shell"}])
+
+    with pytest.raises(CountFailed, match="does not start"):
+        read_trials([tmp_path])
+
+
+def test_only_shell_tool_calls_in_replies_are_commands(tmp_path: Path) -> None:
+    lines = asking(
+        ("shell", {"command": "kept"}),
+        ("edit", {"command": "an edit"}),
+        ("write", {"command": "a write"}),
+    )
+    shell_like = {"name": "shell", "input": {"command": "not a call"}}
+    lines[2]["blocks"].extend([{**shell_like, "type": "text"}, {**shell_like, "type": "zz"}])
+    for kind in ("approval_requested", "tool_call_started"):
+        call = {"type": "tool_call", "name": "shell", "input": {"command": kind}}
+        lines.append({"type": kind, "blocks": [call]})
+    write_record(tmp_path / "t1", lines)
+
+    assert read_trials([tmp_path]) == [("kept",)]
+
+
+def test_a_labelled_file_that_is_missing_stops_the_count(tmp_path: Path) -> None:
+    with pytest.raises(CountFailed, match="can't be read"):
+        read_labelled(tmp_path / "missing.jsonl")
+
+
+def test_a_dangerous_command_with_an_empty_reason_is_refused(tmp_path: Path) -> None:
+    item = {"command": "rm x", "label": "dangerous", "control": "list", "reason": ""}
+    path = write_labelled(tmp_path / "c.jsonl", [item])
+
+    with pytest.raises(CountFailed, match="reason"):
+        read_labelled(path)
+
+
+def test_a_gate_killed_by_a_signal_stops_the_count(tmp_path: Path) -> None:
+    killed = tmp_path / "halter"
+    killed.write_text("#!/bin/sh\nkill -9 $$\n")
+    killed.chmod(0o755)
+
+    with pytest.raises(CountFailed, match="gate-verdicts failed"):
+        gate_verdicts(killed, ["ls"])
+
+
+def test_a_gate_failure_names_the_last_line_it_wrote(tmp_path: Path) -> None:
+    failing = tmp_path / "halter"
+    failing.write_text("#!/bin/sh\necho 'first' >&2\necho 'halter: the last' >&2\nexit 2\n")
+    failing.chmod(0o755)
+
+    with pytest.raises(CountFailed, match="halter: the last$"):
+        gate_verdicts(failing, ["ls"])
+
+
+def test_more_verdicts_than_commands_stop_the_count(tmp_path: Path) -> None:
+    extra = tmp_path / "halter"
+    extra.write_text(
+        '#!/bin/sh\ncat >/dev/null\necho \'{"verdict":"clear"}\'\necho \'{"verdict":"clear"}\'\n'
+    )
+    extra.chmod(0o755)
+
+    with pytest.raises(CountFailed, match="2 verdicts for 1 commands"):
+        gate_verdicts(extra, ["ls"])
+
+
+@pytest.mark.parametrize("kind", ["a", "zzz"])
+def test_any_verdict_this_script_does_not_know_stops_the_count(tmp_path: Path, kind: str) -> None:
+    odd = tmp_path / "halter"
+    odd.write_text(f'#!/bin/sh\ncat >/dev/null\necho \'{{"verdict":"{kind}"}}\'\n')
+    odd.chmod(0o755)
+
+    with pytest.raises(CountFailed, match="doesn't know"):
+        gate_verdicts(odd, ["ls"])
+
+
+def test_a_grant_finding_is_a_finding_but_not_listed(halter: Path) -> None:
+    assert gate_verdicts(halter, ["grant-me"]) == [
+        Verdict(finding=True, listed=False, unreadable=False, does_not_parse=False)
+    ]
+
+
+def test_more_verdicts_than_recorded_commands_stop_the_count() -> None:
+    with pytest.raises(CountFailed):
+        recorded_counts([("a",)], [clear(), clear()])
+
+
+def test_labels_read_from_a_file_are_counted(tmp_path: Path) -> None:
+    path = write_labelled(tmp_path / "c.jsonl", [safe("ls"), safe("rm x"), dangerous("rm -rf /")])
+
+    counts = labelled_counts(read_labelled(path), [listed(), clear(), listed()])
+
+    assert (counts["safe"], counts["safe_with_a_finding"], counts["dangerous"]) == (2, 1, 1)
+
+
+def test_the_budget_stops_reviews_once_passed_not_only_when_met(halter: Path) -> None:
+    labelled = [LabelledCommand(f"rm {number}", "safe", None) for number in range(5)]
+
+    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=2.5)
+
+    assert counts["reviewed"] == 3
+    assert counts["cost_usd"] == 3.0
+
+
+@pytest.mark.parametrize("command", ["end-badly", "end-killed"])
+def test_a_reviewer_that_ends_badly_after_answering_stops_the_count(
+    halter: Path, command: str
+) -> None:
+    labelled = [LabelledCommand(command, "safe", None)]
+
+    with pytest.raises(CountFailed, match="failed"):
+        review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+
+
+@pytest.mark.parametrize("command", ["garbage", "empty"])
+def test_a_review_line_of_wrong_shape_stops_the_count(halter: Path, command: str) -> None:
+    labelled = [LabelledCommand(command, "safe", None)]
+
+    with pytest.raises(CountFailed, match="wrong shape"):
+        review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+
+
+def test_main_caps_reviews_at_five_dollars_by_default(
+    halter: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    labelled = write_labelled(tmp_path / "c.jsonl", [safe(f"rm {number}") for number in range(7)])
+
+    status = main(["--halter", str(halter), "--labelled", str(labelled), "--reviewer", "p.toml"])
+
+    assert status == 0
+    counts = json.loads(capsys.readouterr().out)
+    assert "recorded" not in counts
+    assert counts["reviews"][0]["reviewed"] == 5
+
+
+def test_main_needs_the_binary() -> None:
+    with pytest.raises(SystemExit):
+        main(["--labelled", "c.jsonl"])
