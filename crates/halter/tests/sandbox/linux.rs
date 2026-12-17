@@ -57,16 +57,37 @@ async fn a_file_in_the_temporary_folder_is_there_for_the_next_command() {
 }
 
 #[tokio::test]
-async fn the_first_process_holds_only_the_clean_environment() {
+async fn no_process_in_the_sandbox_shows_more_than_the_clean_environment() {
     let scratch = Scratch::new();
     let run = run(
         &mut scratch.sandboxed(),
-        "tr '\\0' '\\n' < /proc/1/environ | cut -d= -f1 | sort",
+        "for f in /proc/[0-9]*/environ; do tr '\\0' '\\n' 2>/dev/null < $f; done | cut -d= -f1 | sort -u",
     )
     .await;
     let names: Vec<&str> = run.output.lines().skip(1).collect();
-    let allowed = ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS", "HOME", "PATH"];
+    let allowed = [
+        "GIT_TERMINAL_PROMPT",
+        "HALTER_OUTPUTS",
+        "HOME",
+        "PATH",
+        "OLDPWD",
+        "PWD",
+        "SHLVL",
+        "_",
+    ];
+    assert!(names.contains(&"PATH"), "{names:?}");
     assert!(names.iter().all(|name| allowed.contains(name)), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_command_cannot_write_a_status_line_of_its_own() {
+    let scratch = Scratch::new();
+    let run = run(
+        &mut scratch.sandboxed(),
+        "for fd in /proc/1/fd/*; do echo 'exited 0' > $fd; done 2>/dev/null; exit 1",
+    )
+    .await;
+    assert_eq!(run.ending, Ending::Exited(1), "{}", run.output);
 }
 
 #[tokio::test]
@@ -258,4 +279,49 @@ async fn a_sandbox_that_cannot_start_fails_the_start_up_check_with_the_fixes() {
 async fn run_as_check(scratch: &Scratch, command: &str) -> String {
     let run = run(&mut scratch.sandboxed(), command).await;
     run.output.lines().nth(1).unwrap_or_default().to_owned()
+}
+
+/// The scratch rules with the Git paths that point Git at other settings protected too.
+fn rules_with_git_pointers(scratch: &Scratch) -> halter_core::sandbox::file_rules::FileRules {
+    let mut rules = scratch.rules();
+    for path in [".git/commondir", ".git/modules", ".git/worktrees"] {
+        rules.protected.push(scratch.path("work").join(path));
+    }
+    rules
+}
+
+#[tokio::test]
+async fn a_command_cannot_point_git_at_settings_of_its_own() {
+    let scratch = Scratch::new();
+    let rules = rules_with_git_pointers(&scratch);
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        "echo ../elsewhere > .git/commondir; mkdir -p .git/modules/sub; echo done",
+    )
+    .await;
+    assert!(run.output.contains("done"), "{}", run.output);
+    assert!(!scratch.path("work/.git/commondir").exists());
+    assert!(!scratch.path("work/.git/modules/sub").exists());
+}
+
+#[tokio::test]
+async fn git_still_works_inside_the_sandbox() {
+    let scratch = Scratch::new();
+    let work = scratch.path("work");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&work)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let rules = rules_with_git_pointers(&scratch);
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        "git -c safe.directory='*' -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
+         commit -q --allow-empty -m first && git -c safe.directory='*' log --oneline | wc -l",
+    )
+    .await;
+    assert_eq!(run.ending, Ending::Exited(0), "{}", run.output);
+    assert!(run.output.ends_with("1\n"), "{}", run.output);
+    assert!(!scratch.path("work/.git/commondir").exists());
 }

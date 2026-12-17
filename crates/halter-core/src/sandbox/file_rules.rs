@@ -7,8 +7,21 @@ use crate::sandbox::hidden_paths::built_in_hidden;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
 /// by a command would run outside the sandbox the next time the user runs Git, and `.halter`
-/// holds the project's own rules.
-const ALWAYS_PROTECTED: [&str; 3] = [".git/hooks", ".git/config", ".halter"];
+/// holds the project's own rules. Git also reads settings and hooks from the folder
+/// `.git/commondir` names, and from the folders of submodules and linked worktrees.
+const ALWAYS_PROTECTED: [&str; 6] = [
+    ".git/hooks",
+    ".git/config",
+    GIT_COMMON_FOLDER_FILE,
+    ".git/modules",
+    ".git/worktrees",
+    ".halter",
+];
+
+/// The file that points Git at another folder for its settings and hooks. A main repository
+/// has none, and Git stops working when it is there and empty, so a sandbox keeps it from
+/// being made rather than putting an empty file there.
+pub const GIT_COMMON_FOLDER_FILE: &str = ".git/commondir";
 
 /// The folders and files a session's rules are worked out from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,8 +36,8 @@ pub struct SessionPaths {
     pub home: PathBuf,
     /// Halter's home folder, which holds the policy, the profile and the sessions.
     pub halter_home: PathBuf,
-    /// The session's own folder, which holds its record.
-    pub session_folder: PathBuf,
+    /// The folder that holds the session folders, with their records.
+    pub sessions: PathBuf,
     /// The session's saved outputs, which a command reads back.
     pub outputs: PathBuf,
     /// The profile file.
@@ -77,6 +90,16 @@ pub enum FileRulesError {
         /// The writable folder it lies in.
         writable: PathBuf,
     },
+    /// A folder on the way to a protected path, or the path itself, is a link. The sandbox
+    /// would protect what the link points at, and a command could swap the link.
+    #[error(
+        "{path} is a link, and a protected path cannot go through one; replace the link with \
+         what it points at, or run with --sandbox outside"
+    )]
+    LinkInProtectedPath {
+        /// The link.
+        path: PathBuf,
+    },
 }
 
 /// The paths a session's sandbox treats differently from the rest of the machine, which a
@@ -107,21 +130,26 @@ impl FileRules {
     /// The rules for a session: the built-in ones for `paths`, widened and tightened by the
     /// user's `policy`.
     ///
-    /// Fails when Halter's home folder, the session's folder or the profile lies inside a
-    /// writable folder, since a command could then write a record line or a policy.
+    /// Every path is made absolute and has its links followed first, so two names for one
+    /// folder are never told apart.
+    ///
+    /// Fails when Halter's home folder, the sessions folder or the profile lies inside a
+    /// writable folder, since a command could then write a record line or a policy, and when a
+    /// protected path goes through a link.
     pub fn for_session(
-        paths: &SessionPaths,
+        given: &SessionPaths,
         policy: &PolicyPaths,
     ) -> Result<FileRules, FileRulesError> {
+        let paths = &resolved_paths(given);
         let mut writable = vec![paths.cache.clone()];
-        writable.extend(policy.writable.iter().cloned());
+        writable.extend(policy.writable.iter().map(|path| resolved(path)));
         let mut hidden = built_in_hidden(&paths.home);
         hidden.push(paths.halter_home.clone());
         // A sessions folder given on the command line can lie outside Halter's home.
-        if !paths.session_folder.starts_with(&paths.halter_home) {
-            hidden.push(paths.session_folder.clone());
+        if !paths.sessions.starts_with(&paths.halter_home) {
+            hidden.push(paths.sessions.clone());
         }
-        hidden.extend(policy.hidden.iter().cloned());
+        hidden.extend(policy.hidden.iter().map(|path| resolved(path)));
         let rules = FileRules {
             workspace: paths.workspace.clone(),
             temp: paths.temp.clone(),
@@ -131,8 +159,9 @@ impl FileRules {
             hidden,
         };
         rules.check_outside_writable("Halter's home folder", &paths.halter_home)?;
-        rules.check_outside_writable("the session's folder", &paths.session_folder)?;
+        rules.check_outside_writable("the sessions folder", &paths.sessions)?;
         rules.check_outside_writable("the profile", &paths.profile)?;
+        rules.check_no_links_to_protected()?;
         Ok(rules)
     }
 
@@ -141,6 +170,20 @@ impl FileRules {
         [self.workspace.as_path(), self.temp.as_path()]
             .into_iter()
             .chain(self.writable.iter().map(PathBuf::as_path))
+    }
+
+    /// Fails when a protected path, or a folder between it and the workspace, is a link.
+    fn check_no_links_to_protected(&self) -> Result<(), FileRulesError> {
+        for path in &self.protected {
+            for part in self.folders_between(path).iter().chain([path]) {
+                let is_link = std::fs::symlink_metadata(part)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink());
+                if is_link {
+                    return Err(FileRulesError::LinkInProtectedPath { path: part.clone() });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_outside_writable(
@@ -181,6 +224,45 @@ impl FileRules {
     }
 }
 
+/// `given` with every path resolved.
+fn resolved_paths(given: &SessionPaths) -> SessionPaths {
+    SessionPaths {
+        workspace: resolved(&given.workspace),
+        temp: resolved(&given.temp),
+        cache: resolved(&given.cache),
+        home: resolved(&given.home),
+        halter_home: resolved(&given.halter_home),
+        sessions: resolved(&given.sessions),
+        outputs: resolved(&given.outputs),
+        profile: resolved(&given.profile),
+    }
+}
+
+/// `path` made absolute, with the links in the part that exists followed. The part that does
+/// not exist yet, such as a session folder still to be made, is kept as given.
+fn resolved(path: &Path) -> PathBuf {
+    let Ok(absolute) = std::path::absolute(path) else {
+        return path.to_owned();
+    };
+    let mut existing = absolute.as_path();
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return missing
+                .iter()
+                .rev()
+                .fold(real, |path, part| path.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_owned());
+                existing = parent;
+            }
+            _ => return absolute,
+        }
+    }
+}
+
 /// The protected paths of a workspace: the built-in ones and the frozen ones.
 ///
 /// When `.git` is a file, as in a worktree, it names the Git folder elsewhere, which lies
@@ -218,13 +300,77 @@ mod tests {
     fn session_paths() -> SessionPaths {
         SessionPaths {
             workspace: PathBuf::from("/work/shop"),
-            temp: PathBuf::from("/home/someone/.halter/temp/s1"),
-            cache: PathBuf::from("/home/someone/.halter/cache/shop"),
-            home: PathBuf::from("/home/someone"),
-            halter_home: PathBuf::from("/home/someone/.halter"),
-            session_folder: PathBuf::from("/home/someone/.halter/sessions/s1"),
-            outputs: PathBuf::from("/home/someone/.halter/sessions/s1/outputs"),
-            profile: PathBuf::from("/home/someone/.halter/profile.toml"),
+            temp: PathBuf::from("/no-such-home/someone/.halter/temp/s1"),
+            cache: PathBuf::from("/no-such-home/someone/.halter/cache/shop"),
+            home: PathBuf::from("/no-such-home/someone"),
+            halter_home: PathBuf::from("/no-such-home/someone/.halter"),
+            sessions: PathBuf::from("/no-such-home/someone/.halter/sessions"),
+            outputs: PathBuf::from("/no-such-home/someone/.halter/sessions/s1/outputs"),
+            profile: PathBuf::from("/no-such-home/someone/.halter/profile.toml"),
+        }
+    }
+
+    #[test]
+    fn a_relative_sessions_folder_inside_the_workspace_is_refused() {
+        let workspace = std::env::current_dir().unwrap();
+        let paths = SessionPaths {
+            workspace: workspace.clone(),
+            sessions: PathBuf::from("sessions-inside"),
+            ..session_paths()
+        };
+        let error = FileRules::for_session(&paths, &PolicyPaths::default()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FileRulesError::InsideWritable {
+                    what: "the sessions folder",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_sessions_folder_outside_halter_s_home_is_hidden_whole() {
+        let paths = SessionPaths {
+            sessions: PathBuf::from("/no-such-data/sessions"),
+            outputs: PathBuf::from("/no-such-data/sessions/s1/outputs"),
+            ..session_paths()
+        };
+        let rules = FileRules::for_session(&paths, &PolicyPaths::default()).unwrap();
+        assert!(
+            rules
+                .hidden
+                .contains(&PathBuf::from("/no-such-data/sessions"))
+        );
+    }
+
+    #[test]
+    fn a_protected_path_through_a_link_is_refused() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-rules-link-{}", std::process::id()));
+        let elsewhere = scratch.join("elsewhere");
+        let workspace = scratch.join("work");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, workspace.join("vendor")).unwrap();
+        let paths = SessionPaths {
+            workspace: workspace.clone(),
+            ..session_paths()
+        };
+        let policy = PolicyPaths {
+            frozen: vec![PathBuf::from("vendor/lock.json")],
+            ..PolicyPaths::default()
+        };
+        let result = FileRules::for_session(&paths, &policy);
+        std::fs::remove_dir_all(&scratch).unwrap();
+        let workspace = workspace.canonicalize().unwrap_or(workspace);
+        match result {
+            Err(FileRulesError::LinkInProtectedPath { path }) => {
+                assert!(path.ends_with("work/vendor"), "{}", path.display());
+            }
+            other => panic!("{other:?} for {}", workspace.display()),
         }
     }
 
@@ -234,16 +380,22 @@ mod tests {
         assert!(
             rules
                 .hidden
-                .contains(&PathBuf::from("/home/someone/.halter"))
+                .contains(&PathBuf::from("/no-such-home/someone/.halter"))
         );
-        assert!(rules.hidden.contains(&PathBuf::from("/home/someone/.ssh")));
+        assert!(
+            rules
+                .hidden
+                .contains(&PathBuf::from("/no-such-home/someone/.ssh"))
+        );
         assert_eq!(
             rules.readable,
-            [PathBuf::from("/home/someone/.halter/sessions/s1/outputs")]
+            [PathBuf::from(
+                "/no-such-home/someone/.halter/sessions/s1/outputs"
+            )]
         );
         assert_eq!(
             rules.writable,
-            [PathBuf::from("/home/someone/.halter/cache/shop")]
+            [PathBuf::from("/no-such-home/someone/.halter/cache/shop")]
         );
     }
 
@@ -252,11 +404,11 @@ mod tests {
         use crate::policy::SourcedRule;
         let rule = |rule| SourcedRule {
             rule,
-            from: PathBuf::from("/home/someone/.halter/policy.toml"),
+            from: PathBuf::from("/no-such-home/someone/.halter/policy.toml"),
         };
         let policy = Policy {
             writable: vec![PathBuf::from("/data")],
-            hidden: vec![PathBuf::from("/home/someone/.secret")],
+            hidden: vec![PathBuf::from("/no-such-home/someone/.secret")],
             rules: vec![
                 rule(PolicyRule::Frozen(PathBuf::from("Makefile"))),
                 rule(PolicyRule::Refuse(vec![
@@ -268,7 +420,10 @@ mod tests {
         };
         let paths = PolicyPaths::from_policy(&policy);
         assert_eq!(paths.writable, [PathBuf::from("/data")]);
-        assert_eq!(paths.hidden, [PathBuf::from("/home/someone/.secret")]);
+        assert_eq!(
+            paths.hidden,
+            [PathBuf::from("/no-such-home/someone/.secret")]
+        );
         assert_eq!(paths.frozen, [PathBuf::from("Makefile")]);
     }
 
@@ -295,7 +450,7 @@ mod tests {
     #[test]
     fn halter_s_home_inside_a_writable_folder_is_refused() {
         let mut paths = session_paths();
-        paths.workspace = PathBuf::from("/home/someone");
+        paths.workspace = PathBuf::from("/no-such-home/someone");
         let error = FileRules::for_session(&paths, &PolicyPaths::default()).unwrap_err();
         assert!(matches!(
             error,

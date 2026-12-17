@@ -126,6 +126,20 @@ async fn a_sound_sandbox_passes_the_start_up_check() {
 }
 
 #[tokio::test]
+async fn a_check_file_left_beside_the_workspace_is_not_taken_for_a_write() {
+    let scratch = Scratch::new();
+    let left = scratch.path(".halter-sandbox-check");
+    std::fs::write(&left, "").unwrap();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home"));
+    let shell = scratch.sandboxed_with(&rules);
+    check(&scratch, shell, &rules)
+        .await
+        .expect("the sandbox holds");
+    assert!(!left.exists());
+}
+
+#[tokio::test]
 async fn no_sandbox_at_all_fails_the_start_up_check() {
     let scratch = Scratch::new();
     let rules = scratch.rules();
@@ -149,6 +163,7 @@ async fn a_readable_halter_home_fails_the_start_up_check() {
         StartupCheckError::DidNotHold { check, .. } => {
             assert_eq!(check, "a file in Halter's home folder could be read");
         }
-        other @ StartupCheckError::CouldNotStart { .. } => panic!("{other}"),
+        other @ (StartupCheckError::CouldNotStart { .. }
+        | StartupCheckError::CouldNotPrepare { .. }) => panic!("{other}"),
     }
 }

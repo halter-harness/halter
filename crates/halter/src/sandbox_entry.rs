@@ -17,9 +17,9 @@ use halter_core::sandbox::entry_status::EntryStatus;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getpid};
 
-/// The process id this mode has inside a sandbox: bubblewrap's own first process is 1, and the
-/// program it starts is 2.
-const PID_IN_SANDBOX: i32 = 2;
+/// The process id this mode has inside a sandbox, where bubblewrap starts it as the first
+/// process.
+const PID_IN_SANDBOX: i32 = 1;
 
 /// Runs `command` with bash and writes how it ended on standard error. A stop asked for through
 /// standard input sends SIGTERM and SIGCONT to every other process in the sandbox, and SIGKILL
@@ -80,7 +80,7 @@ fn stop_when_asked(grace: Duration) {
     signal_everything(Signal::SIGKILL);
 }
 
-/// Sends `signal` to every process in the sandbox but this one and bubblewrap's first process.
+/// Sends `signal` to every process in the sandbox but this one.
 fn signal_everything(signal: Signal) {
     // The one error is ESRCH, no process left to signal, which is what the signal was for.
     let _ = kill(Pid::from_raw(-1), signal);

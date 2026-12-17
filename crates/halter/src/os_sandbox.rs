@@ -63,6 +63,8 @@ fn session_sandbox(
     hidden_env: &[String],
 ) -> Result<SessionSandbox, Outcome> {
     let cannot = |problem: String| Outcome::CannotRun(format!("the os sandbox: {problem}"));
+    // Found first, so a machine without it is told so before any folder is made.
+    let program = sandbox_program().map_err(cannot)?;
     let halter_home = halter_home().map_err(cannot)?;
     let home = home_folder().ok_or_else(|| cannot("HOME is not set".to_owned()))?;
     let temp = temp_folder(&halter_home, places.session_id);
@@ -71,6 +73,13 @@ fn session_sandbox(
         private_folder(folder)
             .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
     }
+    // The sandbox hides the sessions folder, which it can only do once the folder exists.
+    private_folder(places.sessions_dir).map_err(|error| {
+        cannot(format!(
+            "cannot make {}: {error}",
+            places.sessions_dir.display()
+        ))
+    })?;
     let session_folder = places.sessions_dir.join(places.session_id);
     let paths = SessionPaths {
         workspace: places.workspace.to_owned(),
@@ -79,10 +88,9 @@ fn session_sandbox(
         home,
         halter_home,
         outputs: session_folder.join(OUTPUTS_FOLDER),
-        session_folder,
+        sessions: places.sessions_dir.to_owned(),
         profile: places.profile.to_owned(),
     };
-    let program = sandbox_program().map_err(cannot)?;
     SessionSandbox::new(program, &paths, policy, hidden_env, std::env::vars_os())
         .map_err(|error| cannot(error.to_string()))
 }
@@ -144,6 +152,13 @@ fn sandbox_program() -> Result<SandboxProgram, String> {
         .output()
         .map_err(|error| format!("cannot run {}: {error}", program.display()))?;
     let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+    if is_older_than_needed(&version) {
+        return Err(format!(
+            "{version} is too old: Halter needs bubblewrap {}.{} or later, which can stop a \
+             command from making a user namespace",
+            NEEDED_BUBBLEWRAP.0, NEEDED_BUBBLEWRAP.1
+        ));
+    }
     let entry = std::env::current_exe()
         .map_err(|error| format!("cannot find the halter binary: {error}"))?;
     Ok(SandboxProgram::Bubblewrap {
@@ -171,6 +186,25 @@ fn sandbox_program() -> Result<SandboxProgram, String> {
     Err("this system has no sandbox Halter can use".to_owned())
 }
 
+/// The oldest bubblewrap Halter can use, as major and minor version: the first with
+/// `--disable-userns`.
+#[cfg(target_os = "linux")]
+const NEEDED_BUBBLEWRAP: (u32, u32) = (0, 8);
+
+/// Whether `bwrap --version` printed a version older than Halter needs. A line of another shape
+/// is let through, and the start-up checks then try the sandbox itself.
+#[cfg(target_os = "linux")]
+fn is_older_than_needed(version: &str) -> bool {
+    let Some(number) = version.strip_prefix("bubblewrap ") else {
+        return false;
+    };
+    let mut parts = number.split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) < NEEDED_BUBBLEWRAP,
+        _ => false,
+    }
+}
+
 /// The first file called `name` in a folder on `PATH`.
 #[cfg(target_os = "linux")]
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -195,6 +229,17 @@ mod tests {
         assert!(name.starts_with("my-app-"), "{name}");
         assert_eq!(name.len(), "my-app-".len() + 12);
         assert_ne!(one, two);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bubblewrap_without_the_user_namespace_switch_is_too_old() {
+        assert!(is_older_than_needed("bubblewrap 0.6.1"));
+        assert!(is_older_than_needed("bubblewrap 0.7.0"));
+        assert!(!is_older_than_needed("bubblewrap 0.8.0"));
+        assert!(!is_older_than_needed("bubblewrap 0.11.0"));
+        assert!(!is_older_than_needed("bubblewrap 1.0"));
+        assert!(!is_older_than_needed("something else"));
     }
 
     #[test]

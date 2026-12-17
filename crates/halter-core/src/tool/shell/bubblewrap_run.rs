@@ -19,7 +19,7 @@ use super::{
     Capped, DRAIN, Ending, GRACE, OutputCap, Reading, STARTING, TimeLimit, drain, read_into,
 };
 use crate::clock::Clock;
-use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart};
 use crate::sandbox::entry_status::EntryStatus;
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputSaver};
@@ -45,12 +45,16 @@ struct Sandbox {
     stop: Option<PipeWriter>,
 }
 
-/// Starts bubblewrap for `command`, or says why it could not start.
+/// Starts bubblewrap with `start`'s arguments for `command`, or says why it could not start.
 ///
 /// bubblewrap starts with only the clean environment and with no open files but its three
-/// pipes, since its first process's environment can be read inside the sandbox. It is killed
+/// pipes, since the halter binary inside starts with bubblewrap's environment. It is killed
 /// when the returned value is dropped, and when the thread that called this ends.
-pub(super) fn start(sandboxed: &Sandboxed<'_>, command: &str) -> Result<Running, Ending> {
+pub(super) fn start(
+    sandboxed: &Sandboxed<'_>,
+    start: &BubblewrapStart,
+    command: &str,
+) -> Result<Running, Ending> {
     // The lock guards no data, so one a panicking thread left poisoned is still sound.
     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
@@ -59,10 +63,9 @@ pub(super) fn start(sandboxed: &Sandboxed<'_>, command: &str) -> Result<Running,
     let (status, status_writer) = io::pipe().map_err(could_not_start)?;
     let status = Receiver::from_owned_fd(status.into()).map_err(could_not_start)?;
     let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
-    let grace_ms = GRACE.as_millis();
     let mut bubblewrap = Command::new(sandboxed.bubblewrap.program());
     bubblewrap
-        .args(sandboxed.bubblewrap.arguments(grace_ms))
+        .args(start.arguments())
         .arg(command)
         .env_clear()
         .envs(

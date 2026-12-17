@@ -203,7 +203,8 @@ enum Launch {
     },
     /// In a fresh bubblewrap sandbox, with only the variables given.
     Bubblewrap {
-        bubblewrap: Bubblewrap,
+        // Boxed: it holds the session's file rules, which a plain command never needs.
+        bubblewrap: Box<Bubblewrap>,
         environment: Vec<(OsString, OsString)>,
     },
 }
@@ -260,7 +261,7 @@ impl Shell {
             outputs,
             leftover_output: JoinSet::new(),
             launch: Launch::Bubblewrap {
-                bubblewrap,
+                bubblewrap: Box::new(bubblewrap),
                 environment,
             },
         }
@@ -327,11 +328,12 @@ impl Shell {
                     environment,
                     outputs: self.outputs.path(),
                 };
-                let run = match bubblewrap_run::start(&sandboxed, command) {
+                let start = bubblewrap.start(GRACE.as_millis());
+                let run = match bubblewrap_run::start(&sandboxed, &start, command) {
                     Ok(running) => running.finish(limit, clock, cancel, saver, &mut live).await,
                     Err(ending) => (ending, Capped::default()),
                 };
-                bubblewrap.remove_leftovers();
+                start.restore_protected();
                 run
             }
         };
