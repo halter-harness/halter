@@ -142,11 +142,7 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn sandbox_program() -> Result<SandboxProgram, String> {
-    let program = on_path("bwrap").ok_or_else(|| {
-        "bubblewrap is not installed: install the bubblewrap package, or run with --sandbox \
-         outside inside a container"
-            .to_owned()
-    })?;
+    let program = bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE))?;
     let version = std::process::Command::new(&program)
         .arg("--version")
         .output()
@@ -196,13 +192,47 @@ fn is_older_than_needed(version: &str) -> bool {
     }
 }
 
-/// The first file called `name` in a folder on `PATH`.
+/// The folders bubblewrap is looked for in, in order: where system packages put it, and where
+/// NixOS does. Not `PATH`, which can name a folder in the workspace or one the user's other
+/// programs can write, and a bubblewrap found there would decide what the sandbox allows.
 #[cfg(target_os = "linux")]
-fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .filter(|folder| folder.is_absolute())
-        .map(|folder| folder.join(name))
+const SYSTEM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/run/current-system/sw/bin"];
+
+/// The variable that names bubblewrap's file when it is installed somewhere else.
+#[cfg(target_os = "linux")]
+const BUBBLEWRAP_VARIABLE: &str = "HALTER_BWRAP";
+
+/// The bubblewrap to use: the absolute path `named` by the variable when it is set, or the
+/// first one in the system folders.
+#[cfg(target_os = "linux")]
+fn bubblewrap_program(named: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    if let Some(named) = named {
+        let path = PathBuf::from(named);
+        if !path.is_absolute() || !path.is_file() {
+            return Err(format!(
+                "{BUBBLEWRAP_VARIABLE} must name bubblewrap's file by its absolute path, and \
+                 {} is not one",
+                path.display()
+            ));
+        }
+        return Ok(path);
+    }
+    first_in(SYSTEM_FOLDERS, "bwrap").ok_or_else(|| {
+        format!(
+            "bubblewrap is not installed in {}: install the bubblewrap package, set \
+             {BUBBLEWRAP_VARIABLE} to where it is, or run with --sandbox outside inside a \
+             container",
+            SYSTEM_FOLDERS.join(", ")
+        )
+    })
+}
+
+/// The first file called `name` in `folders`.
+#[cfg(target_os = "linux")]
+fn first_in(folders: &[&str], name: &str) -> Option<PathBuf> {
+    folders
+        .iter()
+        .map(|folder| Path::new(folder).join(name))
         .find(|file| file.is_file())
 }
 
@@ -220,6 +250,42 @@ mod tests {
         assert!(name.starts_with("my_app-2-"), "{name}");
         assert_eq!(name.len(), "my_app-2-".len() + 12);
         assert_ne!(one, two);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_is_found_in_the_first_folder_that_has_it_as_a_file() {
+        let scratch = std::env::temp_dir().join(format!("halter-first-in-{}", std::process::id()));
+        for folder in ["one", "two", "three"] {
+            fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        fs::write(scratch.join("two/bwrap"), "").unwrap();
+        fs::write(scratch.join("three/bwrap"), "").unwrap();
+        // A folder of that name is not a program.
+        fs::create_dir_all(scratch.join("one/bwrap")).unwrap();
+        let folders: Vec<String> = ["one", "two", "three"]
+            .iter()
+            .map(|folder| scratch.join(folder).to_string_lossy().into_owned())
+            .collect();
+        let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+        let found = first_in(&folders, "bwrap");
+        let missing = first_in(&folders, "halter-no-such-program");
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(found, Some(scratch.join("two/bwrap")));
+        assert_eq!(missing, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_named_bubblewrap_must_be_a_file_named_by_its_absolute_path() {
+        let error = bubblewrap_program(Some("bwrap".into())).unwrap_err();
+        assert!(error.contains("HALTER_BWRAP must name"), "{error}");
+        assert!(bubblewrap_program(Some("/nonexistent/bwrap".into())).is_err());
+        assert!(bubblewrap_program(Some("/".into())).is_err());
+        assert_eq!(
+            bubblewrap_program(Some("/bin/sh".into())),
+            Ok(PathBuf::from("/bin/sh"))
+        );
     }
 
     #[cfg(target_os = "linux")]

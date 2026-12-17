@@ -131,16 +131,20 @@ fn a_policy_that_sets_the_os_sandbox_stops_the_run_when_bubblewrap_is_missing() 
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
     fs::write(&policy, "sandbox = \"os\"\n").unwrap();
+    let missing = scratch.path().join("bwrap");
     let mut run = scratch.run(TASK, &[]);
-    run.env("PATH", scratch.path());
+    run.env("HALTER_BWRAP", &missing);
 
     let output = output(run);
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         last_error_line(&output),
-        "halter: the os sandbox: bubblewrap is not installed: install the bubblewrap package, \
-         or run with --sandbox outside inside a container"
+        format!(
+            "halter: the os sandbox: HALTER_BWRAP must name bubblewrap's file by its absolute \
+             path, and {} is not one",
+            missing.display()
+        )
     );
     assert!(!scratch.sessions().exists());
 }
@@ -160,9 +164,8 @@ fn a_sandbox_that_cannot_start_stops_the_run_before_line_0() {
     )
     .unwrap();
     fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
     let mut run = scratch.run(TASK, &["--sandbox", "os"]);
-    run.env("PATH", path);
+    run.env("HALTER_BWRAP", &bwrap);
 
     let output = output(run);
 
