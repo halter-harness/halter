@@ -260,3 +260,131 @@ fn a_file_left_open_by_halters_parent_does_not_reach_a_command() {
     }
     drop(file);
 }
+
+/// A made-up token, granted by name in the tests below.
+const TOKEN: &str = "made-up-ci-token-0123456789";
+
+/// `halter run` in the `os` setting with `CI_TOKEN` set and granted, and `extra` flags after.
+fn run_granted(scratch: &Scratch, extra: &[&str]) -> std::process::Output {
+    let mut args = vec!["--sandbox", "os", "--grant", "CI_TOKEN"];
+    args.extend_from_slice(extra);
+    let mut run = scratch.run(TASK, &args);
+    run.env("CI_TOKEN", TOKEN);
+    output(run)
+}
+
+#[test]
+fn a_granted_credential_reaches_only_the_call_that_lists_it_and_never_the_record() {
+    let print = "echo \"token=$CI_TOKEN\"";
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": print})),
+        tool_call(
+            "call_2",
+            "shell",
+            &json!({"command": print, "grants": ["CI_TOKEN"]}),
+        ),
+        tool_call("call_3", "shell", &json!({"command": print})),
+        tool_call(
+            "call_4",
+            "edit",
+            &json!({"path": format!("{TOKEN}.txt"), "old_text": "", "new_text": "x\n"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let run = run_granted(&scratch, &["--when-asked", "allow"]);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let results = outputs(&scratch);
+    assert_eq!(results[0], "exit code 0\ntoken=\n");
+    assert_eq!(results[1], "exit code 0\ntoken=[CI_TOKEN]\n");
+    assert_eq!(results[2], "exit code 0\ntoken=\n");
+    assert_eq!(results[3], "created [CI_TOKEN].txt with 1 line");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("This session is granted CI_TOKEN"),
+        "{stderr}"
+    );
+    let boundary = first_boundary(&scratch);
+    assert_eq!(boundary.environment.granted, ["CI_TOKEN"]);
+    assert!(
+        !boundary
+            .environment
+            .held_back
+            .contains(&"CI_TOKEN".to_owned())
+    );
+    let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
+        panic!("line 0 is not the manifest");
+    };
+    assert!(manifest.prompt.text.contains("this session: CI_TOKEN."));
+}
+
+#[test]
+fn a_call_that_lists_a_grant_needs_a_decision() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo ran > ran.txt", "grants": ["CI_TOKEN"]}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let run = run_granted(&scratch, &["--when-asked", "refuse"]);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    assert!(!scratch.workspace().join("ran.txt").exists());
+    assert!(
+        outputs(&scratch)[0].contains("uses the credential CI_TOKEN"),
+        "{}",
+        outputs(&scratch)[0]
+    );
+}
+
+#[test]
+fn a_call_that_lists_a_name_not_granted_is_refused() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo ran > ran.txt", "grants": ["OTHER_TOKEN"]}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let run = run_granted(&scratch, &["--when-asked", "allow"]);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    assert!(!scratch.workspace().join("ran.txt").exists());
+    assert!(
+        outputs(&scratch)[0].contains("which the user did not grant to this session"),
+        "{}",
+        outputs(&scratch)[0]
+    );
+}
+
+#[test]
+fn a_grant_outside_the_sandbox_or_of_an_unset_name_stops_the_run() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+
+    let mut outside = scratch.run(TASK, &["--grant", "CI_TOKEN"]);
+    outside.env("CI_TOKEN", TOKEN);
+    let outside = output(outside);
+    let unset = output(scratch.run(TASK, &["--sandbox", "os", "--grant", "CI_TOKEN"]));
+
+    assert_eq!(outside.status.code(), Some(2));
+    assert!(
+        last_error_line(&outside).contains("--grant needs --sandbox os"),
+        "{}",
+        last_error_line(&outside)
+    );
+    assert_eq!(unset.status.code(), Some(2));
+    assert!(
+        last_error_line(&unset).contains("the variable CI_TOKEN is not set"),
+        "{}",
+        last_error_line(&unset)
+    );
+}

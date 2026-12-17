@@ -1,6 +1,7 @@
 //! A session's sandbox in the `os` setting: its file rules, the program that applies them and
 //! the clean environment, made once when the session starts.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
@@ -9,6 +10,8 @@ use std::sync::Arc;
 
 use crate::boundary::{Boundary, SandboxTool};
 use crate::clock::Clock;
+use crate::grant::{GrantError, Grants};
+use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::policy::{Policy, PolicyRule};
 use crate::proxy::running_proxy::RunningProxy;
@@ -60,6 +63,7 @@ pub struct SessionSandbox {
     halter_home: PathBuf,
     loopback: LoopbackPorts,
     proxy: Arc<RunningProxy>,
+    grants: Grants,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -167,7 +171,33 @@ impl SessionSandbox {
             halter_home: paths.halter_home.clone(),
             loopback,
             proxy,
+            grants: Grants::default(),
         })
+    }
+
+    /// This sandbox with the credentials named in `names` granted, with their values from
+    /// `current`, Halter's own environment, and their use settings from `uses`, the policy's.
+    /// A command gets a grant only when its call lists it, so no command gets one here.
+    ///
+    /// Fails for a name that cannot be granted: one that is not set, that `hidden_env` holds
+    /// back, that every command gets already, or whose value holds a line break.
+    pub fn granting(
+        mut self,
+        names: &[String],
+        current: impl IntoIterator<Item = (OsString, OsString)>,
+        uses: &BTreeMap<String, GrantUse>,
+        hidden_env: &[String],
+    ) -> Result<SessionSandbox, GrantError> {
+        self.grants = Grants::new(names, current, uses, hidden_env, &self.environment.passed)?;
+        self.environment
+            .held_back
+            .retain(|name| !self.grants.names().contains(name));
+        Ok(self)
+    }
+
+    /// The credentials granted to the session.
+    pub fn grants(&self) -> &Grants {
+        &self.grants
     }
 
     /// Runs the start-up checks: each is a command the sandbox must stop. A session must not
@@ -201,7 +231,9 @@ impl SessionSandbox {
                 Shell::in_seatbelt(workspace, seatbelt.clone(), environment, outputs)
             }
         };
-        shell.keeping_open(Arc::clone(&self.proxy))
+        shell
+            .keeping_open(Arc::clone(&self.proxy))
+            .masking(self.grants.mask())
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
@@ -235,6 +267,7 @@ impl SessionSandbox {
             .environment
             .held_back
             .clone_from(&self.environment.held_back);
+        boundary.environment.granted = self.grants.names();
     }
 }
 

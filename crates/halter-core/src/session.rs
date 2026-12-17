@@ -1,7 +1,7 @@
 //! A session: the loop that sends the conversation to the model, runs the tools it asks for and
 //! writes every step to the record, until something ends the prompt.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, pending};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,8 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::event::{EndReason, Entry, Line, ToolStatus};
 use crate::gate_environment::GateEnvironment;
+use crate::grant::Grants;
+use crate::grant_use::GrantUse;
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults};
 use crate::model::{
@@ -426,6 +428,11 @@ fn create<C: Clock, M>(
         setup.limits,
         workspace_text,
         setup.sandbox,
+        &setup
+            .os_sandbox
+            .as_ref()
+            .map(|sandbox| sandbox.grants().names())
+            .unwrap_or_default(),
     )?;
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
@@ -436,6 +443,7 @@ fn create<C: Clock, M>(
         when_asked: setup.when_asked,
         rules: setup.policy.rules.clone(),
         environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
+        grants: granted_uses(sandbox.as_ref()),
     };
     let mut boundary = boundary_with_sandbox(
         session_boundary(
@@ -507,6 +515,15 @@ pub(crate) fn review_setup<M>(
 }
 
 /// The sandbox a session in `setting` runs its commands in: `given` in the `os` setting, where
+
+/// The use setting of each credential granted to the session, for the gate. None outside the
+/// sandbox.
+pub(crate) fn granted_uses(sandbox: Option<&SessionSandbox>) -> BTreeMap<String, GrantUse> {
+    sandbox
+        .map(|sandbox| sandbox.grants().uses())
+        .unwrap_or_default()
+}
+
 /// a missing one is an error, and none in the `outside` setting.
 pub(crate) fn os_sandbox(
     setting: SandboxSetting,
@@ -606,6 +623,11 @@ where
             unsent: VecDeque::new(),
         },
         id: parts.id,
+        grants: parts
+            .sandbox
+            .as_ref()
+            .map(|sandbox| sandbox.grants().clone())
+            .unwrap_or_default(),
         shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
@@ -647,6 +669,9 @@ pub(crate) fn workspace_folder(given: &Path) -> Result<PathBuf, SessionError> {
 
 /// One session's state while its task runs.
 pub(crate) struct Session<C, M> {
+    /// The credentials granted to the session, which a call gets when it lists them, and
+    /// whose values are masked in every result.
+    grants: Grants,
     log: Log,
     id: String,
     shell: Shell,
@@ -1094,8 +1119,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 input,
                 command,
                 limit,
+                grants,
             } => {
-                match self.gate.check(&command) {
+                match self.gate.check(&command, &grants) {
                     GateStep::Run => {}
                     GateStep::Refuse(text) => {
                         self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
@@ -1110,6 +1136,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 }
                 self.write(started(&call.id, call.name, input, None, None))
                     .await?;
+                self.shell.grant_next(self.grants.variables_for(&grants));
                 self.run_shell(call.id, &command, limit).await
             }
             Checked::Edit { input, edit } => {
@@ -1497,6 +1524,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 after_sha256,
             } => (before_sha256, after_sha256),
             EditReply::Refused { text } => {
+                let text = self.grants.mask().text(&text);
                 return self
                     .write(finished(call_id, ToolStatus::Failed, text))
                     .await;
@@ -1557,6 +1585,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             ),
             other => (ToolStatus::Unknown, unexpected_reply(&other)),
         };
+        let output = self.grants.mask().text(&output);
         self.write(Entry::ToolCallFinished {
             call_id,
             status,

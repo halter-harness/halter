@@ -21,6 +21,7 @@ use super::{
     Capped, DRAIN, Ending, GRACE, OutputCap, Reading, STARTING, TimeLimit, drain, read_into,
 };
 use crate::clock::Clock;
+use crate::grant::Mask;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, INFO_PIPE};
 use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE, STOP_PIPE};
 use crate::tool::live_output::LiveOutput;
@@ -137,9 +138,10 @@ impl Running {
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
         saver: OutputSaver,
+        mask: Mask,
         live: &mut LiveOutput,
     ) -> (Ending, Capped) {
-        let mut cap = OutputCap::new(saver);
+        let mut cap = OutputCap::new(saver, mask);
         let mut reading = Reading::Open;
         let ending = {
             let mut read = pin!(read_into(&mut self.output, &mut cap, live));
@@ -170,6 +172,7 @@ impl Running {
         if let Reading::Ended(Err(error)) = &reading {
             cap.note_read_error(error);
         }
+        cap.end(live);
         (ending, cap.finish())
     }
 }

@@ -9,6 +9,7 @@ mod environment_names;
 mod exit;
 mod gate_environment;
 mod gate_verdicts;
+mod grant_warning;
 mod halter_home;
 mod inherited_files;
 mod meter;
@@ -89,6 +90,10 @@ struct OpenArgs {
     /// [default: the policy file's `when_asked`, or ask]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
+    /// Pass the credential in the variable NAME to the commands whose call lists it, in the
+    /// `os` setting. Give it once per credential
+    #[arg(long = "grant", value_name = "NAME")]
+    grant: Vec<String>,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -172,6 +177,10 @@ struct ResumeArgs {
     /// review,refuse [default: the policy file's `when_asked`, or wait]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
+    /// Pass the credential in the variable NAME to the commands whose call lists it, in the
+    /// `os` setting. Give it once per credential
+    #[arg(long = "grant", value_name = "NAME")]
+    grant: Vec<String>,
     /// Run the command the session waits on, once. CALL is the id its last line names
     #[arg(long, value_name = "CALL", conflicts_with = "refuse")]
     allow: Option<String>,
@@ -206,6 +215,10 @@ struct RunArgs {
     /// [default: the policy file's `when_asked`, or wait]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
+    /// Pass the credential in the variable NAME to the commands whose call lists it, in the
+    /// `os` setting. Give it once per credential
+    #[arg(long = "grant", value_name = "NAME")]
+    grant: Vec<String>,
     #[command(flatten)]
     common: CommonArgs,
 }

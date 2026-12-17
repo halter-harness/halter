@@ -17,6 +17,10 @@ const SANDBOX_TEXT: &str = include_str!("prompt/sandbox.md");
 /// On Linux a command has a loopback of its own, so there is nothing to say.
 const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
 
+/// The line the paragraph gains when the user granted credentials to the session. `{names}`
+/// is filled in with their names, joined by ", ".
+pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
+
 /// The line for the platform this build runs on.
 const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
     SANDBOX_MACOS_TEXT
@@ -30,11 +34,12 @@ const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
 /// platform line 0 records, and exactly by the hash.
 const VERSION: u32 = 1;
 
-/// The system prompt for a session in `sandbox`, with its version and hash, as line 0 stores
-/// it. The version is the base text's: the hash tells the settings apart.
-pub(crate) fn system_prompt(sandbox: SandboxSetting) -> PromptCopy {
+/// The system prompt for a session in `sandbox` with the credentials named in `granted`, with
+/// its version and hash, as line 0 stores it. The version is the base text's: the hash tells
+/// the settings apart. Only the `os` setting has grants.
+pub(crate) fn system_prompt(sandbox: SandboxSetting, granted: &[String]) -> PromptCopy {
     let text = match sandbox {
-        SandboxSetting::Os => sandbox_prompt(PLATFORM_LINE),
+        SandboxSetting::Os => sandbox_prompt(PLATFORM_LINE, granted),
         SandboxSetting::Outside => TEXT.to_owned(),
     };
     PromptCopy {
@@ -44,9 +49,15 @@ pub(crate) fn system_prompt(sandbox: SandboxSetting) -> PromptCopy {
     }
 }
 
-/// The prompt in the `os` setting, with the line for the platform it runs on.
-fn sandbox_prompt(platform_line: &str) -> String {
-    format!("{TEXT}{SANDBOX_TEXT}{platform_line}")
+/// The prompt in the `os` setting, with the line for the platform it runs on and the line that
+/// names the grants, when there are any.
+fn sandbox_prompt(platform_line: &str, granted: &[String]) -> String {
+    let grants_line = if granted.is_empty() {
+        String::new()
+    } else {
+        GRANTS_TEXT.replace("{names}", &granted.join(", "))
+    };
+    format!("{TEXT}{SANDBOX_TEXT}{platform_line}{grants_line}")
 }
 
 #[cfg(test)]
@@ -54,7 +65,7 @@ mod tests {
     use super::*;
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_WITH_NOBODY_TO_ASK,
+        REFUSED_BY_THE_USER, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
     };
     use crate::model::CLEARED_LINE;
     use crate::project_instructions::{
@@ -121,6 +132,7 @@ mod tests {
                 "Sandbox line on macOS",
                 SANDBOX_MACOS_TEXT.as_bytes().to_vec(),
             ),
+            ("Line naming the grants", GRANTS_TEXT.as_bytes().to_vec()),
             (
                 "Tool specs in the sandbox",
                 serde_json::to_vec(&tool_specs(SandboxSetting::Os))
@@ -138,6 +150,10 @@ mod tests {
             (
                 "Refusal by the reviewer",
                 REFUSED_BY_THE_REVIEWER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a credential not granted",
+                REFUSED_UNKNOWN_GRANT.as_bytes().to_vec(),
             ),
             (
                 "Refusal after a stop",
@@ -207,7 +223,7 @@ mod tests {
             "tool specs are {} bytes",
             texts[1].1.len()
         );
-        let longest = sandbox_prompt(SANDBOX_MACOS_TEXT);
+        let longest = sandbox_prompt(SANDBOX_MACOS_TEXT, &[]);
         assert!(
             longest.len() <= 2 * 1024,
             "system prompt in the sandbox is {} bytes",
@@ -225,7 +241,7 @@ mod tests {
     // When the text changes, raise VERSION and put the new hash here.
     #[test]
     fn the_text_of_each_version_is_pinned() {
-        let prompt = system_prompt(SandboxSetting::Outside);
+        let prompt = system_prompt(SandboxSetting::Outside, &[]);
         assert_eq!(prompt.version, 1);
         assert_eq!(
             prompt.sha256,
@@ -237,11 +253,11 @@ mod tests {
     #[test]
     fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
         assert_eq!(
-            sha256_hex(sandbox_prompt("").as_bytes()),
+            sha256_hex(sandbox_prompt("", &[]).as_bytes()),
             "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
         );
         assert_eq!(
-            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT).as_bytes()),
+            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT, &[]).as_bytes()),
             "19828cb4a6bae03be3574f8e6642f027a170daff1bb978686f9c16cbafbd45ea"
         );
     }
@@ -253,8 +269,25 @@ mod tests {
         } else {
             "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
         };
-        let prompt = system_prompt(SandboxSetting::Os);
+        let prompt = system_prompt(SandboxSetting::Os, &[]);
         assert_eq!(prompt.sha256, expected);
         assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
+    }
+
+    #[test]
+    fn the_prompt_in_the_sandbox_names_the_grants() {
+        let granted = ["CI_TOKEN".to_owned(), "READ_TOKEN".to_owned()];
+        let prompt = system_prompt(SandboxSetting::Os, &granted);
+        assert!(
+            prompt.text.ends_with(
+                "The user granted these credentials to this session: CI_TOKEN, READ_TOKEN. A \
+                 command gets one only when\nits call lists the name in `grants`.\n"
+            ),
+            "{}",
+            prompt.text
+        );
+        assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
+        let outside = system_prompt(SandboxSetting::Outside, &granted);
+        assert!(!outside.text.contains("CI_TOKEN"));
     }
 }

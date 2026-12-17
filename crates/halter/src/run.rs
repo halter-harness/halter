@@ -23,6 +23,7 @@ use crate::prompt_text::read_prompt;
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 
 use crate::credential_warning::warn_of_credential_files;
+use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_of_same_model};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
@@ -70,9 +71,12 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         profile: &args.profile,
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
-    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
+    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
+    if let Some(sandbox) = &os_sandbox {
+        warn_of_grants(sandbox.grants());
+    }
     let setup = SessionSetup {
         profile,
         workspace,

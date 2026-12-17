@@ -23,7 +23,8 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, Parts, Review, SessionError, SessionHandle, StartingCall, boundary_with_sandbox,
-    end_after, gate_environment, hidden_keys, os_sandbox, review_setup, spawn, workspace_folder,
+    end_after, gate_environment, granted_uses, hidden_keys, os_sandbox, review_setup, spawn,
+    workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -182,6 +183,7 @@ where
             std::mem::take(&mut setup.gate_environment),
             sandbox.as_ref(),
         ),
+        grants: granted_uses(sandbox.as_ref()),
     };
     let resumed = Entry::SessionResumed {
         halter: setup.halter,

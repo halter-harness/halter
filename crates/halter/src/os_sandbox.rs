@@ -27,25 +27,35 @@ pub(crate) struct SandboxPlaces<'a> {
     pub(crate) profile: &'a Path,
 }
 
-/// The checked sandbox for a session in `setting`, or none in the `outside` setting.
+/// The checked sandbox for a session in `setting`, with the credentials named in `granted`,
+/// or none in the `outside` setting.
 ///
 /// Fails with a message that names the fix when the sandbox cannot be set up, cannot start or
-/// does not hold. The variables named in `hidden_env` never reach a command.
+/// does not hold, when a name cannot be granted, or when anything is granted in the `outside`
+/// setting. The variables named in `hidden_env` never reach a command.
 pub(crate) fn checked_sandbox(
     setting: SandboxSetting,
     places: &SandboxPlaces<'_>,
     policy: &Policy,
     hidden_env: &[String],
+    granted: &[String],
 ) -> Result<Option<SessionSandbox>, Outcome> {
     match setting {
-        SandboxSetting::Outside => Ok(None),
+        SandboxSetting::Outside if granted.is_empty() => Ok(None),
+        SandboxSetting::Outside => Err(Outcome::CannotRun(GRANT_OUTSIDE.to_owned())),
         SandboxSetting::Os => {
-            let sandbox = session_sandbox(places, policy, hidden_env)?;
+            let sandbox = session_sandbox(places, policy, hidden_env)?
+                .granting(granted, std::env::vars_os(), &policy.grant_use, hidden_env)
+                .map_err(|error| Outcome::CannotRun(error.to_string()))?;
             check(&sandbox)?;
             Ok(Some(sandbox))
         }
     }
 }
+
+/// Why `--grant` is refused in the `outside` setting.
+const GRANT_OUTSIDE: &str = "--grant needs --sandbox os: with the sandbox outside, every command \
+    gets Halter's whole environment, so there is nothing to grant";
 
 /// Removes the session's temporary folder, once the session no longer runs commands. A failure
 /// leaves a folder in Halter's home, which the next run of the same session uses again.
