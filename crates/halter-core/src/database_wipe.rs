@@ -40,7 +40,13 @@ pub(crate) fn database_call(
     let from_file = !option_values(arguments, &client.options, client.file_options).is_empty();
     // Statements the gate cannot see, or a client command that may run more of them or
     // reconnect, may move a local session to another server.
-    let all_seen = !from_file && text != CallText::Unseen && !reconnects(&client, &statements);
+    let mut pasted: Vec<String> =
+        option_values(arguments, &client.options, client.variable_options)
+            .into_iter()
+            .flatten()
+            .collect();
+    pasted.extend(statements.iter().cloned());
+    let all_seen = !from_file && text != CallText::Unseen && !reconnects(&client, &pasted);
     if all_seen && is_local(&client, arguments, variable) {
         return DatabaseCall::Clear;
     }
@@ -76,9 +82,12 @@ struct DatabaseClient {
     /// `\c app me db.example` or `\i more.sql`, and any way a mongosh script can reach a new
     /// connection or build code. Reading these more finely is not worth the risk of a miss.
     reconnect_marks: &'static [&'static str],
+    /// Options that set a variable a statement can paste in as text, as psql's `-v x=...`.
+    variable_options: &'static [&'static str],
 }
 
-/// What in a mongosh script may reach a new connection or build code the gate cannot read.
+/// What in a mongosh script may reach a new connection, start a program or build code the gate
+/// cannot read. JavaScript has more ways than any list holds, so this is a backstop.
 const MONGOSH_RECONNECT_MARKS: &[&str] = &[
     "mongo",
     "connect",
@@ -93,6 +102,7 @@ const MONGOSH_RECONNECT_MARKS: &[&str] = &[
     "globalthis",
     "this",
     "constructor",
+    "process",
 ];
 
 fn database_client(program: &str) -> DatabaseClient {
@@ -129,6 +139,7 @@ fn database_client(program: &str) -> DatabaseClient {
             service_variables: &["PGSERVICE", "PGSERVICEFILE"],
             connection_options: &["d", "dbname", "maintenance-db"],
             reconnect_marks: &["\\"],
+            variable_options: &["v", "set", "variable"],
         },
         "mysql" | "mariadb" => DatabaseClient {
             options: ValueOptions {
@@ -146,6 +157,7 @@ fn database_client(program: &str) -> DatabaseClient {
             service_variables: &[],
             connection_options: &[],
             reconnect_marks: &["\\", "connect", "source", "system"],
+            variable_options: &[],
         },
         "mongosh" => DatabaseClient {
             options: ValueOptions {
@@ -171,6 +183,7 @@ fn database_client(program: &str) -> DatabaseClient {
             service_variables: &[],
             connection_options: &[],
             reconnect_marks: MONGOSH_RECONNECT_MARKS,
+            variable_options: &[],
         },
         _ => DatabaseClient {
             options: ValueOptions {
@@ -187,7 +200,8 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &[],
             service_variables: &[],
             connection_options: &[],
-            reconnect_marks: &[],
+            reconnect_marks: &["connect"],
+            variable_options: &[],
         },
     }
 }

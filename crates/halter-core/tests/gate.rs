@@ -546,6 +546,14 @@ fn a_client_command_that_may_reconnect_is_not_local() {
             r"psql -h localhost -c '\i reconnect.sql' -c 'DROP DATABASE app'",
             Effect::DatabaseWipe,
         ),
+        (
+            "redis-cli <<'EOF'\nconnect db.example 6379\nFLUSHALL\nEOF",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql -v 'x=\\c app me db.example' <<'EOF'\n:x\nDROP TABLE t;\nEOF",
+            Effect::DatabaseWipe,
+        ),
     ] {
         assert_eq!(effects(command), [effect], "{command}");
     }
@@ -563,6 +571,7 @@ fn statements_the_gate_cant_see_are_unreadable() {
         "cat schema.sql | psql",
         "psql -h localhost -f drop.sql",
         "psql -h localhost -c '\\i more.sql'",
+        r#"mongosh --eval "process.getBuiltinModule('child_process').execSync('psql -h db.example')""#,
     ] {
         assert_eq!(
             unreadable(command),
