@@ -17,7 +17,10 @@ pub(crate) const SETTLE: SignedDuration = SignedDuration::from_millis(500);
 /// without colour.
 pub(crate) const STOPPED: &str = "Halter stopped this command before it ran:";
 
-/// The keys that answer, said on the question's last line.
+/// The key that refuses, which answers whatever the question shows.
+pub(crate) const DONT_RUN_KEY: &str = "n don't run it";
+
+/// The keys that answer, said on the question's last line once the whole command has been shown.
 pub(crate) const ANSWER_KEYS: &str = "y run it once · n don't run it";
 
 /// A command the gate stopped, waiting for the person's answer.
@@ -38,6 +41,9 @@ pub(crate) struct GateQuestion {
     /// When the screen first drew it, which keys are timed from: a question that waited behind
     /// the pager or the editor gets its full pause once it is in sight.
     pub(crate) shown_at: Option<Timestamp>,
+    /// Whether every row of the command, and all that follows it, has been on the screen, which
+    /// `y` needs: a yes counts only for a command the person could read to its end.
+    pub(crate) seen_all: bool,
 }
 
 impl GateQuestion {
@@ -64,6 +70,7 @@ impl GateQuestion {
             script_files: script_files.iter().map(script_file_line).collect(),
             command_top: 0,
             shown_at: None,
+            seen_all: false,
         })
     }
 

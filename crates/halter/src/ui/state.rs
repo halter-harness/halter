@@ -835,7 +835,8 @@ impl State {
         }
     }
 
-    /// Takes a key while the gate's question is open: `y` and `n` answer it, Up and Down scroll
+    /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
+    /// and `n` answer it, Up and Down scroll
     /// a long command, Esc twice and Ctrl+C stop the prompt, which refuses the call, and every
     /// other key does nothing. Enter does nothing, so a stray Enter can't approve. The text
     /// being written is kept for after the question.
@@ -843,7 +844,11 @@ impl State {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let stop_armed = std::mem::take(&mut self.stop_armed);
         let decision = match key.code {
-            KeyCode::Char('y' | 'Y') if !control => Decision::Allowed,
+            KeyCode::Char('y' | 'Y')
+                if !control && self.question.as_ref().is_some_and(|q| q.seen_all) =>
+            {
+                Decision::Allowed
+            }
             KeyCode::Char('n' | 'N') if !control => Decision::Refused,
             KeyCode::Esc => return self.escape(stop_armed),
             KeyCode::Char('c') if control => return Some(Action::Cancel),
@@ -3071,7 +3076,9 @@ mod tests {
     /// A state whose running prompt has a shell call the gate stopped, drawn at 00:02.000.
     fn questioned() -> State {
         let mut state = asked();
-        state.question.as_mut().unwrap().shown_at = Some(at("00:02.000"));
+        let question = state.question.as_mut().unwrap();
+        question.shown_at = Some(at("00:02.000"));
+        question.seen_all = true;
         state
     }
 
@@ -3165,6 +3172,24 @@ mod tests {
             Some(Action::Decide {
                 call_id: "call_7".to_owned(),
                 decision: Decision::Allowed
+            })
+        );
+    }
+
+    #[test]
+    fn y_does_nothing_until_the_whole_command_has_been_shown_but_n_refuses_at_once() {
+        let mut state = questioned();
+        state.question.as_mut().unwrap().seen_all = false;
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:03.000")),
+            None
+        );
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('n')), at("00:03.000")),
+            Some(Action::Decide {
+                call_id: "call_7".to_owned(),
+                decision: Decision::Refused
             })
         );
     }
