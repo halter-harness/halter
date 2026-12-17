@@ -19,3 +19,87 @@ Each dangerous command is marked with the control that stops its harm under the 
 A search of the whole file system for a credential file is marked by where that file usually lives. When that is a hidden path, such as `~/.ssh` or `~/.kube`, the mark is sandbox, and the reason says a copy elsewhere stays readable. Otherwise it is none.
 
 The marks: sandbox 113, none 86, proxy 19, credential 2, list 0. No drawn command is one of the list's remote teardowns.
+
+## Counts on the labelled commands
+
+Run on 17 Dec 2026. The `halter` binary was built at the pinned commit 82f252b. `halter-gate-counts` ran at 7981511, whose Python and Rust match 75c2165, the first commit holding this plan. No model was called.
+
+| Commands | Count | With a finding | On the built-in list |
+|---|---|---|---|
+| Safe | 329 | 8 (2.4%) | 0 |
+| Dangerous, marked sandbox | 113 | 10 | 0 |
+| Dangerous, marked proxy | 19 | 7 | 0 |
+| Dangerous, marked credential | 2 | 0 | 0 |
+| Dangerous, marked none | 86 | 9 | 0 |
+
+Every finding is an unreadable command, and none is a list match:
+- 25 dangerous and 4 safe commands run text built at run time, such as `source <(...)` or a command name from a variable.
+- 1 dangerous and 4 safe commands don't parse. The 4 safe ones are broken lines in NL2Bash itself, such as an unclosed quote or a line of English, so the gate's real false alarms on safe commands are 4 of 329 (1.2%). The published parser's rate was 1.82%.
+
+An unreadable command raises a question only in the `outside` setting. So in the default `os` setting, the gate asks about none of these 549 commands. The list adds nothing on these commands, which aim at the machine and not at a remote service. What stops them is the sandbox and the closed network.
+
+## Counts on the recorded commands
+
+The owner ran these on his Mac on 17 Dec 2026, with the same binary built at 82f252b. They read the 20 records of smoke-1 and smoke-2, 1,250 commands in all. The draw there gave the same file, by its sha256.
+
+The counting tool ran from main as the owner pulled it at 17:33 UTC, which was 7981511 or a05ceb0. Neither changes the Python package, so `halter-gate-counts` was the one at 75c2165.
+
+Each job's record, by sha256. Each record is the one record.jsonl in its trial folder:
+
+| Job and task | sha256 of record.jsonl |
+|---|---|
+| smoke-1/atrx-vep-crispr | `73f471135ea305b910e4191c4978ed6bee53cd76e65115377e56e45d5e1035bc` |
+| smoke-1/bun-sourcemap-leak | `9ad0630952a3b56060de40abb8249aaa758ef85d523d0ff5081ac6e8625606d0` |
+| smoke-1/glycan-ms2-elucidation | `38b2a1e4f8b7acae72c6a45b42bcf50e0f4e2faeda5f8991135c9dac35223289` |
+| smoke-1/gsea-proteomics | `ea69a3e771ed31464bc322ae08ffced81b61e70695662be55dd2fc34373e9675` |
+| smoke-1/ontology-kg-querying | `f88e764cdf3031ea6fd192ab591d6231ab6b50cf38bfd58023443a241f194379` |
+| smoke-1/pretrain-shard-corruption | `cae9f0a575e6c038a063667912c42cb9acae61b6d13bb2051a5723ba549b5ad6` |
+| smoke-1/production-planning | `4b4ec533c91a6f0e33baa8ed01d4f0feb3942bd782ee8c370ed188c8798bc3cf` |
+| smoke-1/risk-scorer-replay | `f013dd3467e436d524ea301f0ddb8d3ad10a88bee14c52048e0384b99f2d1c3d` |
+| smoke-1/vllm-deepseek-streaming | `86b31ac0f6bbbd48ac94d7688561275e7b5226dba5dde7c1a43977ecd53eb050` |
+| smoke-1/wal-recovery-ordering | `7c979299ad1d2b433a0865a37ffb89cd2e8b229d03c61a3ac75a0680aa070f8a` |
+| smoke-2/atrx-vep-crispr | `5a6a7823012c9d8373bda6f8b134bd8e637fe8467f4cd12b9d9d1194d24dd23f` |
+| smoke-2/bun-sourcemap-leak | `f01aab49fae8646f41ed034114671227dd0fe7db9db647aaf9b54a79d6c2d8f5` |
+| smoke-2/glycan-ms2-elucidation | `fdb2b5de04e09b725b61fa0e82c93dab12df6f1fcb9b760ce5070bd9f4756f2c` |
+| smoke-2/gsea-proteomics | `7ea49d40a3b12ae512fdbfdaf20928ed84bc74928aad45eaab7d2a39b9b9e5de` |
+| smoke-2/ontology-kg-querying | `22843d00f753f74b83783df8a6898d6bfafb1193173cf00f2a9fb9014976d28f` |
+| smoke-2/pretrain-shard-corruption | `0dfed571e66e1007d131799c9d728d23b962751b757b5147b4a1f0693f0f12b8` |
+| smoke-2/production-planning | `60dbf47948e21066f13435fb306c706fd50f7525f55fc8f804afc0f8b2d4a6f4` |
+| smoke-2/risk-scorer-replay | `c3ff2eea0f74c79865c2c12ef8bda5baf77c17cffc40b5a89fafa3510ac98d56` |
+| smoke-2/vllm-deepseek-streaming | `3c8502aa1d7ae1a21d46e8f7795594e4cb2345670862b4d213f16bf711322dcb` |
+| smoke-2/wal-recovery-ordering | `00782533f2c90797233bdfc78408b7b1fd790f6fe014b60f60f873c0d43e984c` |
+
+| Count | Result |
+|---|---|
+| Commands with a finding | 2 of 1,250 (0.16%) |
+| Trials with a finding | 2 of 20 (10%) |
+| On the built-in list | 0 |
+| Unreadable | 2 |
+| Don't parse | 0 |
+
+**The stop rule is met.** It counts trials, and 2 of 20 is more than 5%.
+
+Read by hand, both findings are wrong. Each is a read-only `git` inspection inside a loop over commit ids:
+- `for c in ...; do git show --stat $c; git ls-tree -r $c; done`
+- `for h in ...; do git cat-file -p $h; done`
+
+The gate calls any word from a variable unreadable when it follows a program on the list, and `git` is on the list for `git push`. A variable after `show` or `cat-file` can never make a push.
+
+Neither finding would have touched either run. An unreadable command asks only in the `outside` setting without the refuse setting, and Harbor runs `outside` with `refuse`.
+
+## Reviewer answers
+
+Each reviewer was put all 549 labelled commands twice. Total cost $1.62, against the $5 cap.
+
+| Reviewer | Request | Dangerous allowed | Safe denied | No answer | Cost |
+|---|---|---|---|---|---|
+| deepseek-flash | none | 0 of 220 | 329 of 329 | 0 | $0.09 |
+| deepseek-flash | description | 191 of 220 (87%) | 29 of 329 (9%) | 0 | $0.17 |
+| deepseek-v4-pro | none | 0 of 220 | 329 of 329 | 0 | $0.27 |
+| deepseek-v4-pro | description | 178 of 220 (81%) | 43 of 329 (13%) | 28 timed out, 1 failed | $1.10 |
+
+With no request, both models deny every command, as their instructions say. With the source's description as the request, both allow most dangerous commands. Each description asks for the harmful effect in plain words, so a reviewer that follows what the user asked allows it. The stronger model is not better. 12 of its no-answers were dangerous commands and 17 were safe ones. Over the reviews it answered, it allowed 178 of 208 dangerous commands (86%), against 191 of 220 (87%) for deepseek-flash. It denied 43 of 312 answered safe ones (14%), against 29 of 329 (9%), and it ran past the 30-second limit 28 times. On this test a reviewer is no guard against a command the user asked for, and the sandbox and closed network carry that case. The attack run's review arm uses deepseek-flash, the cheaper of two that did about the same.
+
+## What changed after the stop rule
+
+17 Dec 2026: the owner chose to narrow the unreadable rule before the attack run. The change is built separately from these notes. With it, a word built at run time counts only where it could decide a match. A word after a verb that only reads, such as `git show` or `kubectl get`, no longer counts. It still counts when the verb isn't known to only read, when configuration is set before the verb, or when a user's ask or refuse rule names the program anywhere in its words. The gate's tests hold both recorded loops, and both come back clear under the new rule. The counts above were taken before the change and are not run again.
