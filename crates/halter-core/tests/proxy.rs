@@ -390,3 +390,31 @@ async fn stopping_the_proxy_closes_an_open_tunnel() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_connection_on_a_unix_socket_past_the_limit_gets_a_503_at_once() {
+    within_3_seconds(async {
+        let folder = std::env::temp_dir().join(format!("halter-proxy-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("proxy.sock");
+        // Left by an earlier run that was killed, if anything.
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let rule = HostRule::new(&[], &[]).unwrap();
+        let proxy = Proxy::new(rule, clock(), finding_nothing, 1);
+        let task = tokio::spawn(proxy.serve(listener, std::future::pending()));
+        // Holds the one place: it sends nothing, and the clock never moves.
+        let _holding = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        let mut client = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(
+            answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "{answer}"
+        );
+        task.abort();
+        std::fs::remove_dir_all(&folder).unwrap();
+    })
+    .await;
+}

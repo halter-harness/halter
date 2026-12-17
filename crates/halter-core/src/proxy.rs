@@ -9,17 +9,19 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncWriteExt, copy_bidirectional};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional};
+use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::host_rule::HostRule;
 use crate::network_use::HostRefusal;
+use crate::proxy::listener::ProxyListener;
 use crate::proxy::request_head::{RequestHead, RequestKind, read_head};
 use crate::request_target::{Target, TargetHost, connect_target, plain_target};
 
+pub mod listener;
 mod request_head;
 pub mod running_proxy;
 
@@ -83,7 +85,7 @@ where
     /// the address the rule checked; a plain HTTP request to one is passed on to that address
     /// with a request to close after the answer. Anything else gets an error answer with one
     /// line that says why, and is closed.
-    pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()>) {
+    pub async fn serve<Li: ProxyListener>(self, listener: Li, stop: impl Future<Output = ()>) {
         let proxy = Arc::new(self);
         let mut connections = JoinSet::new();
         let mut stop = pin!(stop);
@@ -91,10 +93,10 @@ where
             tokio::select! {
                 () = &mut stop => return,
                 Some(_) = connections.join_next(), if !connections.is_empty() => {}
-                accepted = listener.accept() => match accepted {
-                    Ok((client, _)) => {
+                accepted = listener.next_client() => match accepted {
+                    Ok(client) => {
                         let Ok(room) = Arc::clone(&proxy.room).try_acquire_owned() else {
-                            turn_away(&client);
+                            Li::send_now(&client, TURNED_AWAY);
                             continue;
                         };
                         connections.spawn(Arc::clone(&proxy).answer(client, room));
@@ -109,7 +111,11 @@ where
 
     /// Answers the one request on `client`. `_room` holds its place in the connection count
     /// until the connection ends.
-    async fn answer(self: Arc<Self>, mut client: TcpStream, _room: OwnedSemaphorePermit) {
+    async fn answer(
+        self: Arc<Self>,
+        mut client: impl AsyncRead + AsyncWrite + Unpin,
+        _room: OwnedSemaphorePermit,
+    ) {
         let head = tokio::select! {
             head = read_head(&mut client) => head,
             () = self.clock.sleep(HEAD_TIME_LIMIT) => {
@@ -173,7 +179,7 @@ where
 /// lines.
 async fn pass_head(
     head: &RequestHead,
-    client: &mut TcpStream,
+    client: &mut (impl AsyncWrite + Unpin),
     server: &mut TcpStream,
 ) -> io::Result<()> {
     match head.kind {
@@ -207,7 +213,7 @@ enum Reply {
 }
 
 /// Sends `answer` and closes the connection. A client that has gone already is not told.
-async fn reply(client: &mut TcpStream, answer: Reply) {
+async fn reply(client: &mut (impl AsyncWrite + Unpin), answer: Reply) {
     let (status, text) = match answer {
         Reply::Unreadable(why) => ("400 Bad Request", why),
         Reply::TooSlow => (
@@ -237,14 +243,9 @@ async fn reply(client: &mut TcpStream, answer: Reply) {
     let _ = client.shutdown().await;
 }
 
-/// Answers a connection the proxy has no room for, without waiting on the client.
-fn turn_away(client: &TcpStream) {
-    // A fresh connection's send buffer takes these few bytes at once. If it does not, the
-    // client sees the connection close, which says the same.
-    let _ = client.try_write(
-        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-    );
-}
+/// The answer to a connection the proxy has no room for, sent without waiting on the client.
+const TURNED_AWAY: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// Why a host was refused, in words for the command's output.
 fn refusal_text(refusal: HostRefusal) -> &'static str {

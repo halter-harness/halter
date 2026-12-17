@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
-        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let arguments = seatbelt.edit_arguments();
         let command = seatbelt.arguments(2000);
         let profile_part = &command[..command.len() - 4];
