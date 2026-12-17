@@ -4,11 +4,14 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::approval::Decision;
+use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
+use crate::call_gate::CallGate;
+use crate::call_gate::findings_text;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Line};
+use crate::gate_environment::GateEnvironment;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{ModelClient, ModelFailure, StopReason};
@@ -18,8 +21,8 @@ use crate::retry::retry_wait;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Parts, SessionError, SessionHandle, boundary_with_sandbox, end_after, os_sandbox, spawn,
-    workspace_folder,
+    Asked, Parts, SessionError, SessionHandle, StartingCall, boundary_with_sandbox, end_after,
+    gate_environment, os_sandbox, spawn, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -52,9 +55,23 @@ pub struct ResumeSetup<C> {
     pub when_asked: WhenAsked,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
+    /// The values in Halter's environment of the variables the gate reads. In the `os`
+    /// setting the gate reads only those the sandbox passes on to commands.
+    pub gate_environment: GateEnvironment,
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
+    /// The person's answer to the question the record waits on, if one was given.
+    pub decision: Option<ResumeDecision>,
+}
+
+/// A person's answer, given to a resume, to the question a waiting session stopped on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeDecision {
+    /// The call the question is about. It must be the call the record waits on.
+    pub call_id: String,
+    /// Run it once, or don't run it.
+    pub decision: Decision,
 }
 
 impl StoppedSession {
@@ -117,7 +134,9 @@ where
         manifest,
     } = stopped;
     let given_sandbox = setup.os_sandbox.take();
-    let checked = next_step(&reopened.lines, prompt).and_then(|step| {
+    let decision = setup.decision.take();
+    let checked = next_step(&reopened.lines, prompt).and_then(|mut step| {
+        answer_open_question(&mut step, decision, setup.when_asked)?;
         check_cost_cap(&manifest.profile, &setup.limits)?;
         let workspace = workspace_folder(Path::new(&manifest.workspace))?;
         let setting = manifest
@@ -125,9 +144,9 @@ where
             .as_ref()
             .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
         let sandbox = os_sandbox(setting, given_sandbox)?;
-        Ok((step, workspace, sandbox))
+        Ok((step, workspace, setting, sandbox))
     });
-    let (step, workspace, sandbox) = match checked {
+    let (step, workspace, setting, sandbox) = match checked {
         Ok(checked) => checked,
         Err(refused) => {
             keep_cut_count(&mut reopened, &setup)?;
@@ -146,6 +165,15 @@ where
     };
     let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
     let boundary = changed_boundary(&manifest, &setup, &hidden_env, sandbox.as_ref());
+    let gate = CallGate {
+        sandbox: setting,
+        when_asked: setup.when_asked,
+        rules: setup.policy.rules.clone(),
+        environment: gate_environment(
+            std::mem::take(&mut setup.gate_environment),
+            sandbox.as_ref(),
+        ),
+    };
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
@@ -160,6 +188,7 @@ where
         workspace,
         hidden_env,
         sandbox,
+        gate,
         limits: setup.limits,
         prices: manifest.profile.price_usd_per_million_tokens,
         clock: setup.clock,
@@ -168,6 +197,75 @@ where
     Ok(spawn(parts, move |mut session| async move {
         session.resume(resumed, step).await
     }))
+}
+
+/// Answers the question the record waits on with `given`, or else with the `refuse` or
+/// `allow` setting. Fails with `WaitingForDecision` when a question is open and nothing
+/// answers it, and with `DecisionDoesNotFit` when `given` names another call or no question is
+/// open.
+fn answer_open_question(
+    step: &mut Step,
+    given: Option<ResumeDecision>,
+    when_asked: WhenAsked,
+) -> Result<(), SessionError> {
+    let not_started = match step {
+        Step::CloseCalls { not_started, .. } => not_started.as_mut_slice(),
+        Step::NewPrompt { .. } | Step::EndPrompt { .. } | Step::CallModel { .. } => &mut [],
+    };
+    let open = not_started
+        .iter_mut()
+        .find_map(|StartingCall { call, asked }| match asked {
+            Asked::Open { findings, asked_at } => {
+                Some((call.id.clone(), findings.clone(), *asked_at, asked))
+            }
+            Asked::Nothing
+            | Asked::Allowed
+            | Asked::Refused { .. }
+            | Asked::AnsweredOnResume { .. } => None,
+        });
+    match (open, given) {
+        (None, None) => Ok(()),
+        (None, Some(given)) => Err(SessionError::DecisionDoesNotFit {
+            problem: format!(
+                "no question waits for a decision, so call {} can't be answered",
+                given.call_id
+            ),
+        }),
+        (Some((call_id, findings, asked_at, asked)), None) => {
+            let decided = match when_asked {
+                WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
+                WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
+                WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => {
+                    return Err(SessionError::WaitingForDecision {
+                        call_id,
+                        finding: findings_text(&findings),
+                    });
+                }
+            };
+            *asked = Asked::AnsweredOnResume {
+                findings,
+                asked_at,
+                decided,
+            };
+            Ok(())
+        }
+        (Some((call_id, _, _, _)), Some(given)) if given.call_id != call_id => {
+            Err(SessionError::DecisionDoesNotFit {
+                problem: format!(
+                    "the question waits on call {call_id}, not {}",
+                    given.call_id
+                ),
+            })
+        }
+        (Some((_, findings, asked_at, asked)), Some(given)) => {
+            *asked = Asked::AnsweredOnResume {
+                findings,
+                asked_at,
+                decided: (given.decision, DecidedBy::ResumeFlag),
+            };
+            Ok(())
+        }
+    }
 }
 
 /// The boundary this process runs the session under, when line 0 records one and this one
@@ -229,7 +327,7 @@ pub(crate) enum Step {
         prompt: u32,
         turn: u32,
         in_doubt: Option<InDoubt>,
-        not_started: Vec<Call>,
+        not_started: Vec<StartingCall>,
     },
 }
 
@@ -412,9 +510,9 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
 /// The loop writes each call's lines before the next call's, so the lines are matched by their
 /// position as well as their call id: a reply that used one id twice still pairs correctly. A
 /// call's question about its command and the answer come before its other lines, and a question
-/// about hosts comes between its intent line and its result. A call is left to run only when it
-/// asked nothing or was allowed: one whose question has no answer, or that was refused and has
-/// no result, is refused rather than run unasked.
+/// about hosts comes between its intent line and its result. A call with no start line is left
+/// to the session with what it was asked: it runs only when it asked nothing or was allowed, a
+/// refused one gets its result, and an open question waits for a decision.
 fn pair_calls(
     prompt: u32,
     turn: u32,
@@ -424,17 +522,13 @@ fn pair_calls(
     let does_not_fit = |problem: &str| SessionError::RecordDoesNotFit {
         problem: format!("turn {turn} of prompt {prompt}: {problem}"),
     };
-    let mut rest = after.iter().map(|line| &line.entry).peekable();
+    let mut rest = after.iter().peekable();
     let mut in_doubt = None;
     let mut not_started = Vec::new();
     for call in reply_calls {
         let asked = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
-        match rest.next() {
-            None => match asked {
-                Asked::Nothing | Asked::Allowed => not_started.push(call),
-                Asked::Open => return Err(does_not_fit("a call's question has no answer")),
-                Asked::Refused => return Err(does_not_fit("a refused call has no result")),
-            },
+        match rest.next().map(|line| &line.entry) {
+            None => not_started.push(StartingCall { call, asked }),
             Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
             Some(Entry::ToolCallStarted {
                 call_id,
@@ -445,7 +539,7 @@ fn pair_calls(
                 // A question about the hosts the command reached changes nothing about whether
                 // the command ran.
                 take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
-                match rest.next() {
+                match rest.next().map(|line| &line.entry) {
                     Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
                     None => {
                         in_doubt = Some(InDoubt {
@@ -473,40 +567,48 @@ fn pair_calls(
     })
 }
 
-/// What a call's question, if it asked one, came to.
-enum Asked {
-    /// No question.
-    Nothing,
-    /// A question with no answer yet.
-    Open,
-    /// Allowed.
-    Allowed,
-    /// Refused.
-    Refused,
-}
-
 /// Takes the question lines for `call_id` at the front of `rest`: a question, the reviewer's
 /// answer and the decision, each at most once and in that order.
 fn take_approval<'a>(
-    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Entry>>,
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Line>>,
     call_id: &str,
 ) -> Result<Asked, &'static str> {
     let ours = |id: &String| id == call_id;
-    if !matches!(rest.peek(), Some(Entry::ApprovalRequested { call_id, .. }) if ours(call_id)) {
-        return Ok(Asked::Nothing);
-    }
+    let (findings, asked_at) = match rest.peek() {
+        Some(Line {
+            entry: Entry::ApprovalRequested {
+                call_id, question, ..
+            },
+            ts,
+            ..
+        }) if ours(call_id) => {
+            let findings = match question {
+                Question::Command { findings, .. } => findings.clone(),
+                Question::Hosts { .. } => Vec::new(),
+            };
+            (findings, *ts)
+        }
+        _ => return Ok(Asked::Nothing),
+    };
     rest.next();
-    if matches!(rest.peek(), Some(Entry::ApprovalReviewed { call_id, .. }) if ours(call_id)) {
+    if matches!(rest.peek().map(|line| &line.entry), Some(Entry::ApprovalReviewed { call_id, .. }) if ours(call_id))
+    {
         rest.next();
     }
-    let asked = match rest.peek() {
+    let asked = match rest.peek().map(|line| &line.entry) {
         Some(Entry::ApprovalDecided {
-            call_id, decision, ..
+            call_id,
+            decision,
+            decided_by,
+            ..
         }) if ours(call_id) => match decision {
             Decision::Allowed => Asked::Allowed,
-            Decision::Refused => Asked::Refused,
+            Decision::Refused => Asked::Refused {
+                findings,
+                decided_by: *decided_by,
+            },
         },
-        None => return Ok(Asked::Open),
+        None => return Ok(Asked::Open { findings, asked_at }),
         Some(_) => return Err("a question is followed by a line that does not answer it"),
     };
     rest.next();
@@ -577,6 +679,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::approval::Finding;
     use crate::event::{ToolStatus, Totals};
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
@@ -716,7 +819,10 @@ mod tests {
         };
         (
             in_doubt.map(|in_doubt| in_doubt.call.id),
-            not_started.into_iter().map(|call| call.id).collect(),
+            not_started
+                .into_iter()
+                .map(|starting| starting.call.id)
+                .collect(),
         )
     }
 
@@ -1233,16 +1339,157 @@ mod tests {
         }
     }
 
+    /// The findings of the fixture's question about `call_3`.
+    fn call_3_findings() -> Vec<Finding> {
+        vec![
+            Finding::AskRule {
+                words: vec!["make".to_owned(), "deploy".to_owned()],
+                from: "/home/dev/shop/.halter/policy.toml".to_owned(),
+            },
+            Finding::Grant {
+                name: "DEPLOY_TOKEN".to_owned(),
+            },
+        ]
+    }
+
+    /// What the step for the fixture cut after `last_seq` says `call_3` was asked.
+    fn asked_after(record: &[Line]) -> Asked {
+        let step = next_step(record, None).unwrap();
+        let Step::CloseCalls {
+            in_doubt: None,
+            mut not_started,
+            ..
+        } = step
+        else {
+            panic!("{step:?}");
+        };
+        assert_eq!(not_started.len(), 1);
+        let starting = not_started.remove(0);
+        assert_eq!(starting.call.id, "call_3");
+        starting.asked
+    }
+
     #[test]
-    fn a_call_whose_question_is_open_or_refused_without_a_result_is_never_run() {
-        // Asked, reviewed and refused, each with nothing after it.
-        for last_seq in [12, 13, 14] {
-            let refused = next_step(&boundary_record_through(last_seq), None);
-            assert!(
-                matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
-                "after line {last_seq}: {refused:?}"
+    fn a_question_with_no_decision_is_left_open_with_its_findings() {
+        // Asked, and asked then reviewed, each with nothing after it.
+        for last_seq in [12, 13] {
+            let record = boundary_record_through(last_seq);
+            assert_eq!(
+                asked_after(&record),
+                Asked::Open {
+                    findings: call_3_findings(),
+                    asked_at: record[12].ts,
+                },
+                "after line {last_seq}"
             );
         }
+    }
+
+    #[test]
+    fn a_call_refused_without_a_result_is_left_to_get_its_result() {
+        assert_eq!(
+            asked_after(&boundary_record_through(14)),
+            Asked::Refused {
+                findings: call_3_findings(),
+                decided_by: DecidedBy::Reviewer,
+            }
+        );
+    }
+
+    fn decision_for(call_id: &str, decision: Decision) -> ResumeDecision {
+        ResumeDecision {
+            call_id: call_id.to_owned(),
+            decision,
+        }
+    }
+
+    #[test]
+    fn a_resume_decision_answers_only_the_open_question() {
+        let open = || next_step(&boundary_record_through(12), None).unwrap();
+
+        let mut step = open();
+        answer_open_question(
+            &mut step,
+            Some(decision_for("call_3", Decision::Refused)),
+            WhenAsked::Wait,
+        )
+        .unwrap();
+        let Step::CloseCalls { not_started, .. } = step else {
+            panic!("{step:?}");
+        };
+        assert_eq!(
+            not_started[0].asked,
+            Asked::AnsweredOnResume {
+                findings: call_3_findings(),
+                asked_at: boundary_record_through(12)[12].ts,
+                decided: (Decision::Refused, DecidedBy::ResumeFlag),
+            }
+        );
+
+        let waiting = answer_open_question(&mut open(), None, WhenAsked::Wait);
+        assert!(
+            matches!(&waiting, Err(SessionError::WaitingForDecision { call_id, finding })
+                if call_id == "call_3"
+                    && finding == "matches the user's rule to ask first (`make deploy`), and it uses the credential DEPLOY_TOKEN"),
+            "{waiting:?}"
+        );
+
+        let wrong_call = answer_open_question(
+            &mut open(),
+            Some(decision_for("call_2", Decision::Allowed)),
+            WhenAsked::Wait,
+        );
+        assert!(
+            matches!(&wrong_call, Err(SessionError::DecisionDoesNotFit { problem })
+                if problem == "the question waits on call call_3, not call_2"),
+            "{wrong_call:?}"
+        );
+    }
+
+    #[test]
+    fn the_refuse_and_allow_settings_answer_an_open_question_with_no_decision() {
+        for (when_asked, decided) in [
+            (
+                WhenAsked::Refuse,
+                (Decision::Refused, DecidedBy::RefuseSetting),
+            ),
+            (
+                WhenAsked::Allow,
+                (Decision::Allowed, DecidedBy::AllowSetting),
+            ),
+        ] {
+            let record = boundary_record_through(12);
+            let mut step = next_step(&record, None).unwrap();
+            answer_open_question(&mut step, None, when_asked).unwrap();
+            let Step::CloseCalls { not_started, .. } = step else {
+                panic!("{step:?}");
+            };
+            assert_eq!(
+                not_started[0].asked,
+                Asked::AnsweredOnResume {
+                    findings: call_3_findings(),
+                    asked_at: record[12].ts,
+                    decided,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_resume_decision_with_no_open_question_is_refused() {
+        let mut answered = next_step(&boundary_record_through(15), None).unwrap();
+        let refused = answer_open_question(
+            &mut answered,
+            Some(decision_for("call_3", Decision::Allowed)),
+            WhenAsked::Wait,
+        );
+        assert!(
+            matches!(&refused, Err(SessionError::DecisionDoesNotFit { problem })
+                if problem == "no question waits for a decision, so call call_3 can't be answered"),
+            "{refused:?}"
+        );
+        let mut closed = next_step(&boundary_record_through(15), None).unwrap();
+        answer_open_question(&mut closed, None, WhenAsked::Wait).unwrap();
     }
 
     #[test]
@@ -1262,7 +1509,8 @@ mod tests {
             panic!("{step:?}");
         };
         assert_eq!(not_started.len(), 1);
-        assert_eq!(not_started[0].id, "call_3");
+        assert_eq!(not_started[0].call.id, "call_3");
+        assert_eq!(not_started[0].asked, Asked::Allowed);
 
         let step = next_step(&boundary_record_through(15), None).unwrap();
         assert!(
@@ -1284,6 +1532,17 @@ mod tests {
         let mut record = boundary_record_through(15);
         let Entry::ApprovalDecided { call_id, .. } = &mut record[14].entry else {
             panic!("line 14 is {:?}", record[14].entry);
+        };
+        *call_id = "call_9".to_owned();
+        let refused = next_step(&record, None);
+        assert!(
+            matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
+            "{refused:?}"
+        );
+        // Nor is another call's open question this call's.
+        let mut record = boundary_record_through(12);
+        let Entry::ApprovalRequested { call_id, .. } = &mut record[12].entry else {
+            panic!("line 12 is {:?}", record[12].entry);
         };
         *call_id = "call_9".to_owned();
         let refused = next_step(&record, None);

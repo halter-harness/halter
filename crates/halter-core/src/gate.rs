@@ -32,6 +32,10 @@ pub enum Verdict {
     },
 }
 
+/// The variables whose values `read_command` asks its `environment` for: the ones that point a
+/// database client at a server.
+pub const ENVIRONMENT_READ: &[&str] = crate::database_wipe::SERVER_VARIABLES;
+
 /// The programs a command starts, as the gate reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramReading {
