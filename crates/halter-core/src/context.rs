@@ -224,6 +224,9 @@ impl Messages {
             | Entry::ToolCallStarted { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalReviewed { .. }
+            | Entry::ApprovalDecided { .. }
             | Entry::PromptEnded { .. } => {}
         }
         Ok(())

@@ -10,6 +10,7 @@ use std::time::Duration;
 use halter_core::boundary::Boundary;
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::when_asked::WhenAsked;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::stat::Mode;
 use nix::unistd::{Pid, mkfifo};
@@ -225,7 +226,7 @@ fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
     assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
-    fs::write(&policy, "sandbox = \"os\"\n").unwrap();
+    fs::write(&policy, "sandbox = \"os\"\nwhen_asked = \"refuse\"\n").unwrap();
 
     let second = output(scratch.resume(&[SECOND]));
 
@@ -241,6 +242,8 @@ fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
         .as_ref()
         .expect("the changed boundary is recorded");
     assert_eq!(boundary.sandbox, SandboxSetting::Outside);
+    // Who answers can change on a resume, unlike the sandbox.
+    assert_eq!(boundary.when_asked, Some(WhenAsked::Refuse));
     assert_eq!(boundary.policy_files.len(), 1);
     assert_eq!(boundary.policy_files[0].path, policy.to_str().unwrap());
 }

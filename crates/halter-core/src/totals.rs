@@ -20,8 +20,8 @@ pub(crate) fn cost_usd(usage: &Usage, prices: Option<&Prices>) -> Option<f64> {
     )
 }
 
-/// What the latest prompt and the whole session have used, from every reply and every failed or
-/// stopped attempt in `lines`.
+/// What the latest prompt and the whole session have used, from every reply, every failed or
+/// stopped attempt and every review in `lines`. A review adds tokens and cost but no turn.
 ///
 /// With prices, a prompt with no reply cost 0, and a reply whose tokens were not reported makes
 /// the cost unknown from then on. An attempt that failed or was stopped with no tokens reported
@@ -63,6 +63,18 @@ pub(crate) fn prompt_and_session_totals(
                     add(&mut session, usage, *cost_usd);
                 }
             }
+            // A review is a model call too, so it counts against the prompt's cost and the cap.
+            // Without its cost the total is no longer known.
+            Entry::ApprovalReviewed {
+                usage, cost_usd, ..
+            } => {
+                for totals in [&mut prompt, &mut session] {
+                    add(totals, usage, *cost_usd);
+                    if cost_usd.is_none() {
+                        totals.cost_usd = None;
+                    }
+                }
+            }
             Entry::SessionStarted(_)
             | Entry::UserMessage { .. }
             | Entry::TurnStarted { .. }
@@ -70,6 +82,8 @@ pub(crate) fn prompt_and_session_totals(
             | Entry::ToolCallFinished { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalDecided { .. }
             | Entry::PromptEnded { .. } => {}
         }
     }
@@ -90,5 +104,62 @@ fn add(totals: &mut Totals, usage: &Usage, cost_usd: Option<f64>) {
     sum.output_tokens = sum.output_tokens.saturating_add(usage.output_tokens);
     if let (Some(total), Some(cost)) = (&mut totals.cost_usd, cost_usd) {
         *total += cost;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::Totals;
+
+    const BOUNDARY_RECORD: &str = include_str!("../tests/fixtures/boundary_record.jsonl");
+
+    fn lines() -> Vec<Line> {
+        BOUNDARY_RECORD
+            .lines()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect()
+    }
+
+    fn prices() -> Prices {
+        Prices {
+            input: 0.4,
+            output: 2.0,
+            cache_read: 0.04,
+            cache_write: 0.5,
+        }
+    }
+
+    fn written_totals(lines: &[Line]) -> Totals {
+        let Some(Entry::PromptEnded { prompt_totals, .. }) = lines.last().map(|line| &line.entry)
+        else {
+            panic!("the record ends with its prompt");
+        };
+        *prompt_totals
+    }
+
+    #[test]
+    fn a_review_counts_its_tokens_and_cost_but_no_turn() {
+        let lines = lines();
+        let (prompt, session) =
+            prompt_and_session_totals(&lines[..lines.len() - 1], Some(&prices()));
+        let written = written_totals(&lines);
+        assert_eq!((prompt.turns, prompt.usage), (written.turns, written.usage));
+        let difference = prompt.cost_usd.unwrap() - written.cost_usd.unwrap();
+        assert!(difference.abs() < 1e-12, "{prompt:?}");
+        assert_eq!(session.usage, prompt.usage);
+    }
+
+    #[test]
+    fn a_review_with_no_cost_makes_the_cost_unknown() {
+        let mut lines = lines();
+        for line in &mut lines {
+            if let Entry::ApprovalReviewed { cost_usd, .. } = &mut line.entry {
+                *cost_usd = None;
+            }
+        }
+        let (prompt, session) = prompt_and_session_totals(&lines, Some(&prices()));
+        assert_eq!((prompt.cost_usd, session.cost_usd), (None, None));
+        assert_eq!(prompt.usage.input_tokens, 8_800);
     }
 }

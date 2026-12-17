@@ -491,23 +491,17 @@ impl State {
                 prompt_totals,
                 session_totals,
                 ..
-            } => {
-                self.session_totals = Some(*session_totals);
-                let end = Item::End {
-                    end: end.clone(),
-                    totals: *prompt_totals,
-                    seconds: seconds_between(
-                        self.prompt_started.take().unwrap_or(line.ts),
-                        line.ts,
-                    ),
-                };
-                self.end_prompt(end);
-            }
+            } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
             Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
                 text: cleared_words(*results),
             }),
             Entry::UserMessage { text, .. } => self.message_recorded(text),
-            Entry::SessionResumed { .. } => {}
+            // The question in the terminal comes with its own command; the call's result line
+            // shows how a question ended.
+            Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalReviewed { .. }
+            | Entry::ApprovalDecided { .. } => {}
         }
         let ends_a_call = matches!(
             line.entry,
@@ -519,6 +513,23 @@ impl State {
         if ends_a_call {
             self.meter = meter_rows(&self.lines).pop();
         }
+    }
+
+    /// Closes the prompt that ended at `ts` with its end and totals.
+    fn prompt_ended(
+        &mut self,
+        ts: Timestamp,
+        end: &EndReason,
+        prompt_totals: Totals,
+        session_totals: Totals,
+    ) {
+        self.session_totals = Some(session_totals);
+        let end = Item::End {
+            end: end.clone(),
+            totals: prompt_totals,
+            seconds: seconds_between(self.prompt_started.take().unwrap_or(ts), ts),
+        };
+        self.end_prompt(end);
     }
 
     /// Adds a step for a tool call that is starting.

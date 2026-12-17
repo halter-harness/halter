@@ -131,6 +131,9 @@ fn retry_promised(chain: &[&Line]) -> bool {
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalReviewed { .. }
+            | Entry::ApprovalDecided { .. }
             | Entry::PromptEnded { .. } => {}
         }
     }
@@ -181,6 +184,9 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::ToolCallFinished { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalReviewed { .. }
+        | Entry::ApprovalDecided { .. }
         | Entry::PromptEnded { .. } => return None,
     };
     let request = request_tokens(usage);
@@ -214,6 +220,9 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ToolCallStarted { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalReviewed { .. }
+        | Entry::ApprovalDecided { .. }
         | Entry::PromptEnded { .. } => 0,
     }
 }

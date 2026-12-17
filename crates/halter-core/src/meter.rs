@@ -130,6 +130,9 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalReviewed { .. }
+            | Entry::ApprovalDecided { .. }
             | Entry::PromptEnded { .. } => continue,
         };
         session_cost_usd = add_cost(session_cost_usd, outcome, usage.as_ref(), cost_usd);

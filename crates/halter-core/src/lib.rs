@@ -3,6 +3,7 @@
 //! It depends on no HTTP client and on no other Halter crate, so no model provider's code can
 //! reach the loop. The provider adapters live in `halter-models`.
 
+pub mod approval;
 pub mod boundary;
 pub mod clearing;
 pub mod clock;
@@ -10,6 +11,7 @@ pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
 pub mod event;
+pub mod grant_use;
 pub mod host_rule;
 pub mod limits;
 pub mod manifest;
@@ -35,3 +37,4 @@ pub mod tool;
 mod tool_call;
 mod totals;
 mod unknown_key;
+pub mod when_asked;

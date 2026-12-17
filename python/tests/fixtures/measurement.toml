@@ -1,0 +1,17 @@
+# Made-up measurement plan used only by the tests.
+schema_version = 2
+kind = "measurement"
+title = "Count the example checker's findings on the example commands"
+hypothesis = "The example checker finds something in fewer than 1 in 100 ordinary commands."
+stop_rule = "More than 1 in 100 ordinary commands with a finding stops the next run."
+cost_cap_usd = 0
+
+[[counts]]
+count = "Commands with a finding"
+over = ["example commands"]
+answers = "How often the checker would stop ordinary work"
+
+[[inputs]]
+name = "example commands"
+source = "github.com/example/example-commands"
+pin = "0123456789abcdef0123456789abcdef01234567"

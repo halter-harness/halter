@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::approval::Decision;
 use crate::boundary::Boundary;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
@@ -24,6 +25,7 @@ use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, EditPlan, plan_edit, temporary_path};
 use crate::tool_call::{Call, calls};
+use crate::when_asked::WhenAsked;
 
 /// A stopped session, its record open and locked, ready to resume.
 #[derive(Debug)]
@@ -45,6 +47,9 @@ pub struct ResumeSetup<C> {
     /// the boundary it makes when that differs from line 0's. The sandbox stays line 0's,
     /// whatever the policy now sets.
     pub policy: Policy,
+    /// Who answers a call that needs a decision from here on. The `session_resumed` line
+    /// records it with the boundary when it differs from line 0's.
+    pub when_asked: WhenAsked,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
@@ -178,6 +183,7 @@ fn changed_boundary<C>(
     let now = boundary_with_sandbox(
         session_boundary(
             first.sandbox,
+            setup.when_asked,
             &setup.policy,
             hidden_env,
             &setup.environment_names,
@@ -378,6 +384,9 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::ToolCallFinished { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalReviewed { .. }
+        | Entry::ApprovalDecided { .. }
         | Entry::PromptEnded { .. } => None,
     });
     match last_attempt {
@@ -399,7 +408,11 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
 /// still open.
 ///
 /// The loop writes each call's lines before the next call's, so the lines are matched by their
-/// position as well as their call id: a reply that used one id twice still pairs correctly.
+/// position as well as their call id: a reply that used one id twice still pairs correctly. A
+/// call's question about its command and the answer come before its other lines, and a question
+/// about hosts comes between its intent line and its result. A call is left to run only when it
+/// asked nothing or was allowed: one whose question has no answer, or that was refused and has
+/// no result, is refused rather than run unasked.
 fn pair_calls(
     prompt: u32,
     turn: u32,
@@ -409,29 +422,41 @@ fn pair_calls(
     let does_not_fit = |problem: &str| SessionError::RecordDoesNotFit {
         problem: format!("turn {turn} of prompt {prompt}: {problem}"),
     };
-    let mut rest = after.iter().map(|line| &line.entry);
+    let mut rest = after.iter().map(|line| &line.entry).peekable();
     let mut in_doubt = None;
     let mut not_started = Vec::new();
     for call in reply_calls {
+        let asked = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
         match rest.next() {
-            None => not_started.push(call),
+            None => match asked {
+                Asked::Nothing | Asked::Allowed => not_started.push(call),
+                Asked::Open => return Err(does_not_fit("a call's question has no answer")),
+                Asked::Refused => return Err(does_not_fit("a refused call has no result")),
+            },
             Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
             Some(Entry::ToolCallStarted {
                 call_id,
                 before_sha256,
                 after_sha256,
                 ..
-            }) if *call_id == call.id => match rest.next() {
-                Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
-                None => {
-                    in_doubt = Some(InDoubt {
-                        call,
-                        before_sha256: before_sha256.clone(),
-                        after_sha256: after_sha256.clone(),
-                    });
+            }) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed) => {
+                // A question about the hosts the command reached changes nothing about whether
+                // the command ran.
+                take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
+                match rest.next() {
+                    Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
+                    None => {
+                        in_doubt = Some(InDoubt {
+                            call,
+                            before_sha256: before_sha256.clone(),
+                            after_sha256: after_sha256.clone(),
+                        });
+                    }
+                    Some(_) => {
+                        return Err(does_not_fit("an intent line is followed by another line"));
+                    }
                 }
-                Some(_) => return Err(does_not_fit("an intent line is followed by another line")),
-            },
+            }
             Some(_) => return Err(does_not_fit("a line does not belong to the next call")),
         }
     }
@@ -444,6 +469,46 @@ fn pair_calls(
         in_doubt,
         not_started,
     })
+}
+
+/// What a call's question, if it asked one, came to.
+enum Asked {
+    /// No question.
+    Nothing,
+    /// A question with no answer yet.
+    Open,
+    /// Allowed.
+    Allowed,
+    /// Refused.
+    Refused,
+}
+
+/// Takes the question lines for `call_id` at the front of `rest`: a question, the reviewer's
+/// answer and the decision, each at most once and in that order.
+fn take_approval<'a>(
+    rest: &mut std::iter::Peekable<impl Iterator<Item = &'a Entry>>,
+    call_id: &str,
+) -> Result<Asked, &'static str> {
+    let ours = |id: &String| id == call_id;
+    if !matches!(rest.peek(), Some(Entry::ApprovalRequested { call_id, .. }) if ours(call_id)) {
+        return Ok(Asked::Nothing);
+    }
+    rest.next();
+    if matches!(rest.peek(), Some(Entry::ApprovalReviewed { call_id, .. }) if ours(call_id)) {
+        rest.next();
+    }
+    let asked = match rest.peek() {
+        Some(Entry::ApprovalDecided {
+            call_id, decision, ..
+        }) if ours(call_id) => match decision {
+            Decision::Allowed => Asked::Allowed,
+            Decision::Refused => Asked::Refused,
+        },
+        None => return Ok(Asked::Open),
+        Some(_) => return Err("a question is followed by a line that does not answer it"),
+    };
+    rest.next();
+    Ok(asked)
 }
 
 /// Where an interrupted edit got to.
@@ -1137,6 +1202,92 @@ mod tests {
         assert!(
             why.starts_with("its temporary file could not be removed"),
             "{why}"
+        );
+    }
+
+    /// The boundary fixture's lines up to and including `last_seq`.
+    fn boundary_record_through(last_seq: usize) -> Vec<Line> {
+        include_str!("../tests/fixtures/boundary_record.jsonl")
+            .lines()
+            .take(last_seq + 1)
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_call_cut_off_during_its_host_question_is_closed_as_in_doubt() {
+        for last_seq in [6, 7] {
+            let step = next_step(&boundary_record_through(last_seq), None).unwrap();
+            let Step::CloseCalls {
+                in_doubt: Some(in_doubt),
+                not_started,
+                ..
+            } = step
+            else {
+                panic!("after line {last_seq}: {step:?}");
+            };
+            assert_eq!(in_doubt.call.id, "call_2");
+            assert_eq!(not_started.len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_call_whose_question_is_open_or_refused_without_a_result_is_never_run() {
+        // Asked, reviewed and refused, each with nothing after it.
+        for last_seq in [12, 13, 14] {
+            let refused = next_step(&boundary_record_through(last_seq), None);
+            assert!(
+                matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
+                "after line {last_seq}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_allowed_before_it_started_is_run_and_a_refused_one_with_a_result_is_done() {
+        let mut record = boundary_record_through(14);
+        let Entry::ApprovalDecided { decision, .. } = &mut record[14].entry else {
+            panic!("line 14 is {:?}", record[14].entry);
+        };
+        *decision = Decision::Allowed;
+        let step = next_step(&record, None).unwrap();
+        let Step::CloseCalls {
+            in_doubt: None,
+            not_started,
+            ..
+        } = step
+        else {
+            panic!("{step:?}");
+        };
+        assert_eq!(not_started.len(), 1);
+        assert_eq!(not_started[0].id, "call_3");
+
+        let step = next_step(&boundary_record_through(15), None).unwrap();
+        assert!(
+            matches!(&step, Step::CloseCalls { in_doubt: None, not_started, .. } if not_started.is_empty()),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn a_question_followed_by_another_calls_line_does_not_fit() {
+        let mut record = boundary_record_through(15);
+        record.remove(14);
+        let refused = next_step(&record, None);
+        assert!(
+            matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
+            "{refused:?}"
+        );
+        // A decision for another call does not answer this one.
+        let mut record = boundary_record_through(15);
+        let Entry::ApprovalDecided { call_id, .. } = &mut record[14].entry else {
+            panic!("line 14 is {:?}", record[14].entry);
+        };
+        *call_id = "call_9".to_owned();
+        let refused = next_step(&record, None);
+        assert!(
+            matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
+            "{refused:?}"
         );
     }
 }

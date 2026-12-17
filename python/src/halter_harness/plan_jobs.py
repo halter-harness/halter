@@ -206,6 +206,8 @@ def _read_plan(path: Path, schema_dir: Path) -> dict[str, Any]:
     problems = schema_errors(load_validator(schema_dir / PLAN_SCHEMAS[2]), plan, str(path))
     if problems:
         raise Refused("\n".join(problems))
+    if plan["kind"] == "measurement":
+        raise Refused(f"{path}: a measurement runs no Harbor jobs, so it has no job files")
     return plan
 
 

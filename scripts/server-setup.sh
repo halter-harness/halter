@@ -20,7 +20,8 @@ settings_folder=/root/.config/halter
 settings="$settings_folder/server.env"
 
 apt-get update -q
-apt-get install -y -q docker.io docker-compose-v2 tmux curl
+# Harbor builds its network-sealing helper image with buildx, which docker.io leaves out.
+apt-get install -y -q docker.io docker-compose-v2 docker-buildx tmux curl
 systemctl enable --now docker
 
 # Harbor seals a DeepSWE sandbox with nftables rules that need this module, and refuses to run
@@ -72,6 +73,18 @@ SCW_SECRET_KEY=$key"
 fi
 
 (cd "$repo/python" && uv run harbor auth login --no-browser)
+# Harbor Hub refuses every upload until the account has claimed a username, and without uploads
+# halter-end-batch keeps the server. This asks Harbor the same question its upload does.
+until (cd "$repo/python" && uv run python -c '
+import asyncio
+from harbor.api.client import create_client
+from harbor.auth.organization_selection import resolve_owner_organization
+async def owner():
+    async with create_client(require_auth=True) as client:
+        await resolve_owner_organization(client, None)
+asyncio.run(owner())' >/dev/null 2>&1); do
+  read -rp "Claim a Harbor username at https://hub.harborframework.com/onboarding/username, then press Enter: " _
+done
 # Signed-in pulls get twice the anonymous limit, and Terminal-Bench alone has 89 images.
 read -rp "Docker Hub user name (leave empty to pull without signing in): " docker_user
 if [ -n "$docker_user" ]; then

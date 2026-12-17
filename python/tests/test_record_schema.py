@@ -44,7 +44,7 @@ def test_a_result_with_an_unknown_call_status_is_refused():
 def test_the_record_holds_every_kind_of_line():
     # Without this a new kind of line could go untried by the test above.
     kinds_in_schema = {kind["properties"]["type"]["const"] for kind in SCHEMA["oneOf"]}
-    kinds_in_record = {line["type"] for line in record_lines()}
+    kinds_in_record = {line["type"] for line in record_lines() + record_lines(BOUNDARY_RECORD)}
     assert kinds_in_record == kinds_in_schema
 
 
