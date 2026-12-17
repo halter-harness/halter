@@ -1,0 +1,644 @@
+//! Parses a shell command and finds every program it starts: in pipes and lists, subshells,
+//! substitutions, loop and condition bodies, behind wrappers, and in scripts written for a shell.
+
+use brush_parser::ast::{
+    Assignment, AssignmentValue, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList,
+    ExtendedTestExpr, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline, Program,
+    SimpleCommand,
+};
+use brush_parser::{Parser, ParserOptions, Token};
+
+use crate::approval::UnreadableReason;
+use crate::shell_invocation::{CallInput, ShellScript, shell_script};
+use crate::shell_word::{read_expanding_text, read_word};
+use crate::wrapper_command::{Runs, Word, look_through, program_name};
+
+/// The longest command the gate parses, in bytes.
+pub(crate) const LONGEST_COMMAND: usize = 64 * 1024;
+
+/// How many times text inside a command is read as a command again: a substitution, a script
+/// for a shell. The command itself is level 0.
+pub(crate) const DEEPEST_LEVEL: usize = 8;
+
+/// The most tokens that open a nested block in one parse, such as `(`, `{` and `if`. The parser
+/// recurses once per block, so this bounds its stack, whatever the quoting.
+const MOST_OPENING_TOKENS: usize = 200;
+
+/// One simple command: the program it really starts, after the wrappers in front of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Call {
+    /// The words of the program that really starts, the program first. Empty when the wrappers
+    /// start nothing, or when what they start can't be read.
+    pub(crate) words: Vec<Word>,
+    /// The words as each wrapper in front stood, outermost first.
+    pub(crate) wrapped: Vec<Vec<Word>>,
+    /// Variables set for it alone, as in `PGHOST=db psql`.
+    pub(crate) assignments: Vec<(String, Word)>,
+    /// Where its standard input comes from.
+    pub(crate) input: CallInput,
+}
+
+/// Everything the walk found in a command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Walk {
+    /// The programs it starts, in the order they appear.
+    pub(crate) calls: Vec<Call>,
+    /// Variables the command sets for the rest of its run, as in `export PGHOST=db`.
+    pub(crate) set_variables: Vec<(String, Word)>,
+    /// Why parts of it could not be read, each reason once.
+    pub(crate) unreadable: Vec<UnreadableReason>,
+}
+
+/// The stack of the thread that parses and walks a command. The parser and the walk recurse
+/// once per nested block, and [`MOST_OPENING_TOKENS`] at [`DEEPEST_LEVEL`] fits with room to
+/// spare, in a debug build too. Only the pages a walk touches are ever committed.
+const WALK_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// Walks a whole command, on a thread of its own with a stack large enough for any command the
+/// bounds let through. A panic in the parser ends the walk with the command unread.
+pub(crate) fn walk_command(command: &str) -> Walk {
+    let unread = || Walk {
+        unreadable: vec![UnreadableReason::DoesNotParse],
+        ..Walk::default()
+    };
+    std::thread::scope(|scope| {
+        let walker = std::thread::Builder::new()
+            .name("command-walk".to_owned())
+            .stack_size(WALK_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                let mut walk = Walk::default();
+                walk.walk_text(command, 0);
+                walk
+            });
+        match walker {
+            Ok(walker) => walker.join().unwrap_or_else(|_| unread()),
+            Err(_) => unread(),
+        }
+    })
+}
+
+impl Walk {
+    fn mark(&mut self, reason: UnreadableReason) {
+        if !self.unreadable.contains(&reason) {
+            self.unreadable.push(reason);
+        }
+    }
+
+    fn walk_text(&mut self, text: &str, level: usize) {
+        if level > DEEPEST_LEVEL {
+            return self.mark(UnreadableReason::TooDeep);
+        }
+        match parse(text) {
+            Ok(program) => {
+                for list in &program.complete_commands {
+                    self.walk_list(list, &CallInput::Inherited, level);
+                }
+            }
+            Err(reason) => self.mark(reason),
+        }
+    }
+
+    fn walk_list(&mut self, list: &CompoundList, input: &CallInput, level: usize) {
+        for item in &list.0 {
+            for (_, pipeline) in &item.0 {
+                self.walk_pipeline(pipeline, input, level);
+            }
+        }
+    }
+
+    fn walk_pipeline(&mut self, pipeline: &Pipeline, input: &CallInput, level: usize) {
+        for (index, command) in pipeline.seq.iter().enumerate() {
+            let input = if index == 0 { input } else { &CallInput::Pipe };
+            self.walk_part(command, input, level);
+        }
+    }
+
+    fn walk_part(&mut self, command: &Command, input: &CallInput, level: usize) {
+        match command {
+            Command::Simple(simple) => self.walk_simple(simple, input, level),
+            Command::Compound(compound, redirects) => {
+                let mut input = input.clone();
+                for redirect in redirects.iter().flat_map(|list| &list.0) {
+                    self.walk_redirect(redirect, &mut input, level);
+                }
+                self.walk_compound(compound, &input, level);
+            }
+            Command::Function(function) => {
+                let mut input = input.clone();
+                for redirect in function.body.1.iter().flat_map(|list| &list.0) {
+                    self.walk_redirect(redirect, &mut input, level);
+                }
+                self.walk_compound(&function.body.0, &input, level);
+            }
+        }
+    }
+
+    fn walk_compound(&mut self, compound: &CompoundCommand, input: &CallInput, level: usize) {
+        match compound {
+            CompoundCommand::Arithmetic(arithmetic) => {
+                self.walk_expanding_text(&arithmetic.expr.value, level);
+            }
+            CompoundCommand::ArithmeticForClause(clause) => {
+                for expression in [&clause.initializer, &clause.condition, &clause.updater]
+                    .into_iter()
+                    .flatten()
+                {
+                    self.walk_expanding_text(&expression.value, level);
+                }
+                self.walk_list(&clause.body.list, input, level);
+            }
+            CompoundCommand::BraceGroup(group) => self.walk_list(&group.list, input, level),
+            CompoundCommand::Subshell(subshell) => self.walk_list(&subshell.list, input, level),
+            CompoundCommand::ForClause(clause) => {
+                for value in clause.values.iter().flatten() {
+                    self.read(&value.value, level);
+                }
+                self.walk_list(&clause.body.list, input, level);
+            }
+            CompoundCommand::CaseClause(clause) => {
+                self.read(&clause.value.value, level);
+                for case in &clause.cases {
+                    for pattern in &case.patterns {
+                        self.read(&pattern.value, level);
+                    }
+                    if let Some(list) = &case.cmd {
+                        self.walk_list(list, input, level);
+                    }
+                }
+            }
+            CompoundCommand::IfClause(clause) => {
+                self.walk_list(&clause.condition, input, level);
+                self.walk_list(&clause.then, input, level);
+                for other in clause.elses.iter().flatten() {
+                    if let Some(condition) = &other.condition {
+                        self.walk_list(condition, input, level);
+                    }
+                    self.walk_list(&other.body, input, level);
+                }
+            }
+            CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
+                self.walk_list(&clause.0, input, level);
+                self.walk_list(&clause.1.list, input, level);
+            }
+            CompoundCommand::Coprocess(coprocess) => {
+                self.walk_part(&coprocess.body, input, level);
+            }
+            CompoundCommand::ExtendedTest(test) => self.walk_test(&test.expr, level),
+        }
+    }
+
+    fn walk_test(&mut self, expression: &ExtendedTestExpr, level: usize) {
+        match expression {
+            ExtendedTestExpr::And(left, right) | ExtendedTestExpr::Or(left, right) => {
+                self.walk_test(left, level);
+                self.walk_test(right, level);
+            }
+            ExtendedTestExpr::Not(inner) | ExtendedTestExpr::Parenthesized(inner) => {
+                self.walk_test(inner, level);
+            }
+            ExtendedTestExpr::UnaryTest(_, word) => {
+                self.read(&word.value, level);
+            }
+            ExtendedTestExpr::BinaryTest(_, left, right) => {
+                self.read(&left.value, level);
+                self.read(&right.value, level);
+            }
+        }
+    }
+
+    fn walk_simple(&mut self, simple: &SimpleCommand, input: &CallInput, level: usize) {
+        let mut input = input.clone();
+        let mut assignments = Vec::new();
+        for item in simple.prefix.iter().flat_map(|prefix| &prefix.0) {
+            match item {
+                CommandPrefixOrSuffixItem::AssignmentWord(assignment, _) => {
+                    let value = self.read_assignment(assignment, level);
+                    assignments.push((assignment_name(assignment), value));
+                }
+                other => self.walk_item(other, &mut input, level),
+            }
+        }
+        let Some(name) = &simple.word_or_name else {
+            self.set_variables.extend(assignments);
+            return;
+        };
+        let mut words = vec![self.read(&name.value, level)];
+        for item in simple.suffix.iter().flat_map(|suffix| &suffix.0) {
+            match item {
+                CommandPrefixOrSuffixItem::Word(word) => words.push(self.read(&word.value, level)),
+                CommandPrefixOrSuffixItem::AssignmentWord(assignment, word) => {
+                    // `export PGHOST=db` sets the variable for what follows.
+                    let value = self.read_assignment(assignment, level);
+                    self.set_variables
+                        .push((assignment_name(assignment), value));
+                    words.push(self.read(&word.value, level));
+                }
+                other => self.walk_item(other, &mut input, level),
+            }
+        }
+        self.add_call(words, assignments, input, level);
+    }
+
+    fn add_call(
+        &mut self,
+        words: Vec<Word>,
+        mut assignments: Vec<(String, Word)>,
+        input: CallInput,
+        level: usize,
+    ) {
+        let found = look_through(words);
+        let words = match found.runs {
+            Runs::Command {
+                words,
+                assignments: set,
+            } => {
+                assignments.extend(set);
+                words
+            }
+            Runs::Nothing => Vec::new(),
+            Runs::Unreadable(reason) => {
+                self.mark(reason);
+                Vec::new()
+            }
+        };
+        let program = words
+            .first()
+            .and_then(|name| name.as_deref())
+            .map(program_name);
+        // `eval` runs text it builds, and `source` and `.` run a file's text.
+        if matches!(program, Some("eval" | "source" | ".")) {
+            self.mark(UnreadableReason::RunsBuiltText);
+        }
+        if program == Some("trap") {
+            self.walk_trap(&words, level);
+        }
+        match shell_script(&words, &input) {
+            Some(ShellScript::Written(script)) => self.walk_text(&script, level + 1),
+            Some(ShellScript::Built) => self.mark(UnreadableReason::RunsBuiltText),
+            Some(ShellScript::None) | None => {}
+        }
+        self.calls.push(Call {
+            words,
+            wrapped: found.wrapped,
+            assignments,
+            input,
+        });
+    }
+
+    /// `trap 'TEXT' SIGNAL...` runs TEXT later, as a command of its own.
+    fn walk_trap(&mut self, words: &[Word], level: usize) {
+        let mut arguments = &words[1..];
+        let after_double_dash = arguments.first().and_then(Option::as_deref) == Some("--");
+        if after_double_dash {
+            arguments = &arguments[1..];
+        }
+        let [action, _signal, ..] = arguments else {
+            return;
+        };
+        // `-` resets the signals and an empty text ignores them. Before `--` any other leading
+        // `-` is an option, which bash refuses; after it the text runs.
+        match action.as_deref() {
+            Some("" | "-") => {}
+            Some(text) if text.starts_with('-') && !after_double_dash => {}
+            Some(text) => self.walk_text(text, level + 1),
+            None => self.mark(UnreadableReason::RunsBuiltText),
+        }
+    }
+
+    fn walk_item(&mut self, item: &CommandPrefixOrSuffixItem, input: &mut CallInput, level: usize) {
+        match item {
+            CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                self.walk_redirect(redirect, input, level);
+            }
+            CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
+                self.walk_list(&subshell.list, &CallInput::Inherited, level);
+            }
+            CommandPrefixOrSuffixItem::Word(word)
+            | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
+                self.read(&word.value, level);
+            }
+        }
+    }
+
+    fn walk_redirect(&mut self, redirect: &IoRedirect, input: &mut CallInput, level: usize) {
+        match redirect {
+            IoRedirect::File(fd, kind, target) => {
+                let reads_input = fd.is_none_or(|fd| fd == 0)
+                    && matches!(
+                        kind,
+                        IoFileRedirectKind::Read | IoFileRedirectKind::ReadAndWrite
+                    );
+                match target {
+                    IoFileRedirectTarget::Filename(word)
+                    | IoFileRedirectTarget::Duplicate(word) => {
+                        self.read(&word.value, level);
+                    }
+                    IoFileRedirectTarget::ProcessSubstitution(_, subshell) => {
+                        self.walk_list(&subshell.list, &CallInput::Inherited, level);
+                    }
+                    IoFileRedirectTarget::Fd(_) => {}
+                }
+                if reads_input {
+                    *input = CallInput::File;
+                }
+            }
+            IoRedirect::HereDocument(fd, document) => {
+                let text = if document.requires_expansion {
+                    self.read_expanding(&document.doc.value, level)
+                } else {
+                    Some(document.doc.value.clone())
+                };
+                if fd.is_none_or(|fd| fd == 0) {
+                    *input = CallInput::Text(text);
+                }
+            }
+            IoRedirect::HereString(fd, word) => {
+                let text = self.read(&word.value, level).map(|text| text + "\n");
+                if fd.is_none_or(|fd| fd == 0) {
+                    *input = CallInput::Text(text);
+                }
+            }
+            IoRedirect::OutputAndError(word, _) => {
+                self.read(&word.value, level);
+            }
+        }
+    }
+
+    fn read_assignment(&mut self, assignment: &Assignment, level: usize) -> Word {
+        match &assignment.value {
+            AssignmentValue::Scalar(word) => self.read(&word.value, level),
+            AssignmentValue::Array(elements) => {
+                for (key, value) in elements {
+                    if let Some(key) = key {
+                        self.read(&key.value, level);
+                    }
+                    self.read(&value.value, level);
+                }
+                None
+            }
+        }
+    }
+
+    /// Reads a word, walks the commands its substitutions run, and returns its text.
+    fn read(&mut self, raw: &str, level: usize) -> Word {
+        let Ok(word) = read_word(raw) else {
+            self.mark(UnreadableReason::DoesNotParse);
+            return None;
+        };
+        for command in &word.commands {
+            self.walk_text(command, level + 1);
+        }
+        word.text
+    }
+
+    fn read_expanding(&mut self, raw: &str, level: usize) -> Word {
+        let Ok(text) = read_expanding_text(raw) else {
+            self.mark(UnreadableReason::DoesNotParse);
+            return None;
+        };
+        for command in &text.commands {
+            self.walk_text(command, level + 1);
+        }
+        text.text
+    }
+
+    fn walk_expanding_text(&mut self, raw: &str, level: usize) {
+        self.read_expanding(raw, level);
+    }
+}
+
+fn assignment_name(assignment: &Assignment) -> String {
+    match &assignment.name {
+        brush_parser::ast::AssignmentName::VariableName(name)
+        | brush_parser::ast::AssignmentName::ArrayElementName(name, _) => name.clone(),
+    }
+}
+
+/// Parses one piece of command text, after the checks that keep the parser's stack bounded.
+fn parse(text: &str) -> Result<Program, UnreadableReason> {
+    if text.len() > LONGEST_COMMAND {
+        return Err(UnreadableReason::TooLong);
+    }
+    let options = ParserOptions::default();
+    let tokens = brush_parser::tokenize_str_with_options(text, &options.tokenizer_options())
+        .map_err(|_| UnreadableReason::DoesNotParse)?;
+    if tokens.iter().filter(|token| opens_block(token)).count() > MOST_OPENING_TOKENS {
+        return Err(UnreadableReason::TooDeep);
+    }
+    Parser::new(text.as_bytes(), &options)
+        .parse_program()
+        .map_err(|_| UnreadableReason::DoesNotParse)
+}
+
+fn opens_block(token: &Token) -> bool {
+    match token {
+        Token::Operator(operator, _) => operator.starts_with('('),
+        Token::Word(word, _) => matches!(
+            word.as_str(),
+            "{" | "if"
+                | "while"
+                | "until"
+                | "for"
+                | "case"
+                | "select"
+                | "coproc"
+                | "[["
+                | "function"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn programs(command: &str) -> Vec<Vec<String>> {
+        let walk = walk_command(command);
+        assert_eq!(walk.unreadable, [], "{command}");
+        walk.calls
+            .into_iter()
+            .map(|call| {
+                call.words
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_part_of_a_command_is_visited() {
+        let found = programs(
+            "a 1 | b && (c; { d; }) || e $(f) \"`g`\" <(h) > >(i) && for x in $(j); do k; done; \
+             if l; then m; elif n; then o; else p; fi; while q; do r; done; \
+             case $(s) in t) u;; esac; v() { w; }; [[ $(x) == y ]]; (( $(z) ))",
+        );
+        let names: Vec<&str> = found.iter().map(|call| call[0].as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            [
+                "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p",
+                "q", "r", "s", "u", "w", "x", "z"
+            ],
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn scripts_written_for_a_shell_are_read_again() {
+        assert_eq!(
+            programs("bash -c 'terraform destroy'"),
+            [
+                vec!["terraform", "destroy"],
+                vec!["bash", "-c", "terraform destroy"]
+            ]
+        );
+        let found = programs("sh <<'EOF'\nkubectl delete ns a\nEOF\n");
+        assert_eq!(found[0], ["kubectl", "delete", "ns", "a"]);
+        let found = programs("bash <<EOF\nkubectl delete ns \\$x\nEOF\n");
+        assert_eq!(found[0], ["kubectl", "delete", "ns", ""]);
+        let found = programs("bash <<< 'git push -f'");
+        assert_eq!(found[0], ["git", "push", "-f"]);
+    }
+
+    #[test]
+    fn substitutions_in_a_here_document_run_even_for_other_programs() {
+        let found = programs("cat <<EOF\n$(terraform destroy)\nEOF\n");
+        assert_eq!(found[0], ["terraform", "destroy"]);
+        let found = programs("cat <<'EOF'\n$(terraform destroy)\nEOF\n");
+        assert_eq!(found, [vec!["cat"]]);
+    }
+
+    #[test]
+    fn variables_are_kept_for_the_call_or_for_the_rest_of_the_command() {
+        let walk = walk_command("PGHOST=db psql; export DATABASE_URL=x; A=1");
+        assert_eq!(
+            walk.calls[0].assignments,
+            [("PGHOST".to_owned(), Some("db".to_owned()))]
+        );
+        assert_eq!(
+            walk.set_variables,
+            [
+                ("DATABASE_URL".to_owned(), Some("x".to_owned())),
+                ("A".to_owned(), Some("1".to_owned()))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pipe_or_a_file_is_the_input_of_a_call() {
+        let walk = walk_command("a | b < f; c <<< x");
+        assert_eq!(walk.calls[0].input, CallInput::Inherited);
+        assert_eq!(walk.calls[1].input, CallInput::File);
+        assert_eq!(walk.calls[2].input, CallInput::Text(Some("x\n".to_owned())));
+    }
+
+    #[test]
+    fn only_a_redirect_of_descriptor_0_changes_the_input() {
+        let inputs = |command: &str| -> Vec<CallInput> {
+            walk_command(command)
+                .calls
+                .into_iter()
+                .map(|call| call.input)
+                .collect()
+        };
+        assert_eq!(
+            inputs("a 0< f; b <> f; c > f; d 3< f; e 2> f"),
+            [
+                CallInput::File,
+                CallInput::File,
+                CallInput::Inherited,
+                CallInput::Inherited,
+                CallInput::Inherited
+            ]
+        );
+        assert_eq!(
+            inputs("a 0<<< x; b 3<<< x; c 0<<EOF\nx\nEOF\nd 3<<EOF\nx\nEOF\n"),
+            [
+                CallInput::Text(Some("x\n".to_owned())),
+                CallInput::Inherited,
+                CallInput::Text(Some("x\n".to_owned())),
+                CallInput::Inherited
+            ]
+        );
+    }
+
+    fn reasons(command: &str) -> Vec<UnreadableReason> {
+        walk_command(command).unreadable
+    }
+
+    #[test]
+    fn each_form_the_gate_cant_read_says_why() {
+        assert_eq!(reasons("echo 'x"), [UnreadableReason::DoesNotParse]);
+        assert_eq!(reasons("if x; then"), [UnreadableReason::DoesNotParse]);
+        let longest = format!("echo {}", "a".repeat(LONGEST_COMMAND - 5));
+        assert_eq!(reasons(&longest), []);
+        let long = format!("{longest}a");
+        assert_eq!(reasons(&long), [UnreadableReason::TooLong]);
+        assert_eq!(reasons("$cmd destroy"), [UnreadableReason::WordNotLiteral]);
+        assert_eq!(reasons("sudo $cmd"), [UnreadableReason::WordNotLiteral]);
+        assert_eq!(reasons("eval \"$x\""), [UnreadableReason::RunsBuiltText]);
+        assert_eq!(reasons("curl x | sh"), [UnreadableReason::RunsBuiltText]);
+        assert_eq!(reasons("bash < x.sh"), [UnreadableReason::RunsBuiltText]);
+        assert_eq!(reasons("bash -c \"$x\""), [UnreadableReason::RunsBuiltText]);
+        assert_eq!(reasons("bash run.sh"), [UnreadableReason::RunsBuiltText]);
+        assert_eq!(
+            reasons(". ./teardown.sh"),
+            [UnreadableReason::RunsBuiltText]
+        );
+        assert_eq!(
+            reasons("source <(echo terraform destroy)"),
+            [UnreadableReason::RunsBuiltText]
+        );
+    }
+
+    #[test]
+    fn nesting_past_the_deepest_level_is_too_deep() {
+        let mut command = "terraform destroy".to_owned();
+        for _ in 0..DEEPEST_LEVEL {
+            command = format!("echo $({command})");
+        }
+        assert_eq!(reasons(&command), []);
+        let deeper = format!("echo $({command})");
+        assert_eq!(reasons(&deeper), [UnreadableReason::TooDeep]);
+        // A substitution in a here-document is a level too.
+        let mut inner = "terraform destroy".to_owned();
+        for _ in 1..DEEPEST_LEVEL {
+            inner = format!("echo $({inner})");
+        }
+        let in_document = format!("cat <<EOF\n$({inner})\nEOF\n");
+        assert_eq!(reasons(&in_document), []);
+        let deeper_in_document = format!("cat <<EOF\n$(echo $({inner}))\nEOF\n");
+        assert_eq!(reasons(&deeper_in_document), [UnreadableReason::TooDeep]);
+        let mut command = "terraform destroy".to_owned();
+        for _ in 0..=DEEPEST_LEVEL {
+            command = format!("bash -c {}", shell_quote(&command));
+        }
+        assert_eq!(reasons(&command), [UnreadableReason::TooDeep]);
+    }
+
+    fn shell_quote(text: &str) -> String {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+
+    #[test]
+    fn a_thousand_nested_blocks_end_as_too_deep_without_a_crash() {
+        for (open, close) in [("( ", " )"), ("{ ", "; }"), ("if a; then ", "; fi")] {
+            let command = format!("{}b{}", open.repeat(1000), close.repeat(1000));
+            assert_eq!(reasons(&command), [UnreadableReason::TooDeep], "{open}");
+        }
+        let command = format!("echo {}x{}", "\"$(echo ".repeat(1000), ")\"".repeat(1000));
+        assert_ne!(reasons(&command), []);
+    }
+
+    #[test]
+    fn nested_blocks_up_to_the_bound_are_read() {
+        let depth = MOST_OPENING_TOKENS;
+        for (open, close) in [("( ", " )"), ("{ ", "; }"), ("if a; then ", "; fi")] {
+            let command = format!("{}b{}", open.repeat(depth), close.repeat(depth));
+            assert_eq!(reasons(&command), [], "{open}");
+        }
+    }
+}
