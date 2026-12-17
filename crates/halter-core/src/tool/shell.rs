@@ -1,5 +1,8 @@
 //! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
 
+mod bubblewrap_run;
+
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, PipeWriter, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -18,6 +21,7 @@ use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::event::ToolStatus;
+use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
@@ -174,6 +178,19 @@ pub struct Shell {
     hidden_env: Vec<String>,
     outputs: OutputFolder,
     leftover_output: JoinSet<()>,
+    launch: Launch,
+}
+
+/// How a command is started.
+#[derive(Debug)]
+enum Launch {
+    /// As Halter's own child, with Halter's environment less the hidden variables.
+    Plain,
+    /// In a fresh bubblewrap sandbox, with only the variables given.
+    Bubblewrap {
+        bubblewrap: Bubblewrap,
+        environment: Vec<(OsString, OsString)>,
+    },
 }
 
 impl Shell {
@@ -186,6 +203,30 @@ impl Shell {
             hidden_env,
             outputs,
             leftover_output: JoinSet::new(),
+            launch: Launch::Plain,
+        }
+    }
+
+    /// Makes a shell whose commands each run in a fresh sandbox started by `bubblewrap`, with
+    /// only the variables in `environment`, and whose long outputs are saved in `outputs`.
+    ///
+    /// The sandbox decides where a command starts and what it may read and write. Each
+    /// command's sandbox is killed when the thread that started it ends, so the shell must run
+    /// on a thread that lives as long as the session, as a runtime on one thread does.
+    pub fn in_bubblewrap(
+        bubblewrap: Bubblewrap,
+        environment: Vec<(OsString, OsString)>,
+        outputs: OutputFolder,
+    ) -> Shell {
+        Shell {
+            workspace: PathBuf::new(),
+            hidden_env: Vec::new(),
+            outputs,
+            leftover_output: JoinSet::new(),
+            launch: Launch::Bubblewrap {
+                bubblewrap,
+                environment,
+            },
         }
     }
 
@@ -229,16 +270,34 @@ impl Shell {
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
-        let (ending, capped) = match self.start(command) {
-            Ok(running) => {
-                let (ending, capped, still_open) =
-                    running.finish(limit, clock, cancel, saver, &mut live).await;
-                if let Some(output) = still_open {
-                    self.leftover_output.spawn(discard(output));
+        let (ending, capped) = match &self.launch {
+            Launch::Plain => match self.start(command) {
+                Ok(running) => {
+                    let (ending, capped, still_open) =
+                        running.finish(limit, clock, cancel, saver, &mut live).await;
+                    if let Some(output) = still_open {
+                        self.leftover_output.spawn(discard(output));
+                    }
+                    (ending, capped)
                 }
-                (ending, capped)
+                Err(ending) => (ending, Capped::default()),
+            },
+            Launch::Bubblewrap {
+                bubblewrap,
+                environment,
+            } => {
+                let sandboxed = bubblewrap_run::Sandboxed {
+                    bubblewrap,
+                    environment,
+                    outputs: self.outputs.path(),
+                };
+                let run = match bubblewrap_run::start(&sandboxed, command) {
+                    Ok(running) => running.finish(limit, clock, cancel, saver, &mut live).await,
+                    Err(ending) => (ending, Capped::default()),
+                };
+                bubblewrap.remove_leftovers();
+                run
             }
-            Err(ending) => (ending, Capped::default()),
         };
         live.finish();
         // The clock can be stepped back while a command runs. A time that went backwards

@@ -20,6 +20,7 @@ mod prompt;
 pub mod record;
 pub mod resume;
 pub mod retry;
+pub mod sandbox;
 pub mod sandbox_setting;
 pub mod scripted_model;
 pub mod session;

@@ -12,7 +12,7 @@ crash-points = []
 
 [dependencies]
 jiff.workspace = true
-nix = { workspace = true, features = ["fs", "process", "signal"] }
+nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
