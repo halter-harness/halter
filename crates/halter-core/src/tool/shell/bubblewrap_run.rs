@@ -284,6 +284,10 @@ async fn until_ended(pid: i32) -> bool {
 
 /// bubblewrap runs only on Linux, so there is never a process to wait for elsewhere.
 #[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unused_async,
+    reason = "it stands in for the Linux version, which the caller awaits"
+)]
 async fn until_ended(_pid: i32) -> bool {
     true
 }
