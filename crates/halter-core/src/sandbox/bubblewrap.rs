@@ -551,4 +551,21 @@ mod tests {
         assert_eq!(before.leftovers, [scratch.0.join(".git")]);
         assert_eq!(after.leftovers, Vec::<PathBuf>::new());
     }
+
+    #[test]
+    fn a_locked_folder_holding_a_made_path_is_opened_to_its_owner() {
+        let scratch = Scratch::new("locked");
+        let mut rules = rules(&scratch.0);
+        rules.protected = vec![scratch.0.join(GIT_COMMON_FOLDER_FILE)];
+        fs::create_dir_all(scratch.0.join(".git")).unwrap();
+        let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules);
+        let start = bubblewrap.start(1).unwrap();
+        fs::write(scratch.0.join(GIT_COMMON_FOLDER_FILE), "../elsewhere\n").unwrap();
+        let git = scratch.0.join(".git");
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o500)).unwrap();
+        start.restore_protected();
+        let mode = fs::metadata(&git).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert!(!scratch.0.join(GIT_COMMON_FOLDER_FILE).exists());
+    }
 }
