@@ -229,10 +229,16 @@ impl Sandbox {
         let Some(pid) = first_process(&info) else {
             return;
         };
-        let wait = until_ended(pid);
+        let mut bound = pin!(clock.sleep(GRACE));
         tokio::select! {
-            () = wait => {}
-            () = clock.sleep(GRACE) => {}
+            watched = until_ended(pid) => {
+                // A process that could not be watched may still be running, so the whole
+                // bound is waited out instead.
+                if !watched {
+                    bound.await;
+                }
+            }
+            () = &mut bound => {}
         }
     }
 }
@@ -245,36 +251,41 @@ fn first_process(info: &str) -> Option<i32> {
     i32::try_from(info.get("child-pid")?.as_i64()?).ok()
 }
 
-/// Returns once the process `pid` has ended or `GRACE` has passed, or at once when it cannot be
-/// watched, which means it has already gone.
+/// Returns true once the process `pid` has ended, or at once when it has already gone. Returns
+/// false when it cannot be watched, or has not ended within `GRACE`.
 #[cfg(target_os = "linux")]
-async fn until_ended(pid: i32) {
+async fn until_ended(pid: i32) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
     use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
     let Some(pid) = Pid::from_raw(pid) else {
-        return;
+        return false;
     };
-    let Ok(pidfd) = pidfd_open(pid, PidfdFlags::empty()) else {
-        return;
+    let pidfd = match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(pidfd) => pidfd,
+        Err(Errno::SRCH) => return true,
+        Err(_) => return false,
     };
     // The wait runs on a thread of its own, with its own bound, so a process id that the
     // kernel gave to another process meanwhile costs at most `GRACE` and never leaves a thread
-    // waiting. The caller's clock bounds the wait as well.
+    // waiting.
     let waited = tokio::task::spawn_blocking(move || {
-        let bound = Timespec::try_from(GRACE).ok();
+        let Ok(bound) = Timespec::try_from(GRACE) else {
+            return false;
+        };
         let mut watch = [PollFd::new(&pidfd, PollFlags::IN)];
-        // A pidfd turns readable when its process ends. An error or the bound means the same
-        // thing here: there is nothing more worth waiting for.
-        let _ = poll(&mut watch, bound.as_ref());
+        // A pidfd turns readable when its process ends.
+        matches!(poll(&mut watch, Some(&bound)), Ok(ready) if ready > 0)
     });
-    // The thread ends by itself within the bound, so nothing needs it to finish.
-    let _ = waited.await;
+    waited.await.unwrap_or(false)
 }
 
 /// bubblewrap runs only on Linux, so there is never a process to wait for elsewhere.
 #[cfg(not(target_os = "linux"))]
-async fn until_ended(_pid: i32) {}
+async fn until_ended(_pid: i32) -> bool {
+    true
+}
 
 /// Everything written to a pipe whose writers have all exited. The read ends at once; `DRAIN`
 /// bounds it all the same.

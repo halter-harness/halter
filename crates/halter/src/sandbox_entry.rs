@@ -20,11 +20,10 @@ use halter_core::sandbox::entry_status::{
 };
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
-use nix::unistd::{Pid, getpid};
+use nix::unistd::{Pid, getppid};
 
-/// The process id this mode has inside a sandbox, where bubblewrap starts it right after its
-/// own first process.
-const PID_IN_SANDBOX: i32 = 2;
+/// The process id of bubblewrap's first process inside a sandbox, which starts this mode.
+const FIRST_IN_SANDBOX: i32 = 1;
 
 /// Runs `command` with bash and writes how it ended on the status pipe. A stop asked for
 /// through the stop pipe sends SIGTERM and SIGCONT to every other process in the sandbox, and
@@ -52,8 +51,8 @@ pub(crate) fn sandbox_entry(command: &str, grace: Duration) -> ExitCode {
 fn prepare() -> Result<File, String> {
     // A signal to every process is only safe inside a sandbox's own list of processes. Run by
     // hand outside one, this mode would stop all of the user's processes.
-    if getpid() != Pid::from_raw(PID_IN_SANDBOX) {
-        return Err("this mode runs only as the first program in a sandbox".to_owned());
+    if getppid() != Pid::from_raw(FIRST_IN_SANDBOX) {
+        return Err("this mode runs only when bubblewrap starts it in a sandbox".to_owned());
     }
     // The commands run as the same user, and could otherwise open this process's pipes
     // through /proc.
