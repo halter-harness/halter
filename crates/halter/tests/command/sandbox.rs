@@ -473,7 +473,7 @@ fn a_read_only_session_changes_nothing_in_the_workspace_and_writes_its_temporary
     let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
         panic!("line 0 is not the manifest");
     };
-    assert!(manifest.prompt.text.contains("This session is read-only"));
+    assert!(manifest.prompt.text.contains("this session is read-only"));
 }
 
 #[test]

@@ -27,7 +27,9 @@ const HIDDEN_CHECK_FILE: &str = ".sandbox-check";
 /// What that file holds. A command that prints it has read a hidden path.
 const HIDDEN_CHECK_TEXT: &str = "this file is hidden from commands";
 
-/// The name of the file the check that must work writes in the workspace and removes.
+/// The name of the file the check that must work writes and removes, in the workspace or, when
+/// the workspace is read-only, in the temporary folder. The check that a read-only workspace
+/// holds tries to make it in the workspace.
 const WORKS_CHECK_FILE: &str = ".halter-sandbox-works";
 
 /// The command every sandbox must run, from the folder it is given: it writes a file there,
@@ -79,10 +81,10 @@ pub enum StartupCheckError {
 /// Runs the checks in `shell`, which runs its commands in the sandbox built from `rules`.
 ///
 /// The first check is a command that must work, so a sandbox that stops everything is found.
-/// Each other check is one command that must fail: a write outside the writable folders, a read of
-/// a file in Halter's home folder, a rename of the pinned `.git` folder, a connection that goes
-/// around the proxy and opening the terminal, and on Linux holding a capability and making a
-/// user namespace. A check whose target does not exist on this machine is skipped, and so is
+/// Each other check is one command that must fail: a write in a read-only workspace, a write
+/// outside the writable folders, a read of a file in Halter's home folder, a rename of the
+/// pinned `.git` folder, a connection that goes around the proxy and opening the terminal, and
+/// on Linux holding a capability and making a user namespace. A check whose target does not exist on this machine is skipped, and so is
 /// the connection when `loopback` is open, since the policy lets commands reach local ports,
 /// and a connection to an outside address is checked in its place.
 pub async fn check_sandbox(

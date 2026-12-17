@@ -15,8 +15,9 @@ live check measured.
 ## 2026-12-17, read-only session, system prompt version 1
 
 In the `os` setting a session can be read-only, so nothing in the workspace can be changed.
-The sandbox paragraph then gains a line that says so, before the line naming the grants. The
-other texts are unchanged.
+Such a session gets its own sandbox paragraph in place of the usual one: it says first that
+the session is read-only, and names only the temporary folder and the folders the user allowed
+outside the project as places commands write. The other texts are unchanged.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -35,7 +36,7 @@ other texts are unchanged.
 | Sandbox paragraph | 513 | not measured yet | 60cc8ee686478f38d850ee66d1cc84006b1753c1692b89f35093c04a60162044 |
 | Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
 | Line naming the grants | 127 | not measured yet | 1b0375a64761866d10080eaa4b70f02563b3a090d47c814112bba3c2956d42eb |
-| Line for a read-only session | 180 | not measured yet | 3438ba34ba48a99771eb862f2dbd4529f3b7e3edec36adfe10a49eef14eab2a9 |
+| Sandbox paragraph in a read-only session | 613 | not measured yet | 4ec58c826c930090834e24adfde39ece531f4a54d4313df909300a50d21ee754 |
 | Tool specs in the sandbox | 1230 | not measured yet | 2285305ef0566861037e0d21c9c6d1adf53512b750f4c93e5fc3866a623b05c3 |
 | Refusal by a rule | 175 | not measured yet | 9cceb5acbf4d95bd5d14eb8a18de96a7caacff777161360224f21b5c5a199014 |
 | Refusal with nobody to ask | 167 | not measured yet | 85822107f8fd156eb6cc3bc15eb6e6edaad9462788cd30e04be7b60cabcec86d |

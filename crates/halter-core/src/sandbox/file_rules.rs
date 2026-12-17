@@ -149,7 +149,7 @@ impl FileRules {
     /// folder are never told apart.
     ///
     /// A read-only workspace has no protected paths, since nothing in it can be written, and
-    /// the policy's writable folders inside it stay read-only.
+    /// the policy's writable folders inside it stay read-only. The cache stays writable.
     ///
     /// Fails when Halter's home folder, the sessions folder or the profile lies inside a
     /// writable folder, since a command could then write a record line or a policy, and when a
@@ -160,15 +160,18 @@ impl FileRules {
         workspace_access: WorkspaceAccess,
     ) -> Result<FileRules, FileRulesError> {
         let paths = &resolved_paths(given);
-        let mut writable = vec![paths.cache.clone()];
-        writable.extend(policy.writable.iter().map(|path| resolved(path)));
+        let mut extras: Vec<PathBuf> = policy.writable.iter().map(|path| resolved(path)).collect();
         let protected = match workspace_access {
             WorkspaceAccess::Writable => protected_paths(&paths.workspace, &policy.frozen),
             WorkspaceAccess::ReadOnly => {
-                writable.retain(|path| !path.starts_with(&paths.workspace));
+                extras.retain(|path| !path.starts_with(&paths.workspace));
                 Vec::new()
             }
         };
+        // The cache stays writable wherever it lies, since the clean environment points the
+        // package managers at it.
+        let mut writable = vec![paths.cache.clone()];
+        writable.extend(extras);
         let mut hidden = built_in_hidden(&paths.home);
         hidden.push(paths.halter_home.clone());
         // A sessions folder given on the command line can lie outside Halter's home.
@@ -372,6 +375,17 @@ mod tests {
             ]
         );
         assert!(rules.protected.is_empty(), "{:?}", rules.protected);
+        let cache_inside = SessionPaths {
+            cache: PathBuf::from("/work/shop/.halter-cache"),
+            ..session_paths()
+        };
+        let with_cache_inside =
+            FileRules::for_session(&cache_inside, &policy, WorkspaceAccess::ReadOnly).unwrap();
+        assert!(
+            with_cache_inside
+                .all_writable()
+                .any(|path| path == Path::new("/work/shop/.halter-cache"))
+        );
         let writable_rules =
             FileRules::for_session(&session_paths(), &policy, WorkspaceAccess::Writable).unwrap();
         assert!(

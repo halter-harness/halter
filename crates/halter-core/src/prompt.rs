@@ -22,8 +22,9 @@ const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
 /// is filled in with their names, joined by ", ".
 pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
 
-/// The line the paragraph gains when nothing in the workspace can be changed.
-pub(crate) const READ_ONLY_TEXT: &str = include_str!("prompt/read-only.md");
+/// The paragraph in place of the sandbox paragraph when nothing in the workspace can be
+/// changed. It says so first and leaves out the project's folder from where commands write.
+pub(crate) const SANDBOX_READ_ONLY_TEXT: &str = include_str!("prompt/sandbox-read-only.md");
 
 /// The line for the platform this build runs on.
 const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
@@ -53,20 +54,20 @@ pub(crate) fn system_prompt(sandbox: SandboxSetting, facts: &PromptFacts) -> Pro
     }
 }
 
-/// The prompt in the `os` setting, with the line for the platform it runs on, the line that
-/// says the workspace is read-only, when it is, and the line that names the grants, when there
-/// are any.
+/// The prompt in the `os` setting: the sandbox paragraph for a writable or a read-only
+/// workspace, the line for the platform it runs on and the line that names the grants, when
+/// there are any.
 fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
-    let read_only_line = match facts.workspace_access {
-        WorkspaceAccess::Writable => "",
-        WorkspaceAccess::ReadOnly => READ_ONLY_TEXT,
+    let paragraph = match facts.workspace_access {
+        WorkspaceAccess::Writable => SANDBOX_TEXT,
+        WorkspaceAccess::ReadOnly => SANDBOX_READ_ONLY_TEXT,
     };
     let grants_line = if facts.granted.is_empty() {
         String::new()
     } else {
         GRANTS_TEXT.replace("{names}", &facts.granted.join(", "))
     };
-    format!("{TEXT}{SANDBOX_TEXT}{platform_line}{read_only_line}{grants_line}")
+    format!("{TEXT}{paragraph}{platform_line}{grants_line}")
 }
 
 #[cfg(test)]
@@ -143,8 +144,8 @@ mod tests {
             ),
             ("Line naming the grants", GRANTS_TEXT.as_bytes().to_vec()),
             (
-                "Line for a read-only session",
-                READ_ONLY_TEXT.as_bytes().to_vec(),
+                "Sandbox paragraph in a read-only session",
+                SANDBOX_READ_ONLY_TEXT.as_bytes().to_vec(),
             ),
             (
                 "Tool specs in the sandbox",
@@ -312,32 +313,26 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_of_a_read_only_session_says_so_before_the_grants() {
-        let facts = PromptFacts {
-            granted: vec!["CI_TOKEN".to_owned()],
+    fn a_read_only_session_gets_its_own_paragraph_pinned_for_each_platform() {
+        let read_only = PromptFacts {
             workspace_access: WorkspaceAccess::ReadOnly,
+            ..PromptFacts::default()
         };
-
-        let prompt = system_prompt(SandboxSetting::Os, &facts);
-
-        let read_only = prompt
-            .text
-            .find(READ_ONLY_TEXT)
-            .expect("the read-only line is there");
-        let grants = prompt
-            .text
-            .find("The user granted")
-            .expect("the grants line is there");
-        assert!(read_only < grants);
-        assert!(
-            !system_prompt(SandboxSetting::Os, &PromptFacts::default())
-                .text
-                .contains(READ_ONLY_TEXT)
+        assert_eq!(
+            sha256_hex(sandbox_prompt("", &read_only).as_bytes()),
+            "5096a60064e3f2e618e09222ebbe66996f7762ff0888853e31390ca4cf93e0d5"
         );
+        assert_eq!(
+            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT, &read_only).as_bytes()),
+            "1d7bffb4041eb1dee1d02d7380d6ae921e2a12ba1538d4494a4abad37287a246"
+        );
+        let text = system_prompt(SandboxSetting::Os, &read_only).text;
+        assert!(text.contains(SANDBOX_READ_ONLY_TEXT));
+        assert!(!text.contains(SANDBOX_TEXT));
         assert!(
-            !system_prompt(SandboxSetting::Outside, &facts)
+            !system_prompt(SandboxSetting::Outside, &read_only)
                 .text
-                .contains(READ_ONLY_TEXT)
+                .contains(SANDBOX_READ_ONLY_TEXT)
         );
     }
 }

@@ -213,8 +213,10 @@ impl Profile {
         let except = self.protected_exceptions(rules);
         let mut places: Vec<(&Path, Place)> = Vec::new();
         places.extend(rules.all_writable().map(|path| (path, Place::Writable)));
+        // Denied writes too, so a writable folder the policy names above the workspace does
+        // not open it.
         if rules.workspace_access == WorkspaceAccess::ReadOnly {
-            places.push((rules.workspace.as_path(), Place::Readable));
+            places.push((rules.workspace.as_path(), Place::ReadOnly));
         }
         places.extend(
             rules
@@ -245,6 +247,10 @@ impl Profile {
                         }
                     }
                     Place::Readable => self.add(&format!("(allow file-read* {filter})")),
+                    Place::ReadOnly => {
+                        self.add(&format!("(allow file-read* {filter})"));
+                        self.add(&format!("(deny file-write* {filter})"));
+                    }
                     Place::Hidden => self.add(&format!("(deny file-read* file-write* {filter})")),
                 }
             }
@@ -340,6 +346,7 @@ impl Profile {
 enum Place {
     Writable,
     Readable,
+    ReadOnly,
     Hidden,
 }
 
@@ -349,6 +356,7 @@ impl Place {
         match self {
             Place::Writable => "WRITABLE",
             Place::Readable => "READABLE",
+            Place::ReadOnly => "READ_ONLY",
             Place::Hidden => "HIDDEN",
         }
     }
@@ -527,9 +535,11 @@ mod tests {
 
     #[test]
     fn a_read_only_workspace_is_readable_and_not_writable() {
+        // A writable folder above the workspace must not open it.
         let read_only = FileRules {
             workspace_access: WorkspaceAccess::ReadOnly,
             protected: Vec::new(),
+            writable: vec![PathBuf::from("/nonexistent")],
             ..rules()
         };
 
@@ -540,12 +550,29 @@ mod tests {
             !names.iter().any(|name| name.starts_with("WRITABLE")),
             "{names:?}"
         );
-        let readable = names
+        let read_only = names
             .iter()
-            .find(|name| name.starts_with("READABLE"))
-            .expect("the workspace has a readable parameter");
-        assert!(seatbelt.profile().contains(&format!(
-            "(allow file-read* (subpath (param \"{readable}\")))"
+            .find(|name| name.starts_with("READ_ONLY"))
+            .expect("the workspace has a read-only parameter");
+        let profile = seatbelt.profile();
+        let above = parameter_for(&seatbelt, "/nonexistent");
+        let above = above.first().expect("the folder above has a parameter");
+        let opened = profile
+            .find(&format!(
+                "(allow file-write* (subpath (param \"{above}\")))"
+            ))
+            .expect("the folder above is writable");
+        let denied = profile
+            .find(&format!(
+                "(deny file-write* (subpath (param \"{read_only}\")))"
+            ))
+            .expect("writes to the workspace are denied");
+        assert!(
+            opened < denied,
+            "a later rule wins, so the denial comes after"
+        );
+        assert!(profile.contains(&format!(
+            "(allow file-read* (subpath (param \"{read_only}\")))"
         )));
         let temp = parameter_for(&seatbelt, "/nonexistent/temp");
         let temp = temp.first().expect("the temporary folder has a parameter");

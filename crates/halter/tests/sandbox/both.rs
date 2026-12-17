@@ -3,6 +3,7 @@
 
 use std::fs;
 
+use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use halter_core::sandbox::startup_check::StartupCheckError;
 use halter_core::tool::shell::Ending;
 
@@ -249,4 +250,44 @@ async fn a_readable_halter_home_fails_the_start_up_check() {
         | StartupCheckError::CouldNotPrepare { .. }
         | StartupCheckError::StopsEverything { .. }) => panic!("{other}"),
     }
+}
+
+#[tokio::test]
+async fn a_read_only_sandbox_passes_the_start_up_check() {
+    let scratch = Scratch::new();
+    let mut rules = FileRules {
+        workspace_access: WorkspaceAccess::ReadOnly,
+        protected: Vec::new(),
+        ..scratch.rules()
+    };
+    rules.hidden.push(scratch.path("home"));
+    let shell = scratch.sandboxed_with(&rules);
+
+    check(&scratch, shell, &rules)
+        .await
+        .expect("the sandbox holds");
+    assert!(!scratch.path("work/.halter-sandbox-works").exists());
+    assert!(!scratch.path("temp/.halter-sandbox-works").exists());
+}
+
+#[tokio::test]
+async fn a_writable_workspace_fails_the_read_only_start_up_check() {
+    let scratch = Scratch::new();
+    let mut writable = scratch.rules();
+    writable.hidden.push(scratch.path("home"));
+    let read_only = FileRules {
+        workspace_access: WorkspaceAccess::ReadOnly,
+        protected: Vec::new(),
+        ..writable.clone()
+    };
+    // The sandbox is built from the usual rules, so the workspace stays writable.
+    let shell = scratch.sandboxed_with(&writable);
+
+    match check(&scratch, shell, &read_only).await.unwrap_err() {
+        StartupCheckError::DidNotHold { check, .. } => {
+            assert_eq!(check, "a write in the read-only workspace worked");
+        }
+        other => panic!("{other}"),
+    }
+    assert!(!scratch.path("work/.halter-sandbox-works").exists());
 }
