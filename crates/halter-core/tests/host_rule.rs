@@ -336,6 +336,11 @@ fn addresses_on_the_public_internet_are_public() {
         "::ffff:8.8.8.8",
         "64:ff9b::808:808",
         "2002:808:808::",
+        "2001:4860:4860::8888",
+        "2400::1",
+        "64::1",
+        "2600:ff9b::1",
+        "2600:1:1::1",
     ] {
         assert!(is_public(address(text)), "{text}");
     }
