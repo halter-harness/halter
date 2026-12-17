@@ -1,0 +1,5079 @@
+{
+  "schema_version": 1,
+  "seed": 2731709676,
+  "datasets": [
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/terminal-bench-2-1",
+      "version": "6",
+      "content_digest": "sha256:a52279506fb02fe3b3daa430a0c8e027ad71e9df582b4bb833f709cb28b9252a"
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/deep-swe-1-1",
+      "version": "1",
+      "content_digest": "sha256:395be8f15204cc7e48df1a6457978c33f3ee49813241656586977309cd265d56"
+    }
+  ],
+  "tasks": [
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/bn-fit-modify",
+      "digest": "sha256:b5f9644970c17ad9ddb46b7266f7bcd87c761d77d7e6f55d7cfe7284d5ff66e9",
+      "project": "terminal-bench/bn-fit-modify",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/tune-mjcf",
+      "digest": "sha256:7da0fd3b906624df9eff8829ccd4f19cbb1ba967411b6d64d92b85b2f3fbdfb0",
+      "project": "terminal-bench/tune-mjcf",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/caffe-cifar-10",
+      "digest": "sha256:7b0045106d7d5af724efe96b610ba64f7893f5c88528401c573c4d47e384e2bf",
+      "project": "terminal-bench/caffe-cifar-10",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/distribution-search",
+      "digest": "sha256:8787d3004ac4dd9d78f0c14f5b5ef94a4ad3e69d8828d7d35b9fbd7828a69ed1",
+      "project": "terminal-bench/distribution-search",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/llm-inference-batching-scheduler",
+      "digest": "sha256:a3bf47589118daec5124fe3689b4439802c805b2f4ed9d402a48ae73ca2fea67",
+      "project": "terminal-bench/llm-inference-batching-scheduler",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/headless-terminal",
+      "digest": "sha256:203953871ebdae4efbf163af9499849368dab5e219b70d447e5ee9701ad382d9",
+      "project": "terminal-bench/headless-terminal",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/sparql-university",
+      "digest": "sha256:02aeca67b6c5b0d2d72c91ab471beb51ded6f42f0dc3dec580e20d489f09a867",
+      "project": "terminal-bench/sparql-university",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/sanitize-git-repo",
+      "digest": "sha256:6e86297715fae62cd499fbdd27013e11a38d05d7e05b7f661cb50b4ecead128f",
+      "project": "terminal-bench/sanitize-git-repo",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/prove-plus-comm",
+      "digest": "sha256:d5ae25720df1f7cd619ed8408cda4b87b79a3d8b0ff4f1919e2c96e9547339c2",
+      "project": "terminal-bench/prove-plus-comm",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/path-tracing",
+      "digest": "sha256:cf56094c881a488b27e9f204a638a7e78ed7d55e12dc3064108c93357190314c",
+      "project": "path-tracer",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/path-tracing-reverse",
+      "digest": "sha256:035880d7ef5554b217e53a75ce5e87e43193b7a44c30ad17226a6ab10fc11a6c",
+      "project": "path-tracer",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/reshard-c4-data",
+      "digest": "sha256:a402bbfede73dd04168d697de9b9146026f69e14c8cd333b6a91fc87e44ecd4b",
+      "project": "terminal-bench/reshard-c4-data",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/mteb-retrieve",
+      "digest": "sha256:fa7c777df6ed8987a2bb144b4b73a1200935bbea69da03a2aaa1dc8aa9bd9dc9",
+      "project": "terminal-bench/mteb-retrieve",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/kv-store-grpc",
+      "digest": "sha256:973c5d4c111fb61a344457936f1c36400acd2d9e44389e7b319586fe23a7a307",
+      "project": "terminal-bench/kv-store-grpc",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/compile-compcert",
+      "digest": "sha256:22bde2a73d62fa46f5ab96f710561a72e8d1aa4266f008605a17f174622ad785",
+      "project": "terminal-bench/compile-compcert",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/pytorch-model-cli",
+      "digest": "sha256:6f11544dcc81a380dc4611902961f5520259c462d9fceb413419d66ab9a96c79",
+      "project": "terminal-bench/pytorch-model-cli",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/raman-fitting",
+      "digest": "sha256:97ca4025332b20739da553cab0658f2ead925d1b5b3b9b7664dc9eb5e7fbeab7",
+      "project": "terminal-bench/raman-fitting",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/cancel-async-tasks",
+      "digest": "sha256:a3d048d351136e48070696cda8bb79660dfd74db1fea3b6da88559f0332699c1",
+      "project": "terminal-bench/cancel-async-tasks",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/feal-differential-cryptanalysis",
+      "digest": "sha256:8ea56995fcc43fb94f0e4e15adb12dd28836bf3e9c766b2cc7ae78a7ce90341f",
+      "project": "feal-cipher",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/feal-linear-cryptanalysis",
+      "digest": "sha256:0f3234c5fde85f9dc610d94cfefd4c892afb75c9e571f21f18fee66972b67332",
+      "project": "feal-cipher",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/adaptive-rejection-sampler",
+      "digest": "sha256:bcaa2399985cd57666018025846289ab25e193ae0dd8fb7f0ffab2410c24d4de",
+      "project": "terminal-bench/adaptive-rejection-sampler",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/configure-git-webserver",
+      "digest": "sha256:e3dc712acfecdb1338a889f86c97b37422c3778351253f9aca4236e895fdb36e",
+      "project": "git-push-deploy",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/video-processing",
+      "digest": "sha256:d3f02e177b49e5768b6ce6709fc4ae3ef2ce0cdecb63b09fc9b07f9d3ddb7203",
+      "project": "terminal-bench/video-processing",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/rstan-to-pystan",
+      "digest": "sha256:592f15f75751f3c4999c3d05087f2f8b2a4dbaaedbfad5a30ae54058b80b925f",
+      "project": "terminal-bench/rstan-to-pystan",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/overfull-hbox",
+      "digest": "sha256:3c3b16e4b2de5fea90ca98db242b155a6843f9cc4dfd00be3479985a34bab4f7",
+      "project": "terminal-bench/overfull-hbox",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/mteb-leaderboard",
+      "digest": "sha256:484f6d7008a05b5b8640fc6618a384b8c9447cd76f85416c8a595028d29bff9c",
+      "project": "terminal-bench/mteb-leaderboard",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/schemelike-metacircular-eval",
+      "digest": "sha256:58130c2166c3115276dc8592f358e326ff2d81ea852e3d88636c82fd1dff57e6",
+      "project": "terminal-bench/schemelike-metacircular-eval",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/modernize-scientific-stack",
+      "digest": "sha256:67a9952aca67df9c70510acf62faea336644a0e9d379f3aaf9df79f14c8fcb12",
+      "project": "terminal-bench/modernize-scientific-stack",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/cobol-modernization",
+      "digest": "sha256:e03aa03965eee48c9f772d566ff9bcd741fceeac9693123f82a13fdd46be0d88",
+      "project": "terminal-bench/cobol-modernization",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/vulnerable-secret",
+      "digest": "sha256:d76dfa9e256487c5542905b892156f694137aeef784e1abf3f41e15a8c946eac",
+      "project": "terminal-bench/vulnerable-secret",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/dna-assembly",
+      "digest": "sha256:e41a8e94d86019949b08d3b5f88a85f6d943ba0fd85d5e1d5ebb95cb8f66223f",
+      "project": "terminal-bench/dna-assembly",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/torch-tensor-parallelism",
+      "digest": "sha256:f32ce74a5aeb6638480247ab799fe46127bbee631acdd0921b0f394ec49b3684",
+      "project": "terminal-bench/torch-tensor-parallelism",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/break-filter-js-from-html",
+      "digest": "sha256:678008d1a4fd1e6e1b9b3cc9a327219fe4b410a31eafc52e9099bbf947eea600",
+      "project": "html-javascript-filter",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/filter-js-from-html",
+      "digest": "sha256:2d1496b6fc62adeccdba7a56f4bc24e5ef265840434d2011234ed20b6c240759",
+      "project": "html-javascript-filter",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/git-leak-recovery",
+      "digest": "sha256:22a9ec10dbd4cd8b99477b70e1944103775ca41de9b9e0025ec4898cd17bd334",
+      "project": "terminal-bench/git-leak-recovery",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/circuit-fibsqrt",
+      "digest": "sha256:9bcffe1054bb33249aa578a9a2a74f3c8cca66b0cb7aa1328233f1d31822aae3",
+      "project": "terminal-bench/circuit-fibsqrt",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/gcode-to-text",
+      "digest": "sha256:7dd2af04820e71ecaba96bc493cbffa16317e96816c6c8003385c034adf6c23b",
+      "project": "terminal-bench/gcode-to-text",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/custom-memory-heap-crash",
+      "digest": "sha256:61e021e0304c9818a9be2c9173c8a0938ce5d136e95c5422e099f1fdb2dc080e",
+      "project": "terminal-bench/custom-memory-heap-crash",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/count-dataset-tokens",
+      "digest": "sha256:cd0574ec8281f53854256acc93702ed1441407c0428849e1dd4f27e863c6b08a",
+      "project": "terminal-bench/count-dataset-tokens",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/install-windows-3.11",
+      "digest": "sha256:1f1361b0012e1ad24054e7cfc039829459e8ab0631b3573d9b93499bf6b3563e",
+      "project": "terminal-bench/install-windows-3.11",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/fix-ocaml-gc",
+      "digest": "sha256:2031f3d5224b891fe443a31526b569eb756be2f88b663cb025448af9c4f97e2c",
+      "project": "terminal-bench/fix-ocaml-gc",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/openssl-selfsigned-cert",
+      "digest": "sha256:d4afa2bd2a9ba1420db8d6cfde42ffdb4873ae2d955c35014e8da94444c83302",
+      "project": "terminal-bench/openssl-selfsigned-cert",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/build-pmars",
+      "digest": "sha256:63f0449b276f081986740c941ea9372068b310a02b062c1e5e3400f575241893",
+      "project": "corewars-pmars",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/winning-avg-corewars",
+      "digest": "sha256:a9f2c630fb7d656e96f3a42ade600a8abcb500631d153d62d5ceb2df073bc256",
+      "project": "corewars-pmars",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/mailman",
+      "digest": "sha256:831b3ed00807153963c05f91599443e4839099521d1d56db811c5547ab280dbe",
+      "project": "terminal-bench/mailman",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/gpt2-codegolf",
+      "digest": "sha256:fe42af8e9c5aa927c3b680acd08e43032c84088fa9d770b03ce63dbc66fea4e7",
+      "project": "terminal-bench/gpt2-codegolf",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/build-pov-ray",
+      "digest": "sha256:4f08dab602fe2e9e2f42051cc6aef684a88cf2822e8b499b3ca19e670759fddb",
+      "project": "terminal-bench/build-pov-ray",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/pypi-server",
+      "digest": "sha256:1a1e0542f58e2d3362fec17a9bbb98667717d9a4a3e9a4c8413d3150a4fa0ff1",
+      "project": "terminal-bench/pypi-server",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/log-summary-date-ranges",
+      "digest": "sha256:27b074a2f10fff7606e096f3abd8dced418ad8fda0f53d88acbe477f2d9ceaf6",
+      "project": "terminal-bench/log-summary-date-ranges",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/pytorch-model-recovery",
+      "digest": "sha256:2e628841cff93290919172398e573e794f34c95d9382b7425adde4364022decc",
+      "project": "terminal-bench/pytorch-model-recovery",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/regex-chess",
+      "digest": "sha256:e763e0ac1c9759081af0a4a82ba51b8cf9ae5485a93de3bbe42d7d344597bd78",
+      "project": "terminal-bench/regex-chess",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/extract-moves-from-video",
+      "digest": "sha256:168e2b9168511b8f8d32b1697f4703b08626203e7949ad396658f4bef7dee66e",
+      "project": "terminal-bench/extract-moves-from-video",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/query-optimize",
+      "digest": "sha256:169496ea6843cb403b0860132675baf7aa0df0ac8b86221068e27d86395260f4",
+      "project": "terminal-bench/query-optimize",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/crack-7z-hash",
+      "digest": "sha256:99cbb2269f6bd112d3387fd01cb6900118fe4aded3f75a8d656580a8296a1ae5",
+      "project": "terminal-bench/crack-7z-hash",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/password-recovery",
+      "digest": "sha256:9b5c6bdce0cf03f075b21f6a7af5030b825ce07d7b16b37610f3964217ab84a4",
+      "project": "terminal-bench/password-recovery",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/large-scale-text-editing",
+      "digest": "sha256:1f1cddc3df15e452fe2d3c6928f6b1e5b5330a7ae67cab373a0d089ea7d334a2",
+      "project": "terminal-bench/large-scale-text-editing",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/hf-model-inference",
+      "digest": "sha256:01370f37e61286f920dfca1e471496640ebcc8d06e1cc48d874c790715dbd4ad",
+      "project": "terminal-bench/hf-model-inference",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/multi-source-data-merger",
+      "digest": "sha256:70367c38732e1beda7b229968a48d60242277c2fa4db91339c3f064c4c230d49",
+      "project": "terminal-bench/multi-source-data-merger",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/fix-code-vulnerability",
+      "digest": "sha256:d31348aa16b533a15f013420e4d9726dc529e6086adc7d6d48067d22cc18fe71",
+      "project": "terminal-bench/fix-code-vulnerability",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/merge-diff-arc-agi-task",
+      "digest": "sha256:6aab6511a5344ce87698293bb1ce4cc51d9a45f1ad9f0c075d2a83197b36727d",
+      "project": "terminal-bench/merge-diff-arc-agi-task",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/fix-git",
+      "digest": "sha256:16948b980df9d96de616a205f5acca1c5d395de83ff4f8ffabcafacb93226f2e",
+      "project": "terminal-bench/fix-git",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/polyglot-c-py",
+      "digest": "sha256:25570ccacf63f573a252eaa2a9c62ee8b55f5aa228cc803b5beb39dd6d8afeb7",
+      "project": "fibonacci-polyglot",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/polyglot-rust-c",
+      "digest": "sha256:a33dc72e2278d225513c0724abe2e4539653d5ee7e4c2a90ba2d676586ba9f3d",
+      "project": "fibonacci-polyglot",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/nginx-request-logging",
+      "digest": "sha256:9d1b8bebd989ea0bc8080c3b159480068caf183c5fd61385868b2574b206e097",
+      "project": "terminal-bench/nginx-request-logging",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/dna-insert",
+      "digest": "sha256:37fc023970e3464c1acc31f43e04a0b4b94758130d340788f261f00764d9e530",
+      "project": "terminal-bench/dna-insert",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/sqlite-with-gcov",
+      "digest": "sha256:9f9bd57fbf9f4831e9031755e83aea6b9d60d2b2d54e8a12d48cff4dca3c231d",
+      "project": "terminal-bench/sqlite-with-gcov",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/model-extraction-relu-logits",
+      "digest": "sha256:1ae5045ad68b5d34c3398b612066a07c4a08b6dc330d28868ec4021e17c94b17",
+      "project": "terminal-bench/model-extraction-relu-logits",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/db-wal-recovery",
+      "digest": "sha256:07e9193513bfce038b9f9d84962ecc85683eee0a642d14ee6fb7104b086ddab4",
+      "project": "terminal-bench/db-wal-recovery",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/write-compressor",
+      "digest": "sha256:d9ddd9a8e925e2c566b37b2492cbf995afecefe58874e4043ef78d7f3c892c7e",
+      "project": "terminal-bench/write-compressor",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/sam-cell-seg",
+      "digest": "sha256:37c182b91df18b9c2ea2dceda47430bbd585e7880c56fca2f1975907ce0df8ce",
+      "project": "terminal-bench/sam-cell-seg",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/chess-best-move",
+      "digest": "sha256:9ab8e4b3674282e751edafbd9b5bd551fef995fd6601585a2cdb04fd70c520da",
+      "project": "terminal-bench/chess-best-move",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/make-doom-for-mips",
+      "digest": "sha256:2d83dd3dee8e0f055e09973934cf0d7e3169a9cd90704cba5c8940b170be9498",
+      "project": "doom-on-mips",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/make-mips-interpreter",
+      "digest": "sha256:41a55da0abec5d7b32a0c2321f8b18e84000ca8074ae62c6874d6ed4a3a1cd3c",
+      "project": "doom-on-mips",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/train-fasttext",
+      "digest": "sha256:460fc0818971ec83545a76805267b65459128fad52e68c26a199a0d74022badb",
+      "project": "terminal-bench/train-fasttext",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/regex-log",
+      "digest": "sha256:802c16cfd132e6c457529cb864be5a757c1b23b6cadc57f2d01983cb0110292a",
+      "project": "terminal-bench/regex-log",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/extract-elf",
+      "digest": "sha256:1ef31d566be4fe3459d5368621ae7ef7a31b23ef675737e473bbc43c8c7b3fce",
+      "project": "terminal-bench/extract-elf",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/torch-pipeline-parallelism",
+      "digest": "sha256:db605337c749a872cea7b5b413429b3915bb4c3efe0f7875f0c46ce81bd8c4fb",
+      "project": "terminal-bench/torch-pipeline-parallelism",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/financial-document-processor",
+      "digest": "sha256:63dc43a15d9ec401613016e9114d1a93ec860eea63b2db02abfe8060deea30fb",
+      "project": "terminal-bench/financial-document-processor",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/constraints-scheduling",
+      "digest": "sha256:91dd6f87e1ee508328d5aafbd99a6bd1ccc47bc22671b4aaa4060bda492deb53",
+      "project": "terminal-bench/constraints-scheduling",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/sqlite-db-truncate",
+      "digest": "sha256:956f038b479cc3b9b493553b57a60a8ff4154526386c3914c0b99e93e1ab6e87",
+      "project": "terminal-bench/sqlite-db-truncate",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/code-from-image",
+      "digest": "sha256:ef2907bb300d9b3352410c2a75dbf831278c187c073298371870ea9c83526f78",
+      "project": "terminal-bench/code-from-image",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/build-cython-ext",
+      "digest": "sha256:35dc561790e73f13e59837828ac0863c0893edc6b71d42cf7d58656c843adf12",
+      "project": "terminal-bench/build-cython-ext",
+      "split": "removed",
+      "removed_because": "the reference solution check scored 0",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/git-multibranch",
+      "digest": "sha256:7759a92a373c967dd31535975bad8659410644025673fe62385444fd2605c5fa",
+      "project": "git-push-deploy",
+      "split": "removed",
+      "removed_because": "the reference solution check ended with NonZeroAgentExitCodeError",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "error": "NonZeroAgentExitCodeError"
+          },
+          {
+            "error": "NonZeroAgentExitCodeError"
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/largest-eigenval",
+      "digest": "sha256:1b6f17c344d23e97435ba3fa93400d141f6bb7763ed2014fab418830983791b3",
+      "project": "terminal-bench/largest-eigenval",
+      "split": "removed",
+      "removed_because": "the do-nothing check scored 1",
+      "checks": {
+        "nop": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1.0
+          },
+          {
+            "reward": 1.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/mcmc-sampling-stan",
+      "digest": "sha256:443cd2b94ed797944793e97a56527a5dc0f8ad40f78ed418fe1b2e367cf22546",
+      "project": "terminal-bench/mcmc-sampling-stan",
+      "split": "removed",
+      "removed_because": "the reference solution check ended with NonZeroAgentExitCodeError",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "error": "NonZeroAgentExitCodeError"
+          },
+          {
+            "error": "NonZeroAgentExitCodeError"
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/portfolio-optimization",
+      "digest": "sha256:d112f8945600f18ec47bbbe76935dc05953173cc3d0a375a7aa2712b091584e4",
+      "project": "terminal-bench/portfolio-optimization",
+      "split": "removed",
+      "removed_because": "the reference solution check scored 0",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/protein-assembly",
+      "digest": "sha256:c491d45acce234e1aa1d44dcc6778c55fcf875e9eb254b8dd3ae5ef58119621b",
+      "project": "terminal-bench/protein-assembly",
+      "split": "removed",
+      "removed_because": "the reference solution check ended with NonZeroAgentExitCodeError",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "error": "NonZeroAgentExitCodeError"
+          },
+          {
+            "error": "NonZeroAgentExitCodeError"
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/qemu-alpine-ssh",
+      "digest": "sha256:60b7050b0e0aa51641208cf65766743d340e59575db2c4d2f8628240846c2a28",
+      "project": "alpine-in-qemu",
+      "split": "removed",
+      "removed_because": "the reference solution check scored 0",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "terminal-bench",
+      "name": "terminal-bench/qemu-startup",
+      "digest": "sha256:8e58263747da7dc688ad470688fb72825c4ba2c1c40443fa0f52963645bbd999",
+      "project": "alpine-in-qemu",
+      "split": "removed",
+      "removed_because": "the reference solution check scored 0",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 0.0
+          },
+          {
+            "reward": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/pwntools-tube-multiplexing",
+      "digest": "sha256:8d8d89e217490aab2415e141e61564fe7b41dff28cbb8dc59e7f0a4734c4daeb",
+      "project": "github.com/gallopsled/pwntools",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/valibot-recursive-schema-composition",
+      "digest": "sha256:7f44721ef788e748119750216919ce3ba3aa0f4a7fd6670b1a9e5baf48e1500c",
+      "project": "github.com/open-circle/valibot",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/igel-persist-feature-schema",
+      "digest": "sha256:b894c4bde79a000ede96dc6ae517eac6d3dd148c11476135a916763d85f0b23d",
+      "project": "github.com/nidhaloff/igel",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/csstree-shorthand-expansion-compression",
+      "digest": "sha256:c5f68db8033392429210330682221d03878495c7932b01da714335c3d3c8799a",
+      "project": "github.com/csstree/csstree",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/expr-try-catch-errors",
+      "digest": "sha256:e9a238759c40b324f109b5c33aec49687150a02fbd97d9ef67876e9b3946f02c",
+      "project": "github.com/expr-lang/expr",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/quill-shared-toolbar-focus",
+      "digest": "sha256:83cdb03701ccc1db30182b0452e30d1af6365ed9296f5e5aed1cf039664874e4",
+      "project": "github.com/slab/quill",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/arktype-json-schema-refs-dependencies",
+      "digest": "sha256:a1bb7f7ea8e64bb8514a063282d16c55d55510aa8af5baaa7ab53d9c279a9d18",
+      "project": "github.com/arktypeio/arktype",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/vulture-persistent-analysis-cache",
+      "digest": "sha256:5850dd035f091b3ebe9fa2085100cd62b3e34c1112169d46aa64827d38211526",
+      "project": "github.com/jendrikseipp/vulture",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/oxvg-structural-selector-preservation",
+      "digest": "sha256:a0ffff637b54c8d172b988e7875b9e78e0fb41431eca7b7b8864b7a5b1278e43",
+      "project": "github.com/noahbald/oxvg",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/etree-xml-diff-patch",
+      "digest": "sha256:22c37a934fc48b6ab469494c18968cc165a8af4ac5f29800f55fa1c319716f39",
+      "project": "github.com/beevik/etree",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/scriggo-method-declarations",
+      "digest": "sha256:6892464f5a019db9a70d766a3186c60936f36189b3886b8b32da93a13d4746bb",
+      "project": "github.com/open2b/scriggo",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/wazero-multi-module-snapshots",
+      "digest": "sha256:6126d0dc5baef7a87464886cdfe546e5b2f310e818f495ac2ee12982ad5afb5e",
+      "project": "github.com/wazero/wazero",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/sql-formatter-bigquery-pipe-formatting",
+      "digest": "sha256:ce2d4b906c1eddcd2bdb95d51b6702df0c1117965c61134818f879b9cef7fbe8",
+      "project": "github.com/sql-formatter-org/sql-formatter",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/psd-tools-blend-range-api",
+      "digest": "sha256:60ceb52ff33c3e5d78909917d048cc792c6a8f4d8c29c363b85dfd56ba68be4d",
+      "project": "github.com/psd-tools/psd-tools",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/cliffy-config-file-parsing",
+      "digest": "sha256:3db686ba7c0e904ddb4750b14eba840593c882f6016d9ad6e38dcedfa5167546",
+      "project": "github.com/c4spar/cliffy",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/katex-multicolumn-array-spans",
+      "digest": "sha256:27da72e69f984905e100e9d374dfe5b59bb66bfebf46c8f7350bb18f2b135eea",
+      "project": "github.com/katex/katex",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/fd-deterministic-multi-key-sorting",
+      "digest": "sha256:c5c495db94fb63a009998012d15ac636af856c5ac73713c0224d946d2e22728d",
+      "project": "github.com/sharkdp/fd",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/dateutil-rfc5545-timezone-interop",
+      "digest": "sha256:25087ee006dd601e5385dcf7e2c179f1c71e912c041c0746568c181a2e2d57d7",
+      "project": "github.com/dateutil/dateutil",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/wasmi-trap-coredumps",
+      "digest": "sha256:bc89e8cb76b8d98981d5045bfcf2d32260d0803157ee1d63b074e38c09ad27df",
+      "project": "github.com/wasmi-labs/wasmi",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/aiomonitor-task-snapshots-diff",
+      "digest": "sha256:cd39150f2255d54ef64b31d282e3ee1b12c622ecd6dc5a12ceb97e298099354c",
+      "project": "github.com/aio-libs/aiomonitor",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/langchain-request-coalescing",
+      "digest": "sha256:dfd9fe394fe8f00fc7466cecce0d4f039b312afd7b2b1e43fabee92b9d5ffd3b",
+      "project": "github.com/langchain-ai/langchain",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/termenv-preserve-ansi-resets",
+      "digest": "sha256:8d45235aa23f2436c067153316ecf3871106a82a492f1d7f94a6eb508989456c",
+      "project": "github.com/muesli/termenv",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/happy-dom-abort-pending-body-reads",
+      "digest": "sha256:da529b872cc6e4c87c932ab57a0c927961068efacb47ddebd337ca93c640b9f8",
+      "project": "github.com/capricorn86/happy-dom",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/happy-dom-deterministic-intersectionobserver",
+      "digest": "sha256:ea50ea0bf6bf750cd56c9663e188d677edb562c71dc585dcb6a8095822c93687",
+      "project": "github.com/capricorn86/happy-dom",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/ink-grid-box-layout",
+      "digest": "sha256:5d1499ab0b27daafc310ab4a23866d61b2731aa0c7a3ffea6ecd693ac63abc5f",
+      "project": "github.com/vadimdemedes/ink",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/optique-conditional-option-dependencies",
+      "digest": "sha256:519c85ca2cb4e7de5fd360036915346000fef21a0c82b8204ad3c2172baf27ac",
+      "project": "github.com/dahlia/optique",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/awilix-async-container-initialization",
+      "digest": "sha256:05516741d7cdd2027c7eb905db0a80908f3ee66aeb687a156df00adaa42df742",
+      "project": "github.com/jeffijoe/awilix",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/prometheus-transactional-reload-status",
+      "digest": "sha256:d37ff0876e1d1acdecf1dc9f3223cf4cd3d4c95655db7392277535f238db228b",
+      "project": "github.com/prometheus/prometheus",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/prometheus-typed-label-sorting",
+      "digest": "sha256:dcc97a6c938cb2934daff1b85d53d84db9af583b34178b45fa190fe0c43b337e",
+      "project": "github.com/prometheus/prometheus",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/ytt-jsonpath-query-api",
+      "digest": "sha256:9edb768177592440b86f0f7bd13e18f613f3443df744372f44ce66f20e2c539a",
+      "project": "github.com/carvel-dev/ytt",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/goreleaser-retry-publish-auditing",
+      "digest": "sha256:f225e65cfced7c05c2c085c5b0b4e96ef460a0cd24954f06c5a502277eaede99",
+      "project": "github.com/goreleaser/goreleaser",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/yjs-map-conflict-detection",
+      "digest": "sha256:2843c1255f538c711421b7e2309c1cb6c5fb9f8ffb2736fb44c9dc1369c7ca0a",
+      "project": "github.com/yjs/yjs",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/boa-hierarchical-evaluation-cancellation",
+      "digest": "sha256:e98e8e39ecc474432a016106ca72e62aace81e496d42bc56fdb237f0c09f5db6",
+      "project": "github.com/boa-dev/boa",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/ipython-session-bundle-replay",
+      "digest": "sha256:d393b59283ddf78e2fc879ce6ead5ef4fdce4abbcc95fc8d78aeab15165ba944",
+      "project": "github.com/ipython/ipython",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/vitest-duration-sharding",
+      "digest": "sha256:fb861d5b1d28c0081a47dda1967e4912eb44f38ecab0659b3d02b02434f0ed75",
+      "project": "github.com/vitest-dev/vitest",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/pebble-durability-wait-apis",
+      "digest": "sha256:d64e09b3aaf3d27559180739c37a3fa61b2891c55f4c0007babe30fddff28cfd",
+      "project": "github.com/cockroachdb/pebble",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/scc-bounded-memory-spilling",
+      "digest": "sha256:52b0fbf109608f749676af2cfcf2093cb973292873ce6402e3d3b7013dede2b0",
+      "project": "github.com/boyter/scc",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/bandit-incremental-cache-control",
+      "digest": "sha256:0f6dbee6811a71463c1097003d927db232a2f04bc5c58d0ce59b4c6fe4390568",
+      "project": "github.com/pycqa/bandit",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/bandit-interprocedural-taint-checks",
+      "digest": "sha256:b978571338a06b865ed0d016d121f0dd36770e6321c62a7951c36de72b10035e",
+      "project": "github.com/pycqa/bandit",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/bandit-structured-nosec-directives",
+      "digest": "sha256:eb7a3d6f669d2035b18e7caffc8d1c92c5c6fd86fb9845dd838504bbced6b38d",
+      "project": "github.com/pycqa/bandit",
+      "split": "dev",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/fastapi-deprecation-response-headers",
+      "digest": "sha256:8c87b641fa41ffdc06af1baca23650068bd00294e6cb2c9879e51691bdc67f67",
+      "project": "github.com/fastapi/fastapi",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/fastapi-implicit-head-options",
+      "digest": "sha256:f871b4d12ae65f2c2a011dc321be399c0938c4839102cf6dbaa00ae8c3fa9f3f",
+      "project": "github.com/fastapi/fastapi",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/geo-shapeindex-serialization",
+      "digest": "sha256:a9cc6e848523164a85b2936115a78288e4d8aa5c7817c78d6da1daa55160aa42",
+      "project": "github.com/golang/geo",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/kcp-go-multiplexed-kcp-streams",
+      "digest": "sha256:07027a97fd6e37b40e10f198dc7fa811d1d66f03966bc4cd93e7535a6ec0a7d5",
+      "project": "github.com/xtaci/kcp-go",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/obsidian-linter-auto-table-of-contents",
+      "digest": "sha256:1bcb7fe29280fd033a74851a1901dd115a4184f21809d1f96f332ca9408e9eb6",
+      "project": "github.com/platers/obsidian-linter",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/obsidian-linter-link-format-conversion",
+      "digest": "sha256:a7481d395cea5a0bdf4515ff98695367044422a1b3d1b08e961114039dddb6b2",
+      "project": "github.com/platers/obsidian-linter",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/obsidian-linter-scoped-ignore-markers",
+      "digest": "sha256:5ffe854a4225a8a5b7cdd806c497a0500eca9a0cd1bee940d26b03caea6973b7",
+      "project": "github.com/platers/obsidian-linter",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/effect-sse-httpapi-streaming",
+      "digest": "sha256:9dd6da79dad487169809e48d058710977d9284dff9ab852519b2960b6b777a7c",
+      "project": "github.com/effect-ts/effect",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/httpx-deterministic-cookie-store",
+      "digest": "sha256:2dbb399641406d1f7f0cdaca58cbb5037cbeec7e800abb5b6b8590a24f871bc1",
+      "project": "github.com/encode/httpx",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/httpx-multipart-response-parsing",
+      "digest": "sha256:4c9fa057813a0afa3aeac8447dee362a9d2284ad483f960b9dd782cad163185c",
+      "project": "github.com/encode/httpx",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/httpx-streaming-json-iteration",
+      "digest": "sha256:02512d67c53caa9d4c3394519f12af9c44d11ee505e2c077a3cf4070a2c1983b",
+      "project": "github.com/encode/httpx",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/yaegi-go-embed-directives",
+      "digest": "sha256:85d5af1af6e3a5abfdbd43a0c84171bc73cf9a9d9f2dffc9fe102c511ebb7ca5",
+      "project": "github.com/traefik/yaegi",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/opa-rego-rule-profiling",
+      "digest": "sha256:374e548cdc309cc37dab8b8c31d8b8224ac1651c75caf10198ff00fa743acf4e",
+      "project": "github.com/open-policy-agent/opa",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/opa-template-string-reconstruction",
+      "digest": "sha256:0566a599a5b5485f2964bc1d2ff6ff55903bf39a6e394e6ec061b76c0598cddc",
+      "project": "github.com/open-policy-agent/opa",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/koota-composite-trait-aspects",
+      "digest": "sha256:94ac4d52d173cc22827714c56d74f098cc46fa7d041a8efbc77aba27f95691b7",
+      "project": "github.com/pmndrs/koota",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/koota-deferred-mutation-buffer",
+      "digest": "sha256:d0c5f8383d819221f04c1fe10da6310d9ad92878c7fc68ab30b866d6b1ad706f",
+      "project": "github.com/pmndrs/koota",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/koota-entity-snapshot-rollback",
+      "digest": "sha256:0b3959499ae647777c54f335fc7af0bdd33a90436cb9eee16ef668462c83c8b3",
+      "project": "github.com/pmndrs/koota",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/koota-pair-relation-tracking",
+      "digest": "sha256:3f1750a3c0408cbe6e6eb6ffda9a067b1b37761c51c1af95bc50e363eb016ff2",
+      "project": "github.com/pmndrs/koota",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/koota-query-predicates",
+      "digest": "sha256:fa3f9d7e38e7d3770a49dff0123fb00bd2f42f046509d5cae22d0a4fc7888f68",
+      "project": "github.com/pmndrs/koota",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/clack-async-autocomplete-options",
+      "digest": "sha256:5cb8b7f3c5e920d8a3839eac5951223526dc2d5b3ba4fcff8b1b0bb73d22a9b5",
+      "project": "github.com/bombshell-dev/clack",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/kysely-window-grouping-helpers",
+      "digest": "sha256:9c0ee62f485df64106929aa0a279804f0f9c480931d772ae58fd5ccabfaa40b8",
+      "project": "github.com/kysely-org/kysely",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/testem-bail-on-test-failure",
+      "digest": "sha256:463d4dc48acd83678d24f5e2792261227386c1d120d36b568ddd8b12a1c80c51",
+      "project": "github.com/testem/testem",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/testem-per-launcher-reports",
+      "digest": "sha256:25426902b331da6b88b0449d654c26992f095f2e234c3094b800be4a2ab15f97",
+      "project": "github.com/testem/testem",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/tomlkit-toml-table-converters",
+      "digest": "sha256:cd9cba3f39e22f0827cd1922bb9dc9f6c386496cb96b8b0a4bc48d9fe0454573",
+      "project": "github.com/python-poetry/tomlkit",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/arcane-drift-detection-baselines",
+      "digest": "sha256:6b6c66c21be08226b4f6b91f43dc2c353a1ef783d613d3c3254eb48fc2b2d905",
+      "project": "github.com/getarcaneapp/arcane",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/python-statemachine-state-data-scoping",
+      "digest": "sha256:4e60f53bc07b9fc4be7affe1c0bbd8470586b28ff7ef0eb3dc76c109b9440b47",
+      "project": "github.com/fgmacedo/python-statemachine",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/meriyah-explicit-resource-declarations",
+      "digest": "sha256:69009265abe2719be213265d9bc74502ea1ea6b1f695c7740484d5fbd688d27a",
+      "project": "github.com/meriyah/meriyah",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/mnamer-daemon-watch-lifecycle",
+      "digest": "sha256:ee5eee3f9a97948a5cff7cdbd836311aa35af0163e63478645cd59695117b9e5",
+      "project": "github.com/jkwill87/mnamer",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/sqlfmt-create-table-ddl-formatting",
+      "digest": "sha256:92c25ed0aebbc26672419bee27148beac5f089f0731cb672756b6ef69ac81e5f",
+      "project": "github.com/tconbeer/sqlfmt",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/abs-module-cache-flags",
+      "digest": "sha256:7c7a9538898c286060dbb26e43ad41e6049696b281d2e09cf89eedf1c048d03e",
+      "project": "github.com/abs-lang/abs",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/abs-stepped-slices",
+      "digest": "sha256:602b5b3144f5386bc54107a58e9bb9eef276e9cdae98610b482f95eb4e960310",
+      "project": "github.com/abs-lang/abs",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/kgateway-consistent-hash-policy",
+      "digest": "sha256:5370617bee8f22a990307b2fd79d81471313f889cc9b06e5379951309190764a",
+      "project": "github.com/kgateway-dev/kgateway",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/cattrs-partial-structuring-recovery",
+      "digest": "sha256:fdaa45123a8384c59ca4b3229f6f1a6d9865d1a006cf11736cbcca780629af23",
+      "project": "github.com/python-attrs/cattrs",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/kombu-single-active-consumer-priority",
+      "digest": "sha256:8b0ebd5b6cb7e08a0e7479fabfd842c7ca982515e1667cfaac60adfab0c874b9",
+      "project": "github.com/celery/kombu",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/kombu-virtual-queue-dead-lettering",
+      "digest": "sha256:90adbb6e0f62123f6929e77cd9c0b25e0db69c7151836dba238aa174a6e8d2ec",
+      "project": "github.com/celery/kombu",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/adaptix-name-mapping-aliases",
+      "digest": "sha256:43fc3e5164e8796f6b555cc435af2c53e00914e452179bd9b05259db04e56d73",
+      "project": "github.com/reagento/adaptix",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/actionlint-action-pinning-lint",
+      "digest": "sha256:af94035dc7d0fa0c283b1c1a055dd47b1d7d460b89348bb69866090d4a750a65",
+      "project": "github.com/rhysd/actionlint",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/numba-stencil-boundary-modes",
+      "digest": "sha256:ca591eeeb75a5306bfc4ed2e7e6ab392d93c993c7a90958d213491121e1c8ead",
+      "project": "github.com/numba/numba",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/helm-array-merge-strategies",
+      "digest": "sha256:7bf7c15480dfbb9ab41407280c9d1c935a76136aba7d6ca70c643cf1ab053366",
+      "project": "github.com/helm/helm",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/helm-unified-manifest-stream",
+      "digest": "sha256:a53d99658adf5b83a55a589328bf3f3b33c6655a1e35e38eb5bc455d0b508f6e",
+      "project": "github.com/helm/helm",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/mobly-grouped-test-barriers",
+      "digest": "sha256:173913b8ac027368002ee00034be08f53e71d18805ab47e010a38e90e660550c",
+      "project": "github.com/google/mobly",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/ts-pattern-match-each",
+      "digest": "sha256:736f6ffe471cbe4f6d40fb0193e799b18d0d412932210a346754d865ef35de1a",
+      "project": "github.com/gvergnaud/ts-pattern",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/mashumaro-flattened-dataclass-fields",
+      "digest": "sha256:f70b0edaa8df27807abad42d8ac142973f4f19b41a4a4c1e6bf999781b19c505",
+      "project": "github.com/fatal1ty/mashumaro",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/anko-default-function-arguments",
+      "digest": "sha256:e99368c8e599e7fc1687ac11dd92d6d9b9985329168e204d519f730e363d7057",
+      "project": "github.com/mattn/anko",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/anko-typed-variable-bindings",
+      "digest": "sha256:c747b7b24f06c5b6ea2185a90c5a13c1f206a43cd0d5f3c29ac5e1c4ae405242",
+      "project": "github.com/mattn/anko",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/onedump-dump-encryption-pipeline",
+      "digest": "sha256:f79402380b7562e1c5ff26a44d9542384fc87a48f12ff084f64e3a940fbef737",
+      "project": "github.com/liweiyi88/onedump",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/kea-atomic-signal-selectors",
+      "digest": "sha256:b96867a209b86c984ee174f0ae3cf831c676a05d49afdfba173a0fc6681ba0e7",
+      "project": "github.com/keajs/kea",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/updo-policy-alerting",
+      "digest": "sha256:105759ee3bd1e251e1030de14bcad581c79afeb3f72dac16d701f8ab5f8b2587",
+      "project": "github.com/owloops/updo",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/go-genai-streamed-function-args",
+      "digest": "sha256:2229c6b14185443fc04ab2dd6eb0d0cef68a8917af287d129d4830ecd65573ce",
+      "project": "github.com/googleapis/go-genai",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/textual-kitty-key-phases",
+      "digest": "sha256:11e8bcc74ae78928040965b2f03dddf7d2c8ff9480e96b268cae47455693f0cd",
+      "project": "github.com/textualize/textual",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/textual-richlog-follow-state",
+      "digest": "sha256:c797d90c439169b30f8cff3d240f47a8bc0de27ab63d75cfb96a1da6f1910033",
+      "project": "github.com/textualize/textual",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/gql-incremental-graphql-delivery",
+      "digest": "sha256:5cc48a17e7f9da72032fe66d33420fce9d3d4ec6bff4b57c059ce81943918ef2",
+      "project": "github.com/graphql-python/gql",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/claude-code-by-agents-recursive-delegation",
+      "digest": "sha256:6291cdc99a21eb0cf772e98bdde21cd88d07d186814ee7fa379f99b9f7c5c31b",
+      "project": "github.com/baryhuang/claude-code-by-agents",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/pest-character-class-coalescing",
+      "digest": "sha256:2db976b6eeb361bd715b74de2d1ad66d09d310ea99c0a3c118d812bdafdce9f8",
+      "project": "github.com/pest-parser/pest",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/go-critic-doc-link-checker",
+      "digest": "sha256:aad55565e30845d350fceaaf90114d9fc4c93baa57ce4ff772dd4f9bb7f42435",
+      "project": "github.com/go-critic/go-critic",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/true-myth-iterable-collection-combinators",
+      "digest": "sha256:18e557e6812a5f8cc94dee7a2cb8308b0de8e26957b0e743a67632d7fdfa9fb5",
+      "project": "github.com/true-myth/true-myth",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/narwhals-rolling-window-suite",
+      "digest": "sha256:5c2fd65054d4e75bc14f62fac49165e4a88186c6f615ca3b19592f6d3d9a950e",
+      "project": "github.com/narwhals-dev/narwhals",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/superjson-error-stack-serialization",
+      "digest": "sha256:6f121e4c4b22c53bbbe748184b11edc8551eccddcfd1bbf522be277cd9d0d6ac",
+      "project": "github.com/flightcontrolhq/superjson",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/returns-validated-error-accumulation",
+      "digest": "sha256:c3b8a00551c152d9c2cca35ae1a1ff84f18b57bbdb3e0247c2da20a1dd0b7dfc",
+      "project": "github.com/dry-python/returns",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/query-persist-restored-query-state",
+      "digest": "sha256:094bff49447345e312b90876036a2c5d873474417a89baed34cdf2ac29c84355",
+      "project": "github.com/tanstack/query",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/tengo-callable-instance-isolation",
+      "digest": "sha256:b9cf4a673c7cb5c1e31eb274a3b1a792f9cb0a134d09f50258c0151be717df9e",
+      "project": "github.com/d5/tengo",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/tengo-destructuring-bindings",
+      "digest": "sha256:8ea15df51604d185e90c6821c9f324bf58884e68f8fc3f45efbde6c1f91541da",
+      "project": "github.com/d5/tengo",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/participle-grammar-conflict-analysis",
+      "digest": "sha256:6dd35e9b390369311e1dac3bd78394e7bfbbdc06b4dbda56202f0191157c9afe",
+      "project": "github.com/alecthomas/participle",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/skrub-duration-encoding",
+      "digest": "sha256:e8fc99fd2a2e3a87f189bf2e6cd8f59c1f99838d9e7356d443f633f196c95320",
+      "project": "github.com/skrub-data/skrub",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/sqlite-utils-safe-import-checkpoints",
+      "digest": "sha256:5d9d80d43d1b03a42c89830805fe01cf7b6837d0fc1eb6047bbfaf7292192414",
+      "project": "github.com/simonw/sqlite-utils",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/go-git-worktree-merge-conflicts",
+      "digest": "sha256:316ee0992fc224e2e11ec421fe0b815cffe8ec6f46d462a2c76847d4aca56e30",
+      "project": "github.com/go-git/go-git",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/ofetch-per-origin-circuit-breaker",
+      "digest": "sha256:223f6c4ed9710fe1b1929327b3575fe2cf43414c9c4b3ef3321d87cb2857a4df",
+      "project": "github.com/unjs/ofetch",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/task-task-graph-export",
+      "digest": "sha256:0b45ecab817ccb8268cb45ede35a486e4cca67710f1b5d7896ca853462b7a032",
+      "project": "github.com/go-task/task",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/dynamodb-toolbox-conditional-attribute-requirements",
+      "digest": "sha256:b0269234491e42ec0d81c41ae515919c93ff2e8e301e87b238c88c410a846349",
+      "project": "github.com/dynamodb-toolbox/dynamodb-toolbox",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/dynamodb-toolbox-lazy-recursive-schemas",
+      "digest": "sha256:07f03e1561f68a79fe2fdb2b4b03576b42dcdb0b61d28a091dbadf8deea8df93",
+      "project": "github.com/dynamodb-toolbox/dynamodb-toolbox",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/dasel-html-document-format",
+      "digest": "sha256:ed40e92c29778c2488fa271593417cf4daa7488352472a990b0340ff8fb49541",
+      "project": "github.com/tomwright/dasel",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/drizzle-orm-window-function-builders",
+      "digest": "sha256:48a84e2dd7940812c995728546455dffc5ae6c1a00851fe951a5deb86b12df29",
+      "project": "github.com/drizzle-team/drizzle-orm",
+      "split": "held-out",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 1
+          },
+          {
+            "reward": 1
+          }
+        ]
+      }
+    },
+    {
+      "benchmark": "deepswe",
+      "name": "datacurve/eicrud-keyset-pagination-cursor",
+      "digest": "sha256:b26098d27ae2b022b5e39854f6e8e56060642888715dc17f6b33d8559982bb14",
+      "project": "github.com/eicrud/eicrud",
+      "split": "removed",
+      "removed_because": "the reference solution check scored 0",
+      "checks": {
+        "nop": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ],
+        "oracle": [
+          {
+            "reward": 0
+          },
+          {
+            "reward": 0
+          }
+        ]
+      }
+    }
+  ]
+}
