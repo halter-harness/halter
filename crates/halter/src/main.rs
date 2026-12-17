@@ -4,6 +4,7 @@
 mod adapter;
 mod credential_warning;
 mod drive;
+mod edit_entry;
 mod environment_names;
 mod exit;
 mod gate_verdicts;
@@ -98,6 +99,10 @@ enum Command {
     /// line. For measuring the gate.
     #[command(hide = true)]
     GateVerdicts,
+    /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
+    /// never does.
+    #[command(hide = true)]
+    EditEntry,
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -224,6 +229,10 @@ fn main() -> ExitCode {
         let grace = std::time::Duration::from_millis(args.grace_ms);
         return sandbox_entry::sandbox_entry(&args.command, grace);
     }
+    // The edit mode's output is its reply, read by Halter, so it skips that last line too.
+    if let Some(Command::EditEntry) = &cli.command {
+        return edit_entry::edit_entry();
+    }
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
@@ -239,6 +248,9 @@ fn main() -> ExitCode {
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
+            Some(Command::EditEntry) => {
+                Outcome::Bug("the edit mode is handled before this".to_owned())
+            }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
                 Outcome::Bug("the sandbox mode is handled before this".to_owned())

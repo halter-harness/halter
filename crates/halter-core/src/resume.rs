@@ -23,7 +23,7 @@ use crate::session::{
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
-use crate::tool::edit::{EditInput, EditPlan, plan_edit, temporary_path};
+use crate::tool::edit::{EditInput, plan_edit, temporary_path};
 use crate::tool_call::{Call, calls};
 use crate::when_asked::WhenAsked;
 
@@ -517,7 +517,7 @@ fn take_approval<'a>(
 #[derive(Debug)]
 pub(crate) enum EditLanding {
     /// The file is as it was before the edit, so the edit can be made now.
-    NotLanded(EditPlan),
+    NotLanded,
     /// The file holds what the edit wrote.
     Landed,
     /// The file is neither, so nobody can tell what happened.
@@ -540,7 +540,7 @@ pub(crate) fn edit_landing(
         && plan.before_sha256.as_deref() == before_sha256
         && Some(plan.after_sha256.as_str()) == after_sha256
     {
-        return EditLanding::NotLanded(plan);
+        return EditLanding::NotLanded;
     }
     let given = workspace.join(&edit.path);
     if let Some(target) = real_target(&given) {
@@ -1148,7 +1148,7 @@ mod tests {
         fs::write(folder.0.join("dates.py"), BEFORE).unwrap();
         assert!(matches!(
             landing(&folder, &fix(), Some(BEFORE)),
-            EditLanding::NotLanded(_)
+            EditLanding::NotLanded
         ));
     }
 
@@ -1162,7 +1162,7 @@ mod tests {
         };
         assert!(matches!(
             landing(&folder, &create, None),
-            EditLanding::NotLanded(_)
+            EditLanding::NotLanded
         ));
     }
 

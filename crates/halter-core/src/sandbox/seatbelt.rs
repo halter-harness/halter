@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::file_rules::FileRules;
+use crate::tool::edit_step::EDIT_MODE;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -120,6 +121,15 @@ impl Seatbelt {
         arguments.push("seatbelt-entry".into());
         arguments.push(format!("--grace-ms={grace_ms}").into());
         arguments.push("--".into());
+        arguments
+    }
+
+    /// The arguments to `sandbox-exec` that run one step of an edit under the profile: the
+    /// halter binary's edit mode, which reads its request on standard input.
+    pub fn edit_arguments(&self) -> Vec<OsString> {
+        let mut arguments = self.profile_arguments();
+        arguments.push(self.entry.clone().into_os_string());
+        arguments.push(EDIT_MODE.into());
         arguments
     }
 

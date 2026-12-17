@@ -1,6 +1,7 @@
 //! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
 
 mod bubblewrap_run;
+mod sandboxed_edit;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -23,6 +24,7 @@ use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
+use crate::tool::edit_step::{EditReply, EditRequest, answer};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
@@ -360,6 +362,36 @@ impl Shell {
             ending,
             duration,
             output_file,
+        }
+    }
+
+    /// Takes one step of an edit where this shell's commands run: in this process for a plain
+    /// shell, and in the sandbox otherwise, so the sandbox's file rules hold for the edit as
+    /// they do for a command.
+    ///
+    /// A caller can rely on what `answer` promises. In the sandbox a step can also come back
+    /// `Refused` when the sandbox could not start, and `Unknown` when it ended a write or a
+    /// landing check without a reply.
+    pub async fn edit(&self, request: &EditRequest) -> EditReply {
+        match &self.launch {
+            Launch::Plain => answer(request),
+            Launch::Seatbelt { seatbelt, .. } => {
+                let mut program = Command::new(SANDBOX_EXEC);
+                program
+                    .args(seatbelt.edit_arguments())
+                    .current_dir(&self.workspace);
+                sandboxed_edit::take_step(program, request).await
+            }
+            Launch::Bubblewrap { bubblewrap, .. } => match bubblewrap.start_edit() {
+                Ok(start) => {
+                    let mut program = Command::new(bubblewrap.program());
+                    program.args(start.arguments());
+                    let reply = sandboxed_edit::take_step(program, request).await;
+                    start.restore_protected();
+                    reply
+                }
+                Err(problem) => sandboxed_edit::not_started(request, &problem),
+            },
         }
     }
 
