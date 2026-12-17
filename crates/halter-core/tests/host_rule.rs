@@ -79,7 +79,6 @@ async fn a_star_entry_allows_names_under_the_domain_and_not_the_domain_or_a_look
         ("pythonhosted.org:443", false),
         ("evilpythonhosted.org:443", false),
         ("pythonhosted.org.evil.example:443", false),
-        (".pythonhosted.org:443", false),
     ] {
         let (result, _) = check(&rule, &connect(target), &[PUBLIC]).await;
         assert_eq!(result.is_ok(), allowed, "{target}: {result:?}");
@@ -210,6 +209,43 @@ async fn the_lookup_gets_the_name_in_its_compared_form_and_the_port() {
         asked.take(),
         Some(("xn--bcher-kva.example".to_owned(), 443))
     );
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_a_refused_address_is_refused() {
+    let rule = rule(&["*.example.com"], &[PUBLIC]);
+
+    let (result, _) = check(
+        &rule,
+        &connect("api.example.com:443"),
+        &["198.51.100.1", PUBLIC],
+    )
+    .await;
+    let (other, _) = check(&rule, &connect("api.example.com:443"), &["198.51.100.1"]).await;
+
+    assert_eq!(result, Err(HostRefusal::Rule));
+    assert!(other.is_ok());
+}
+
+#[test]
+fn a_name_with_an_empty_label_does_not_read() {
+    for target in [
+        "secrets..example.com:443",
+        "..example.com:443",
+        ".example.com:443",
+        "example.com..:443",
+    ] {
+        assert_eq!(
+            connect_target(target),
+            Err(TargetError::NotAHost),
+            "{target}"
+        );
+    }
+    assert_eq!(
+        plain_target("http://secrets..example.com/"),
+        Err(TargetError::NotAHost)
+    );
+    assert!(HostRule::new(&["a..example.com".to_owned()], &[]).is_err());
 }
 
 #[tokio::test]

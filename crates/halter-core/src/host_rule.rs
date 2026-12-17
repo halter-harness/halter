@@ -63,8 +63,9 @@ impl HostRule {
     /// port: the target's usual one, unless an allowed host names another. An address is
     /// reached only when an allowed host names that very address, and then it skips the
     /// address check. Every other target is looked up with `lookup`, and is refused when any
-    /// of its addresses is not public, so a name cannot lead to this machine or a private
-    /// network. The address returned is one of the checked ones, which the proxy connects to
+    /// of its addresses is not public or is a refused address, so a name cannot lead to a
+    /// loopback, private or metadata address. The machine's own public addresses are not
+    /// known here and are not refused. The address returned is one of the checked ones, which the proxy connects to
     /// without a second lookup.
     pub async fn check<F, Fut>(&self, target: &Target, lookup: F) -> Result<SocketAddr, HostRefusal>
     where
@@ -103,6 +104,16 @@ impl HostRule {
         };
         if !addresses.iter().all(|&address| is_public(address)) {
             return Err(HostRefusal::PrivateAddress);
+        }
+        let refused_address = |&address: &IpAddr| {
+            let resolved = Target {
+                host: TargetHost::Address(address),
+                ..target.clone()
+            };
+            self.refused.iter().any(|entry| entry.refuses(&resolved))
+        };
+        if addresses.iter().any(refused_address) {
+            return Err(HostRefusal::Rule);
         }
         Ok(SocketAddr::new(first, target.port))
     }

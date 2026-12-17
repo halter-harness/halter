@@ -67,7 +67,7 @@ pub fn plain_target(url: &str) -> Result<Target, TargetError> {
         return Err(TargetError::UserName);
     }
     let host = match url.host() {
-        Some(Host::Domain(name)) => TargetHost::Name(without_last_dot(name)),
+        Some(Host::Domain(name)) => read_host(name).ok_or(TargetError::NotAHost)?,
         Some(Host::Ipv4(address)) => TargetHost::Address(address.into()),
         Some(Host::Ipv6(address)) => TargetHost::Address(address.into()),
         None => return Err(TargetError::NotAHost),
@@ -109,7 +109,9 @@ pub(crate) fn read_host(text: &str) -> Option<TargetHost> {
     match Host::parse(text).ok()? {
         Host::Domain(name) => {
             let name = without_last_dot(&name);
-            (!name.is_empty()).then_some(TargetHost::Name(name))
+            // An empty label would slip past an exact refused name that a resolver still
+            // reaches, as `secrets..example.com` does.
+            (!name.split('.').any(str::is_empty)).then_some(TargetHost::Name(name))
         }
         Host::Ipv4(address) => Some(TargetHost::Address(address.into())),
         Host::Ipv6(address) => Some(TargetHost::Address(address.into())),

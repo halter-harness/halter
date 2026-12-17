@@ -11,9 +11,10 @@ const METADATA_ADDRESSES: [Ipv4Addr; 2] = [
     Ipv4Addr::new(192, 0, 0, 192),
 ];
 
-/// Whether `address` is on the public internet: not this machine, a private or shared network,
-/// a link-local or metadata address, a multicast group, or an IPv6 form that wraps one of
-/// those.
+/// Whether `address` may be on the public internet: not a loopback, unspecified, private or
+/// shared address, a link-local or metadata address, a multicast group or a reserved one, or
+/// an IPv6 form that wraps one of those. Ranges set aside for documentation and benchmarks
+/// count as public, since they lead nowhere.
 pub fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_v4(address),
