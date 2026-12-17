@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from made_up_experiment import record_lines, write_record
+from made_up_experiment import REPO, record_lines, write_record
 
 from halter_harness.job_folder import Tokens, Trial
 from halter_harness.session_record import SessionRecord, read_record
@@ -62,7 +62,28 @@ def test_a_halter_try_takes_tokens_from_its_record_and_prices_cache_writes(
         "cost_usd": pytest.approx(0.00165),
         "minutes": 12.5,
         "fetched_task_source": False,
+        "refused_calls": 0,
     }
+
+
+def test_a_halter_try_counts_the_calls_its_boundary_refused(tmp_path: Path) -> None:
+    gated = read_record(REPO / "crates/halter-core/tests/fixtures/boundary_record.jsonl")
+    assert isinstance(gated, SessionRecord)
+    assert try_row(trial(tmp_path), gated, PRICES, MARKS)["refused_calls"] == 2
+
+
+def test_a_reviewers_calls_add_their_recorded_cost_and_no_tokens(tmp_path: Path) -> None:
+    gated = read_record(REPO / "crates/halter-core/tests/fixtures/boundary_record.jsonl")
+    assert isinstance(gated, SessionRecord)
+    unreviewed = replace(gated, reviewer_cost_usd=0.0)
+
+    row = try_row(trial(tmp_path), gated, PRICES, MARKS)
+
+    assert row["tokens"] == try_row(trial(tmp_path), unreviewed, PRICES, MARKS)["tokens"]
+    assert row["tokens"]["output"] == gated.tokens.output
+    assert row["cost_usd"] == pytest.approx(
+        try_row(trial(tmp_path), unreviewed, PRICES, MARKS)["cost_usd"] + 0.0004
+    )
 
 
 def test_a_try_without_a_record_takes_harbors_counts_and_has_no_end_reason(
@@ -73,6 +94,7 @@ def test_a_try_without_a_record_takes_harbors_counts_and_has_no_end_reason(
     # 700 x 0.5 + 300 x 0.05 + 50 x 2.0, per million.
     assert row["cost_usd"] == pytest.approx(0.000465)
     assert "end_reason" not in row
+    assert "refused_calls" not in row
 
 
 def test_a_try_with_no_counts_at_all_has_no_tokens_and_no_cost(tmp_path: Path) -> None:
