@@ -1,39 +1,127 @@
 #!/usr/bin/env bash
-# Run every job of one experiment on a rented server, then keep the jobs and delete the server.
+# Run every job of one or more experiments on a rented server, then keep the jobs and delete the
+# server.
 #
 # Usage, as root on a server that scripts/server-setup.sh got ready:
-#   scripts/run-batch.sh experiments/<experiment folder> [more halter-plan-jobs options]
+#   scripts/run-batch.sh experiments/<experiment folder> [more experiment folders]
 #
-# A comparison passes --tasks and --builds on to halter-plan-jobs. The jobs are planned here, so a
-# plan that can't run is refused before anything starts. Then the batch starts itself again as a
-# systemd unit, so it keeps going when the SSH session ends or Ctrl+C is pressed, and a deadline
-# timer ends the batch if it hangs. Each job runs, then gets its one resume, and then
-# halter-end-batch uploads every job to Harbor Hub and deletes the server.
+# The experiments run one after another, in the order given. For a comparison it first builds each Halter commit the plan names as a static binary, downloads
+# the datasets of its split file, and starts Phoenix, which files every trial as it ends. The jobs
+# are planned here, so a plan that can't run is refused before anything starts. Phoenix listens
+# only on this machine: see it with `ssh -L 6006:localhost:6006 root@<server>`, then open
+# http://localhost:6006. Harbor stops a job when Phoenix fails part way, and the job's resume runs
+# the trials it cancelled, without Phoenix if it still does not answer. Then the batch starts
+# itself again as a systemd unit, so it keeps going when the SSH session ends or Ctrl+C is
+# pressed, and a deadline timer ends the batch if it hangs. Each job runs, then gets its one
+# resume, and then halter-end-batch uploads every job to Harbor Hub and deletes the server.
 # Follow it with: journalctl -u halter-batch -f
 
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 settings=/root/.config/halter/server.env
+model_settings=/root/.config/halter/model.env
 end_batch="$repo/python/.venv/bin/halter-end-batch"
 jobs="$repo/jobs"
 commands_file="$repo/job-files/batch-commands.txt"
-# Longer than any batch should take, so it only fires when one hangs.
-deadline=40h
+builds="$repo/builds"
+datasets="$repo/datasets"
+phoenix_image=arizephoenix/phoenix:version-23.0.0
+# Hours each experiment adds to the deadline: longer than one experiment should take, so the
+# timer only fires when a batch hangs.
+deadline_hours_per_experiment=40
 
-export PATH="/root/.local/bin:$PATH"
+export PATH="/root/.local/bin:/root/.cargo/bin:$PATH"
 
-# Each job's run line, then its resume line, as halter-plan-jobs prints them.
+# A static build of one commit, made in a copy of the repo at that commit. The binary is moved
+# into place only when whole, so a build cut short is made again on the next run.
+build_halter() {
+  local commit="$1" machine target
+  machine="$(uname -m)"
+  target="$builds/$commit/halter-linux-$machine"
+  if [ -x "$target" ]; then
+    return
+  fi
+  (
+    tree="$(mktemp -d)"
+    trap 'cd /; git -C "$repo" worktree remove --force "$tree"; rm -rf "$tree"' EXIT
+    git -C "$repo" worktree add --quiet --detach "$tree" "$commit"
+    cd "$tree"
+    # The copy's own rust-toolchain.toml picks the compiler, so the target goes on that one.
+    rustup target add "$machine-unknown-linux-musl"
+    # The TLS library compiles C code, which has to link against musl too.
+    env "CC_${machine}_unknown_linux_musl=musl-gcc" \
+      cargo build --release --locked -p halter-harness --target "$machine-unknown-linux-musl"
+    mkdir -p "$builds/$commit"
+    cp "target/$machine-unknown-linux-musl/release/halter" "$target.partial"
+    mv "$target.partial" "$target"
+  )
+}
+
+# One dataset's task folders, kept under its name and version and moved into place only when
+# Harbor has downloaded all of it.
+download_dataset() {
+  local name="$1" version="$2" folder="$datasets/$1@$2"
+  if [ -d "$folder" ]; then
+    return
+  fi
+  rm -rf "$folder.partial"
+  (cd "$repo/python" && uv run harbor download "$name@$version" -o "$folder.partial")
+  mv "$folder.partial" "$folder"
+}
+
+# The builds and task folders a comparison needs, as halter-plan-jobs options in fetched_options.
+fetch_inputs() {
+  local needs kind first second third
+  fetched_options=()
+  needs="$(cd "$repo/python" && uv run python -m halter_harness.batch_inputs "$1")"
+  # Only a comparison calls a model, and with no key every one of its trials would fail.
+  if [ -n "$needs" ] && [ ! -s "$model_settings" ]; then
+    echo "No model key in $model_settings: run scripts/server-setup.sh again" >&2
+    exit 1
+  fi
+  while read -r kind first second third; do
+    case "$kind" in
+      build)
+        build_halter "$first"
+        ;;
+      dataset)
+        download_dataset "$second" "$third"
+        fetched_options+=(--tasks "$first" "$datasets/$second@$third/${second#*/}")
+        ;;
+      "") ;;
+      *)
+        echo "Unknown need: $kind" >&2
+        exit 1
+        ;;
+    esac
+  done <<<"$needs"
+  if grep -q '^build ' <<<"$needs"; then
+    fetched_options+=(--builds "$builds")
+  fi
+}
+
+# Each job's run line, then its resume line, as halter-plan-jobs prints them, for every
+# experiment in turn.
 plan_batch() {
-  local planned
-  planned="$(cd "$repo/python" && uv run halter-plan-jobs "$@")"
+  local experiment planned
   mkdir -p "$(dirname "$commands_file")"
-  sed -n 's/^  \(run\|resume\): *//p' <<<"$planned" >"$commands_file"
+  : >"$commands_file"
+  for experiment in "$@"; do
+    fetch_inputs "$experiment"
+    planned="$(cd "$repo/python" && uv run halter-plan-jobs "$experiment" "${fetched_options[@]}")"
+    sed -n 's/^  \(run\|resume\): *//p' <<<"$planned" >>"$commands_file"
+  done
   if [ ! -s "$commands_file" ]; then
     echo "halter-plan-jobs printed no job" >&2
     exit 1
   fi
-  # A job gets one resume. Running a batch again would give its jobs a second one.
+  # A job gets one resume. Running a batch again, or naming an experiment twice, would give its
+  # jobs a second one.
+  if [ -n "$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' "$commands_file" | sort | uniq -d)" ]; then
+    echo "An experiment is named twice in this batch" >&2
+    exit 1
+  fi
   local job
   for job in $(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' "$commands_file"); do
     if [ -e "$job" ]; then
@@ -43,14 +131,47 @@ plan_batch() {
   done
 }
 
+# Whether Phoenix answers within a minute, starting its container again if it stopped.
+phoenix_answers() {
+  docker start halter-phoenix >/dev/null 2>&1 || true
+  local second
+  for second in $(seq 60); do
+    if curl --silent --fail --output /dev/null http://127.0.0.1:6006/; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+start_phoenix() {
+  if ! grep -q -- '--plugin arize-phoenix' "$commands_file"; then
+    return
+  fi
+  if [ -z "$(docker ps --all --quiet --filter name=^halter-phoenix$)" ]; then
+    docker run --detach --name halter-phoenix --restart unless-stopped \
+      --publish 127.0.0.1:6006:6006 "$phoenix_image"
+  fi
+  if ! phoenix_answers; then
+    echo "Phoenix did not answer on 127.0.0.1:6006 within a minute" >&2
+    exit 1
+  fi
+}
+
 start_batch() {
   if ! systemctl is-active --quiet halter-deadline.timer; then
-    systemd-run --collect --unit halter-deadline --on-active="$deadline" --setenv=HOME=/root \
+    systemd-run --collect --unit halter-deadline --setenv=HOME=/root \
+      --on-active="$((deadline_hours_per_experiment * $#))h" \
       --property=EnvironmentFile="$settings" "$end_batch" "$jobs"
   fi
-  # The cloud key stays out of the batch's own environment: only halter-end-batch reads it.
+  # The cloud key stays out of the batch's own environment: only halter-end-batch reads it. The
+  # model key is the one the batch needs, for the agents it hands it to.
+  local model_key=()
+  if [ -s "$model_settings" ]; then
+    model_key=(--property=EnvironmentFile="$model_settings")
+  fi
   systemd-run --collect --unit halter-batch --setenv=HOME=/root --setenv=HALTER_BATCH_UNIT=1 \
-    "$repo/scripts/run-batch.sh"
+    "${model_key[@]}" "$repo/scripts/run-batch.sh"
   echo "Batch started. Follow it with: journalctl -u halter-batch -f"
 }
 
@@ -65,10 +186,15 @@ run_batch() {
       job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$command")"
       uv run python -m halter_harness.unstarted_trials "$job" </dev/null || true
     fi
-    echo "== $command"
+    if [[ " $command " == *" --plugin arize-phoenix "* ]] && ! phoenix_answers; then
+      # The plugin calls Phoenix when a job starts and fails the job if it can't.
+      read -ra words <<<"${command/ --plugin arize-phoenix/}"
+      echo "== Phoenix does not answer, so this job runs without it"
+    fi
+    echo "== ${words[*]}"
     # A job that fails as a whole is named and the batch goes on, since the jobs that did run
     # are still worth keeping and the server is billed by the hour.
-    uv run "${words[@]}" </dev/null || echo "== failed with status $?: $command"
+    uv run --group phoenix "${words[@]}" </dev/null || echo "== failed with status $?: $command"
   done <"$commands_file"
   (
     set -a
@@ -81,9 +207,18 @@ if [ "${HALTER_BATCH_UNIT:-}" = 1 ]; then
   run_batch
   exit
 fi
-if [ "$#" -lt 1 ] || [ ! -d "$1" ]; then
-  echo "Usage: $0 experiments/<experiment folder> [more halter-plan-jobs options]" >&2
+experiments=()
+for folder in "$@"; do
+  if [ ! -d "$folder" ]; then
+    echo "Usage: $0 experiments/<experiment folder> [more experiment folders]" >&2
+    exit 1
+  fi
+  experiments+=("$(realpath "$folder")")
+done
+if [ "${#experiments[@]}" -eq 0 ]; then
+  echo "Usage: $0 experiments/<experiment folder> [more experiment folders]" >&2
   exit 1
 fi
-plan_batch "$(realpath "$1")" "${@:2}"
-start_batch
+plan_batch "${experiments[@]}"
+start_phoenix
+start_batch "${experiments[@]}"

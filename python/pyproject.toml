@@ -24,6 +24,9 @@ dev = ["pytest>=8", "ruff>=0.8"]
 mutation = [
     "cosmic-ray>=8.9",
 ]
+phoenix = [
+    "arize-phoenix-client>=5",
+]
 
 [build-system]
 requires = ["hatchling"]

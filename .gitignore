@@ -9,3 +9,6 @@ __pycache__/
 /jobs/
 # Job files written from a plan and its split, which can be written again at any time.
 /job-files/
+# Static Halter builds and benchmark task folders a batch server fetched for a comparison.
+/builds/
+/datasets/
