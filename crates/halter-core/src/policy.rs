@@ -1,9 +1,11 @@
 //! The user's policy file and the project's rule file, read once when a session starts.
 //!
 //! The user's file lives in Halter's home folder, outside every workspace, and can allow hosts,
-//! pass variables, hide paths and widen the writable folders of a project. The project's file
-//! lives inside the workspace, where the agent works, so it may only add rules.
+//! pass variables, hide paths, widen the writable folders of a project and say who answers a
+//! call that needs a decision. The project's file lives inside the workspace, where the agent
+//! works, so it may only add rules.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -14,10 +16,12 @@ use nix::fcntl::OFlag;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::grant_use::GrantUse;
 use crate::host_rule::check_host;
 use crate::profile::{is_variable_name, toml_problem, type_problem};
 use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
+use crate::when_asked::WhenAsked;
 
 /// Where a project keeps its own rules, relative to the workspace.
 pub const PROJECT_RULES_FILE: &str = ".halter/policy.toml";
@@ -48,22 +52,40 @@ const CREDENTIAL_NAMES: [&str; 1] = ["SSH_AUTH_SOCK"];
 pub struct Policy {
     /// The sandbox the user's file sets, or none when it leaves the choice to the command line.
     pub sandbox: Option<SandboxSetting>,
+    /// Who answers a call that needs a decision, unless the command line says. Never `Allow`.
+    pub when_asked: Option<WhenAsked>,
+    /// The reviewer the user's file names, if any.
+    pub review: Option<ReviewSettings>,
     /// The hosts commands may reach, as written: the file's own and those of each project table
     /// that applies.
     pub allowed_hosts: Vec<String>,
     /// The environment variables passed to every command beyond Halter's own list.
     pub pass: Vec<String>,
-    /// The paths hidden from commands beyond Halter's own list, with `~` expanded.
+    /// The paths hidden from commands beyond Halter's own list: the file's own with `~`
+    /// expanded, then those of each project table that applies, joined to its folder.
     pub hidden: Vec<PathBuf>,
     /// The folders commands may write beyond the workspace, from the project tables that apply,
     /// with `~` expanded.
     pub writable: Vec<PathBuf>,
     /// Whether a project table that applies opens the machine's local ports to commands.
     pub loopback: bool,
+    /// How each credential named by a project table that applies is used once granted. When
+    /// two tables name one credential, `Ask` wins. A name here grants nothing.
+    pub grant_use: BTreeMap<String, GrantUse>,
     /// The rules of both files, the user's first.
     pub rules: Vec<SourcedRule>,
     /// The files that were read, the user's first. A file that does not exist is not listed.
     pub sources: Vec<PolicySource>,
+}
+
+/// The reviewer that answers under `WhenAsked::Review`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewSettings {
+    /// The reviewer's profile file, with `~` expanded. It lies outside the workspace and every
+    /// writable folder the policy names, so the agent cannot change which model answers.
+    pub profile: PathBuf,
+    /// Whether the files a questioned command runs are sent to the reviewer with it.
+    pub send_files: bool,
 }
 
 /// A policy file that was read, and the SHA-256 of its bytes in lowercase hex.
@@ -143,6 +165,8 @@ pub enum PolicyError {
 #[serde(deny_unknown_fields)]
 struct UserFile {
     sandbox: Option<SandboxSetting>,
+    when_asked: Option<WhenAsked>,
+    review: Option<ReviewTable>,
     #[serde(default)]
     network: NetworkTable,
     #[serde(default)]
@@ -153,6 +177,19 @@ struct UserFile {
     project: Vec<ProjectTable>,
     #[serde(default)]
     rules: RulesTable,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewTable {
+    profile: String,
+    #[serde(default = "sends_files")]
+    send_files: bool,
+}
+
+/// Script files go to the reviewer unless the user's file says not to.
+fn sends_files() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -185,7 +222,20 @@ struct ProjectTable {
     #[serde(default)]
     allowed_hosts: Vec<String>,
     #[serde(default)]
-    loopback: bool,
+    loopback: Loopback,
+    #[serde(default)]
+    hidden: Vec<String>,
+    #[serde(default)]
+    grant_use: BTreeMap<String, GrantUse>,
+}
+
+/// Whether a project's commands may reach the machine's local ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Loopback {
+    Open,
+    #[default]
+    Closed,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -347,6 +397,21 @@ fn apply_user_file(
         problem,
     };
     policy.sandbox = file.sandbox;
+    if file.when_asked == Some(WhenAsked::Allow) {
+        return Err(bad(
+            "when_asked",
+            "allow runs every questioned call with no answer, so only the command line may set \
+             it; use ask, wait, refuse or review"
+                .to_owned(),
+        ));
+    }
+    if file.when_asked == Some(WhenAsked::Review) && file.review.is_none() {
+        return Err(bad(
+            "when_asked",
+            "review needs a [review] table that names the reviewer's profile".to_owned(),
+        ));
+    }
+    policy.when_asked = file.when_asked;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")
         .map_err(|(key, problem)| bad(&key, problem))?;
     policy.allowed_hosts = file.network.allowed_hosts;
@@ -371,21 +436,108 @@ fn apply_user_file(
         }
         check_hosts(&project.allowed_hosts, &key("allowed_hosts"))
             .map_err(|(key, problem)| bad(&key, problem))?;
-        if applies_to(&folder, workspace) {
+        let mut hidden = Vec::new();
+        for (entry, path) in project.hidden.iter().enumerate() {
+            let entry_key = key(&format!("hidden[{entry}]"));
+            hidden.push(inside_workspace(path).map_err(|problem| bad(&entry_key, problem))?);
+        }
+        for (entry, name) in project.grant_use.keys().enumerate() {
+            if !is_variable_name(name) {
+                return Err(bad(
+                    &key(&format!("grant_use, entry {entry}")),
+                    "its name is not a variable name: capital letters, digits and '_', in \
+                     short words"
+                        .to_owned(),
+                ));
+            }
+        }
+        if let Some(folder) = applied_folder(&folder, workspace) {
             policy.writable.append(&mut writable);
             policy.allowed_hosts.extend(project.allowed_hosts);
-            policy.loopback |= project.loopback;
+            policy.loopback |= project.loopback == Loopback::Open;
+            policy
+                .hidden
+                .extend(hidden.iter().map(|path| folder.join(path)));
+            for (name, used) in project.grant_use {
+                let kept = policy.grant_use.entry(name).or_insert(used);
+                *kept = (*kept).min(used);
+            }
         }
+    }
+    if let Some(review) = file.review {
+        let profile =
+            expand(&review.profile, home).map_err(|problem| bad("review.profile", problem))?;
+        if !outside_writable_folders(&profile, workspace, &policy.writable) {
+            return Err(bad(
+                "review.profile",
+                "it lies in the workspace or a writable folder, where a command could change \
+                 which model answers, or its place cannot be known"
+                    .to_owned(),
+            ));
+        }
+        policy.review = Some(ReviewSettings {
+            profile,
+            send_files: review.send_files,
+        });
     }
     add_rules(file.rules, path, &mut policy.rules)
 }
 
-/// Whether a project table for `folder` applies to `workspace`: the workspace is that folder or
-/// a folder under it, once links are followed.
-fn applies_to(folder: &Path, workspace: &Path) -> bool {
+/// Whether `profile` lies outside the workspace and each of `writable`, once links are followed
+/// as far as each path exists. A profile path with `..` in it, or one that passes through a link
+/// that leads nowhere, is never taken, since where it ends cannot be known.
+fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBuf]) -> bool {
+    if profile
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return false;
+    }
+    let Some(profile) = resolved(profile) else {
+        return false;
+    };
+    !profile.starts_with(workspace)
+        && writable
+            .iter()
+            .all(|folder| resolved(folder).is_some_and(|folder| !profile.starts_with(folder)))
+}
+
+/// `path` with the links of its longest part that exists followed, and the rest as written, so a
+/// file that does not exist yet is still placed behind any link above it. None when a part is a
+/// link that leads nowhere, since a command could create what it leads to.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    loop {
+        if let Ok(found) = fs::canonicalize(existing) {
+            return Some(
+                missing
+                    .iter()
+                    .rev()
+                    .fold(found, |path, name| path.join(name)),
+            );
+        }
+        if fs::symlink_metadata(existing).is_ok() {
+            return None;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                existing = parent;
+            }
+            _ => return Some(path.to_owned()),
+        }
+    }
+}
+
+/// The folder of a project table that applies to `workspace`, with its links followed: the
+/// workspace is that folder or a folder under it. None when the table does not apply.
+fn applied_folder(folder: &Path, workspace: &Path) -> Option<PathBuf> {
     // A folder that does not exist, or cannot be looked at, cannot hold the workspace either, so
     // its table is left out rather than stopping every session.
-    fs::canonicalize(folder).is_ok_and(|folder| workspace.starts_with(folder))
+    fs::canonicalize(folder)
+        .ok()
+        .filter(|folder| workspace.starts_with(folder))
 }
 
 /// Checks a rules table and adds its rules, marked with the file they came from.
@@ -448,7 +600,7 @@ fn expand(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     }
 }
 
-/// A frozen path, which must be relative to the workspace and stay inside it.
+/// A frozen or hidden path, which must be relative to the workspace and stay inside it.
 fn inside_workspace(text: &str) -> Result<PathBuf, String> {
     let path = Path::new(text);
     let stays_inside = path

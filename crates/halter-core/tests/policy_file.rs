@@ -9,9 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use halter_core::policy::{Policy, PolicyError, PolicyRule, read_policy};
+use halter_core::grant_use::GrantUse;
+use halter_core::policy::{Policy, PolicyError, PolicyRule, ReviewSettings, read_policy};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
+use halter_core::when_asked::WhenAsked;
 
 /// A scratch folder with a home folder and a workspace `home/code/shop`, removed when dropped.
 struct Scratch(PathBuf);
@@ -227,7 +229,7 @@ fn a_project_table_applies_to_its_folder_and_folders_under_it_only() {
          path = \"~/code/shop\"\n\
          writable = [\"~/data/shop\"]\n\
          allowed_hosts = [\"registry.npmjs.org\"]\n\
-         loopback = true\n\
+         loopback = \"open\"\n\
          [[project]]\n\
          path = \"~/code/not-there\"\n\
          allowed_hosts = [\"other.example\"]\n",
@@ -280,6 +282,21 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
             "[rules]\nrefused_hosts = [\"https://evil.example\"]\n",
             "rules.refused_hosts[0]",
         ),
+        ("when_asked = \"allow\"\n", "when_asked"),
+        ("when_asked = \"review\"\n", "when_asked"),
+        ("[review]\nprofile = \"reviewer.toml\"\n", "review.profile"),
+        (
+            "[[project]]\npath = \"~/code/x\"\nhidden = [\".env\", \"../.env\"]\n",
+            "project[0].hidden[1]",
+        ),
+        (
+            "[[project]]\npath = \"~/code/x\"\nhidden = [\"/etc/shadow\"]\n",
+            "project[0].hidden[0]",
+        ),
+        (
+            "[[project]]\npath = \"~/code/x\"\ngrant_use = { CI_TOKEN = \"ask\", ci_token = \"free\" }\n",
+            "project[0].grant_use, entry 1",
+        ),
     ] {
         scratch.write_user(text);
         let error = scratch.read().unwrap_err();
@@ -313,6 +330,12 @@ fn a_refused_value_is_not_quoted_in_the_message() {
         format!("[network]\nallowed_hosts = [\"{pasted}:0\"]\n"),
         format!("[network]\nallowed_hosts = \"{pasted}\"\n"),
         format!("[rules]\nfrozen = [\"/{pasted}\"]\n"),
+        format!("when_asked = \"{pasted}\"\n"),
+        format!("[review]\nprofile = \"{pasted}\"\n"),
+        format!("[[project]]\npath = \"~/x\"\nloopback = \"{pasted}\"\n"),
+        format!("[[project]]\npath = \"~/x\"\nhidden = [\"../{pasted}\"]\n"),
+        format!("[[project]]\npath = \"~/x\"\ngrant_use = {{ \"{pasted}\" = \"free\" }}\n"),
+        format!("[[project]]\npath = \"~/x\"\ngrant_use = {{ CI_TOKEN = \"{pasted}\" }}\n"),
     ] {
         scratch.write_user(&text);
         let message = scratch.read().unwrap_err().to_string();
@@ -395,4 +418,202 @@ fn a_type_error_names_the_line_it_is_on() {
 
     let message = scratch.read().unwrap_err().to_string();
     assert!(message.contains("line 2:"), "{message}");
+}
+
+#[test]
+fn who_answers_and_the_reviewer_are_read_from_the_users_file() {
+    let scratch = Scratch::new();
+    scratch.write_user(
+        "when_asked = \"review\"\n\
+         [review]\n\
+         profile = \"~/.halter/profiles/reviewer.toml\"\n",
+    );
+
+    let policy = scratch.read().unwrap();
+    assert_eq!(policy.when_asked, Some(WhenAsked::Review));
+    assert_eq!(
+        policy.review,
+        Some(ReviewSettings {
+            profile: scratch.home().join(".halter/profiles/reviewer.toml"),
+            send_files: true,
+        })
+    );
+
+    scratch.write_user("[review]\nprofile = \"/srv/reviewer.toml\"\nsend_files = false\n");
+    let policy = scratch.read().unwrap();
+    assert_eq!(policy.when_asked, None);
+    assert_eq!(policy.review.map(|review| review.send_files), Some(false));
+}
+
+#[test]
+fn each_answer_but_allow_may_be_the_policys_default() {
+    let scratch = Scratch::new();
+    for (word, expected) in [
+        ("ask", WhenAsked::Ask),
+        ("wait", WhenAsked::Wait),
+        ("refuse", WhenAsked::Refuse),
+        ("review", WhenAsked::Review),
+    ] {
+        scratch.write_user(&format!(
+            "when_asked = \"{word}\"\n[review]\nprofile = \"/srv/reviewer.toml\"\n"
+        ));
+        assert_eq!(scratch.read().unwrap().when_asked, Some(expected), "{word}");
+    }
+    scratch.write_user("when_asked = \"yes\"\n");
+    assert!(matches!(
+        scratch.read().unwrap_err(),
+        PolicyError::NotValid { .. }
+    ));
+}
+
+#[test]
+fn a_reviewer_profile_a_command_could_write_is_refused() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.home().join("data/shop")).unwrap();
+    fs::create_dir_all(scratch.home().join("elsewhere")).unwrap();
+    // A link outside the workspace that leads into it is followed.
+    std::os::unix::fs::symlink(scratch.workspace(), scratch.home().join("shop-link")).unwrap();
+    // A link to something that does not exist yet could be made to lead anywhere by creating
+    // its target, so where it ends cannot be known.
+    std::os::unix::fs::symlink(
+        scratch.workspace().join("missing"),
+        scratch.home().join("dangling"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        scratch.workspace().join("reviewer.toml"),
+        scratch.home().join("dangling-file.toml"),
+    )
+    .unwrap();
+    let project = "[[project]]\npath = \"~/code/shop\"\nwritable = [\"~/data/shop\"]\n";
+    for profile in [
+        "~/code/shop/reviewer.toml",
+        "~/code/shop/.halter/reviewer.toml",
+        "~/data/shop/reviewer.toml",
+        "~/shop-link/reviewer.toml",
+        "~/not-there/../code/shop/reviewer.toml",
+        "~/elsewhere/../code/shop/reviewer.toml",
+        "~/dangling/reviewer.toml",
+        "~/dangling-file.toml",
+    ] {
+        scratch.write_user(&format!("[review]\nprofile = \"{profile}\"\n{project}"));
+        let error = scratch.read().unwrap_err();
+        assert!(
+            matches!(&error, PolicyError::BadValue { key, .. } if key == "review.profile"),
+            "{profile}: {error}"
+        );
+    }
+    // The same folder is fine for a session in another project, where nothing writes it.
+    scratch.write_user("[review]\nprofile = \"~/data/shop/reviewer.toml\"\n");
+    assert!(scratch.read().unwrap().review.is_some());
+    scratch.write_user(&format!(
+        "[review]\nprofile = \"~/elsewhere/reviewer.toml\"\n{project}"
+    ));
+    assert!(scratch.read().unwrap().review.is_some());
+}
+
+#[test]
+fn a_project_table_hides_files_in_its_own_folder_only_where_it_applies() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.workspace().join("web")).unwrap();
+    scratch.write_user(
+        "[files]\n\
+         hidden = [\"~/keys\"]\n\
+         [[project]]\n\
+         path = \"~/code/shop\"\n\
+         hidden = [\".env.production\", \"deploy/secrets.json\"]\n\
+         [[project]]\n\
+         path = \"~/code/shop2\"\n\
+         hidden = [\".env\"]\n",
+    );
+
+    let expected = [
+        scratch.home().join("keys"),
+        scratch.workspace().join(".env.production"),
+        scratch.workspace().join("deploy/secrets.json"),
+    ];
+    // A workspace under the project still hides the project's paths, joined to the project.
+    for workspace in [scratch.workspace(), scratch.workspace().join("web")] {
+        assert_eq!(scratch.read_for(&workspace).unwrap().hidden, expected);
+    }
+    let other = scratch
+        .read_for(&scratch.home().join("code/shop2"))
+        .unwrap();
+    assert_eq!(
+        other.hidden,
+        [
+            scratch.home().join("keys"),
+            scratch.home().join("code/shop2/.env")
+        ]
+    );
+}
+
+#[test]
+fn grant_use_comes_from_the_tables_that_apply_and_ask_wins() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.workspace().join("web")).unwrap();
+    scratch.write_user(
+        "[[project]]\n\
+         path = \"~/code/shop\"\n\
+         grant_use = { CI_READ_TOKEN = \"free\", DEPLOY_TOKEN = \"free\" }\n\
+         [[project]]\n\
+         path = \"~/code/shop/web\"\n\
+         grant_use = { DEPLOY_TOKEN = \"ask\", NPM_TOKEN = \"free\" }\n\
+         [[project]]\n\
+         path = \"~/code/shop2\"\n\
+         grant_use = { OTHER_TOKEN = \"free\" }\n",
+    );
+
+    let web = scratch.read_for(&scratch.workspace().join("web")).unwrap();
+    assert_eq!(
+        web.grant_use.into_iter().collect::<Vec<_>>(),
+        [
+            ("CI_READ_TOKEN".to_owned(), GrantUse::Free),
+            ("DEPLOY_TOKEN".to_owned(), GrantUse::Ask),
+            ("NPM_TOKEN".to_owned(), GrantUse::Free),
+        ]
+    );
+    // The order of the tables does not change which one wins.
+    scratch.write_user(
+        "[[project]]\n\
+         path = \"~/code/shop\"\n\
+         grant_use = { DEPLOY_TOKEN = \"ask\" }\n\
+         [[project]]\n\
+         path = \"~/code/shop/web\"\n\
+         grant_use = { DEPLOY_TOKEN = \"free\" }\n",
+    );
+    let web = scratch.read_for(&scratch.workspace().join("web")).unwrap();
+    assert_eq!(web.grant_use.get("DEPLOY_TOKEN"), Some(&GrantUse::Ask));
+    // Naming a credential's use passes nothing to commands.
+    assert_eq!(web.pass, Vec::<String>::new());
+}
+
+#[test]
+fn loopback_is_closed_unless_a_table_that_applies_opens_it() {
+    let scratch = Scratch::new();
+    scratch.write_user("[[project]]\npath = \"~/code/shop\"\nloopback = \"closed\"\n");
+    assert!(!scratch.read().unwrap().loopback);
+    scratch.write_user("[[project]]\npath = \"~/code/shop\"\nloopback = true\n");
+    assert!(matches!(
+        scratch.read().unwrap_err(),
+        PolicyError::NotValid { .. }
+    ));
+}
+
+#[test]
+fn the_project_file_may_not_say_who_answers() {
+    let scratch = Scratch::new();
+    for text in [
+        "when_asked = \"refuse\"\n",
+        "[review]\nprofile = \"/srv/r.toml\"\n",
+    ] {
+        scratch.write_project(text);
+        assert!(
+            matches!(
+                scratch.read().unwrap_err(),
+                PolicyError::ProjectFileAllows { .. }
+            ),
+            "{text}"
+        );
+    }
 }
