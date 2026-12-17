@@ -931,6 +931,19 @@ fn an_ask_rule_raises_a_question_and_a_refuse_rule_wins() {
         }
     );
     assert_eq!(
+        read_command("git show $commit", &rules, &no_variables),
+        Verdict::Clear
+    );
+    let git_rule = [rule(PolicyRule::Ask(words("git log")))];
+    assert_eq!(
+        read_command("git show $commit", &git_rule, &no_variables),
+        Verdict::Findings {
+            findings: vec![Finding::Unreadable {
+                reason: UnreadableReason::WordNotLiteral
+            }],
+        }
+    );
+    assert_eq!(
         read_command("npm exec -c \"$cmd\"", &rules, &no_variables),
         Verdict::Findings {
             findings: vec![Finding::Unreadable {
