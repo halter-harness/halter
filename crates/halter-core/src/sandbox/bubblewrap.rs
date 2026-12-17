@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE};
+use crate::tool::edit_step::EDIT_MODE;
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
 /// binary is reachable even when it is installed under a hidden folder.
@@ -144,6 +145,30 @@ impl Bubblewrap {
     /// never makes one there, and it would point Git outside the sandbox at another folder's
     /// settings and hooks, so it is left for the user to look at and remove.
     pub fn start(&self, grace_ms: u128) -> Result<BubblewrapStart, String> {
+        let mut start = self.start_with_rules()?;
+        start.arguments.push("--info-fd".into());
+        start.arguments.push(INFO_PIPE.to_string().into());
+        start.push_entry(&self.entry);
+        start.arguments.push("sandbox-entry".into());
+        start
+            .arguments
+            .push(format!("--grace-ms={grace_ms}").into());
+        start.arguments.push("--".into());
+        Ok(start)
+    }
+
+    /// Every argument for a sandbox that makes one edit: as for a command, but running the
+    /// halter binary's edit mode, which reads its request on standard input. Fails as `start`
+    /// does.
+    pub fn start_edit(&self) -> Result<BubblewrapStart, String> {
+        let mut start = self.start_with_rules()?;
+        start.push_entry(&self.entry);
+        start.arguments.push(EDIT_MODE.into());
+        Ok(start)
+    }
+
+    /// The isolation flags and the mounts, with what the blocked paths will leave.
+    fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
         let pointer = self.rules.workspace.join(GIT_COMMON_FOLDER_FILE);
         if fs::symlink_metadata(&pointer).is_ok() {
             return Err(format!(
@@ -167,19 +192,8 @@ impl Bubblewrap {
                 _ => None,
             })
             .collect();
-        let mut arguments = layout(&self.rules, &mounts, self.as_root);
-        arguments.push("--info-fd".into());
-        arguments.push(INFO_PIPE.to_string().into());
-        arguments.push("--ro-bind".into());
-        arguments.push(self.entry.clone().into_os_string());
-        arguments.push(ENTRY_INSIDE.into());
-        arguments.push("--".into());
-        arguments.push(ENTRY_INSIDE.into());
-        arguments.push("sandbox-entry".into());
-        arguments.push(format!("--grace-ms={grace_ms}").into());
-        arguments.push("--".into());
         Ok(BubblewrapStart {
-            arguments,
+            arguments: layout(&self.rules, &mounts, self.as_root),
             leftovers,
             undone,
         })
@@ -187,6 +201,15 @@ impl Bubblewrap {
 }
 
 impl BubblewrapStart {
+    /// Binds the halter binary at `entry` inside and ends bubblewrap's own arguments with it.
+    fn push_entry(&mut self, entry: &Path) {
+        self.arguments.push("--ro-bind".into());
+        self.arguments.push(entry.as_os_str().to_owned());
+        self.arguments.push(ENTRY_INSIDE.into());
+        self.arguments.push("--".into());
+        self.arguments.push(ENTRY_INSIDE.into());
+    }
+
     /// The arguments, up to the command.
     pub fn arguments(&self) -> &[OsString] {
         &self.arguments
@@ -199,27 +222,33 @@ impl BubblewrapStart {
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
     /// file a person made at that path since is kept. Something the command made that cannot
     /// be removed stays, and the next start refuses to run while it is there.
-    pub fn restore_protected(&self) {
+    ///
+    /// Returns whether the command had made anything where nothing may be made.
+    pub fn restore_protected(&self) -> bool {
         for path in self.leftovers.iter().chain(&self.undone) {
             open_parent_to_owner(path);
         }
         for path in &self.leftovers {
             remove_if_left_over(path);
         }
+        let mut made = false;
         for path in &self.undone {
-            remove_made(path);
+            made |= remove_made(path);
         }
+        made
     }
 }
 
-/// Removes whatever is at `path`. A link is removed itself, never what it points at.
-fn remove_made(path: &Path) {
+/// Removes whatever is at `path`, and says whether anything was there. A link is removed
+/// itself, never what it points at.
+fn remove_made(path: &Path) -> bool {
     // A failure leaves the path for the next start to refuse.
     let _ = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
-        Err(_) => Ok(()),
+        Err(_) => return false,
     };
+    true
 }
 
 /// Gives the owner of the folder holding `path` read, write and search permission back.

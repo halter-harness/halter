@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::tool::edit::{EditInput, EditPlan, apply_edit, plan_edit, temporary_path};
+use halter_core::tool::edit_step::{EditReply, EditRequest, EditStep, answer};
 use sha2::{Digest, Sha256};
 
 const SESSION: &str = "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90";
@@ -444,4 +445,139 @@ fn special_mode_bits_do_not_carry_over_to_the_new_file() {
 
     let mode = fs::metadata(&script).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o755);
+}
+
+fn step_request(scratch: &Scratch, step: EditStep) -> EditRequest {
+    EditRequest {
+        step,
+        input: EditInput {
+            path: "src/dates.py".to_owned(),
+            old_text: "end - start".to_owned(),
+            new_text: "(end - start).days".to_owned(),
+        },
+        workspace: scratch.path().to_owned(),
+        session_id: SESSION.to_owned(),
+        call_id: "call_1".to_owned(),
+    }
+}
+
+/// The two hashes the plan step gives.
+fn planned(scratch: &Scratch) -> (Option<String>, String) {
+    match answer(&step_request(scratch, EditStep::Plan)) {
+        EditReply::Planned {
+            before_sha256,
+            after_sha256,
+        } => (before_sha256, after_sha256),
+        other => panic!("the edit should plan: {other:?}"),
+    }
+}
+
+#[test]
+fn a_step_by_step_edit_is_made_when_the_file_is_as_planned() {
+    let scratch = Scratch::new();
+    scratch.write("src/dates.py", DATES.as_bytes());
+    let (before_sha256, after_sha256) = planned(&scratch);
+
+    let reply = answer(&step_request(
+        &scratch,
+        EditStep::Apply {
+            before_sha256,
+            after_sha256,
+        },
+    ));
+
+    assert!(matches!(reply, EditReply::Made { .. }), "{reply:?}");
+    assert!(scratch.read("src/dates.py").contains("(end - start).days"));
+}
+
+#[test]
+fn a_step_by_step_edit_writes_nothing_when_the_file_changed_after_the_plan() {
+    let scratch = Scratch::new();
+    scratch.write("src/dates.py", DATES.as_bytes());
+    let (before_sha256, after_sha256) = planned(&scratch);
+    let changed = format!("{DATES}# changed by someone else\n");
+    scratch.write("src/dates.py", changed.as_bytes());
+
+    let reply = answer(&step_request(
+        &scratch,
+        EditStep::Apply {
+            before_sha256,
+            after_sha256,
+        },
+    ));
+
+    assert_eq!(
+        reply,
+        EditReply::Refused {
+            text: "src/dates.py changed while the edit was being made, so it was left as it was"
+                .to_owned()
+        }
+    );
+    assert_eq!(scratch.read("src/dates.py"), changed);
+}
+
+#[test]
+fn the_landing_step_tells_a_made_edit_from_one_not_made() {
+    let scratch = Scratch::new();
+    scratch.write("src/dates.py", DATES.as_bytes());
+    let (before_sha256, after_sha256) = planned(&scratch);
+    let landing = EditStep::Landing {
+        before_sha256: before_sha256.clone(),
+        after_sha256: Some(after_sha256.clone()),
+    };
+    assert_eq!(
+        answer(&step_request(&scratch, landing.clone())),
+        EditReply::NotLanded
+    );
+    answer(&step_request(
+        &scratch,
+        EditStep::Apply {
+            before_sha256,
+            after_sha256,
+        },
+    ));
+    assert_eq!(answer(&step_request(&scratch, landing)), EditReply::Landed);
+    scratch.write("src/dates.py", b"something else\n");
+    assert!(matches!(
+        answer(&step_request(
+            &scratch,
+            EditStep::Landing {
+                before_sha256: None,
+                after_sha256: Some("0".repeat(64)),
+            }
+        )),
+        EditReply::Unknown { .. }
+    ));
+}
+
+#[test]
+fn a_refused_plan_says_why() {
+    let scratch = Scratch::new();
+    scratch.write("src/dates.py", DATES.as_bytes());
+    let mut request = step_request(&scratch, EditStep::Plan);
+    request.input.old_text = "not in the file".to_owned();
+    assert_eq!(
+        answer(&request),
+        EditReply::Refused {
+            text: "old_text was not found in src/dates.py".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_step_by_step_edit_writes_nothing_when_only_the_after_hash_differs() {
+    let scratch = Scratch::new();
+    scratch.write("src/dates.py", DATES.as_bytes());
+    let (before_sha256, _) = planned(&scratch);
+
+    let reply = answer(&step_request(
+        &scratch,
+        EditStep::Apply {
+            before_sha256,
+            after_sha256: "0".repeat(64),
+        },
+    ));
+
+    assert!(matches!(reply, EditReply::Refused { .. }), "{reply:?}");
+    assert_eq!(scratch.read("src/dates.py"), DATES);
 }

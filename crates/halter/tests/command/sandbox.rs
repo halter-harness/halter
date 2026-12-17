@@ -94,6 +94,36 @@ fn every_command_of_an_os_session_runs_in_the_sandbox_line_0_describes() {
 }
 
 #[test]
+fn an_os_session_makes_its_edits_in_the_sandbox() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "edit",
+            &json!({"path": "notes.txt", "old_text": "", "new_text": "kept\n"}),
+        ),
+        tool_call(
+            "call_2",
+            "edit",
+            &json!({"path": "../beside.txt", "old_text": "", "new_text": "escaped\n"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    assert_eq!(
+        fs::read_to_string(scratch.workspace().join("notes.txt")).unwrap(),
+        "kept\n"
+    );
+    assert!(!scratch.path().join("beside.txt").exists());
+    let results = outputs(&scratch);
+    assert_eq!(results[0], "created notes.txt with 1 line");
+    assert!(results[1].contains("../beside.txt"), "{}", results[1]);
+}
+
+#[test]
 fn a_resumed_os_session_runs_its_commands_in_the_sandbox_again() {
     let server = ModelServer::start(vec![
         text("Nothing yet."),

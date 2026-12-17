@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::file_rules::FileRules;
+use crate::tool::edit_step::EDIT_MODE;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -120,6 +121,15 @@ impl Seatbelt {
         arguments.push("seatbelt-entry".into());
         arguments.push(format!("--grace-ms={grace_ms}").into());
         arguments.push("--".into());
+        arguments
+    }
+
+    /// The arguments to `sandbox-exec` that run one step of an edit under the profile: the
+    /// halter binary's edit mode, which reads its request on standard input.
+    pub fn edit_arguments(&self) -> Vec<OsString> {
+        let mut arguments = self.profile_arguments();
+        arguments.push(self.entry.clone().into_os_string());
+        arguments.push(EDIT_MODE.into());
         arguments
     }
 
@@ -373,6 +383,17 @@ mod tests {
             .expect("the profile hides paths");
         assert!(read_entry > last_hidden, "{profile}");
         assert_eq!(parameter_for(&seatbelt, ENTRY), ["ENTRY"]);
+    }
+
+    #[test]
+    fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let arguments = seatbelt.edit_arguments();
+        let command = seatbelt.arguments(2000);
+        let profile_part = &command[..command.len() - 4];
+        assert_eq!(&arguments[..arguments.len() - 2], profile_part);
+        assert_eq!(arguments[arguments.len() - 2], ENTRY);
+        assert_eq!(arguments[arguments.len() - 1], EDIT_MODE);
     }
 
     /// A workspace with `.git/hooks` in it, removed when dropped.
