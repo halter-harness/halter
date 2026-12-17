@@ -1,0 +1,23 @@
+name: macOS on a branch
+
+# A button on the Actions page that runs the macOS check on any branch, so a change to how
+# commands run on macOS is proved before it merges. It is a workflow of its own so that a press
+# never posts a run named `check` on a pull request's commit, and never shares a group with the
+# runs on main.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
+    name: check on macOS
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: rustup toolchain install
+      - run: scripts/check.sh
