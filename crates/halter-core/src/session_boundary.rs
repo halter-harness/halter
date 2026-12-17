@@ -32,7 +32,7 @@ pub(crate) fn session_boundary(
     };
     Boundary {
         sandbox,
-        when_asked,
+        when_asked: Some(when_asked),
         sandbox_tool: None,
         writable: Vec::new(),
         protected: Vec::new(),

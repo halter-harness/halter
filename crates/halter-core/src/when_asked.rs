@@ -3,7 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Who answers when a call needs a decision before it runs. Fixed for a whole session.
+/// Who answers when a call needs a decision before it runs. Fixed while a process holds the
+/// session; a resume may set another, and its `session_resumed` line records the change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WhenAsked {

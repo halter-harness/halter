@@ -151,6 +151,8 @@ pub enum Entry {
         answer: ReviewAnswer,
         /// The tokens the review used.
         usage: Usage,
+        /// What the review cost in US dollars, from the reviewer's prices, or none without them.
+        cost_usd: Option<f64>,
         /// How long the review took.
         took_ms: u64,
     },

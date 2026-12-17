@@ -275,7 +275,7 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
         boundary,
         Boundary {
             sandbox: SandboxSetting::Outside,
-            when_asked: WhenAsked::Wait,
+            when_asked: Some(WhenAsked::Wait),
             sandbox_tool: None,
             writable: Vec::new(),
             protected: Vec::new(),
@@ -314,7 +314,7 @@ fn the_policys_answer_setting_is_recorded_in_line_0() {
         "{}",
         last_error_line(&output)
     );
-    assert_eq!(first_boundary(&scratch).when_asked, WhenAsked::Refuse);
+    assert_eq!(first_boundary(&scratch).when_asked, Some(WhenAsked::Refuse));
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn a_run_with_no_policy_file_records_the_outside_sandbox_and_no_rules() {
     let boundary = first_boundary(&scratch);
     assert_eq!(boundary.sandbox, SandboxSetting::Outside);
     // With nobody at a terminal, a question would wait for a resume.
-    assert_eq!(boundary.when_asked, WhenAsked::Wait);
+    assert_eq!(boundary.when_asked, Some(WhenAsked::Wait));
     assert_eq!(boundary.rules, Vec::new());
     assert_eq!(boundary.policy_files, Vec::new());
     assert_eq!(boundary.allowed_hosts, Vec::<String>::new());

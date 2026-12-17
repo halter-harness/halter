@@ -243,7 +243,7 @@ fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
         .expect("the changed boundary is recorded");
     assert_eq!(boundary.sandbox, SandboxSetting::Outside);
     // Who answers can change on a resume, unlike the sandbox.
-    assert_eq!(boundary.when_asked, WhenAsked::Refuse);
+    assert_eq!(boundary.when_asked, Some(WhenAsked::Refuse));
     assert_eq!(boundary.policy_files.len(), 1);
     assert_eq!(boundary.policy_files[0].path, policy.to_str().unwrap());
 }

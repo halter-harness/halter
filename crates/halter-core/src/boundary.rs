@@ -14,8 +14,12 @@ use crate::when_asked::WhenAsked;
 pub struct Boundary {
     /// Which sandbox holds the commands.
     pub sandbox: SandboxSetting,
-    /// Who answers a call that needs a decision.
-    pub when_asked: WhenAsked,
+    /// Who answers a call that needs a decision. None only in a record written before the
+    /// setting was recorded.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "WhenAsked")]
+    pub when_asked: Option<WhenAsked>,
     /// The sandbox program and its version, or none in the `outside` setting.
     pub sandbox_tool: Option<SandboxTool>,
     /// The folders a command may write, after links are followed.

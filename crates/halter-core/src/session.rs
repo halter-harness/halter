@@ -69,7 +69,7 @@ pub struct SessionSetup<C> {
     pub profile_defaults: Option<ProfileDefaults>,
     /// Which sandbox holds the commands.
     pub sandbox: SandboxSetting,
-    /// Who answers a call that needs a decision, for the whole session.
+    /// Who answers a call that needs a decision, until a resume sets another.
     pub when_asked: WhenAsked,
     /// The policy read for the workspace, which line 0 records with the sandbox.
     pub policy: Policy,

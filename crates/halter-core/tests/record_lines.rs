@@ -82,7 +82,7 @@ fn the_boundary_record_holds_its_settings_a_refused_call_and_the_hosts() {
     };
     let boundary = manifest.boundary.as_ref().unwrap();
     assert_eq!(boundary.sandbox, SandboxSetting::Os);
-    assert_eq!(boundary.when_asked, WhenAsked::Review);
+    assert_eq!(boundary.when_asked, Some(WhenAsked::Review));
     assert_eq!(boundary.environment.held_back, ["EXAMPLE_TOKEN"]);
     assert_eq!(boundary.rules.len(), 4);
     assert!(boundary.loopback);
@@ -190,4 +190,22 @@ fn the_boundary_record_holds_a_host_question_and_a_reviewed_command_question() {
             ..
         }
     ));
+}
+
+#[test]
+fn a_boundary_written_before_the_answer_setting_reads_with_none_and_writes_back_the_same() {
+    let mut line_0: serde_json::Value =
+        serde_json::from_str(BOUNDARY_RECORD.lines().next().unwrap()).unwrap();
+    line_0["boundary"]
+        .as_object_mut()
+        .unwrap()
+        .remove("when_asked");
+    let text = line_0.to_string();
+
+    let line = parse(&text);
+    let Entry::SessionStarted(manifest) = &line.entry else {
+        panic!("line 0 is {:?}", line.entry);
+    };
+    assert_eq!(manifest.boundary.as_ref().unwrap().when_asked, None);
+    assert!(!serde_json::to_string(&line).unwrap().contains("when_asked"));
 }
