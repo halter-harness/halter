@@ -293,14 +293,15 @@ def test_an_older_build_gets_only_the_flags_it_knows(
         assert flag not in command
 
 
+@pytest.mark.parametrize("status", [126, -9])
 def test_a_build_whose_help_fails_is_not_run_without_its_flags(
-    setup_files: dict[str, Path],
+    setup_files: dict[str, Path], status: int
 ) -> None:
     sandbox = FakeSandbox(halter_output=Executed(stdout="halter: prompt ended: completed\n"))
     sandbox.run_help = "bash: /installed-agent/halter: Text file busy\n"
-    sandbox.run_help_status = 126
+    sandbox.run_help_status = status
     agent = make_agent(setup_files)
-    with pytest.raises(NonZeroAgentExitCodeError, match="status 126"):
+    with pytest.raises(NonZeroAgentExitCodeError, match=f"status {status}"):
         asyncio.run(agent.run("Do the task.", sandbox, AgentContext()))  # type: ignore[arg-type]
     assert not [command for command, _, _ in sandbox.commands if "--profile" in command]
 
