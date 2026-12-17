@@ -634,6 +634,7 @@ async fn a_session_cut_after_any_line_with_a_message_mid_run_resumes_to_the_same
             environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
             gate_environment: halter_core::gate_environment::GateEnvironment::default(),
             os_sandbox: None,
+            decision: None,
         };
         let mut handle = resume(
             stopped,

@@ -21,6 +21,9 @@ const MODEL_FAILED: u8 = 3;
 /// The record could not be read or written.
 const RECORD_FAILED: u8 = 4;
 
+/// A gated call waits for a person's decision, which `halter resume` carries.
+const WAITING: u8 = 5;
+
 /// A state the code says cannot happen, the same status a Rust panic exits with.
 const BUG: u8 = 101;
 
@@ -48,6 +51,13 @@ pub(crate) enum Outcome {
     Bug(String),
     /// A command that runs no prompt printed what was asked, summed up in the line given.
     Shown(String),
+    /// A gated call waits for a decision, and the prompt has not ended.
+    Waiting {
+        /// The call the question is about.
+        call_id: String,
+        /// What the gate found, in plain words that follow "it".
+        finding: String,
+    },
 }
 
 impl Outcome {
@@ -62,6 +72,13 @@ impl Outcome {
             Outcome::RecordFailed(problem) => (RECORD_FAILED, problem.clone()),
             Outcome::Bug(problem) => (BUG, format!("a bug in Halter: {problem}")),
             Outcome::Shown(summary) => (COMPLETED, summary.clone()),
+            Outcome::Waiting { call_id, finding } => (
+                WAITING,
+                format!(
+                    "call {call_id} waits for a decision: it {finding}; resume the session with \
+                     --allow {call_id} or --refuse {call_id}"
+                ),
+            ),
         }
     }
 }
@@ -74,7 +91,11 @@ impl From<SessionError> for Outcome {
             | SessionError::Manifest(_)
             | SessionError::NothingToResume { .. }
             | SessionError::PromptUnfinished { .. }
-            | SessionError::NoPrompt => Outcome::CannotRun(text),
+            | SessionError::NoPrompt
+            | SessionError::DecisionDoesNotFit { .. } => Outcome::CannotRun(text),
+            SessionError::WaitingForDecision { call_id, finding } => {
+                Outcome::Waiting { call_id, finding }
+            }
             SessionError::RecordDoesNotFit { .. } => Outcome::RecordFailed(text),
             SessionError::Record(record) => record.into(),
             SessionError::Context(_) | SessionError::Stopped | SessionError::NoSandbox => {

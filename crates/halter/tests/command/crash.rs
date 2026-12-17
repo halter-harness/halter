@@ -247,3 +247,121 @@ fn check_session_end(point: &str, scratch: &Scratch) {
         assert_eq!(results.get(call), Some(&vec![expected]), "{point}: {call}");
     }
 }
+
+/// A session whose first command asks first and whose second a rule refuses. Each command adds
+/// its call id to a ledger outside the workspace when it really runs.
+fn gated_by_turn() -> Vec<fn() -> Reply> {
+    vec![
+        || {
+            tool_call(
+                "call_1",
+                "shell",
+                &json!({"command": "echo call_1 >> ../ledger"}),
+            )
+        },
+        || {
+            tool_call(
+                "call_2",
+                "shell",
+                &json!({"command": "echo call_2 >> ../ledger"}),
+            )
+        },
+        || text("Both handled."),
+    ]
+}
+
+/// A folder for the gated session, under a policy that asks before `echo call_1` and refuses
+/// `echo call_2`.
+fn gated_scratch(server: &ModelServer) -> Scratch {
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(
+        &policy,
+        "[rules]\nask = [[\"echo\", \"call_1\"]]\nrefuse = [[\"echo\", \"call_2\"]]\n",
+    )
+    .unwrap();
+    scratch
+}
+
+#[test]
+fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_one_twice() {
+    for (setting, call_1_runs) in [("allow", true), ("refuse", false)] {
+        let server = ModelServer::start_by_turn(gated_by_turn(), 3);
+        let scratch = gated_scratch(&server);
+        let clean = output(scratch.run(TASK, &["--when-asked", setting]));
+        assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
+        let last = scratch.lines().last().unwrap().seq;
+
+        for side in ["before", "after"] {
+            for seq in 1..=last {
+                let point = format!("{setting} {side}:{seq}");
+                let server = ModelServer::start_by_turn(gated_by_turn(), 6);
+                let scratch = gated_scratch(&server);
+                let mut run = scratch.run(TASK, &["--when-asked", setting]);
+                run.env("HALTER_CRASH_AT", format!("{side}:{seq}"));
+                assert_eq!(output(run).status.code(), None, "{point}: not stopped");
+
+                let prompt: &[&str] = if seq == 1 && side == "before" {
+                    &[TASK]
+                } else {
+                    &[]
+                };
+                let mut args = prompt.to_vec();
+                args.extend(["--when-asked", setting]);
+                let resumed = output(scratch.resume(&args));
+                let ended_already = side == "after" && seq == last;
+                let expected_status = if ended_already { 2 } else { 0 };
+                assert_eq!(
+                    resumed.status.code(),
+                    Some(expected_status),
+                    "{point}: {}",
+                    last_error_line(&resumed)
+                );
+                check_gated_end(&point, &scratch, call_1_runs);
+            }
+        }
+    }
+}
+
+/// Checks a gated session's end: `call_2` never ran, `call_1` ran at most once and only when
+/// allowed, each call has one result, and `call_1` was asked and decided once.
+fn check_gated_end(point: &str, scratch: &Scratch, call_1_runs: bool) {
+    let ledger = fs::read_to_string(scratch.path().join("ledger")).unwrap_or_default();
+    let runs: Vec<&str> = ledger.lines().collect();
+    assert!(!runs.contains(&"call_2"), "{point}: a refused call ran");
+    let call_1_count = runs.iter().filter(|run| **run == "call_1").count();
+    assert!(
+        call_1_count <= usize::from(call_1_runs),
+        "{point}: call_1 ran {call_1_count} times"
+    );
+    let lines = scratch.lines();
+    let results = results(&lines);
+    assert_eq!(
+        results.get("call_2"),
+        Some(&vec![ToolStatus::RefusedByBoundary]),
+        "{point}"
+    );
+    let call_1 = results.get("call_1").cloned().unwrap_or_default();
+    let expected: &[ToolStatus] = if call_1_runs {
+        &[ToolStatus::Completed, ToolStatus::Unknown]
+    } else {
+        &[ToolStatus::RefusedByBoundary]
+    };
+    assert!(
+        call_1.len() == 1 && expected.contains(&call_1[0]),
+        "{point}: call_1 results {call_1:?}"
+    );
+    let count =
+        |wanted: fn(&Entry) -> bool| lines.iter().filter(|line| wanted(&line.entry)).count();
+    assert_eq!(
+        count(|entry| matches!(entry, Entry::ApprovalRequested { .. })),
+        1,
+        "{point}: questions"
+    );
+    assert_eq!(
+        count(|entry| matches!(entry, Entry::ApprovalDecided { .. })),
+        1,
+        "{point}: decisions"
+    );
+}

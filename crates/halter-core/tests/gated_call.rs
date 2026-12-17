@@ -16,10 +16,10 @@ use halter_core::manifest::BuildInfo;
 use halter_core::model::{Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason};
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
-use halter_core::resume::{ResumeSetup, StoppedSession, resume};
+use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
+use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use halter_core::sha256::sha256_hex;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
@@ -199,7 +199,13 @@ impl Running {
     }
 
     /// Reads every line until the session ends, and returns the lines and why it ended.
-    async fn end(mut self) -> (EndReason, Vec<Entry>) {
+    async fn end(self) -> (EndReason, Vec<Entry>) {
+        let (end, entries) = self.stop().await;
+        (end.expect("the session ends without an error"), entries)
+    }
+
+    /// Reads every line until the session stops, and returns the lines and how it stopped.
+    async fn stop(mut self) -> (Result<EndReason, SessionError>, Vec<Entry>) {
         let end = within(async {
             while let Some(event) = self.handle.events.recv().await {
                 if let Event::Recorded(line) = event {
@@ -208,8 +214,7 @@ impl Running {
             }
             self.handle.finish().await
         })
-        .await
-        .expect("the session ends without an error");
+        .await;
         (end, self.lines.into_iter().map(|line| line.entry).collect())
     }
 }
@@ -545,31 +550,45 @@ async fn every_sender_going_away_refuses_an_open_question() {
     );
 }
 
-/// The session's record, cut after the line that allowed `call_1`, so the call has not started.
-fn record_cut_after_the_allowance(scratch: &Scratch) {
-    let path = scratch
+fn record_path(scratch: &Scratch) -> PathBuf {
+    scratch
         .0
         .join("sessions")
         .join(SESSION)
-        .join("record.jsonl");
+        .join("record.jsonl")
+}
+
+/// The session's record, cut after the line that decided about `call_1`, so the call has
+/// neither started nor got a result.
+fn record_cut_after_the_decision(scratch: &Scratch) {
+    let path = record_path(scratch);
     let record = fs::read_to_string(&path).expect("the session wrote its record");
-    let kept: Vec<&str> = record
+    let decided = record
         .lines()
-        .take_while(|line| !line.contains("\"type\":\"tool_call_started\""))
-        .collect();
-    assert!(
-        kept.last()
-            .is_some_and(|line| line.contains("\"type\":\"approval_decided\"")),
-        "the cut ends on the allowance"
-    );
+        .position(|line| line.contains("\"type\":\"approval_decided\""))
+        .expect("the record holds a decision");
+    let kept: Vec<&str> = record.lines().take(decided + 1).collect();
     fs::write(&path, kept.join("\n") + "\n").expect("the record is writable");
 }
 
-/// Resumes the cut session under `policy`, and returns every line of its record.
-async fn resume_under(scratch: &Scratch, clock: &ManualClock, policy: Policy) -> Vec<Entry> {
-    let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION)
-        .expect("the stopped session opens");
-    let setup = ResumeSetup {
+fn record_entries(scratch: &Scratch) -> Vec<Entry> {
+    fs::read_to_string(record_path(scratch))
+        .expect("the record is readable")
+        .lines()
+        .map(|text| {
+            serde_json::from_str::<Line>(text)
+                .expect("each line is a record line")
+                .entry
+        })
+        .collect()
+}
+
+fn resume_setup(
+    clock: &ManualClock,
+    policy: Policy,
+    decision: Option<ResumeDecision>,
+) -> ResumeSetup<ManualClock> {
+    ResumeSetup {
         limits: Limits {
             max_turns: 20,
             max_seconds: 600,
@@ -582,18 +601,32 @@ async fn resume_under(scratch: &Scratch, clock: &ManualClock, policy: Policy) ->
         },
         clock: clock.clone(),
         policy,
-        when_asked: WhenAsked::Ask,
+        when_asked: WhenAsked::Wait,
         environment_names: Vec::new(),
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
-    };
+        decision,
+    }
+}
+
+/// Resumes the stopped session under `policy` with `decision`, runs it to its end, and
+/// returns every line of its record.
+async fn resume_with(
+    scratch: &Scratch,
+    clock: &ManualClock,
+    policy: Policy,
+    decision: Option<ResumeDecision>,
+) -> Vec<Entry> {
+    let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION)
+        .expect("the stopped session opens");
     let model = ScriptedModel::new(vec![reply(
         StopReason::EndTurn,
         vec![Block::Text {
             text: "done".to_owned(),
         }],
     )]);
-    let mut handle = resume(stopped, setup, None, model).expect("the session resumes");
+    let mut handle = resume(stopped, resume_setup(clock, policy, decision), None, model)
+        .expect("the session resumes");
     let end = within(async {
         while handle.events.recv().await.is_some() {}
         handle.finish().await
@@ -601,22 +634,12 @@ async fn resume_under(scratch: &Scratch, clock: &ManualClock, policy: Policy) ->
     .await
     .expect("the resumed session ends without an error");
     assert_eq!(end, EndReason::Completed);
-    let record = fs::read_to_string(
-        scratch
-            .0
-            .join("sessions")
-            .join(SESSION)
-            .join("record.jsonl"),
-    )
-    .expect("the record is readable");
-    record
-        .lines()
-        .map(|text| {
-            serde_json::from_str::<Line>(text)
-                .expect("each line is a record line")
-                .entry
-        })
-        .collect()
+    record_entries(scratch)
+}
+
+/// Resumes the cut session under `policy` with no decision.
+async fn resume_under(scratch: &Scratch, clock: &ManualClock, policy: Policy) -> Vec<Entry> {
+    resume_with(scratch, clock, policy, None).await
 }
 
 /// Runs `echo deploy` to the person's allowance, then cuts the record before the call starts.
@@ -633,7 +656,7 @@ async fn allowed_and_cut(scratch: &Scratch, clock: &ManualClock) {
         })
         .await;
     running.end().await;
-    record_cut_after_the_allowance(scratch);
+    record_cut_after_the_decision(scratch);
 }
 
 #[tokio::test]
@@ -669,4 +692,172 @@ async fn a_refuse_rule_added_before_a_resume_wins_over_the_allowance() {
         ["asked", "Allowed by Person", "finished RefusedByBoundary"]
     );
     assert!(result_of(&entries, "call_1").contains("refuse `echo deploy`"));
+}
+
+/// Runs `echo deploy` under `wait`, which stops the session on its question.
+async fn waiting(scratch: &Scratch, clock: &ManualClock) -> Vec<Entry> {
+    let running = Running::start(
+        setup(scratch, clock, WhenAsked::Wait, 600),
+        script(&["echo deploy"]),
+    );
+    let (stopped, entries) = running.stop().await;
+    assert!(
+        matches!(&stopped, Err(SessionError::WaitingForDecision { call_id, finding })
+            if call_id == "call_1"
+                && finding == "matches the user's rule to ask first (`echo deploy`)"),
+        "{stopped:?}"
+    );
+    entries
+}
+
+fn decision(call_id: &str, decision: Decision) -> ResumeDecision {
+    ResumeDecision {
+        call_id: call_id.to_owned(),
+        decision,
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_run_stops_on_its_question_with_the_prompt_open() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    waiting(&scratch, &clock).await;
+    let entries = record_entries(&scratch);
+    assert!(
+        matches!(entries.last(), Some(Entry::ApprovalRequested { call_id, .. }) if call_id == "call_1"),
+        "{:?}",
+        entries.last()
+    );
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::PromptEnded { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_resume_with_no_decision_waits_again_and_writes_nothing() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    waiting(&scratch, &clock).await;
+    let before = fs::read_to_string(record_path(&scratch)).expect("the record is readable");
+    let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION)
+        .expect("the stopped session opens");
+    let model = ScriptedModel::new(Vec::new());
+    let waited = resume(stopped, resume_setup(&clock, policy(), None), None, model);
+    assert!(
+        matches!(&waited, Err(SessionError::WaitingForDecision { call_id, .. }) if call_id == "call_1"),
+        "{waited:?}"
+    );
+    let after = fs::read_to_string(record_path(&scratch)).expect("the record is readable");
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn a_resume_with_the_persons_yes_runs_the_waiting_call_once() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    waiting(&scratch, &clock).await;
+    clock.advance(Duration::from_hours(2));
+    let entries = resume_with(
+        &scratch,
+        &clock,
+        policy(),
+        Some(decision("call_1", Decision::Allowed)),
+    )
+    .await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "Allowed by ResumeFlag",
+            "started",
+            "finished Completed"
+        ]
+    );
+    let waited = entries.iter().find_map(|entry| match entry {
+        Entry::ApprovalDecided { waited_ms, .. } => Some(*waited_ms),
+        _ => None,
+    });
+    assert_eq!(waited, Some(2 * 60 * 60 * 1000));
+}
+
+#[tokio::test]
+async fn a_resume_with_the_persons_no_refuses_the_waiting_call() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    waiting(&scratch, &clock).await;
+    let entries = resume_with(
+        &scratch,
+        &clock,
+        policy(),
+        Some(decision("call_1", Decision::Refused)),
+    )
+    .await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "Refused by ResumeFlag",
+            "finished RefusedByBoundary"
+        ]
+    );
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        "Halter did not run this command. It matches the user's rule to ask first (`echo \
+         deploy`), and the user refused it. Do not try another way to do the same thing; ask \
+         the user how to go on."
+    );
+}
+
+#[tokio::test]
+async fn a_refuse_rule_added_while_waiting_wins_over_the_persons_yes() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    waiting(&scratch, &clock).await;
+    let mut tightened = policy();
+    tightened.rules.push(SourcedRule {
+        rule: PolicyRule::Refuse(vec!["echo".to_owned(), "deploy".to_owned()]),
+        from: PathBuf::from("/home/example/.halter/policy.toml"),
+    });
+    let entries = resume_with(
+        &scratch,
+        &clock,
+        tightened,
+        Some(decision("call_1", Decision::Allowed)),
+    )
+    .await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "Allowed by ResumeFlag",
+            "finished RefusedByBoundary"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_resume_after_a_refusal_with_no_result_writes_the_result() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let mut running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Ask, 600),
+        script(&["echo deploy"]),
+    );
+    running.line_where(is_question).await;
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Refused,
+        })
+        .await;
+    running.end().await;
+    record_cut_after_the_decision(&scratch);
+    let entries = resume_under(&scratch, &clock, policy()).await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Refused by Person", "finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("and the user refused it"));
 }

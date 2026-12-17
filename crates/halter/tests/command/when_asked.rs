@@ -1,6 +1,8 @@
 //! The `--when-asked` flag: who answers when the gate stops a command, as line 0 records it and
 //! as a headless run answers.
 
+use std::fs;
+
 use halter_core::approval::DecidedBy;
 use halter_core::event::{Entry, ToolStatus};
 use halter_core::when_asked::WhenAsked;
@@ -113,4 +115,96 @@ fn the_gate_reads_a_database_host_from_halters_environment() {
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     assert_eq!(deciders(&scratch), [DecidedBy::RefuseSetting]);
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
+
+/// A run with no flag, under a policy that asks before `echo deploy`, that stops on the
+/// question about it.
+fn waiting_run(server: &ModelServer) -> Scratch {
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "[rules]\nask = [[\"echo\", \"deploy\"]]\n").unwrap();
+    let run = output(scratch.run(TASK, &[]));
+    assert_eq!(run.status.code(), Some(5), "{run:?}");
+    assert_eq!(
+        last_error_line(&run),
+        "halter: call call_1 waits for a decision: it matches the user's rule to ask first \
+         (`echo deploy`); resume the session with --allow call_1 or --refuse call_1"
+    );
+    scratch
+}
+
+fn deploy_then_done() -> ModelServer {
+    ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "echo deploy"})),
+        text("Done."),
+    ])
+}
+
+#[test]
+fn a_waiting_run_exits_5_with_the_question_as_its_last_line() {
+    let server = deploy_then_done();
+    let scratch = waiting_run(&server);
+    let lines = scratch.lines();
+    assert!(
+        matches!(&lines.last().unwrap().entry, Entry::ApprovalRequested { call_id, .. } if call_id == "call_1"),
+        "{:?}",
+        lines.last()
+    );
+    assert_eq!(statuses(&lines), []);
+}
+
+#[test]
+fn a_resume_with_allow_runs_the_waiting_call_once() {
+    let server = deploy_then_done();
+    let scratch = waiting_run(&server);
+
+    let resumed = output(scratch.resume(&["--allow", "call_1"]));
+
+    assert_eq!(resumed.status.code(), Some(0), "{resumed:?}");
+    assert_eq!(deciders(&scratch), [DecidedBy::ResumeFlag]);
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+}
+
+#[test]
+fn a_resume_with_refuse_refuses_the_waiting_call() {
+    let server = deploy_then_done();
+    let scratch = waiting_run(&server);
+
+    let resumed = output(scratch.resume(&["--refuse", "call_1"]));
+
+    assert_eq!(resumed.status.code(), Some(0), "{resumed:?}");
+    assert_eq!(deciders(&scratch), [DecidedBy::ResumeFlag]);
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
+
+#[test]
+fn a_resume_that_names_another_call_or_none_changes_nothing() {
+    let server = deploy_then_done();
+    let scratch = waiting_run(&server);
+    let before = scratch.record();
+
+    let wrong = output(scratch.resume(&["--allow", "call_2"]));
+    assert_eq!(wrong.status.code(), Some(2), "{wrong:?}");
+    assert_eq!(
+        last_error_line(&wrong),
+        "halter: the decision does not fit the session: the question waits on call call_1, not call_2"
+    );
+    let unanswered = output(scratch.resume(&[]));
+    assert_eq!(unanswered.status.code(), Some(5), "{unanswered:?}");
+    assert_eq!(scratch.record(), before);
+}
+
+#[test]
+fn a_resume_cannot_both_allow_and_refuse() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let run = output(scratch.halter(&[
+        "resume",
+        "any-session",
+        "--allow",
+        "call_1",
+        "--refuse",
+        "call_1",
+    ]));
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
 }
