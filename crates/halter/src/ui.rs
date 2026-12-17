@@ -58,6 +58,7 @@ use crate::run::{profile, utc_day};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 
 use crate::credential_warning::credential_warning;
+use crate::reviewer_choice::{fallback, hidden_keys, reviewer, same_model_warning};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
@@ -106,6 +107,13 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     warn_of_unapplied_settings(sandbox, &policy);
     let when_asked = when_asked_setting(args.when_asked, &policy, Answering::AtTheTerminal)?;
     warn_of_allow(when_asked, sandbox);
+    let reviewer = reviewer(
+        when_asked,
+        &policy,
+        fallback(args.when_asked, Answering::AtTheTerminal),
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let session_dir = args.session_dir;
@@ -116,12 +124,15 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         session_id: &session_id,
         profile: &profile_file,
     };
-    let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     // Printed before the screen is taken over, a warning would be hidden at once, so the
     // session shows it as its first notice.
-    let start_notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    let mut start_notices =
+        credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    start_notices
+        .extend(same_model_warning(reviewer.as_ref(), &profile.model.id).map(str::to_owned));
     let mouse = if args.no_mouse {
         Mouse::LeftToTerminal
     } else {
@@ -164,7 +175,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let print = move |state: &State| print_conversation(state, &session_id, &resume_command);
     let outcome = runtime.block_on(async move {
         let signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
-        let handle = open_session(setup, model).map_err(Outcome::from)?;
+        let handle = open_session(setup, model, reviewer).map_err(Outcome::from)?;
         Ok::<_, Outcome>(run_both(handle, signals, facts, start_notices, mouse, print).await)
     });
     runtime.shutdown_background();

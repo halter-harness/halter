@@ -106,9 +106,10 @@ impl From<SessionError> for Outcome {
             }
             SessionError::RecordDoesNotFit { .. } => Outcome::RecordFailed(text),
             SessionError::Record(record) => record.into(),
-            SessionError::Context(_) | SessionError::Stopped | SessionError::NoSandbox => {
-                Outcome::Bug(text)
-            }
+            SessionError::Context(_)
+            | SessionError::Stopped
+            | SessionError::NoSandbox
+            | SessionError::NoReviewer => Outcome::Bug(text),
         }
     }
 }

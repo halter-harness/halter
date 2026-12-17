@@ -404,3 +404,48 @@ fn an_empty_request_has_no_cache_read_share() {
     assert_eq!(rows[0].request_tokens, Some(0));
     assert_eq!(rows[0].cache_read_share, None);
 }
+
+impl Record {
+    fn review(&mut self, usage: Usage, cost_usd: Option<f64>) {
+        self.push(Entry::ApprovalReviewed {
+            call_id: "call_1".to_owned(),
+            profile: "/home/example/.halter/reviewer.toml".to_owned(),
+            model: "example-reviewer-1".to_owned(),
+            answer: halter_core::approval::ReviewAnswer::Allow,
+            usage,
+            cost_usd,
+            took_ms: 900,
+        });
+    }
+}
+
+#[test]
+fn a_review_gets_its_own_row_adds_its_cost_and_leaves_the_cache_check_alone() {
+    let mut record = Record::new(Some(16_000));
+    record.turn(1);
+    record.reply(1, Some(usage(4_000, 4_000, 0, 50)), Some(0.5));
+    // A reviewer that reads nothing from a cache, and a later call that reads all of the
+    // session's previous request: the review must not count as that previous request.
+    record.review(usage(20_000, 0, 0, 5), Some(0.25));
+    record.turn(2);
+    record.reply(2, Some(usage(0, 8_000, 0, 50)), Some(0.125));
+    record.review(usage(100, 0, 0, 5), None);
+
+    let rows = record.rows();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|row| (row.turn, row.outcome, row.session_cost_usd))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (1, CallOutcome::Reply, Some(0.5)),
+            (1, CallOutcome::Review, Some(0.75)),
+            (2, CallOutcome::Reply, Some(0.875)),
+            (2, CallOutcome::Review, None),
+        ]
+    );
+    assert_eq!(rows[1].request_tokens, Some(20_000));
+    assert_eq!(rows[1].window_share, None);
+    assert_eq!(rows[2].cold, None);
+}
