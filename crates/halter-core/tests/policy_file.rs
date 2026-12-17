@@ -266,7 +266,19 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
         ("[rules]\nask = [[\"make\", \"\"]]\n", "rules.ask"),
         (
             "[network]\nallowed_hosts = [\"\"]\n",
-            "network.allowed_hosts",
+            "network.allowed_hosts[0]",
+        ),
+        (
+            "[network]\nallowed_hosts = [\"pypi.org\", \"pypi.org:99999\"]\n",
+            "network.allowed_hosts[1]",
+        ),
+        (
+            "[[project]]\npath = \"~/code/x\"\nallowed_hosts = [\"*.10.0.0.1\"]\n",
+            "project[0].allowed_hosts[0]",
+        ),
+        (
+            "[rules]\nrefused_hosts = [\"https://evil.example\"]\n",
+            "rules.refused_hosts[0]",
         ),
     ] {
         scratch.write_user(text);
@@ -298,6 +310,7 @@ fn a_refused_value_is_not_quoted_in_the_message() {
         format!("[environment]\npass = [\"{pasted}\"]\n"),
         format!("[files]\nhidden = [\"{pasted}\"]\n"),
         format!("sandbox = \"{pasted}\"\n"),
+        format!("[network]\nallowed_hosts = [\"{pasted}:0\"]\n"),
         format!("[network]\nallowed_hosts = \"{pasted}\"\n"),
         format!("[rules]\nfrozen = [\"/{pasted}\"]\n"),
     ] {

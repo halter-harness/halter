@@ -1,0 +1,392 @@
+//! The proxy's host rule: reading request targets, the allowed and refused hosts, and the
+//! address check.
+
+use std::cell::Cell;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+
+use halter_core::host_rule::{BadHost, HostRule};
+use halter_core::network_use::HostRefusal;
+use halter_core::public_address::is_public;
+use halter_core::request_target::{
+    CONNECT_PORT, PLAIN_PORT, Target, TargetError, TargetHost, connect_target, plain_target,
+};
+
+const PUBLIC: &str = "203.0.113.7";
+
+fn address(text: &str) -> IpAddr {
+    text.parse().expect("the test address is valid")
+}
+
+fn rule(allowed: &[&str], refused: &[&str]) -> HostRule {
+    let owned = |list: &[&str]| list.iter().map(|&host| host.to_owned()).collect::<Vec<_>>();
+    HostRule::new(&owned(allowed), &owned(refused)).expect("the test hosts are valid")
+}
+
+/// Checks `target` with a lookup that answers `addresses`, and says whether it was called.
+async fn check(
+    rule: &HostRule,
+    target: &Target,
+    addresses: &[&str],
+) -> (Result<SocketAddr, HostRefusal>, bool) {
+    let called = Cell::new(false);
+    let answer: Vec<IpAddr> = addresses.iter().map(|&text| address(text)).collect();
+    let result = rule
+        .check(target, |_, _| {
+            called.set(true);
+            async move { Ok::<_, io::Error>(answer) }
+        })
+        .await;
+    (result, called.get())
+}
+
+fn connect(authority: &str) -> Target {
+    connect_target(authority).expect("the test target reads")
+}
+
+#[tokio::test]
+async fn an_allowed_name_on_the_usual_port_reaches_the_address_the_lookup_gave() {
+    let (result, called) = check(
+        &rule(&["pypi.org"], &[]),
+        &connect("pypi.org:443"),
+        &[PUBLIC],
+    )
+    .await;
+
+    assert_eq!(result, Ok(SocketAddr::new(address(PUBLIC), 443)));
+    assert!(called);
+}
+
+#[tokio::test]
+async fn a_name_on_no_list_is_refused_without_a_lookup() {
+    let (result, called) = check(
+        &rule(&["pypi.org"], &[]),
+        &connect("evil.example:443"),
+        &[PUBLIC],
+    )
+    .await;
+
+    assert_eq!(result, Err(HostRefusal::NotAllowed));
+    assert!(!called);
+}
+
+#[tokio::test]
+async fn a_star_entry_allows_names_under_the_domain_and_not_the_domain_or_a_lookalike() {
+    let rule = rule(&["*.pythonhosted.org"], &[]);
+    for (target, allowed) in [
+        ("files.pythonhosted.org:443", true),
+        ("a.b.pythonhosted.org:443", true),
+        ("pythonhosted.org:443", false),
+        ("evilpythonhosted.org:443", false),
+        ("pythonhosted.org.evil.example:443", false),
+    ] {
+        let (result, _) = check(&rule, &connect(target), &[PUBLIC]).await;
+        assert_eq!(result.is_ok(), allowed, "{target}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_host_wins_over_an_allowed_one() {
+    let rule = rule(&["*.example.com"], &["secrets.example.com"]);
+
+    let (result, called) = check(&rule, &connect("secrets.example.com:443"), &[PUBLIC]).await;
+    let (other, _) = check(&rule, &connect("docs.example.com:443"), &[PUBLIC]).await;
+
+    assert_eq!(result, Err(HostRefusal::Rule));
+    assert!(!called);
+    assert!(other.is_ok());
+}
+
+#[tokio::test]
+async fn a_refused_host_with_a_port_refuses_that_port_only() {
+    let rule = rule(&["example.com", "example.com:8443"], &["example.com:8443"]);
+
+    let (on_port, _) = check(&rule, &connect("example.com:8443"), &[PUBLIC]).await;
+    let (usual, _) = check(&rule, &connect("example.com:443"), &[PUBLIC]).await;
+
+    assert_eq!(on_port, Err(HostRefusal::Rule));
+    assert!(usual.is_ok());
+}
+
+#[tokio::test]
+async fn another_port_needs_an_entry_that_names_it() {
+    let plain = rule(&["example.com"], &[]);
+    let with_port = rule(&["example.com:8443"], &[]);
+
+    let (refused, called) = check(&plain, &connect("example.com:8443"), &[PUBLIC]).await;
+    let (allowed, _) = check(&with_port, &connect("example.com:8443"), &[PUBLIC]).await;
+    let (usual_on_port_entry, _) = check(&with_port, &connect("example.com:443"), &[PUBLIC]).await;
+
+    assert_eq!(refused, Err(HostRefusal::BadForm));
+    assert!(!called);
+    assert_eq!(allowed, Ok(SocketAddr::new(address(PUBLIC), 8443)));
+    assert_eq!(usual_on_port_entry, Err(HostRefusal::BadForm));
+}
+
+#[tokio::test]
+async fn a_plain_request_uses_port_80_as_its_usual_port() {
+    let rule = rule(&["example.com"], &[]);
+    let target = plain_target("http://example.com/simple/").expect("the URL reads");
+
+    let (result, _) = check(&rule, &target, &[PUBLIC]).await;
+
+    assert_eq!(target.usual_port, PLAIN_PORT);
+    assert_eq!(result, Ok(SocketAddr::new(address(PUBLIC), PLAIN_PORT)));
+}
+
+#[tokio::test]
+async fn a_bare_address_is_refused_unless_an_entry_names_it_and_then_skips_the_check() {
+    let named = rule(&["10.0.0.5"], &[]);
+    let by_name = rule(&["*.example.com", "intranet.example"], &[]);
+
+    let (refused, _) = check(&by_name, &connect("10.0.0.5:443"), &[]).await;
+    let (allowed, called) = check(&named, &connect("10.0.0.5:443"), &[]).await;
+    let (other_port, _) = check(&named, &connect("10.0.0.5:22"), &[]).await;
+
+    assert_eq!(refused, Err(HostRefusal::BadForm));
+    assert_eq!(allowed, Ok(SocketAddr::new(address("10.0.0.5"), 443)));
+    assert!(!called);
+    assert_eq!(other_port, Err(HostRefusal::BadForm));
+}
+
+#[tokio::test]
+async fn an_address_in_an_odd_form_is_still_an_address() {
+    let rule = rule(&["example.com"], &[]);
+
+    let (result, called) = check(&rule, &connect("127.1:443"), &[]).await;
+
+    assert_eq!(
+        connect("127.1:443").host,
+        TargetHost::Address(address("127.0.0.1"))
+    );
+    assert_eq!(result, Err(HostRefusal::BadForm));
+    assert!(!called);
+}
+
+#[tokio::test]
+async fn a_name_with_any_address_that_is_not_public_is_refused() {
+    let rule = rule(&["example.com"], &[]);
+    for answer in [
+        &["127.0.0.1"][..],
+        &[PUBLIC, "10.1.2.3"],
+        &["::ffff:169.254.169.254"],
+    ] {
+        let (result, _) = check(&rule, &connect("example.com:443"), answer).await;
+        assert_eq!(result, Err(HostRefusal::PrivateAddress), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_lookup_that_fails_or_finds_nothing_refuses_the_name() {
+    let rule = rule(&["example.com"], &[]);
+    let target = connect("example.com:443");
+
+    let (empty, _) = check(&rule, &target, &[]).await;
+    let failed = rule
+        .check(&target, |_, _| async {
+            Err::<Vec<IpAddr>, _>(io::Error::other("no such host"))
+        })
+        .await;
+
+    assert_eq!(empty, Err(HostRefusal::LookupFailed));
+    assert_eq!(failed, Err(HostRefusal::LookupFailed));
+}
+
+#[tokio::test]
+async fn the_lookup_gets_the_name_in_its_compared_form_and_the_port() {
+    let rule = rule(&["bücher.example"], &[]);
+    let asked = Cell::new(None);
+
+    let result = rule
+        .check(&connect("BÜCHER.Example.:443"), |name, port| {
+            asked.set(Some((name, port)));
+            async { Ok::<_, io::Error>(vec![address(PUBLIC)]) }
+        })
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        asked.take(),
+        Some(("xn--bcher-kva.example".to_owned(), 443))
+    );
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_a_refused_address_is_refused() {
+    let rule = rule(&["*.example.com"], &[PUBLIC]);
+
+    let (result, _) = check(
+        &rule,
+        &connect("api.example.com:443"),
+        &["198.51.100.1", PUBLIC],
+    )
+    .await;
+    let (other, _) = check(&rule, &connect("api.example.com:443"), &["198.51.100.1"]).await;
+
+    let (mapped, _) = check(
+        &rule,
+        &connect("api.example.com:443"),
+        &["::ffff:203.0.113.7"],
+    )
+    .await;
+
+    assert_eq!(result, Err(HostRefusal::Rule));
+    assert_eq!(mapped, Err(HostRefusal::Rule));
+    assert!(other.is_ok());
+}
+
+#[test]
+fn a_name_with_an_empty_label_does_not_read() {
+    for target in [
+        "secrets..example.com:443",
+        "..example.com:443",
+        ".example.com:443",
+        "example.com..:443",
+    ] {
+        assert_eq!(
+            connect_target(target),
+            Err(TargetError::NotAHost),
+            "{target}"
+        );
+    }
+    assert_eq!(
+        plain_target("http://secrets..example.com/"),
+        Err(TargetError::NotAHost)
+    );
+    assert!(HostRule::new(&["a..example.com".to_owned()], &[]).is_err());
+}
+
+#[tokio::test]
+async fn an_ipv6_entry_in_brackets_allows_that_address() {
+    let rule = rule(&["[2001:db8::1]"], &[]);
+
+    let (result, _) = check(&rule, &connect("[2001:db8::1]:443"), &[]).await;
+
+    assert_eq!(result, Ok(SocketAddr::new(address("2001:db8::1"), 443)));
+}
+
+#[test]
+fn a_connect_target_needs_a_port_and_no_user_name() {
+    assert_eq!(connect_target("example.com"), Err(TargetError::NotAHost));
+    assert_eq!(connect_target("example.com:"), Err(TargetError::NotAHost));
+    assert_eq!(connect_target("example.com:0"), Err(TargetError::NotAHost));
+    assert_eq!(
+        connect_target("example.com:+443"),
+        Err(TargetError::NotAHost)
+    );
+    assert_eq!(
+        connect_target("example.com:65536"),
+        Err(TargetError::NotAHost)
+    );
+    assert_eq!(
+        connect_target("user:pass@example.com:443"),
+        Err(TargetError::UserName)
+    );
+    assert_eq!(connect_target("::1:443"), Err(TargetError::NotAHost));
+    assert_eq!(
+        connect_target("[::1]:443"),
+        Ok(Target {
+            host: TargetHost::Address(address("::1")),
+            port: 443,
+            usual_port: CONNECT_PORT,
+        })
+    );
+}
+
+#[test]
+fn a_plain_target_must_be_an_http_url_with_no_user_name() {
+    assert_eq!(
+        plain_target("https://example.com/"),
+        Err(TargetError::NotAHost)
+    );
+    assert_eq!(plain_target("/simple/"), Err(TargetError::NotAHost));
+    assert_eq!(
+        plain_target("http://user@example.com/"),
+        Err(TargetError::UserName)
+    );
+    assert_eq!(
+        plain_target("http://Example.COM:8080/x"),
+        Ok(Target {
+            host: TargetHost::Name("example.com".to_owned()),
+            port: 8080,
+            usual_port: PLAIN_PORT,
+        })
+    );
+}
+
+#[test]
+fn a_bad_entry_is_named_by_its_list_and_place() {
+    let error = HostRule::new(
+        &["pypi.org".to_owned()],
+        &["pypi.org".to_owned(), "*.".to_owned()],
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        BadHost {
+            key: "refused_hosts[1]".to_owned()
+        }
+    );
+}
+
+#[test]
+fn addresses_off_the_public_internet_are_not_public() {
+    for text in [
+        "0.1.2.3",
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.1.1",
+        "100.64.0.1",
+        "100.127.255.255",
+        "169.254.169.254",
+        "224.0.0.1",
+        "240.0.0.1",
+        "255.255.255.255",
+        "168.63.129.16",
+        "192.0.0.192",
+        "::",
+        "::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "::ffff:0:127.0.0.1",
+        "::10.0.0.1",
+        "64:ff9b::a00:1",
+        "64:ff9b:1::1",
+        "2002:a00:1::",
+        "2001::1",
+        "fc00::1",
+        "fd00:ec2::254",
+        "fe80::1",
+        "fec0::1",
+        "ff02::1",
+    ] {
+        assert!(!is_public(address(text)), "{text}");
+    }
+}
+
+#[test]
+fn addresses_on_the_public_internet_are_public() {
+    for text in [
+        "8.8.8.8",
+        "100.63.255.255",
+        "100.128.0.1",
+        "172.32.0.1",
+        "192.0.1.1",
+        "203.0.113.7",
+        "168.63.129.17",
+        "2606:4700::1111",
+        "::ffff:8.8.8.8",
+        "64:ff9b::808:808",
+        "2002:808:808::",
+        "2001:4860:4860::8888",
+        "2400::1",
+        "64::1",
+        "2600:ff9b::1",
+        "2600:1:1::1",
+    ] {
+        assert!(is_public(address(text)), "{text}");
+    }
+}

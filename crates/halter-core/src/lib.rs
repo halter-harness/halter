@@ -10,6 +10,7 @@ pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
 pub mod event;
+pub mod host_rule;
 pub mod limits;
 pub mod manifest;
 pub mod meter;
@@ -19,7 +20,9 @@ pub mod policy;
 pub mod profile;
 pub mod project_instructions;
 mod prompt;
+pub mod public_address;
 pub mod record;
+pub mod request_target;
 pub mod resume;
 pub mod retry;
 pub mod sandbox_setting;
