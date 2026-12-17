@@ -4,12 +4,16 @@
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use tokio::sync::oneshot;
 
 use crate::clock::SystemClock;
 use crate::host_rule::HostRule;
 use crate::proxy::{MOST_CONNECTIONS, Proxy, system_lookup};
+
+/// How long a stopping proxy waits for its name lookups before it leaves them.
+const SHUTDOWN_TIME_LIMIT: Duration = Duration::from_millis(100);
 
 /// The proxy of a running session, listening on a port of the loopback address. Dropping it
 /// stops the proxy, closes every connection through it and waits for its thread to end.
@@ -51,6 +55,9 @@ impl RunningProxy {
                     };
                     proxy.serve(listener, stop).await;
                 });
+                // A name lookup runs on a blocking thread and cannot be cut short, so the end
+                // of a session does not wait for one to finish.
+                runtime.shutdown_timeout(SHUTDOWN_TIME_LIMIT);
             })?;
         Ok(RunningProxy {
             port,

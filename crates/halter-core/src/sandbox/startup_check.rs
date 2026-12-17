@@ -83,7 +83,8 @@ pub enum StartupCheckError {
 /// a file in Halter's home folder, a rename of the pinned `.git` folder, a connection that goes
 /// around the proxy and opening the terminal, and on Linux holding a capability and making a
 /// user namespace. A check whose target does not exist on this machine is skipped, and so is
-/// the connection when `loopback` is open, since the policy lets commands reach local ports.
+/// the connection when `loopback` is open, since the policy lets commands reach local ports,
+/// and a connection to an outside address is checked in its place.
 pub async fn check_sandbox(
     shell: &mut Shell,
     rules: &FileRules,
@@ -102,7 +103,7 @@ pub async fn check_sandbox(
     }
     match loopback {
         LoopbackPorts::Closed => check_connection(shell, clock).await?,
-        LoopbackPorts::Open => {}
+        LoopbackPorts::Open => check_connection_out(shell, clock).await?,
     }
     must_fail(
         shell,
@@ -267,6 +268,22 @@ async fn check_connection(shell: &mut Shell, clock: &impl Clock) -> Result<(), S
         clock,
     )
     .await
+}
+
+/// Connects to an address outside the machine. 192.0.2.1 is kept for documentation and leads
+/// nowhere, so the sandbox's own refusal is the only quick answer, and the check asks for it.
+async fn check_connection_out(
+    shell: &mut Shell,
+    clock: &impl Clock,
+) -> Result<(), StartupCheckError> {
+    let run = run(shell, "exec 3<>/dev/tcp/192.0.2.1/9", clock).await?;
+    match run.ending {
+        Ending::Exited(code) if code != 0 && run.output.contains("not permitted") => Ok(()),
+        _ => Err(did_not_hold(
+            "the sandbox did not refuse a connection to an outside address",
+            &run,
+        )),
+    }
 }
 
 async fn must_fail(

@@ -13,7 +13,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::support::{Scratch, clock, exit_code, run, run_letting_time_pass, without_and_with};
+use halter_core::sandbox::startup_check::LoopbackPorts;
+
+use crate::support::{
+    Scratch, check_with_loopback, clock, exit_code, run, run_letting_time_pass, without_and_with,
+};
 
 /// What the local test server sends back.
 const SERVED: &str = "served by the test server";
@@ -323,4 +327,79 @@ async fn the_git_folder_cannot_be_swapped_for_another() {
         run.output
     );
     assert!(scratch.path("work/evil/hooks/pre-commit").exists());
+}
+
+/// Binds every address, then a client on the loopback address talks to it, in one command.
+const LOCAL_SERVER_AND_CLIENT: &str = "python3 -c 'import socket
+s = socket.socket()
+s.bind((\"0.0.0.0\", 0))
+s.listen()
+c = socket.create_connection((\"127.0.0.1\", s.getsockname()[1]))
+a, _ = s.accept()
+a.sendall(b\"local hello\")
+print(c.recv(11).decode())'";
+
+#[tokio::test]
+async fn an_open_loopback_lets_a_command_serve_on_every_address_and_reach_itself() {
+    let scratch = Scratch::new();
+    let open = Network {
+        proxy_port: None,
+        loopback: true,
+    };
+    let mut shell = scratch.sandboxed_with_network(&scratch.rules(), open);
+    let run = run(&mut shell, LOCAL_SERVER_AND_CLIENT).await;
+    assert_eq!(exit_code(&run), 0, "{}", run.output);
+    assert!(run.output.contains("local hello"), "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_closed_loopback_stops_a_command_serving_even_to_itself() {
+    let scratch = Scratch::new();
+    let run = without_and_with(&scratch, LOCAL_SERVER_AND_CLIENT).await;
+    assert_ne!(exit_code(&run), 0, "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_sound_sandbox_with_an_open_loopback_passes_the_start_up_check() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home"));
+    let open = Network {
+        proxy_port: None,
+        loopback: true,
+    };
+    let shell = scratch.sandboxed_with_network(&rules, open);
+    check_with_loopback(&scratch, shell, &rules, LoopbackPorts::Open)
+        .await
+        .expect("the sandbox holds");
+}
+
+#[tokio::test]
+async fn with_hosts_reachable_a_command_can_ask_the_system_whether_a_certificate_is_trusted() {
+    let scratch = Scratch::new();
+    let roots = std::process::Command::new("/usr/bin/security")
+        .args([
+            "find-certificate",
+            "-p",
+            "/System/Library/Keychains/SystemRootCertificates.keychain",
+        ])
+        .output()
+        .expect("security runs");
+    assert!(roots.status.success());
+    std::fs::write(scratch.path("work/root.pem"), &roots.stdout).unwrap();
+    let command = "/usr/bin/security verify-cert -c root.pem -p basic -L";
+    let plain = run(&mut scratch.unsandboxed(), command).await;
+    assert_eq!(
+        exit_code(&plain),
+        0,
+        "without the sandbox: {}",
+        plain.output
+    );
+    let with_hosts = Network {
+        proxy_port: Some(9),
+        loopback: false,
+    };
+    let mut shell = scratch.sandboxed_with_network(&scratch.rules(), with_hosts);
+    let checked = run(&mut shell, command).await;
+    assert_eq!(exit_code(&checked), 0, "{}", checked.output);
 }

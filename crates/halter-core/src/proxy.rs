@@ -30,6 +30,9 @@ pub const MOST_CONNECTIONS: usize = 256;
 /// How long a client has to send a request's first lines.
 pub const HEAD_TIME_LIMIT: Duration = Duration::from_secs(10);
 
+/// How long the proxy waits for a name to be looked up.
+pub const LOOKUP_TIME_LIMIT: Duration = Duration::from_secs(15);
+
 /// How long the proxy waits for a host to take a connection.
 pub const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(30);
 
@@ -131,7 +134,14 @@ where
         };
         let host = host_text(&target);
         let lookup = self.lookup.clone();
-        let address = match self.rule.check(&target, lookup).await {
+        let checked = tokio::select! {
+            checked = self.rule.check(&target, lookup) => checked,
+            () = self.clock.sleep(LOOKUP_TIME_LIMIT) => {
+                reply(&mut client, Reply::LookupTooSlow(host)).await;
+                return;
+            }
+        };
+        let address = match checked {
             Ok(address) => address,
             Err(refusal) => {
                 reply(&mut client, Reply::Refused { host, refusal }).await;
@@ -192,6 +202,7 @@ enum Reply {
     Unreadable(String),
     TooSlow,
     Refused { host: String, refusal: HostRefusal },
+    LookupTooSlow(String),
     Unreachable(String),
 }
 
@@ -206,6 +217,10 @@ async fn reply(client: &mut TcpStream, answer: Reply) {
         Reply::Refused { host, refusal } => (
             "403 Forbidden",
             format!("Halter's proxy refused {host}: {}", refusal_text(refusal)),
+        ),
+        Reply::LookupTooSlow(host) => (
+            "504 Gateway Timeout",
+            format!("Halter's proxy could not look up {host} in time"),
         ),
         Reply::Unreachable(host) => (
             "502 Bad Gateway",

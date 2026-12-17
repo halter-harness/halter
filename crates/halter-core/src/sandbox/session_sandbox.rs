@@ -171,16 +171,21 @@ impl SessionSandbox {
     }
 
     /// A shell that runs every command in this sandbox, starting in `workspace`, and saves long
-    /// outputs in `outputs`.
+    /// outputs in `outputs`. The shell keeps the session's proxy running, so it may outlive
+    /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         let environment = self.environment.passed.clone();
-        match &self.launcher {
+        let shell = match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
                 Shell::in_bubblewrap(bubblewrap.clone(), environment, outputs)
             }
             Launcher::Seatbelt(seatbelt) => {
                 Shell::in_seatbelt(workspace, seatbelt.clone(), environment, outputs)
             }
+        };
+        match &self.proxy {
+            Some(proxy) => shell.keeping_open(Arc::clone(proxy)),
+            None => shell,
         }
     }
 
@@ -326,7 +331,13 @@ mod tests {
         client.read_to_string(&mut answer).unwrap();
         assert!(answer.starts_with("HTTP/1.1 403 Forbidden"), "{answer}");
 
+        // The session drops its sandbox once it has made its shell, and the proxy runs on
+        // until the shell is gone.
+        let outputs = OutputFolder::new(Path::new("/no-such-root/outputs"), OutputLimits::DEFAULT);
+        let shell = sandbox.shell(PathBuf::from("/no-such-root/work"), outputs);
         drop(sandbox);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        drop(shell);
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 }

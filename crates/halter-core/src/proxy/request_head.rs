@@ -33,6 +33,9 @@ pub(crate) enum RequestKind {
 pub(crate) struct RequestHead {
     pub(crate) kind: RequestKind,
     method: String,
+    /// The `1` or `0` of `HTTP/1.1` or `HTTP/1.0`, passed on as the client sent it, so the
+    /// server answers in a form the client reads.
+    minor_version: u8,
     /// The request's target as sent: `host:port` for a tunnel, a URL otherwise.
     pub(crate) target: String,
     headers: Vec<(String, Vec<u8>)>,
@@ -91,7 +94,9 @@ fn parse(read: &[u8]) -> Result<Option<RequestHead>, HeadError> {
         Err(_) => return Err(HeadError::NotHttp),
     };
     // A complete request always has a method and a target.
-    let (Some(method), Some(target)) = (request.method, request.path) else {
+    let (Some(method), Some(target), Some(minor_version)) =
+        (request.method, request.path, request.version)
+    else {
         return Err(HeadError::NotHttp);
     };
     let kind = if method == "CONNECT" {
@@ -102,6 +107,7 @@ fn parse(read: &[u8]) -> Result<Option<RequestHead>, HeadError> {
     Ok(Some(RequestHead {
         kind,
         method: method.to_owned(),
+        minor_version,
         target: target.to_owned(),
         headers: request
             .headers
@@ -129,7 +135,11 @@ impl RequestHead {
             "" => "/",
             path => path,
         };
-        let mut head = format!("{} {path} HTTP/1.1\r\nHost: {host}\r\n", self.method).into_bytes();
+        let mut head = format!(
+            "{} {path} HTTP/1.{}\r\nHost: {host}\r\n",
+            self.method, self.minor_version
+        )
+        .into_bytes();
         for (name, value) in &self.headers {
             if HOP_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
                 continue;
@@ -181,6 +191,15 @@ mod tests {
             "GET /simple/?q=1 HTTP/1.1\r\nHost: example.com:8080\r\nAccept: */*\r\n\
              Connection: close\r\n\r\n"
         );
+    }
+
+    #[tokio::test]
+    async fn an_http_1_0_request_is_passed_on_as_http_1_0() {
+        let head = head_of(b"GET http://example.com/ HTTP/1.0\r\n\r\n")
+            .await
+            .unwrap();
+        let passed = String::from_utf8(head.passed_on().unwrap()).unwrap();
+        assert!(passed.starts_with("GET / HTTP/1.0\r\n"), "{passed}");
     }
 
     #[tokio::test]

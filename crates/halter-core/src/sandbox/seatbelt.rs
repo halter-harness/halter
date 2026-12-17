@@ -77,7 +77,7 @@ pub struct Network {
     /// host at all.
     pub proxy_port: Option<u16>,
     /// Whether commands may use every port of the loopback address, as a project's policy can
-    /// allow, so a server one command starts can be reached by the next.
+    /// allow, so a command can start a local server and reach it.
     pub loopback: bool,
 }
 
@@ -88,6 +88,15 @@ impl Network {
         loopback: false,
     };
 }
+
+/// The system services that check a TLS certificate, open when commands can reach hosts.
+/// Programs written in Go or Swift, such as `terraform` and `gh`, ask them whether a host's
+/// certificate is trusted. They can fetch revocation lists themselves, so they are also a
+/// narrow way out that the proxy does not see.
+const TRUST_RULES: &str = r#"(allow mach-lookup
+  (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.ocspd"))"#;
 
 /// The name of the parameter that holds the halter binary's path.
 const ENTRY_PARAMETER: &str = "ENTRY";
@@ -294,10 +303,13 @@ impl Profile {
             self.add(&format!(
                 "(allow network-outbound (remote ip \"localhost:{port}\"))"
             ));
+            self.add(TRUST_RULES);
         }
         if network.loopback {
+            // A server usually binds every address. Connections still come only from this
+            // machine, since the inbound and outbound rules name the loopback address.
             self.add(
-                "(allow network-bind (local ip \"localhost:*\"))\n\
+                "(allow network-bind (local ip \"*:*\"))\n\
                  (allow network-inbound (local ip \"localhost:*\"))\n\
                  (allow network-outbound (remote ip \"localhost:*\"))",
             );
@@ -511,6 +523,7 @@ mod tests {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         assert!(!seatbelt.profile().contains("(remote ip"));
         assert!(!seatbelt.profile().contains("(local ip"));
+        assert!(!seatbelt.profile().contains("trustd"));
     }
 
     #[test]
@@ -523,6 +536,7 @@ mod tests {
             .profile()
             .to_owned();
         assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4321\"))"));
+        assert!(profile.contains("com.apple.trustd.agent"));
         assert!(!profile.contains("localhost:*"));
     }
 
@@ -536,7 +550,7 @@ mod tests {
             .profile()
             .to_owned();
         for rule in [
-            "(allow network-bind (local ip \"localhost:*\"))",
+            "(allow network-bind (local ip \"*:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
             "(allow network-outbound (remote ip \"localhost:*\"))",
         ] {

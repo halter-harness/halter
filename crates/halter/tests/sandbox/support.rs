@@ -178,19 +178,22 @@ pub(crate) fn exit_code(run: &ShellRun) -> i32 {
 /// Runs the start-up check in `shell`, with the scratch home standing for Halter's home.
 pub(crate) async fn check(
     scratch: &Scratch,
+    shell: Shell,
+    rules: &FileRules,
+) -> Result<(), StartupCheckError> {
+    check_with_loopback(scratch, shell, rules, LoopbackPorts::Closed).await
+}
+
+/// Runs the start-up check for a shell whose local ports are as `loopback` says.
+pub(crate) async fn check_with_loopback(
+    scratch: &Scratch,
     mut shell: Shell,
     rules: &FileRules,
+    loopback: LoopbackPorts,
 ) -> Result<(), StartupCheckError> {
     let home = scratch.path("home");
     let clock = clock();
-    within_3_seconds(check_sandbox(
-        &mut shell,
-        rules,
-        &home,
-        LoopbackPorts::Closed,
-        &clock,
-    ))
-    .await
+    within_3_seconds(check_sandbox(&mut shell, rules, &home, loopback, &clock)).await
 }
 
 /// Runs a command that writes to a named pipe once ready, then lets the test clock run.

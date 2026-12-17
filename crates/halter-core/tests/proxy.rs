@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::host_rule::HostRule;
-use halter_core::proxy::{HEAD_TIME_LIMIT, Proxy};
+use halter_core::proxy::{HEAD_TIME_LIMIT, LOOKUP_TIME_LIMIT, Proxy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -311,6 +311,39 @@ async fn a_client_that_sends_nothing_gets_a_408_when_the_time_is_up() {
         client.read_to_string(&mut answer).await.unwrap();
         assert!(
             answer.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
+            "{answer}"
+        );
+        proxy.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_name_that_takes_too_long_to_look_up_gets_a_504() {
+    within_3_seconds(async {
+        let clock = clock();
+        let never_answering = |_: String, _: u16| std::future::pending::<io::Result<Vec<IpAddr>>>();
+        let proxy = Running::start(
+            &["slow.example".to_owned()],
+            clock.clone(),
+            never_answering,
+            8,
+        )
+        .await;
+        let mut client = TcpStream::connect(proxy.address).await.unwrap();
+        client
+            .write_all(b"CONNECT slow.example:443 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        clock.advance_through_sleep(LOOKUP_TIME_LIMIT).await;
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+        assert!(
+            answer.starts_with("HTTP/1.1 504 Gateway Timeout\r\n"),
+            "{answer}"
+        );
+        assert!(
+            answer.ends_with("could not look up slow.example:443 in time\n"),
             "{answer}"
         );
         proxy.stop().await;
