@@ -45,7 +45,7 @@ fn run(command: &str, grace: Duration) -> Result<(EntryStatus, String), String> 
     // memory through /proc.
     nix::sys::prctl::set_dumpable(false)
         .map_err(|error| format!("cannot hide the status key: {error}"))?;
-    let key = read_key()?;
+    let key = read_key(io::stdin().lock())?;
     let output = io::stdout().as_fd().try_clone_to_owned();
     let output = output.map_err(|error| format!("cannot share the output pipe: {error}"))?;
     let mut bash = Command::new("bash")
@@ -67,10 +67,12 @@ fn run(command: &str, grace: Duration) -> Result<(EntryStatus, String), String> 
 }
 
 /// Reads the key line Halter wrote on the stop pipe, before any command can reach the pipe.
-fn read_key() -> Result<String, String> {
+///
+/// A key is hex digits ended by a line break, at most `LONGEST_KEY` of them. Anything else
+/// means the pipe did not come from Halter, and no status could be trusted.
+fn read_key(stop_pipe: impl BufRead) -> Result<String, String> {
     let mut line = String::new();
-    io::stdin()
-        .lock()
+    stop_pipe
         .take(LONGEST_KEY + 1)
         .read_line(&mut line)
         .map_err(|error| format!("cannot read the status key: {error}"))?;
@@ -112,4 +114,26 @@ fn report(line: &str) -> ExitCode {
     // Nothing is left to tell if Halter has gone, and its side then reads no status.
     let _ = io::stderr().write_all(line.as_bytes());
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_of_hex_digits_is_read_up_to_its_line_break() {
+        let longest = "a".repeat(64);
+        for key in ["0", "0a1B2c", longest.as_str()] {
+            let pipe = format!("{key}\nmore");
+            assert_eq!(read_key(pipe.as_bytes()), Ok(key.to_owned()), "{key}");
+        }
+    }
+
+    #[test]
+    fn anything_else_on_the_pipe_is_no_key() {
+        let too_long = format!("{}\n", "a".repeat(65));
+        for pipe in ["", "\n", "0a1b", "0a 1b\n", "exited 0\n", too_long.as_str()] {
+            assert!(read_key(pipe.as_bytes()).is_err(), "{pipe:?}");
+        }
+    }
 }
