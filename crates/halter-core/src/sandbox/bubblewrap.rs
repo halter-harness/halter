@@ -18,6 +18,13 @@ pub const ENTRY_INSIDE: &str = "/run/halter";
 /// ends before it does.
 pub const INFO_PIPE: i32 = 5;
 
+/// Where the proxy's Unix socket is bound inside the sandbox.
+pub const PROXY_SOCKET_INSIDE: &str = "/run/halter-proxy";
+
+/// The loopback port inside the sandbox that leads to the proxy. Each sandbox has a network of
+/// its own, so the same port serves every command.
+pub const BRIDGE_PORT: u16 = 3128;
+
 /// The user and group a command runs as when Halter runs as root. Any number but 0 works: what
 /// matters is that the command is not root inside the sandbox.
 const UNPRIVILEGED_ID: &str = "1000";
@@ -109,6 +116,7 @@ pub struct Bubblewrap {
     entry: PathBuf,
     rules: FileRules,
     as_root: bool,
+    proxy_socket: Option<PathBuf>,
 }
 
 /// The arguments for one command's sandbox, and the empty files its blocked paths will leave.
@@ -128,7 +136,16 @@ impl Bubblewrap {
             entry,
             rules: rules.clone(),
             as_root: nix::unistd::geteuid().is_root(),
+            proxy_socket: None,
         }
+    }
+
+    /// The same sandbox with the proxy's Unix socket at `socket` bound inside, and a bridge
+    /// from [`BRIDGE_PORT`] on the sandbox's loopback address to it.
+    #[must_use]
+    pub fn through_proxy(mut self, socket: PathBuf) -> Bubblewrap {
+        self.proxy_socket = Some(socket);
+        self
     }
 
     /// The bubblewrap program.
@@ -150,11 +167,23 @@ impl Bubblewrap {
         let mut start = self.start_with_rules()?;
         start.arguments.push("--info-fd".into());
         start.arguments.push(INFO_PIPE.to_string().into());
+        if let Some(socket) = &self.proxy_socket {
+            // A read-only socket can still be connected to, and a command cannot change its
+            // mode, which keeps other users out.
+            start.arguments.push("--ro-bind".into());
+            start.arguments.push(socket.clone().into_os_string());
+            start.arguments.push(PROXY_SOCKET_INSIDE.into());
+        }
         start.push_entry(&self.entry);
         start.arguments.push("sandbox-entry".into());
         start
             .arguments
             .push(format!("--grace-ms={grace_ms}").into());
+        if self.proxy_socket.is_some() {
+            start
+                .arguments
+                .push(format!("--bridge-port={BRIDGE_PORT}").into());
+        }
         start.arguments.push("--".into());
         Ok(start)
     }

@@ -20,6 +20,8 @@ mod policy_file;
 mod price_list;
 mod private_process;
 mod prompt_text;
+#[cfg(target_os = "linux")]
+mod proxy_bridge;
 mod resume;
 mod reviewer_choice;
 mod run;
@@ -141,6 +143,9 @@ struct SandboxEntryArgs {
     /// How long, in milliseconds, the processes get between the polite stop and the kill.
     #[arg(long, value_name = "MS")]
     grace_ms: u64,
+    /// The loopback port inside the sandbox that leads to the proxy, when there is one.
+    #[arg(long, value_name = "PORT")]
+    bridge_port: Option<u16>,
     /// The command to run with bash.
     command: String,
 }
@@ -249,7 +254,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
         let grace = std::time::Duration::from_millis(args.grace_ms);
-        return sandbox_entry::sandbox_entry(&args.command, grace);
+        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port);
     }
     // The edit mode's output is its reply, read by Halter, so it skips that last line too.
     if let Some(Command::EditEntry) = &cli.command {
