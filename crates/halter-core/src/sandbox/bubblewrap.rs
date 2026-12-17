@@ -20,13 +20,10 @@ const UNPRIVILEGED_ID: &str = "1000";
 /// Each command gets its own user, network, process and shared-memory namespaces. It runs in a
 /// new terminal session, so it cannot reach the terminal Halter runs in. bubblewrap ends when
 /// the thread that started it ends, and a command cannot make a user namespace of its own.
-const ISOLATION: [&str; 9] = [
+const ISOLATION: [&str; 8] = [
     "--unshare-user",
     "--unshare-net",
     "--unshare-pid",
-    // The entry is the sandbox's first process, so no process of bubblewrap's own inside holds
-    // the status pipe where a command could open it through /proc.
-    "--as-pid-1",
     "--unshare-ipc",
     "--new-session",
     "--die-with-parent",

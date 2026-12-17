@@ -1,12 +1,13 @@
 //! The hidden mode bubblewrap starts inside a Linux sandbox: it runs one command with bash,
 //! stops everything in the sandbox when asked, and reports how bash ended.
 //!
-//! Halter gives it three pipes. Standard input is the stop pipe: Halter closes its end to ask
-//! for a stop, and the kernel closes it when Halter dies. Standard output is the command's
-//! output, which bash gets for both of its streams. Standard error carries the one status line
-//! at the end, and before that any message from bubblewrap.
+//! Halter gives it three pipes. Standard input is the stop pipe: Halter first writes one line
+//! on it, the key the status line starts with, and later closes its end to ask for a stop. The
+//! kernel closes it when Halter dies. Standard output is the command's output, which bash gets
+//! for both of its streams. Standard error carries the one status line at the end, and before
+//! that any message from bubblewrap.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitCode, Stdio};
@@ -17,30 +18,34 @@ use halter_core::sandbox::entry_status::EntryStatus;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getpid};
 
-/// The process id this mode has inside a sandbox, where bubblewrap starts it as the first
-/// process.
-const PID_IN_SANDBOX: i32 = 1;
+/// The process id this mode has inside a sandbox, where bubblewrap starts it right after its
+/// own first process.
+const PID_IN_SANDBOX: i32 = 2;
+
+/// The longest key line read from the stop pipe. Halter's keys are 32 characters.
+const LONGEST_KEY: u64 = 64;
 
 /// Runs `command` with bash and writes how it ended on standard error. A stop asked for through
 /// standard input sends SIGTERM and SIGCONT to every other process in the sandbox, and SIGKILL
 /// `grace` later.
 pub(crate) fn sandbox_entry(command: &str, grace: Duration) -> ExitCode {
     match run(command, grace) {
-        Ok(status) => report(&status.line()),
+        Ok((status, key)) => report(&status.line(&key)),
         Err(problem) => report(&format!("halter inside the sandbox: {problem}\n")),
     }
 }
 
-fn run(command: &str, grace: Duration) -> Result<EntryStatus, String> {
+fn run(command: &str, grace: Duration) -> Result<(EntryStatus, String), String> {
     // A signal to every process is only safe inside a sandbox's own list of processes. Run by
     // hand outside one, this mode would stop all of the user's processes.
     if getpid() != Pid::from_raw(PID_IN_SANDBOX) {
         return Err("this mode runs only as the first program in a sandbox".to_owned());
     }
-    // The commands run as the same user, and could otherwise open this process's standard
-    // error through /proc and write a status of their own.
+    // The commands run as the same user, and could otherwise read the key from this process's
+    // memory through /proc.
     nix::sys::prctl::set_dumpable(false)
-        .map_err(|error| format!("cannot hide the status pipe: {error}"))?;
+        .map_err(|error| format!("cannot hide the status key: {error}"))?;
+    let key = read_key()?;
     let output = io::stdout().as_fd().try_clone_to_owned();
     let output = output.map_err(|error| format!("cannot share the output pipe: {error}"))?;
     let mut bash = Command::new("bash")
@@ -55,9 +60,25 @@ fn run(command: &str, grace: Duration) -> Result<EntryStatus, String> {
         .wait()
         .map_err(|error| format!("waiting for bash failed: {error}"))?;
     match (status.code(), status.signal()) {
-        (Some(code), _) => Ok(EntryStatus::Exited(code)),
-        (None, Some(signal)) => Ok(EntryStatus::Signalled(signal)),
+        (Some(code), _) => Ok((EntryStatus::Exited(code), key)),
+        (None, Some(signal)) => Ok((EntryStatus::Signalled(signal), key)),
         (None, None) => Err("bash ended with neither an exit code nor a signal".to_owned()),
+    }
+}
+
+/// Reads the key line Halter wrote on the stop pipe, before any command can reach the pipe.
+fn read_key() -> Result<String, String> {
+    let mut line = String::new();
+    io::stdin()
+        .lock()
+        .take(LONGEST_KEY + 1)
+        .read_line(&mut line)
+        .map_err(|error| format!("cannot read the status key: {error}"))?;
+    match line.strip_suffix('\n') {
+        Some(key) if !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            Ok(key.to_owned())
+        }
+        _ => Err("no status key came on the stop pipe".to_owned()),
     }
 }
 
@@ -67,7 +88,7 @@ fn run(command: &str, grace: Duration) -> Result<EntryStatus, String> {
 /// only goes out while bash still runs.
 fn stop_when_asked(grace: Duration) {
     let mut byte = [0];
-    // Halter never writes to the pipe, so any return means its end has closed. A read error
+    // Halter writes nothing after the key, so any return means its end has closed. A read error
     // means the same: the pipe is no longer there to wait on.
     let _ = io::stdin().read(&mut byte);
     signal_everything(Signal::SIGTERM);

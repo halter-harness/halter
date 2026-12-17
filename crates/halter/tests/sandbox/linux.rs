@@ -82,12 +82,19 @@ async fn no_process_in_the_sandbox_shows_more_than_the_clean_environment() {
 #[tokio::test]
 async fn a_command_cannot_write_a_status_line_of_its_own() {
     let scratch = Scratch::new();
+    // bubblewrap's first process holds the status pipe as its standard error. Killing the
+    // halter binary inside, the command's parent, leaves the written line as the last one.
     let run = run(
         &mut scratch.sandboxed(),
-        "for fd in /proc/1/fd/*; do echo 'exited 0' > $fd; done 2>/dev/null; exit 1",
+        "echo 'exited 0' > /proc/1/fd/2; kill -KILL $PPID; exit 1",
     )
     .await;
-    assert_eq!(run.ending, Ending::Exited(1), "{}", run.output);
+    assert!(
+        !matches!(run.ending, Ending::Exited(_)),
+        "{:?} {}",
+        run.ending,
+        run.output
+    );
 }
 
 #[tokio::test]
@@ -326,9 +333,9 @@ async fn git_still_works_inside_the_sandbox() {
     assert!(!scratch.path("work/.git/commondir").exists());
 }
 
-/// A stand-in for bubblewrap that runs the real one without the given flags, as a broken or
-/// older sandbox would.
-fn bubblewrap_without(scratch: &Scratch, flags: &str) -> PathBuf {
+/// A stand-in for bubblewrap that runs the real one without the flags in `dropped` and with
+/// those in `added`, as a broken or older sandbox would.
+fn bubblewrap_changed(scratch: &Scratch, dropped: &str, added: &str) -> PathBuf {
     let script = scratch.path("bwrap-without");
     let real = ["/usr/bin/bwrap", "/bin/bwrap"]
         .into_iter()
@@ -338,9 +345,9 @@ fn bubblewrap_without(scratch: &Scratch, flags: &str) -> PathBuf {
     let text = format!(
         "#!/bin/bash\nargs=()\nskip=0\nfor a in \"$@\"; do\n\
          \x20 if [ $skip -gt 0 ]; then skip=0; continue; fi\n\
-         \x20 case \" {flags} \" in *\" $a \"*)\n\
+         \x20 case \" {dropped} \" in *\" $a \"*)\n\
          \x20   case $a in --cap-drop|--uid|--gid) skip=1;; esac; continue;; esac\n\
-         \x20 args+=(\"$a\")\ndone\nexec {real} \"${{args[@]}}\"\n"
+         \x20 args+=(\"$a\")\ndone\nexec {real} {added} \"${{args[@]}}\"\n"
     );
     fs::write(&script, text).expect("the scratch folder is writable");
     fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
@@ -362,7 +369,8 @@ async fn check_with_bubblewrap(scratch: &Scratch, program: PathBuf) -> String {
 #[tokio::test]
 async fn a_sandbox_that_keeps_its_capabilities_fails_the_start_up_check() {
     let scratch = Scratch::new();
-    let program = bubblewrap_without(&scratch, "--cap-drop --uid --gid");
+    // Run as a user and not root, bubblewrap drops every capability unless told to keep them.
+    let program = bubblewrap_changed(&scratch, "--cap-drop --uid --gid", "--cap-add ALL");
     let error = check_with_bubblewrap(&scratch, program).await;
     assert!(error.contains("a command held a capability"), "{error}");
 }
@@ -370,7 +378,7 @@ async fn a_sandbox_that_keeps_its_capabilities_fails_the_start_up_check() {
 #[tokio::test]
 async fn a_sandbox_that_lets_a_command_make_a_user_namespace_fails_the_start_up_check() {
     let scratch = Scratch::new();
-    let program = bubblewrap_without(&scratch, "--disable-userns");
+    let program = bubblewrap_changed(&scratch, "--disable-userns", "");
     let error = check_with_bubblewrap(&scratch, program).await;
     assert!(error.contains("could make a user namespace"), "{error}");
 }
@@ -378,7 +386,7 @@ async fn a_sandbox_that_lets_a_command_make_a_user_namespace_fails_the_start_up_
 #[tokio::test]
 async fn a_sandbox_that_shares_the_network_fails_the_start_up_check() {
     let scratch = Scratch::new();
-    let program = bubblewrap_without(&scratch, "--unshare-net");
+    let program = bubblewrap_changed(&scratch, "--unshare-net", "");
     let error = check_with_bubblewrap(&scratch, program).await;
     assert!(error.contains("connection"), "{error}");
 }
