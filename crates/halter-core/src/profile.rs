@@ -303,7 +303,7 @@ fn fill_context_defaults(table: &mut toml::Table) -> Result<(), ProfileError> {
 }
 
 /// Describes a TOML syntax error by its line and toml's own message, without the line's text.
-fn toml_problem(text: &str, error: &toml::de::Error) -> String {
+pub(crate) fn toml_problem(text: &str, error: &toml::de::Error) -> String {
     match error.span() {
         Some(span) => {
             let line = text[..span.start].matches('\n').count() + 1;
@@ -324,7 +324,7 @@ pub(crate) fn is_amount(value: f64) -> bool {
 /// toml's message for a value of the wrong type, with the profile's longer string values taken
 /// out. serde quotes the value it refused, and a key pasted into the wrong field would otherwise
 /// be printed.
-fn type_problem(profile: &toml::Value, error: &toml::de::Error) -> String {
+pub(crate) fn type_problem(profile: &toml::Value, error: &toml::de::Error) -> String {
     let mut strings = Vec::new();
     collect_strings(profile, &mut strings);
     strings
@@ -383,7 +383,7 @@ fn base_url_problem(url: &str) -> Option<&'static str> {
 ///
 /// The value is stored in every record, so this shape is required to keep a key pasted here by
 /// mistake out of it. Keys mix small and capital letters or run long without a '_'.
-fn is_variable_name(name: &str) -> bool {
+pub(crate) fn is_variable_name(name: &str) -> bool {
     name.chars().next().is_some_and(|c| !c.is_ascii_digit())
         && name
             .chars()

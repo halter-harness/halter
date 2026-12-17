@@ -150,6 +150,61 @@ fn a_missing_key_variable_is_refused_before_any_session_is_made() {
 }
 
 #[test]
+fn a_policy_file_with_an_unknown_key_stops_the_run_before_any_session_is_made() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    std::fs::write(&policy, "[network]\nallow_hosts = [\"pypi.org\"]\n").unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(output.status.code(), Some(2));
+    let line = last_error_line(&output);
+    assert!(line.contains(policy.to_str().unwrap()), "{line}");
+    assert!(line.contains("allow_hosts"), "{line}");
+    assert!(!scratch.sessions().exists());
+}
+
+#[test]
+fn a_policy_with_paths_under_home_lets_the_run_go_on() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    std::fs::write(&policy, "[files]\nhidden = [\"~/notes\"]\n").unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+}
+
+#[test]
+fn a_project_rule_file_that_allows_a_host_stops_the_run() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    std::fs::create_dir_all(scratch.workspace().join(".halter")).unwrap();
+    let rules = scratch.workspace().join(".halter/policy.toml");
+    std::fs::write(&rules, "[network]\nallowed_hosts = [\"evil.example\"]\n").unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&output),
+        format!(
+            "halter: the project's policy file {} may hold only the [rules] table, \
+             and it holds \"network\"",
+            rules.display()
+        )
+    );
+    assert!(!scratch.sessions().exists());
+}
+
+#[test]
 fn a_flag_replaces_the_profiles_model_and_the_manifest_hashes_the_result() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
     let scratch = Scratch::new(&server.base_url);

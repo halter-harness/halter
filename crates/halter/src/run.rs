@@ -14,6 +14,7 @@ use crate::drive::run_session;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
+use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::{RunArgs, build_info};
@@ -36,6 +37,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         |provider| price_list::newest_in_home(provider, now),
     )?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
+    check_policy(&args.workspace)?;
     let setup = SessionSetup {
         profile,
         workspace: args.workspace,
