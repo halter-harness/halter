@@ -1307,13 +1307,18 @@ mod tests {
             outputs.saver(1).shown_whole_up_to(2 * KEPT_BYTES),
             token_mask(TOKEN),
         );
-        let (mut live, mut pieces) = LiveOutput::channel(4096);
+        let (mut live, mut pieces) = LiveOutput::channel(16);
         let filler = "x".repeat(2 * KEPT_BYTES);
         let whole = format!("start {TOKEN} {filler} middle {TOKEN} {filler} end {TOKEN}");
-        // Each piece ends part way through a value, so the mask must carry it over.
-        for piece in whole.as_bytes().chunks(TOKEN.len() - 3) {
-            let shown = cap.push(piece);
+        // Each piece but the last ends part way through a value, so the mask must carry the
+        // value's start over to the next piece. Few pieces, as reads of 8 KiB would give.
+        let mut cuts: Vec<usize> = whole.match_indices(TOKEN).map(|(at, _)| at + 5).collect();
+        cuts.push(whole.len());
+        let mut from = 0;
+        for cut in cuts {
+            let shown = cap.push(&whole.as_bytes()[from..cut]);
             live.push(&shown);
+            from = cut;
         }
         cap.end(&mut live);
         live.finish();
