@@ -1,22 +1,49 @@
 //! The system prompt, compiled into the binary so every session a build starts gets the same text.
 
 use crate::manifest::PromptCopy;
+use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
 
 /// The prompt's text. It names no folder, date or machine, so it is the same for every session.
 const TEXT: &str = include_str!("prompt/system.md");
 
+/// The paragraph the prompt gains in the `os` setting, which says what the sandbox stops and
+/// what to do when it does. The `outside` setting adds nothing, so its prompt stays the same
+/// byte for byte as before the sandbox existed and earlier measurements still compare.
+const SANDBOX_TEXT: &str = include_str!("prompt/sandbox.md");
+
+/// The line the paragraph gains on macOS, where the sandbox closes the machine's own ports.
+/// On Linux a command has a loopback of its own, so there is nothing to say.
+const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
+
+/// The line for the platform this build runs on.
+const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
+    SANDBOX_MACOS_TEXT
+} else {
+    ""
+};
+
 /// Raised with every change to the text. A test pins the hash of each version, so the text cannot
 /// change without it.
 const VERSION: u32 = 1;
 
-/// The system prompt with its version and hash, as line 0 stores it.
-pub(crate) fn system_prompt() -> PromptCopy {
+/// The system prompt for a session in `sandbox`, with its version and hash, as line 0 stores
+/// it. The version is the base text's: the hash tells the settings apart.
+pub(crate) fn system_prompt(sandbox: SandboxSetting) -> PromptCopy {
+    let text = match sandbox {
+        SandboxSetting::Os => sandbox_prompt(PLATFORM_LINE),
+        SandboxSetting::Outside => TEXT.to_owned(),
+    };
     PromptCopy {
         version: VERSION,
-        sha256: sha256_hex(TEXT.as_bytes()),
-        text: TEXT.to_owned(),
+        sha256: sha256_hex(text.as_bytes()),
+        text,
     }
+}
+
+/// The prompt in the `os` setting, with the line for the platform it runs on.
+fn sandbox_prompt(platform_line: &str) -> String {
+    format!("{TEXT}{SANDBOX_TEXT}{platform_line}")
 }
 
 #[cfg(test)]
@@ -41,7 +68,8 @@ mod tests {
             ("System prompt", TEXT.as_bytes().to_vec()),
             (
                 "Tool specs",
-                serde_json::to_vec(&tool_specs()).expect("the specs convert to JSON"),
+                serde_json::to_vec(&tool_specs(SandboxSetting::Outside))
+                    .expect("the specs convert to JSON"),
             ),
             (
                 "Line for output saved whole",
@@ -80,6 +108,16 @@ mod tests {
                 INSTRUCTIONS_CUT_NOTE.as_bytes().to_vec(),
             ),
             ("Line for cleared output", CLEARED_LINE.as_bytes().to_vec()),
+            ("Sandbox paragraph", SANDBOX_TEXT.as_bytes().to_vec()),
+            (
+                "Sandbox line on macOS",
+                SANDBOX_MACOS_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                "Tool specs in the sandbox",
+                serde_json::to_vec(&tool_specs(SandboxSetting::Os))
+                    .expect("the specs convert to JSON"),
+            ),
         ]
     }
 
@@ -136,17 +174,53 @@ mod tests {
             "tool specs are {} bytes",
             texts[1].1.len()
         );
+        let longest = sandbox_prompt(SANDBOX_MACOS_TEXT);
+        assert!(
+            longest.len() <= 2 * 1024,
+            "system prompt in the sandbox is {} bytes",
+            longest.len()
+        );
+        let specs = serde_json::to_vec(&tool_specs(SandboxSetting::Os)).unwrap();
+        assert!(
+            specs.len() <= 4 * 1024,
+            "tool specs in the sandbox are {} bytes",
+            specs.len()
+        );
     }
 
     // A changed prompt changes what the model does, and experiments compare prompts by version.
     // When the text changes, raise VERSION and put the new hash here.
     #[test]
     fn the_text_of_each_version_is_pinned() {
-        let prompt = system_prompt();
+        let prompt = system_prompt(SandboxSetting::Outside);
         assert_eq!(prompt.version, 1);
         assert_eq!(
             prompt.sha256,
             "f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c"
+        );
+    }
+
+    // The sandbox's paragraph changes what the model does as much as the base text does.
+    #[test]
+    fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
+        assert_eq!(
+            sha256_hex(sandbox_prompt("").as_bytes()),
+            "4f62b1f6056422779eae6d0b9cb6f1a0a9a1d3e3289e4ffaa264c643f63de197"
+        );
+        assert_eq!(
+            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT).as_bytes()),
+            "5644ca4085b669abfab5e70a77597aca4825f41887d0056b28c668b9463857f8"
+        );
+    }
+
+    #[test]
+    fn a_session_in_the_sandbox_gets_the_paragraph_for_its_platform() {
+        let prompt = system_prompt(SandboxSetting::Os);
+        assert_eq!(prompt.text, sandbox_prompt(PLATFORM_LINE));
+        assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
+        assert_eq!(
+            prompt.text.contains(SANDBOX_MACOS_TEXT),
+            cfg!(target_os = "macos")
         );
     }
 }

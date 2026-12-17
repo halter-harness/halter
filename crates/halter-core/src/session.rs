@@ -373,6 +373,7 @@ fn create<C: Clock, M>(
         setup.profile,
         setup.limits,
         workspace_text,
+        setup.sandbox,
     )?;
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
