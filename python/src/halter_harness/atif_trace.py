@@ -1,8 +1,9 @@
 """Turn a Halter session record into an ATIF trace, the trace format Harbor and Phoenix read.
 
 ATIF refuses any field it doesn't define, so everything that is Halter's own travels in the
-`extra` data of the trace, a step, a tool call or a result. The totals come from the record's
-last `prompt_ended` line, so they hold the failed model calls too.
+`extra` data of the trace, a step, a tool call or a result. The session's boundary goes on the
+trace, and each question about a call, its review and its decision go on that call. The totals
+come from the record's last `prompt_ended` line, so they hold the failed model calls too.
 """
 
 import json
@@ -103,6 +104,8 @@ class _TraceBuilder:
             self._add_file_hashes(line)
         elif kind == "tool_call_finished":
             self._add_result(line)
+        elif kind in ("approval_requested", "approval_reviewed", "approval_decided"):
+            self._add_approval(line)
         elif kind in ("model_call_failed", "model_call_stopped"):
             self.waiting_for_reply.append(_without_position(line))
         elif kind == "prompt_ended":
@@ -123,6 +126,8 @@ class _TraceBuilder:
         }
         if "project_instructions" in self.first:
             extra["project_instructions"] = self.first["project_instructions"]
+        if "boundary" in self.first:
+            extra["boundary"] = self.first["boundary"]
         if self.waiting or self.waiting_for_reply:
             left = self.waiting + self.waiting_for_reply
             extra["after_last_step"] = sorted(left, key=lambda line: line["ts"])
@@ -216,6 +221,22 @@ class _TraceBuilder:
         step.observation.results.append(
             ObservationResult(source_call_id=line["call_id"], content=line["output"], extra=extra)
         )
+
+    def _add_approval(self, line: dict[str, Any]) -> None:
+        # The question about a call, its review and its decision go on the call they are about,
+        # in the order they were written, so the trace shows who stopped what and who answered.
+        step = self.step_of_call.get(line["call_id"])
+        if step is None or step.tool_calls is None:
+            raise RecordNotTraceable(
+                f"line {line['seq']}: an approval line for unknown call {line['call_id']}"
+            )
+        call = next(call for call in step.tool_calls if call.tool_call_id == line["call_id"])
+        if call.extra is None:
+            call.extra = {}
+        approval = {
+            key: value for key, value in _without_position(line).items() if key != "call_id"
+        }
+        call.extra.setdefault("approval", []).append(approval)
 
     def _take_waiting(self, extra: dict[str, Any]) -> dict[str, Any]:
         if self.waiting:

@@ -14,8 +14,9 @@ use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
 use crate::text_log::shown;
+use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, GateQuestion, STOPPED};
 use crate::ui::item_lines::{
-    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, plain,
+    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
 };
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
@@ -200,6 +201,9 @@ fn draw_everything(
         })
         .collect();
     state.set_copy_rows(copy_rows);
+    if let Some(question) = &mut state.question {
+        question.shown_at.get_or_insert(now);
+    }
     draw_writing(frame, state, writing_top, writing_rows, pad, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
@@ -528,6 +532,12 @@ fn cell(text: &str, width: usize) -> String {
 /// up to a third of the window.
 fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
     let text_width = writing_text_width(usize::from(area.width)).max(1);
+    if let Some(question) = &state.question {
+        let rows = question_lines(question, text_width, question_room(area, spacing))
+            .lines
+            .len();
+        return u16::try_from(rows).unwrap_or(u16::MAX) + 2 * spacing.padding();
+    }
     let wrapped: usize = state
         .writing
         .lines()
@@ -539,6 +549,84 @@ fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
         .saturating_sub(usize::from(padding))
         .max(1);
     u16::try_from(wrapped.clamp(1, most)).unwrap_or(1) + padding
+}
+
+/// The rows the gate's question can take: half the window less the padding, so a long command
+/// leaves the conversation in sight.
+fn question_room(area: Rect, spacing: Spacing) -> usize {
+    usize::from(area.height / 2)
+        .saturating_sub(usize::from(2 * spacing.padding()))
+        .max(1)
+}
+
+/// The gate's question as drawn in `width` columns and `room` rows.
+struct QuestionView {
+    /// What stopped, the command's window, why, what it reaches, its script files and the keys.
+    lines: Vec<String>,
+    /// The command's first row in the window, kept within the command.
+    top: usize,
+    /// Whether these lines show the command's last row and everything after it, so the whole
+    /// command has now been in sight.
+    shows_the_end: bool,
+}
+
+/// The gate's question in `width` columns and `room` rows: what stopped, the command from its
+/// `command_top` row, why, what it reaches, its script files and the keys that answer. A
+/// command too long for its rows shows a window of them, which Up and Down move, and says which
+/// rows it shows; `y` answers only once its last row has been in sight. A window too small for
+/// the rest cuts it and keeps the keys, and then only `n` answers.
+fn question_lines(question: &GateQuestion, width: usize, room: usize) -> QuestionView {
+    let command: Vec<String> = question
+        .command
+        .split('\n')
+        .flat_map(|line| pieces(line, width.saturating_sub(2).max(1)))
+        .map(|piece| format!("  {piece}"))
+        .collect();
+    let mut after: Vec<String> = Vec::new();
+    for text in [&question.finding, &question.reach]
+        .into_iter()
+        .chain(&question.script_files)
+    {
+        after.extend(wrap(text, width));
+    }
+    let command_rows = room
+        .saturating_sub(2 + after.len())
+        .clamp(1, command.len().max(1));
+    let top = question
+        .command_top
+        .min(command.len().saturating_sub(command_rows));
+    let cut = 2 + command_rows + after.len() > room;
+    let shows_the_end = !cut && top + command_rows >= command.len();
+    let first = if command_rows < command.len() {
+        format!(
+            "{} (rows {}-{} of {}):",
+            STOPPED.trim_end_matches(':'),
+            top + 1,
+            top + command_rows,
+            command.len()
+        )
+    } else {
+        STOPPED.to_owned()
+    };
+    let keys = if question.seen_all || shows_the_end {
+        ANSWER_KEYS.to_owned()
+    } else if cut {
+        format!("make the window bigger to answer y · {DONT_RUN_KEY}")
+    } else {
+        format!("↓ to the last row to answer y · {DONT_RUN_KEY}")
+    };
+    let mut lines = vec![first];
+    lines.extend(command.into_iter().skip(top).take(command_rows));
+    lines.extend(after);
+    // The keys wrap rather than lose their end, which says how to refuse.
+    let keys = wrap(&keys, width);
+    lines.truncate(room.saturating_sub(keys.len()));
+    lines.extend(keys);
+    QuestionView {
+        lines,
+        top,
+        shows_the_end,
+    }
 }
 
 /// The columns the writing area's text can use: from where text starts to a column before the
@@ -553,6 +641,8 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
     let area = frame.area();
     let fill = Style::new().bg(theme.writing_fill);
     let bar = match state.activity {
+        // A command the gate stopped waits for the user, which the bar says in red.
+        _ if state.question.is_some() => theme.red,
         // A command runs on the screen and not in the session, so its bar is neither colour.
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
@@ -577,6 +667,31 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
         u16::try_from(writing_text_width(usize::from(area.width))).unwrap_or(0),
         rows - 2 * pad,
     );
+    if let Some(question) = &mut state.question {
+        // `writing_rows` gave the area the rows these lines need, so they fit it.
+        let room = usize::from(text.height);
+        let width = usize::from(text.width);
+        let QuestionView {
+            lines,
+            top,
+            shows_the_end,
+        } = question_lines(question, width, room);
+        // Kept within the command as it draws, as a page's top is.
+        question.command_top = top;
+        question.seen_all |= shows_the_end;
+        let buffer = frame.buffer_mut();
+        for (row, line) in (text.y..text.y + text.height).zip(&lines) {
+            let style = if row == text.y {
+                fill.fg(theme.red).add_modifier(Modifier::BOLD)
+            } else if row + 1 == text.y + u16::try_from(lines.len()).unwrap_or(0) {
+                fill.fg(theme.faint)
+            } else {
+                fill.fg(theme.text)
+            };
+            buffer.set_line(text.x, row, &Line::styled(line.clone(), style), text.width);
+        }
+        return;
+    }
     let cursor = cursor_style(theme);
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
@@ -669,6 +784,11 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         format!("{} again to stop{stays}", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
+    } else if state.question.is_some() {
+        format!(
+            "↑ ↓ show more of the command · {} {} stop",
+            keys.escape, keys.escape
+        )
     } else if state.page.is_some() && !state.page_fits {
         format!("{} closes · ↑ ↓ {} scroll", keys.escape, keys.page)
     } else if state.page.is_some() {
@@ -2481,5 +2601,257 @@ mod tests {
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
 
         assert_fixture("reply-formatted", &buffer);
+    }
+
+    /// A running prompt whose shell call `command` the gate stopped.
+    fn questioned(command: &str) -> State {
+        let mut state = waiting();
+        state.take_event(reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[("call_7", "shell", json!({ "command": command }))],
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "command",
+                    "findings": [
+                        {"finding": "listed", "effect": "infrastructure_teardown", "words": ["terraform", "destroy"]},
+                        {"finding": "grant", "name": "CLOUD_TOKEN"}
+                    ],
+                    "script_files": [{"path": "deploy.sh", "size": 412, "sha256": "9".repeat(64), "changed_in_session": true}]
+                }
+            }),
+        ));
+        state
+    }
+
+    #[test]
+    fn a_gate_question_takes_the_writing_area_with_a_red_bar() {
+        let mut state = questioned("terraform destroy -auto-approve");
+
+        let buffer = drawn(&mut state, 100, 38, "00:03.000");
+
+        assert_fixture("gate-question", &buffer);
+        let screen = text(&buffer);
+        assert!(screen.contains(STOPPED), "{screen}");
+        assert!(
+            screen.contains("  terraform destroy -auto-approve"),
+            "{screen}"
+        );
+        assert!(screen.contains("CLOUD_TOKEN"), "{screen}");
+        assert!(
+            screen.contains("deploy.sh (412 bytes, changed in this session)"),
+            "{screen}"
+        );
+        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+        let first = writing_rows(&buffer)[0];
+        let rows: Vec<u16> = (0..38)
+            .filter(|y| colour_at(&buffer, 3, *y) == (DARK.red, DARK.writing_fill))
+            .collect();
+        assert!(
+            rows.contains(&first),
+            "the bar rows {rows:?} miss row {first}"
+        );
+    }
+
+    #[test]
+    fn an_answered_question_gives_the_writing_area_back() {
+        let mut state = questioned("terraform destroy -auto-approve");
+        state.take_event(line(
+            5,
+            "00:04.000",
+            "approval_decided",
+            json!({"call_id": "call_7", "decision": "allowed", "decided_by": "person", "waited_ms": 2000}),
+        ));
+
+        let screen = text(&drawn(&mut state, 100, 38, "00:05.000"));
+
+        assert!(!screen.contains(STOPPED), "{screen}");
+    }
+
+    /// The steps of a stopped `echo step` command that the screen shows, by number.
+    fn steps_shown(screen: &str) -> Vec<u32> {
+        screen
+            .lines()
+            .filter_map(|row| row.split_once("┃    echo step "))
+            .map(|(_, number)| number.trim().parse().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_long_command_shows_a_window_of_its_rows_that_down_moves_and_the_keys_stay_in_sight() {
+        let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
+        let mut state = questioned(&steps.join("\n"));
+
+        let buffer = drawn(&mut state, 100, 30, "00:03.000");
+        // The question takes half the window: its rows and the padding above and below.
+        assert_eq!(writing_rows(&buffer).len(), 15);
+        let screen = text(&buffer);
+        assert_eq!(
+            steps_shown(&screen),
+            (1..=7).collect::<Vec<_>>(),
+            "{screen}"
+        );
+        for wanted in [
+            "Halter stopped this command before it ran (rows 1-7 of 40):",
+            "It would tear down",
+            "It runs deploy.sh",
+            "↓ to the last row to answer y · n don't run it",
+        ] {
+            assert!(screen.contains(wanted), "{wanted:?} in {screen}");
+        }
+
+        for _ in 0..100 {
+            state.take_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        let screen = text(&drawn(&mut state, 100, 30, "00:03.000"));
+        assert_eq!(
+            steps_shown(&screen),
+            (34..=40).collect::<Vec<_>>(),
+            "{screen}"
+        );
+        assert!(screen.contains("(rows 34-40 of 40):"), "{screen}");
+        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+
+        // The draw kept the top within the command, so one Up moves the window one row back,
+        // and the command, once read to its end, can still be run.
+        state.take_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        let screen = text(&drawn(&mut state, 100, 30, "00:03.000"));
+        assert_eq!(
+            steps_shown(&screen),
+            (33..=39).collect::<Vec<_>>(),
+            "{screen}"
+        );
+        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+
+        let buffer = drawn(&mut state, 100, 38, "00:03.000");
+        assert_eq!(writing_rows(&buffer).len(), 19);
+    }
+
+    #[test]
+    fn y_runs_a_long_command_only_once_its_last_row_has_been_drawn() {
+        let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
+        let mut state = questioned(&steps.join("\n"));
+        drawn(&mut state, 100, 30, "00:03.000");
+        let y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+
+        assert_eq!(state.take_key(y), None);
+        for _ in 0..33 {
+            state.take_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        // Moved to the end but not drawn there yet: still no.
+        assert_eq!(state.take_key(y), None);
+        drawn(&mut state, 100, 30, "00:03.000");
+
+        assert!(matches!(
+            state.take_key(y),
+            Some(crate::ui::state::Action::Decide { .. })
+        ));
+    }
+
+    #[test]
+    fn a_short_command_can_be_run_once_it_is_drawn() {
+        let mut state = questioned("terraform destroy");
+        let y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+        assert_eq!(state.take_key(y), None);
+
+        let screen = text(&drawn(&mut state, 100, 38, "00:03.000"));
+
+        assert!(screen.contains(&format!("{STOPPED}\n")), "{screen}");
+        assert!(matches!(
+            state.take_key(y),
+            Some(crate::ui::state::Action::Decide { .. })
+        ));
+    }
+
+    #[test]
+    fn the_question_says_what_stopped_in_bold_red_and_its_keys_faintly() {
+        let mut state = questioned("terraform destroy -auto-approve");
+        let buffer = drawn(&mut state, 100, 38, "00:03.000");
+        let screen = text(&buffer);
+        let row_of = |wanted: &str| {
+            u16::try_from(screen.lines().position(|row| row.contains(wanted)).unwrap()).unwrap()
+        };
+        let column = u16::try_from(TEXT_START).unwrap();
+
+        let stopped = &buffer[(column, row_of(STOPPED))];
+        assert_eq!((stopped.fg, stopped.bg), (DARK.red, DARK.writing_fill));
+        assert!(stopped.modifier.contains(Modifier::BOLD));
+        let command = &buffer[(column + 2, row_of("  terraform destroy"))];
+        assert_eq!((command.fg, command.bg), (DARK.text, DARK.writing_fill));
+        assert!(!command.modifier.contains(Modifier::BOLD));
+        let keys = &buffer[(column, row_of(ANSWER_KEYS))];
+        assert_eq!((keys.fg, keys.bg), (DARK.faint, DARK.writing_fill));
+    }
+
+    #[test]
+    fn a_question_too_long_for_a_small_window_is_cut_and_keeps_its_keys() {
+        let words: Vec<String> = (0..60).map(|n| format!("word{n}")).collect();
+        let mut state = waiting();
+        state.take_event(reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[("call_7", "shell", json!({ "command": "make deploy" }))],
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "command",
+                    "findings": [{"finding": "ask_rule", "words": words, "from": "/home/dev/.halter/policy.toml"}],
+                    "script_files": []
+                }
+            }),
+        ));
+
+        // Too small to show the whole question, only `n` answers.
+        for (width, height) in [(SMALLEST.0, SMALLEST.1), (60, 16)] {
+            let screen = text(&drawn(&mut state, width, height, "00:03.000"));
+            for wanted in ["make the window bigger", "n don't run"] {
+                assert!(screen.contains(wanted), "{width}x{height}:\n{screen}");
+            }
+            assert!(screen.contains("halter"), "{width}x{height}:\n{screen}");
+            let y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+            assert_eq!(state.take_key(y), None);
+        }
+        let screen = text(&drawn(&mut state, 100, 38, "00:03.000"));
+        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+    }
+
+    #[test]
+    fn a_chosen_roomy_spacing_in_a_short_window_still_shows_the_keys() {
+        let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
+        let mut state = questioned(&steps.join("\n"));
+        state.spacing = Some(Spacing::Roomy);
+
+        let screen = text(&drawn(&mut state, 100, 20, "00:03.000"));
+
+        assert!(
+            screen.contains("↓ to the last row to answer y · n don't run it"),
+            "{screen}"
+        );
+        assert!(screen.contains("It runs deploy.sh"), "{screen}");
+    }
+
+    #[test]
+    fn the_first_draw_starts_the_pause_before_keys_answer() {
+        let mut state = questioned("terraform destroy");
+        drawn(&mut state, 100, 38, "00:30.000");
+        drawn(&mut state, 100, 38, "00:31.000");
+
+        let question = state.question.as_ref().unwrap();
+        assert_eq!(question.shown_at, Some(at("00:30.000")));
     }
 }

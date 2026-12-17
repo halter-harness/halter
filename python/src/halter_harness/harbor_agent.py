@@ -142,6 +142,7 @@ class HalterAgent(BaseInstalledAgent):
         if not isinstance(self.options, HalterAgentOptions):
             raise TypeError("Harbor did not parse HalterAgent's settings")
         self._settings = self.options
+        self._boundary_flags: list[str] = []
 
     @staticmethod
     @override
@@ -192,6 +193,15 @@ class HalterAgent(BaseInstalledAgent):
             remote_path=INSTRUCTION,
             filename="instruction.md",
         )
+        run_help = await environment.exec(command=f"{BINARY} run --help")
+        if run_help.return_code != 0:
+            # Without the help text the flags can't be chosen, and running without them would
+            # leave the trial waiting for an answer nobody gives.
+            raise NonZeroAgentExitCodeError(
+                f"halter run --help exited with status {run_help.return_code}: "
+                f"{self._truncate_output(run_help.stdout)}"
+            )
+        self._boundary_flags = boundary_flags(run_help.stdout or "")
         try:
             result = await environment.exec(command=self.command(), env=self.session_env())
         except asyncio.CancelledError:
@@ -230,6 +240,7 @@ class HalterAgent(BaseInstalledAgent):
             flags += ["--max-seconds", str(self._settings.max_seconds)]
         if self._settings.max_cost_usd is not None:
             flags += ["--max-cost-usd", str(self._settings.max_cost_usd)]
+        flags += self._boundary_flags
         # The instruction comes on standard input, so its text never meets the shell.
         halter = shlex.join([BINARY, *flags, "-"])
         return (
@@ -329,6 +340,21 @@ def write_new_file(path: Path, text: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     with os.fdopen(descriptor, "w") as file:
         file.write(text)
+
+
+def boundary_flags(run_help: str) -> list[str]:
+    """The benchmark setting's flags, for those this build of Halter knows.
+
+    Each task runs in its own container, which is the boundary, so Halter adds no sandbox. Nobody is
+    there to answer the gate's questions, so the answer is no and the run goes on. A build from
+    before a flag existed is run as it was, so older builds in a comparison stay as measured.
+    """
+    flags: list[str] = []
+    if "--sandbox" in run_help:
+        flags += ["--sandbox", "outside"]
+    if "--when-asked" in run_help:
+        flags += ["--when-asked", "refuse"]
+    return flags
 
 
 def stop_command() -> str:

@@ -6,7 +6,6 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::manifest::ProfileDefaults;
 use halter_core::profile::Profile;
 use halter_core::session::{SessionSetup, start};
-use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -14,6 +13,7 @@ use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
+use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
@@ -24,6 +24,7 @@ use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credenti
 
 use crate::credential_warning::warn_of_credential_files;
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
+use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -47,6 +48,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let policy = check_policy(&args.workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
+    let when_asked = when_asked_setting(args.when_asked, &policy, Answering::Later)?;
+    warn_of_allow(when_asked, sandbox);
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
@@ -71,10 +74,10 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         clock: SystemClock,
         profile_defaults,
         sandbox,
-        // With nobody at a terminal, a question waits for `halter resume`.
-        when_asked: policy.when_asked.unwrap_or(WhenAsked::Wait),
+        when_asked,
         policy,
         environment_names: environment_names(),
+        gate_environment: gate_environment(),
         os_sandbox,
         credential_files,
     };
