@@ -12,6 +12,31 @@ listed here yet.
 Bytes and hashes are exact. Tokens depend on the model, so they are filled in for each model a
 live check measured.
 
+## 2026-12-17, the proxy, system prompt version 1
+
+Commands in the sandbox can now reach the hosts the user allowed, through Halter's proxy, which
+the usual proxy variables name. The sandbox paragraph said commands had no network; it now says
+they reach it only through the proxy and only to allowed hosts, and that a refusal by the proxy
+is reported like one by the sandbox. The other texts are unchanged.
+
+| Text | Bytes | Tokens | SHA-256 |
+|---|---|---|---|
+| System prompt | 623 | not measured yet | f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c |
+| Tool specs | 1054 | not measured yet | a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c |
+| Line for output saved whole | 70 | not measured yet | 50e4583f0235c77c2b50769cb217eb273d3f0c189b824dd7d3d84580fb6ffc9b |
+| Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |
+| Line for output not saved | 65 | not measured yet | 8a1facadfd0cbbe2afc783b3d8407c3c467dfca610931d35481cbd9ce374c691 |
+| Reason for a full outputs folder | 47 | not measured yet | 306fb6f536d914132b6f28408a59504bf73e96d883ca20b658faa8b9a2cbdf68 |
+| Reason for a nearly full disk | 23 | not measured yet | aee3c65d2b3c8b5f4da31bfaa562c27fc652d672f3d38d5e613724e650b08f10 |
+| Reason for a slow disk | 42 | not measured yet | 837bd141e4cadf362f15b189c15cae5cd98f93f78a5f1358fc511c8e8c598038 |
+| Opening line of the project instructions | 40 | not measured yet | 2dab2c5230ac848103cd3ae5e5570b3592917200a9f56eff4c6bd7f928661226 |
+| Closing line of the project instructions | 26 | not measured yet | 75ecd5250765ccafe6d89d53b2911da95a20fd651349840b0e490d174d91a274 |
+| Note for cut project instructions | 55 | not measured yet | 986303039f2c126a2dda136a8f101b30f88ba0f09db7855e5baeaafbc6db905f |
+| Line for cleared output | 80 | not measured yet | 5ce9921760ede3c940ae4e963cdc27b59b7b496cbef5c4bf2f2ea1dd4c0cc3b1 |
+| Sandbox paragraph | 513 | not measured yet | 60cc8ee686478f38d850ee66d1cc84006b1753c1692b89f35093c04a60162044 |
+| Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
+| Tool specs in the sandbox | 1100 | not measured yet | 4f8c53ea4cf75a125f788dd1f2e4e54b8c17847a357d6c570df8f6ddca195f77 |
+
 ## 2026-12-17, the sandbox, system prompt version 1
 
 A session in the `os` setting runs its commands in the operating system's sandbox. Its system

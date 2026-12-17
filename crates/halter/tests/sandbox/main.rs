@@ -5,6 +5,8 @@
 mod both;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_proxy;
 #[cfg(target_os = "macos")]
 mod macos;
 mod support;
