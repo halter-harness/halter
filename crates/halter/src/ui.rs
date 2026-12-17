@@ -54,6 +54,9 @@ use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::run::{profile, utc_day};
+use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
+
+use crate::credential_warning::credential_warning;
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
@@ -114,6 +117,10 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     };
     let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
+    let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
+    // Printed before the screen is taken over, a warning would be hidden at once, so the
+    // session shows it as its first notice.
+    let start_notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
     let mouse = if args.no_mouse {
         Mouse::LeftToTerminal
     } else {
@@ -145,6 +152,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         environment_names: environment_names(),
         gate_environment: gate_environment(),
         os_sandbox,
+        credential_files,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -156,7 +164,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let outcome = runtime.block_on(async move {
         let signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
         let handle = open_session(setup, model).map_err(Outcome::from)?;
-        Ok::<_, Outcome>(run_both(handle, signals, facts, mouse, print).await)
+        Ok::<_, Outcome>(run_both(handle, signals, facts, start_notices, mouse, print).await)
     });
     runtime.shutdown_background();
     remove_session_temp(&temp_of);
@@ -379,6 +387,7 @@ async fn run_both(
     mut handle: OpenSessionHandle,
     mut signals: Signals,
     facts: Facts,
+    start_notices: Vec<String>,
     mouse: Mouse,
     print: impl FnOnce(&State) + Send + 'static,
 ) -> Outcome {
@@ -416,6 +425,7 @@ async fn run_both(
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
+        state.add_notices(start_notices);
         state.colour_support = colour_support;
         state.background = background;
         state.glyphs = glyphs;

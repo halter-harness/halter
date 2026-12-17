@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::boundary::{Boundary, BoundaryRule, EnvironmentNames, PolicyFile, Rule};
+use crate::credential_files::CredentialFiles;
 use crate::policy::{Policy, PolicyRule, SourcedRule};
 use crate::sandbox_setting::SandboxSetting;
 use crate::tool::output_file::OUTPUTS_VARIABLE;
@@ -49,6 +50,7 @@ pub(crate) fn session_boundary(
             })
             .collect(),
         environment: environment_names(hidden_env, environment),
+        credential_files: CredentialFiles::default(),
     }
 }
 

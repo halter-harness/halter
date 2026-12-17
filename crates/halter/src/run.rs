@@ -20,6 +20,9 @@ use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
+use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
+
+use crate::credential_warning::warn_of_credential_files;
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
@@ -59,6 +62,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     };
     let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
+    let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
+    warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
     let setup = SessionSetup {
         profile,
         workspace,
@@ -74,6 +79,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         environment_names: environment_names(),
         gate_environment: gate_environment(),
         os_sandbox,
+        credential_files,
     };
     let outcome = run_session(
         || start(setup, prompt, model),

@@ -888,6 +888,14 @@
             "type": "string"
           }
         },
+        "credential_files": {
+          "description": "The files in the workspace whose names usually mean they hold credentials, found when\nthe session started. Empty in a record written before the search existed.",
+          "$ref": "#/$defs/CredentialFiles",
+          "default": {
+            "found": [],
+            "search_stopped": false
+          }
+        },
         "environment": {
           "description": "The names of the environment variables a command starts with, held back and granted.",
           "$ref": "#/$defs/EnvironmentNames"
@@ -1106,6 +1114,27 @@
         "clear_at_tokens",
         "keep_results",
         "clear_at_least_tokens"
+      ]
+    },
+    "CredentialFiles": {
+      "description": "The credential files found in a workspace, as line 0 lists them.",
+      "type": "object",
+      "properties": {
+        "found": {
+          "description": "Each file's path relative to the workspace, sorted.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "search_stopped": {
+          "description": "Whether the search stopped at its limit before it had looked everywhere, so other\ncredential files may be there too.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "found",
+        "search_stopped"
       ]
     },
     "DecidedBy": {
