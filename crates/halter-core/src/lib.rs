@@ -5,6 +5,7 @@
 
 pub mod approval;
 pub mod boundary;
+mod call_gate;
 pub mod clearing;
 pub mod clock;
 mod command_walk;

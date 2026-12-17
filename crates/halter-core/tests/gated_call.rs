@@ -1,0 +1,545 @@
+//! Runs sessions whose calls meet the gate: a question, its answer by each setting, a refuse
+//! rule, and what a cancel or a message does while a question is open.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use halter_core::approval::{DecidedBy, Decision, Finding, Question, UnreadableReason};
+use halter_core::clock::ManualClock;
+use halter_core::event::{EndReason, Entry, Line};
+use halter_core::limits::Limits;
+use halter_core::manifest::BuildInfo;
+use halter_core::model::{Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason};
+use halter_core::policy::{Policy, PolicyRule, SourcedRule};
+use halter_core::profile::Profile;
+use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::scripted_model::ScriptedModel;
+use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
+use halter_core::sha256::sha256_hex;
+use halter_core::when_asked::WhenAsked;
+use serde_json::json;
+
+const SESSION: &str = "gated-session";
+
+const PROFILE: &str = r#"
+schema_version = 1
+[model]
+provider = "openai-compatible"
+id = "example-model-1"
+base_url = "http://localhost:8080/v1"
+"#;
+
+/// How long a test waits for the session before it fails. No result depends on it.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// A folder under the system's temporary folder, removed when the test ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-gated-test-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(path.join("workspace")).expect("the temporary folder is writable");
+        Scratch(path.canonicalize().expect("the folder was just made"))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn clock() -> ManualClock {
+    ManualClock::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
+}
+
+/// A policy that asks before `echo deploy` and refuses `echo wipe`.
+fn policy() -> Policy {
+    let from = PathBuf::from("/home/example/.halter/policy.toml");
+    Policy {
+        rules: vec![
+            SourcedRule {
+                rule: PolicyRule::Ask(vec!["echo".to_owned(), "deploy".to_owned()]),
+                from: from.clone(),
+            },
+            SourcedRule {
+                rule: PolicyRule::Refuse(vec!["echo".to_owned(), "wipe".to_owned()]),
+                from,
+            },
+        ],
+        ..Policy::default()
+    }
+}
+
+fn setup(
+    scratch: &Scratch,
+    clock: &ManualClock,
+    when_asked: WhenAsked,
+    max_seconds: u64,
+) -> SessionSetup<ManualClock> {
+    SessionSetup {
+        profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
+        workspace: scratch.0.join("workspace"),
+        limits: Limits {
+            max_turns: 20,
+            max_seconds,
+            max_cost_usd: None,
+        },
+        sessions_dir: scratch.0.join("sessions"),
+        halter: BuildInfo {
+            version: "0.0.1".to_owned(),
+            commit: "2222222222222222222222222222222222222222".to_owned(),
+            dirty: false,
+        },
+        session_id: SESSION.to_owned(),
+        clock: clock.clone(),
+        profile_defaults: None,
+        sandbox: SandboxSetting::Outside,
+        when_asked,
+        policy: policy(),
+        environment_names: Vec::new(),
+        gate_environment: BTreeMap::new(),
+        os_sandbox: None,
+    }
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a script holds replies and failures side by side, so a reply comes as a Result"
+)]
+fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailure> {
+    Ok(ModelReply {
+        provider_content: ProviderContent {
+            provider: Provider::OpenaiCompatible,
+            message: json!({"role": "assistant"}),
+        },
+        blocks,
+        stop,
+        usage: None,
+        model: "example-model-1".to_owned(),
+        backend: None,
+    })
+}
+
+fn shell(id: &str, command: &str) -> Block {
+    Block::ToolCall {
+        id: id.to_owned(),
+        name: "shell".to_owned(),
+        input: json!({"command": command}),
+    }
+}
+
+/// A script that runs `commands` as one reply's calls, named `call_1` on, then ends.
+fn script(commands: &[&str]) -> ScriptedModel {
+    let calls = commands
+        .iter()
+        .enumerate()
+        .map(|(index, command)| shell(&format!("call_{}", index + 1), command))
+        .collect();
+    ScriptedModel::new(vec![
+        reply(StopReason::ToolUse, calls),
+        reply(
+            StopReason::EndTurn,
+            vec![Block::Text {
+                text: "done".to_owned(),
+            }],
+        ),
+    ])
+}
+
+/// A session under test, and every line it has written so far.
+struct Running {
+    handle: SessionHandle,
+    lines: Vec<Line>,
+}
+
+impl Running {
+    fn start(setup: SessionSetup<ManualClock>, model: ScriptedModel) -> Running {
+        let handle = start(setup, "deploy the site".to_owned(), model).expect("the session starts");
+        Running {
+            handle,
+            lines: Vec::new(),
+        }
+    }
+
+    /// Reads lines until one matches.
+    async fn line_where(&mut self, wanted: impl Fn(&Entry) -> bool) -> Line {
+        within(async {
+            loop {
+                let event = self.handle.events.recv().await.expect("the line comes");
+                if let Event::Recorded(line) = event {
+                    self.lines.push(line.clone());
+                    if wanted(&line.entry) {
+                        return line;
+                    }
+                }
+            }
+        })
+        .await
+    }
+
+    async fn send(&self, command: Command) {
+        self.handle
+            .commands
+            .send(command)
+            .await
+            .expect("the session takes commands");
+    }
+
+    /// Reads every line until the session ends, and returns the lines and why it ended.
+    async fn end(mut self) -> (EndReason, Vec<Entry>) {
+        let end = within(async {
+            while let Some(event) = self.handle.events.recv().await {
+                if let Event::Recorded(line) = event {
+                    self.lines.push(line);
+                }
+            }
+            self.handle.finish().await
+        })
+        .await
+        .expect("the session ends without an error");
+        (end, self.lines.into_iter().map(|line| line.entry).collect())
+    }
+}
+
+async fn within<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(PATIENCE, work)
+        .await
+        .expect("the session got there within 3 seconds")
+}
+
+/// The lines about `call_id`, each shortened to what the tests compare.
+fn call_lines(entries: &[Entry], call_id: &str) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::ApprovalRequested { call_id: id, .. } if id == call_id => {
+                Some("asked".to_owned())
+            }
+            Entry::ApprovalDecided {
+                call_id: id,
+                decision,
+                decided_by,
+                ..
+            } if id == call_id => Some(format!("{decision:?} by {decided_by:?}")),
+            Entry::ToolCallStarted { call_id: id, .. } if id == call_id => {
+                Some("started".to_owned())
+            }
+            Entry::ToolCallFinished {
+                call_id: id,
+                status,
+                ..
+            } if id == call_id => Some(format!("finished {status:?}")),
+            _ => None,
+        })
+        .collect()
+}
+
+fn result_of(entries: &[Entry], call_id: &str) -> String {
+    entries
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::ToolCallFinished {
+                call_id: id,
+                output,
+                ..
+            } if id == call_id => Some(output.clone()),
+            _ => None,
+        })
+        .expect("the call has a result")
+}
+
+fn is_question(entry: &Entry) -> bool {
+    matches!(entry, Entry::ApprovalRequested { .. })
+}
+
+#[tokio::test]
+async fn a_gated_call_asks_and_runs_once_when_the_person_allows_it() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let mut running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Ask, 600),
+        script(&["echo deploy"]),
+    );
+    let question = running.line_where(is_question).await;
+    let Entry::ApprovalRequested {
+        call_id,
+        input_sha256,
+        question,
+    } = question.entry
+    else {
+        unreachable!("the line was matched as a question");
+    };
+    assert_eq!(call_id, "call_1");
+    assert_eq!(
+        input_sha256,
+        sha256_hex(
+            &serde_json::to_vec(&json!({"command": "echo deploy"}))
+                .expect("a JSON value converts to JSON")
+        )
+    );
+    assert_eq!(
+        question,
+        Question::Command {
+            findings: vec![Finding::AskRule {
+                words: vec!["echo".to_owned(), "deploy".to_owned()],
+                from: "/home/example/.halter/policy.toml".to_owned(),
+            }],
+            script_files: Vec::new(),
+        }
+    );
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "Allowed by Person",
+            "started",
+            "finished Completed"
+        ]
+    );
+    assert_eq!(result_of(&entries, "call_1"), "exit code 0\ndeploy\n");
+}
+
+#[tokio::test]
+async fn a_call_the_person_refuses_never_starts_and_the_prompt_goes_on() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let mut running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Ask, 600),
+        script(&["echo deploy", "echo next"]),
+    );
+    running.line_where(is_question).await;
+    // An answer for another call, and a message, change nothing about the open question.
+    running
+        .send(Command::Decide {
+            call_id: "call_2".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    running
+        .send(Command::Message("use the staging site".to_owned()))
+        .await;
+    running
+        .line_where(|entry| matches!(entry, Entry::UserMessage { .. }))
+        .await;
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Refused,
+        })
+        .await;
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Refused by Person", "finished RefusedByBoundary"]
+    );
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        "Halter did not run this command. It matches the user's rule to ask first \
+         (`echo deploy`), and the user refused it. Do not try another way to do the same \
+         thing; ask the user how to go on."
+    );
+    assert_eq!(
+        call_lines(&entries, "call_2"),
+        ["started", "finished Completed"]
+    );
+}
+
+#[tokio::test]
+async fn the_refuse_and_allow_settings_answer_without_waiting() {
+    for (when_asked, decided, finished) in [
+        (
+            WhenAsked::Refuse,
+            "Refused by RefuseSetting",
+            "finished RefusedByBoundary",
+        ),
+        (
+            WhenAsked::Allow,
+            "Allowed by AllowSetting",
+            "finished Completed",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let clock = clock();
+        let running = Running::start(
+            setup(&scratch, &clock, when_asked, 600),
+            script(&["echo deploy"]),
+        );
+        let (end, entries) = running.end().await;
+        assert_eq!(end, EndReason::Completed);
+        let mut expected = vec!["asked", decided];
+        if when_asked == WhenAsked::Allow {
+            expected.push("started");
+        }
+        expected.push(finished);
+        assert_eq!(call_lines(&entries, "call_1"), expected, "{when_asked:?}");
+        let waited = entries.iter().find_map(|entry| match entry {
+            Entry::ApprovalDecided { waited_ms, .. } => Some(*waited_ms),
+            _ => None,
+        });
+        assert_eq!(waited, Some(0));
+    }
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Refuse, 600),
+        script(&["echo deploy"]),
+    );
+    let (_, entries) = running.end().await;
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        "Halter did not run this command. It matches the user's rule to ask first \
+         (`echo deploy`), and this run has nobody to approve it. Do not try another way to \
+         do the same thing; tell the user what you wanted to do."
+    );
+}
+
+#[tokio::test]
+async fn a_refuse_rule_refuses_with_no_question_even_under_allow() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Allow, 600),
+        script(&["echo wipe"]),
+    );
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("rule to refuse `echo wipe`"));
+}
+
+#[tokio::test]
+async fn a_cancel_while_asking_refuses_the_call_and_ends_the_prompt() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let mut running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Ask, 600),
+        script(&["echo deploy", "echo next"]),
+    );
+    running.line_where(is_question).await;
+    running.send(Command::Cancel).await;
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Cancelled);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Refused by Cancel", "finished RefusedByBoundary"]
+    );
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        "Halter did not run this command: the prompt was stopped while it waited for the \
+         user's answer."
+    );
+    assert_eq!(call_lines(&entries, "call_2"), ["finished NotRun"]);
+}
+
+#[tokio::test]
+async fn the_prompts_time_does_not_run_while_a_question_is_open() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let mut running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Ask, 60),
+        script(&["echo deploy", "echo next"]),
+    );
+    running.line_where(is_question).await;
+    clock.advance(Duration::from_secs(300));
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        call_lines(&entries, "call_2"),
+        ["started", "finished Completed"]
+    );
+    let waited = entries.iter().find_map(|entry| match entry {
+        Entry::ApprovalDecided { waited_ms, .. } => Some(*waited_ms),
+        _ => None,
+    });
+    assert_eq!(waited, Some(300_000));
+}
+
+#[tokio::test]
+async fn an_unreadable_command_asks_outside_the_sandbox_but_not_under_refuse() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Allow, 600),
+        script(&["eval \"echo $HOME\""]),
+    );
+    let (_, entries) = running.end().await;
+    let question = entries.iter().find_map(|entry| match entry {
+        Entry::ApprovalRequested { question, .. } => Some(question.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        question,
+        Some(Question::Command {
+            findings: vec![Finding::Unreadable {
+                reason: UnreadableReason::RunsBuiltText
+            }],
+            script_files: Vec::new(),
+        })
+    );
+
+    let scratch = Scratch::new();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Refuse, 600),
+        script(&["eval \"echo $HOME\""]),
+    );
+    let (_, entries) = running.end().await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["started", "finished Completed"]
+    );
+}
+
+#[tokio::test]
+async fn every_sender_going_away_refuses_an_open_question() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let mut running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Ask, 600),
+        script(&["echo deploy"]),
+    );
+    running.line_where(is_question).await;
+    let (dead_end, _) = tokio::sync::mpsc::channel(1);
+    drop(std::mem::replace(&mut running.handle.commands, dead_end));
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Cancelled);
+    assert_eq!(
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::ApprovalDecided { decided_by, .. } => Some(*decided_by),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [DecidedBy::Cancel]
+    );
+}
