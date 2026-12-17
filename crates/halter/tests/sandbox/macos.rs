@@ -1,7 +1,11 @@
 //! What only the macOS sandbox does: Unix sockets only in the workspace, no view of Halter's
 //! own process, and a temporary folder named by TMPDIR.
 
-use crate::support::{Scratch, exit_code, without_and_with};
+use std::time::Duration;
+
+use halter_core::tool::shell::Ending;
+
+use crate::support::{Scratch, exit_code, run_letting_time_pass, without_and_with};
 
 #[tokio::test]
 async fn a_unix_socket_outside_the_workspace_cannot_be_made() {
@@ -137,6 +141,32 @@ async fn a_background_job_ends_with_its_command() {
     crate::support::run(&mut shell, "(sleep 0.3; touch late) > /dev/null 2>&1 &").await;
     let check = crate::support::run(&mut shell, "sleep 0.6; test -e late").await;
     assert_ne!(exit_code(&check), 0);
+}
+
+#[tokio::test]
+async fn a_job_that_leaves_the_group_ends_with_its_command() {
+    let scratch = Scratch::new();
+    let mut shell = scratch.sandboxed();
+    // The job starts a session of its own, so a kill sent to the command's group misses it.
+    let leave = "python3 -c 'import os, sys, time\n\
+        if os.fork(): sys.exit(0)\n\
+        os.setsid(); time.sleep(0.3); open(\"late\", \"w\")' > /dev/null 2>&1 &";
+    crate::support::run(&mut shell, leave).await;
+    let check = crate::support::run(&mut shell, "sleep 0.6; test -e late").await;
+    assert_ne!(exit_code(&check), 0, "{}", check.output);
+}
+
+#[tokio::test]
+async fn a_job_that_leaves_the_group_ends_when_its_command_is_stopped() {
+    let scratch = Scratch::new();
+    let template = "python3 -c 'import os, sys, time\n\
+        if os.fork(): sys.exit(0)\n\
+        os.setsid(); time.sleep(0.3); open(\"late\", \"w\")' > /dev/null 2>&1 & READY; sleep 30";
+    let waits = [crate::support::LIMIT_DURATION];
+    let stopped = run_letting_time_pass(&scratch, template, &waits, Duration::from_secs(3)).await;
+    assert_eq!(stopped.ending, Ending::TimedOut(crate::support::LIMIT));
+    let check = crate::support::run(&mut scratch.sandboxed(), "sleep 0.6; test -e late").await;
+    assert_ne!(exit_code(&check), 0, "{}", check.output);
 }
 
 #[tokio::test]

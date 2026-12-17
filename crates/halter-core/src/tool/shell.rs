@@ -196,9 +196,9 @@ enum Launch {
     /// As Halter's own child, with Halter's environment less the hidden variables.
     Plain,
     /// Through `sandbox-exec` with a Seatbelt profile, with only the variables given. It
-    /// replaces itself with bash, so everything else is as for a plain command, but that the
-    /// jobs left in the command's group are killed when bash exits. A job that leaves the
-    /// group with `setsid` is not, and stays held by the profile.
+    /// replaces itself with the halter binary's hidden mode, which starts bash in the same
+    /// group, so everything else is as for a plain command, but that every process the
+    /// command left in the sandbox, in the group or out of it, ends when bash exits.
     Seatbelt {
         seatbelt: Seatbelt,
         environment: Vec<(OsString, OsString)>,
@@ -372,8 +372,7 @@ impl Shell {
                 environment,
             } => {
                 let mut bash = Command::new(SANDBOX_EXEC);
-                bash.args(seatbelt.arguments())
-                    .arg("bash")
+                bash.args(seatbelt.arguments(GRACE.as_millis()))
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)));
                 bash

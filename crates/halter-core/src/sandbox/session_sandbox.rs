@@ -29,7 +29,10 @@ pub enum SandboxProgram {
         entry: PathBuf,
     },
     /// `sandbox-exec` with a Seatbelt profile, on macOS.
-    Seatbelt,
+    Seatbelt {
+        /// The `halter` binary, which runs first under the profile to start each command.
+        entry: PathBuf,
+    },
 }
 
 /// How the commands start: in a fresh bubblewrap sandbox each, or under a Seatbelt profile.
@@ -91,13 +94,16 @@ impl SessionSandbox {
                     },
                 )
             }
-            SandboxProgram::Seatbelt => (
-                Launcher::Seatbelt(Seatbelt::new(&rules)),
-                SandboxTool {
-                    name: SANDBOX_EXEC.to_owned(),
-                    version: "unknown".to_owned(),
-                },
-            ),
+            SandboxProgram::Seatbelt { entry } => {
+                rules.check_outside_writable("the halter binary", &entry)?;
+                (
+                    Launcher::Seatbelt(Seatbelt::new(&rules, &entry)),
+                    SandboxTool {
+                        name: SANDBOX_EXEC.to_owned(),
+                        version: "unknown".to_owned(),
+                    },
+                )
+            }
         };
         Ok(SessionSandbox {
             rules,

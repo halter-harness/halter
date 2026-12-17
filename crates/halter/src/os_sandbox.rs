@@ -169,12 +169,10 @@ fn sandbox_program() -> Result<SandboxProgram, String> {
 }
 
 #[cfg(target_os = "macos")]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the Linux version can fail, and both share one signature"
-)]
 fn sandbox_program() -> Result<SandboxProgram, String> {
-    Ok(SandboxProgram::Seatbelt)
+    let entry = std::env::current_exe()
+        .map_err(|error| format!("cannot find the halter binary: {error}"))?;
+    Ok(SandboxProgram::Seatbelt { entry })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
