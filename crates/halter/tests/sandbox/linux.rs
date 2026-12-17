@@ -9,9 +9,7 @@ use std::time::Duration;
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::tool::shell::{Ending, Shell, ShellRun};
 
-use crate::support::{
-    LIMIT, Scratch, check, clock, environment, exit_code, run, run_as_check, unwatched,
-};
+use crate::support::{LIMIT, Scratch, check, clock, environment, exit_code, run, unwatched};
 
 #[tokio::test]
 async fn an_exit_code_over_128_is_not_taken_for_a_signal() {
@@ -247,4 +245,9 @@ async fn a_sandbox_that_cannot_start_fails_the_start_up_check_with_the_fixes() {
     let shell = Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs());
     let error = check(&scratch, shell, &rules).await.unwrap_err();
     assert!(error.to_string().contains("--sandbox outside"), "{error}");
+}
+
+async fn run_as_check(scratch: &Scratch, command: &str) -> String {
+    let run = run(&mut scratch.sandboxed(), command).await;
+    run.output.lines().nth(1).unwrap_or_default().to_owned()
 }

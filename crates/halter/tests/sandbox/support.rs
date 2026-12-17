@@ -158,11 +158,6 @@ pub(crate) fn exit_code(run: &ShellRun) -> i32 {
     }
 }
 
-pub(crate) async fn run_as_check(scratch: &Scratch, command: &str) -> String {
-    let run = run(&mut scratch.sandboxed(), command).await;
-    run.output.lines().nth(1).unwrap_or_default().to_owned()
-}
-
 /// Runs the start-up check in `shell`, with the scratch home standing for Halter's home.
 pub(crate) async fn check(
     scratch: &Scratch,
