@@ -293,6 +293,8 @@ def test_every_lost_and_cancelled_class_is_resumed_and_no_graded_one():
     resumed = {"AgentAuthenticationError", "VerifierTimeoutError", "ApiRateLimitError"}
     # Naming any class replaces Harbor's default, which is to run cancelled trials again.
     assert resumed | {"CancelledError"} <= set(RESUMED_CLASSES)
+    # A sandbox that failed to start, as on a registry error, never ran the agent.
+    assert "RuntimeError" in RESUMED_CLASSES
     for kept in ("NonZeroAgentExitCodeError", "AgentTimeoutError", "ContextWindowExceededError"):
         assert kept not in RESUMED_CLASSES
 

@@ -73,6 +73,11 @@ SCW_SECRET_KEY=$key"
 fi
 
 (cd "$repo/python" && uv run harbor auth login --no-browser)
+# Harbor Hub keeps uploads under the account's username, and refuses every upload until one is
+# claimed. Without uploads halter-end-batch keeps the server, so a batch would never end.
+until (cd "$repo/python" && uv run harbor auth org list -q | grep -q .); do
+  read -rp "Claim a Harbor username at https://hub.harborframework.com/onboarding/username, then press Enter: " _
+done
 # Signed-in pulls get twice the anonymous limit, and Terminal-Bench alone has 89 images.
 read -rp "Docker Hub user name (leave empty to pull without signing in): " docker_user
 if [ -n "$docker_user" ]; then
