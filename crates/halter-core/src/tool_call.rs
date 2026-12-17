@@ -35,6 +35,8 @@ pub(crate) enum Checked {
         command: String,
         /// The command's own time limit.
         limit: Duration,
+        /// The granted credentials the call lists, which the command gets.
+        grants: Vec<String>,
     },
     /// An edit.
     Edit {
@@ -52,6 +54,10 @@ pub(crate) enum Checked {
 struct ShellInput {
     command: String,
     timeout_seconds: Option<u64>,
+    // Only the `os` setting's spec offers it. A call that lists a name in another setting
+    // is refused by the gate, since that session has no grants.
+    #[serde(default)]
+    grants: Vec<String>,
 }
 
 /// The tool calls in a reply, in the order the model wrote them, each checked.
@@ -102,6 +108,7 @@ fn check(name: &str, input: &serde_json::Value) -> Checked {
                     input: input.clone(),
                     command: shell.command,
                     limit: Duration::from_secs(seconds),
+                    grants: shell.grants,
                 }
             }
         },

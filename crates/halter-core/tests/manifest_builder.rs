@@ -58,6 +58,7 @@ fn build_in(
         limits,
         "/made-up/workspace".to_owned(),
         sandbox,
+        &[],
     )
 }
 

@@ -18,6 +18,7 @@ mod destructive_list;
 pub mod event;
 pub mod gate;
 pub mod gate_environment;
+pub mod grant;
 pub mod grant_use;
 pub mod host_rule;
 mod http_delete;

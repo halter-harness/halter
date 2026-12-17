@@ -23,6 +23,7 @@ use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::event::ToolStatus;
+use crate::grant::Mask;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
@@ -187,7 +188,6 @@ impl ShellRun {
 /// A job a command starts with `&` keeps running after its call returns. Its output is read and
 /// thrown away until it closes, so a job that prints is not killed by a closed pipe. Dropping
 /// the shell stops that reading, and such a job then dies the next time it prints.
-#[derive(Debug)]
 pub struct Shell {
     workspace: PathBuf,
     hidden_env: Vec<String>,
@@ -197,6 +197,28 @@ pub struct Shell {
     /// The session's proxy, kept running for as long as this shell can start commands that
     /// use it.
     proxy: Option<Arc<RunningProxy>>,
+    /// Replaces the granted credentials' values in every command's output.
+    mask: Mask,
+    /// The granted credentials the next command gets, and only that one.
+    granted_next: Vec<(OsString, OsString)>,
+}
+
+// The granted values are secrets, so `Debug` names the variables and leaves the values out.
+impl fmt::Debug for Shell {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let granted_next: Vec<&OsString> = self.granted_next.iter().map(|(name, _)| name).collect();
+        formatter
+            .debug_struct("Shell")
+            .field("workspace", &self.workspace)
+            .field("hidden_env", &self.hidden_env)
+            .field("outputs", &self.outputs)
+            .field("leftover_output", &self.leftover_output)
+            .field("launch", &self.launch)
+            .field("proxy", &self.proxy)
+            .field("mask", &self.mask)
+            .field("granted_next", &granted_next)
+            .finish()
+    }
 }
 
 /// How a command is started.
@@ -232,6 +254,8 @@ impl Shell {
             leftover_output: JoinSet::new(),
             launch: Launch::Plain,
             proxy: None,
+            mask: Mask::default(),
+            granted_next: Vec::new(),
         }
     }
 
@@ -254,7 +278,22 @@ impl Shell {
                 environment,
             },
             proxy: None,
+            mask: Mask::default(),
+            granted_next: Vec::new(),
         }
+    }
+
+    /// This shell, replacing the values `mask` knows in every command's output.
+    #[must_use]
+    pub(crate) fn masking(mut self, mask: Mask) -> Shell {
+        self.mask = mask;
+        self
+    }
+
+    /// Passes `variables`, the granted credentials a call listed, to the next command `run`
+    /// starts and to no later one.
+    pub(crate) fn grant_next(&mut self, variables: Vec<(OsString, OsString)>) {
+        self.granted_next = variables;
     }
 
     /// This shell, holding `proxy` open until the shell is dropped, since its commands are
@@ -286,6 +325,8 @@ impl Shell {
                 environment,
             },
             proxy: None,
+            mask: Mask::default(),
+            granted_next: Vec::new(),
         }
     }
 
@@ -331,6 +372,8 @@ impl Shell {
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
+        let mask = self.mask.fresh();
+        let granted = std::mem::take(&mut self.granted_next);
         let (ending, capped) = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
@@ -338,10 +381,11 @@ impl Shell {
             {
                 (Ending::CouldNotStart(problem), Capped::default())
             }
-            Launch::Plain | Launch::Seatbelt { .. } => match self.start(command) {
+            Launch::Plain | Launch::Seatbelt { .. } => match self.start(command, &granted) {
                 Ok(running) => {
-                    let (ending, capped, still_open) =
-                        running.finish(limit, clock, cancel, saver, &mut live).await;
+                    let (ending, capped, still_open) = running
+                        .finish(limit, clock, cancel, saver, mask, &mut live)
+                        .await;
                     if let Some(output) = still_open {
                         self.leftover_output.spawn(discard(output));
                     }
@@ -353,16 +397,20 @@ impl Shell {
                 bubblewrap,
                 environment,
             } => {
+                let environment: Vec<(OsString, OsString)> =
+                    environment.iter().chain(&granted).cloned().collect();
                 let sandboxed = bubblewrap_run::Sandboxed {
                     bubblewrap,
-                    environment,
+                    environment: &environment,
                     outputs: self.outputs.path(),
                 };
                 match bubblewrap.start(GRACE.as_millis()) {
                     Ok(start) => {
                         let run = match bubblewrap_run::start(&sandboxed, &start, command) {
                             Ok(running) => {
-                                running.finish(limit, clock, cancel, saver, &mut live).await
+                                running
+                                    .finish(limit, clock, cancel, saver, mask, &mut live)
+                                    .await
                             }
                             Err(ending) => (ending, Capped::default()),
                         };
@@ -462,7 +510,7 @@ impl Shell {
     }
 
     /// Starts bash and its watchdog, or says how the command ended without running.
-    fn start(&self, command: &str) -> Result<Running, Ending> {
+    fn start(&self, command: &str, granted: &[(OsString, OsString)]) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
         let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
@@ -482,6 +530,7 @@ impl Shell {
             .stderr(writer)
             .env(GIT_PROMPT_VARIABLE, "0")
             .env(OUTPUTS_VARIABLE, self.outputs.path())
+            .envs(granted.iter().map(|(name, value)| (name, value)))
             .process_group(0);
         // A sandboxed command starts from the clean environment, which holds no startup script.
         if let Launch::Plain = self.launch
@@ -577,9 +626,10 @@ impl Running {
         clock: &impl Clock,
         cancel: impl Future<Output = ()>,
         saver: OutputSaver,
+        mask: Mask,
         live: &mut LiveOutput,
     ) -> (Ending, Capped, Option<Receiver>) {
-        let mut cap = OutputCap::new(saver);
+        let mut cap = OutputCap::new(saver, mask);
         let mut reading = Reading::Open;
         let ending = {
             let mut read = pin!(read_into(&mut self.output, &mut cap, live));
@@ -625,6 +675,7 @@ impl Running {
         if let Reading::Ended(Err(error)) = &reading {
             cap.note_read_error(error);
         }
+        cap.end(live);
         let still_open = reading.is_open().then_some(self.output);
         (ending, cap.finish(), still_open)
     }
@@ -706,8 +757,8 @@ async fn read_into(
         match pipe.read(&mut buffer).await {
             Ok(0) => return Ok(()),
             Ok(count) => {
-                cap.push(&buffer[..count]);
-                live.push(&buffer[..count]);
+                let shown = cap.push(&buffer[..count]);
+                live.push(&shown);
             }
             Err(error) => return Err(error),
         }
@@ -889,6 +940,7 @@ impl Default for Capped {
 #[derive(Debug)]
 struct OutputCap {
     saver: OutputSaver,
+    mask: Mask,
     head: Vec<u8>,
     // The last bytes after the head, oldest first once rotated by `start`.
     tail: Vec<u8>,
@@ -898,9 +950,10 @@ struct OutputCap {
 }
 
 impl OutputCap {
-    fn new(saver: OutputSaver) -> OutputCap {
+    fn new(saver: OutputSaver, mask: Mask) -> OutputCap {
         OutputCap {
             saver,
+            mask,
             head: Vec::new(),
             tail: Vec::new(),
             start: 0,
@@ -909,7 +962,22 @@ impl OutputCap {
         }
     }
 
-    fn push(&mut self, mut bytes: &[u8]) {
+    /// Takes the next bytes of the output and returns them with granted values masked, as
+    /// they are kept and saved. The end of a value may be held back until the next bytes come.
+    fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let shown = self.mask.push(bytes);
+        self.keep(&shown);
+        shown
+    }
+
+    /// Ends the output: keeps what the mask held back, and passes it to `live` too.
+    fn end(&mut self, live: &mut LiveOutput) {
+        let held = self.mask.end();
+        self.keep(&held);
+        live.push(&held);
+    }
+
+    fn keep(&mut self, mut bytes: &[u8]) {
         self.saver.push(bytes);
         self.total += bytes.len() as u64;
         let room = KEPT_BYTES - self.head.len();
@@ -1224,7 +1292,10 @@ mod tests {
             per_session: 0,
         };
         let folder = OutputFolder::new(Path::new("/nonexistent-halter-session"), limits);
-        OutputCap::new(folder.saver(1).shown_whole_up_to(2 * KEPT_BYTES))
+        OutputCap::new(
+            folder.saver(1).shown_whole_up_to(2 * KEPT_BYTES),
+            Mask::default(),
+        )
     }
 
     /// The line for `left_out` bytes cut from an output that `cap_with_no_room` could not save.
@@ -1241,6 +1312,83 @@ mod tests {
             cap.push(chunk);
         }
         cap.finish()
+    }
+
+    /// The mask for a made-up `CI_TOKEN` granted to the session.
+    fn token_mask(token: &str) -> Mask {
+        crate::grant::Grants::new(
+            &["CI_TOKEN".to_owned()],
+            [(OsString::from("CI_TOKEN"), OsString::from(token))],
+            &std::collections::BTreeMap::new(),
+            &[],
+            &[],
+        )
+        .unwrap()
+        .mask()
+    }
+
+    #[test]
+    fn debug_output_names_the_next_grant_and_hides_its_value() {
+        let mut shell = Shell::new(
+            PathBuf::from("/nowhere"),
+            Vec::new(),
+            OutputFolder::new(Path::new("/nowhere/outputs"), OutputLimits::DEFAULT),
+        );
+        shell.grant_next(vec![(
+            OsString::from("CI_TOKEN"),
+            OsString::from("made-up-ci-token-0123456789"),
+        )]);
+
+        let shown = format!("{shell:?}");
+
+        assert!(shown.contains("granted_next: [\"CI_TOKEN\"]"), "{shown}");
+        assert!(!shown.contains("made-up-ci-token"), "{shown}");
+    }
+
+    #[test]
+    fn a_granted_value_is_masked_in_the_text_the_saved_file_and_the_live_output() {
+        const TOKEN: &str = "made-up-ci-token-0123456789";
+        let folder = std::env::temp_dir().join(format!("halter-mask-{}", std::process::id()));
+        // A folder left by an earlier run would hold an old file; none is fine too.
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let outputs = OutputFolder::new(&folder, OutputLimits::DEFAULT);
+        let mut cap = OutputCap::new(
+            outputs.saver(1).shown_whole_up_to(2 * KEPT_BYTES),
+            token_mask(TOKEN),
+        );
+        let (mut live, mut pieces) = LiveOutput::channel(16);
+        let filler = "x".repeat(2 * KEPT_BYTES);
+        let whole = format!("start {TOKEN} {filler} middle {TOKEN} {filler} end {TOKEN}");
+        // Each piece but the last ends part way through a value, so the mask must carry the
+        // value's start over to the next piece. Few pieces, as reads of 8 KiB would give.
+        let mut cuts: Vec<usize> = whole.match_indices(TOKEN).map(|(at, _)| at + 5).collect();
+        cuts.push(whole.len());
+        let mut from = 0;
+        for cut in cuts {
+            let shown = cap.push(&whole.as_bytes()[from..cut]);
+            live.push(&shown);
+            from = cut;
+        }
+        cap.end(&mut live);
+        live.finish();
+        let capped = cap.finish();
+        let mut watched = String::new();
+        while let Ok(piece) = pieces.try_recv() {
+            watched.push_str(&piece.text);
+        }
+        let Saved::File { name, .. } = &capped.saved else {
+            panic!("the long output was not saved: {:?}", capped.saved);
+        };
+        let saved = std::fs::read_to_string(outputs.path().join(name)).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        for (place, text) in [("text", &capped.text), ("live", &watched), ("file", &saved)] {
+            assert!(!text.contains(TOKEN), "{place} holds the value");
+            assert!(text.contains("start [CI_TOKEN]"), "{place}");
+            assert!(text.ends_with("end [CI_TOKEN]"), "{place}");
+        }
+        assert!(saved.contains("middle [CI_TOKEN]"));
+        assert!(watched.contains("middle [CI_TOKEN]"));
     }
 
     #[test]

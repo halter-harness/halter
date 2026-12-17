@@ -94,7 +94,7 @@ pub enum ManifestError {
 
 impl Manifest {
     /// Builds a new session's manifest, with this build's prompt and tools for a session in
-    /// `sandbox`. Its mode is headless; a session that stays open sets `mode` afterwards.
+    /// `sandbox` with the credentials named in `granted`. Its mode is headless; a session that stays open sets `mode` afterwards.
     ///
     /// The profile is checked again, since a flag may have replaced one of its values, and its
     /// hash is taken as it is now.
@@ -105,6 +105,7 @@ impl Manifest {
         limits: Limits,
         workspace: String,
         sandbox: SandboxSetting,
+        granted: &[String],
     ) -> Result<Manifest, ManifestError> {
         profile.check()?;
         check_cost_cap(&profile, &limits)?;
@@ -115,7 +116,7 @@ impl Manifest {
             halter,
             profile_sha256: profile.sha256(),
             profile,
-            prompt: system_prompt(sandbox),
+            prompt: system_prompt(sandbox, granted),
             tools: tool_specs(sandbox),
             limits,
             workspace,
