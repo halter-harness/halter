@@ -1,0 +1,37 @@
+schema_version = 2
+kind = "comparison"
+title = "The same Halter build as both arms on every development task"
+hypothesis = """
+Two copies of one build differ only by chance, so the comparison should end not-proven, and the
+relabelling check should keep between 3% and 7% of its random deals of the two arms. If it keeps
+more, the keep rule passes changes that do nothing too often at this size, and it has to be fixed
+before any screen is trusted. The run also measures how often one build disagrees with itself on
+a task, and the cost and minutes of a trial, which the screens are planned from. The build is the
+one the pilot ran.
+"""
+change = "None. The same build and profile on both arms."
+claim = "score"
+expected_effect_points = 0.0
+tries_per_task = 3
+sandbox = "docker"
+cost_cap_usd = 45.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
