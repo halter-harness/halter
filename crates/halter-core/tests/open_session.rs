@@ -126,6 +126,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         sandbox: SandboxSetting::Outside,
         policy: Policy::default(),
         environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
+        os_sandbox: None,
     }
 }
 
@@ -627,6 +628,7 @@ async fn a_session_cut_after_any_line_with_a_message_mid_run_resumes_to_the_same
             clock: clock(),
             policy: Policy::default(),
             environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
+            os_sandbox: None,
         };
         let mut handle = resume(
             stopped,

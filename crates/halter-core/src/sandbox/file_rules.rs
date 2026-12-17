@@ -117,6 +117,10 @@ impl FileRules {
         writable.extend(policy.writable.iter().cloned());
         let mut hidden = built_in_hidden(&paths.home);
         hidden.push(paths.halter_home.clone());
+        // A sessions folder given on the command line can lie outside Halter's home.
+        if !paths.session_folder.starts_with(&paths.halter_home) {
+            hidden.push(paths.session_folder.clone());
+        }
         hidden.extend(policy.hidden.iter().cloned());
         let rules = FileRules {
             workspace: paths.workspace.clone(),

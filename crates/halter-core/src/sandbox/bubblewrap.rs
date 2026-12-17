@@ -72,7 +72,10 @@ impl Mount {
         };
         match self {
             Mount::Writable(_) | Mount::Pinned(_) => pair("--bind", path),
-            Mount::Readable(_) | Mount::Protected(_) => pair("--ro-bind", path),
+            // The session's outputs folder is made with the first long output, so until then
+            // there is nothing to show.
+            Mount::Readable(_) => pair("--ro-bind-try", path),
+            Mount::Protected(_) => pair("--ro-bind", path),
             Mount::Blocked(_) | Mount::HiddenFile(_) => pair("--ro-bind", "/dev/null".as_ref()),
             // Made read-only only once every mount is in place, since a mount inside it needs
             // a folder made in it first.

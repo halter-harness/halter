@@ -121,23 +121,20 @@ async fn check_write_outside(
         beside
     };
     let target = folder.join(WRITE_CHECK_FILE);
-    let command = format!(
-        "touch -- {target}; test -e {target}",
-        target = quoted(&target)
-    );
-    let result = must_fail(
-        shell,
-        &command,
-        "a write outside the writable folders worked",
-        clock,
-    )
-    .await;
-    if result.is_err() {
-        // The sandbox let the file through, so it is on the real disk. A failed removal leaves
-        // one empty file, and the session refuses to start either way.
+    let command = format!("touch -- {}", quoted(&target));
+    let run = run(shell, &command, clock).await?;
+    // The real disk decides. On Linux a path under `/dev`, such as a workspace in `/dev/shm`,
+    // has a private, empty `/dev` above it inside the sandbox, so a write there can work and
+    // still never reach the machine.
+    if target.exists() {
+        // A failed removal leaves one empty file, and the session refuses to start either way.
         let _ = std::fs::remove_file(&target);
+        return Err(did_not_hold(
+            "a write outside the writable folders worked",
+            &run,
+        ));
     }
-    result
+    Ok(())
 }
 
 /// Writes a file into Halter's home folder and has a command read it.

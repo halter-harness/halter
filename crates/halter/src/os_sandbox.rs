@@ -1,0 +1,206 @@
+//! Sets up and checks a session's sandbox in the `os` setting, before the session starts.
+
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use halter_core::clock::SystemClock;
+use halter_core::policy::Policy;
+use halter_core::sandbox::file_rules::SessionPaths;
+use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
+use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::sha256::sha256_hex;
+use halter_core::tool::output_file::OUTPUTS_FOLDER;
+
+use crate::exit::Outcome;
+use crate::halter_home::{halter_home, home_folder};
+
+/// Where a session's sandbox is, and what it holds.
+pub(crate) struct SandboxPlaces<'a> {
+    /// The workspace, with no links in its path.
+    pub(crate) workspace: &'a Path,
+    /// The folder that holds the session folders.
+    pub(crate) sessions_dir: &'a Path,
+    /// The session's id.
+    pub(crate) session_id: &'a str,
+    /// The profile file.
+    pub(crate) profile: &'a Path,
+}
+
+/// The checked sandbox for a session in `setting`, or none in the `outside` setting.
+///
+/// Fails with a message that names the fix when the sandbox cannot be set up, cannot start or
+/// does not hold. The variables named in `hidden_env` never reach a command.
+pub(crate) fn checked_sandbox(
+    setting: SandboxSetting,
+    places: &SandboxPlaces<'_>,
+    policy: &Policy,
+    hidden_env: &[String],
+) -> Result<Option<SessionSandbox>, Outcome> {
+    match setting {
+        SandboxSetting::Outside => Ok(None),
+        SandboxSetting::Os => {
+            let sandbox = session_sandbox(places, policy, hidden_env)?;
+            check(&sandbox)?;
+            Ok(Some(sandbox))
+        }
+    }
+}
+
+/// Removes the session's temporary folder, once the session no longer runs commands. A failure
+/// leaves a folder in Halter's home, which the next run of the same session uses again.
+pub(crate) fn remove_session_temp(session_id: &str) {
+    if let Ok(halter_home) = halter_home() {
+        // `remove_dir_all` does not follow links, so a link a command left there is removed
+        // and not what it points at.
+        let _ = fs::remove_dir_all(temp_folder(&halter_home, session_id));
+    }
+}
+
+fn session_sandbox(
+    places: &SandboxPlaces<'_>,
+    policy: &Policy,
+    hidden_env: &[String],
+) -> Result<SessionSandbox, Outcome> {
+    let cannot = |problem: String| Outcome::CannotRun(format!("the os sandbox: {problem}"));
+    let halter_home = halter_home().map_err(cannot)?;
+    let home = home_folder().ok_or_else(|| cannot("HOME is not set".to_owned()))?;
+    let temp = temp_folder(&halter_home, places.session_id);
+    let cache = cache_folder(&halter_home, places.workspace);
+    for folder in [&temp, &cache] {
+        private_folder(folder)
+            .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
+    }
+    let session_folder = places.sessions_dir.join(places.session_id);
+    let paths = SessionPaths {
+        workspace: places.workspace.to_owned(),
+        temp,
+        cache,
+        home,
+        halter_home,
+        outputs: session_folder.join(OUTPUTS_FOLDER),
+        session_folder,
+        profile: places.profile.to_owned(),
+    };
+    let program = sandbox_program().map_err(cannot)?;
+    SessionSandbox::new(program, &paths, policy, hidden_env, std::env::vars_os())
+        .map_err(|error| cannot(error.to_string()))
+}
+
+/// Runs the start-up checks on a runtime of their own, on this thread, so every sandbox they
+/// start is tied to a thread that waits for it.
+fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
+    let checked = runtime.block_on(sandbox.check(&SystemClock));
+    checked.map_err(|error| Outcome::CannotRun(error.to_string()))
+}
+
+/// The session's temporary folder, inside Halter's home so commands see no other session's.
+fn temp_folder(halter_home: &Path, session_id: &str) -> PathBuf {
+    halter_home.join("temp").join(session_id)
+}
+
+/// The project's cache folder: the workspace's name, for a person reading the folder, and a
+/// hash of its whole path, so two projects with the same name never share packages.
+fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
+    let name: String = workspace
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let hash = sha256_hex(workspace.as_os_str().as_encoded_bytes());
+    halter_home
+        .join("cache")
+        .join(format!("{name}-{}", &hash[..12]))
+}
+
+/// Makes `folder` and its parents, readable by the user only.
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+}
+
+#[cfg(target_os = "linux")]
+fn sandbox_program() -> Result<SandboxProgram, String> {
+    let program = on_path("bwrap").ok_or_else(|| {
+        "bubblewrap is not installed: install the bubblewrap package, or run with --sandbox \
+         outside inside a container"
+            .to_owned()
+    })?;
+    let version = std::process::Command::new(&program)
+        .arg("--version")
+        .output()
+        .map_err(|error| format!("cannot run {}: {error}", program.display()))?;
+    let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+    let entry = std::env::current_exe()
+        .map_err(|error| format!("cannot find the halter binary: {error}"))?;
+    Ok(SandboxProgram::Bubblewrap {
+        program,
+        version: if version.is_empty() {
+            "unknown".to_owned()
+        } else {
+            version
+        },
+        entry,
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Linux version can fail, and both share one signature"
+)]
+fn sandbox_program() -> Result<SandboxProgram, String> {
+    Ok(SandboxProgram::Seatbelt)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn sandbox_program() -> Result<SandboxProgram, String> {
+    Err("this system has no sandbox Halter can use".to_owned())
+}
+
+/// The first file called `name` in a folder on `PATH`.
+#[cfg(target_os = "linux")]
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|file| file.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_folder_names_the_project_and_tells_two_of_the_same_name_apart() {
+        let home = Path::new("/h/.halter");
+        let one = cache_folder(home, Path::new("/work/my app"));
+        let two = cache_folder(home, Path::new("/other/my app"));
+        assert!(one.starts_with("/h/.halter/cache"));
+        let name = one.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("my-app-"), "{name}");
+        assert_eq!(name.len(), "my-app-".len() + 12);
+        assert_ne!(one, two);
+    }
+
+    #[test]
+    fn each_session_has_its_own_temporary_folder() {
+        let home = Path::new("/h/.halter");
+        assert_eq!(temp_folder(home, "s1"), Path::new("/h/.halter/temp/s1"));
+        assert_ne!(temp_folder(home, "s1"), temp_folder(home, "s2"));
+    }
+}

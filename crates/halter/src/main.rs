@@ -9,6 +9,7 @@ mod halter_home;
 mod meter;
 mod meter_line;
 mod model_catalog;
+mod os_sandbox;
 mod output;
 mod policy_file;
 mod price_list;

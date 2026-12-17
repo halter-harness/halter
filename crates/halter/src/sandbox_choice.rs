@@ -12,6 +12,8 @@ pub(crate) enum SandboxChoice {
     /// A container or a virtual machine around Halter holds the commands, so Halter adds no
     /// sandbox of its own.
     Outside,
+    /// The operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS.
+    Os,
 }
 
 /// The sandbox a new session uses: the flag's, else the policy's, else `outside`. Fails with a
@@ -22,13 +24,14 @@ pub(crate) fn sandbox_setting(
 ) -> Result<SandboxSetting, Outcome> {
     let setting = match flag {
         Some(SandboxChoice::Outside) => SandboxSetting::Outside,
+        Some(SandboxChoice::Os) => SandboxSetting::Os,
         None => policy.sandbox.unwrap_or(SandboxSetting::Outside),
     };
     match setting {
         SandboxSetting::Outside => Ok(setting),
+        SandboxSetting::Os if cfg!(any(target_os = "linux", target_os = "macos")) => Ok(setting),
         SandboxSetting::Os => Err(Outcome::CannotRun(
-            "the policy file sets sandbox = \"os\", and this system has no sandbox Halter can \
-             use; set sandbox = \"outside\" when a container or a virtual machine holds Halter, \
+            "the os setting needs a sandbox, and this system has none Halter can use; set sandbox = \"outside\" when a container or a virtual machine holds Halter, \
              or pass --sandbox outside"
                 .to_owned(),
         )),

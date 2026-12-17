@@ -71,7 +71,7 @@ pub(super) fn start(sandboxed: &Sandboxed<'_>, command: &str) -> Result<Running,
                 .iter()
                 .map(|(name, value)| (name, value)),
         )
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env(super::GIT_PROMPT_VARIABLE, "0")
         .env(OUTPUTS_VARIABLE, sandboxed.outputs)
         .stdin(stop_reader)
         .stdout(output_writer)
