@@ -33,7 +33,7 @@ Two counts need explaining:
 | terminal-bench/qemu-alpine-ssh | oracle scored 0 twice | The same Debian 11 404s |
 | terminal-bench/git-multibranch | oracle error twice | The solution calls `tmux`, which the image lacks |
 | terminal-bench/mcmc-sampling-stan | oracle error twice | The solution loads the R package `rstan`, which the image lacks |
-| terminal-bench/protein-assembly | oracle error twice | The solution's output fails the grader's translation check |
+| terminal-bench/protein-assembly | oracle error twice | The solution's own DNA optimizer can't meet its translation constraint, exits with an error and writes no output |
 | datacurve/eicrud-keyset-pagination-cursor | oracle scored 0 twice | 0 of 14 target tests pass after the reference solution |
 
 ## The split
