@@ -15,9 +15,10 @@ live check measured.
 ## 2026-12-17, the sandbox, system prompt version 1
 
 A session in the `os` setting runs its commands in the operating system's sandbox. Its system
-prompt gains a paragraph after the base text that says what the sandbox stops and that a
-refused action is reported, not worked around, and on macOS one line more on the machine's own
-ports. Its shell tool says a background job is stopped when the call returns, since the sandbox
+prompt gains a paragraph after the base text that says what the sandbox stops, that commands
+have no network, and that a refused action is reported, not worked around, and on macOS one
+line more on the machine's own ports. The version stays 1: it names the base text, and line 0's
+sandbox setting and the hash tell the two texts apart. Its shell tool says a background job is stopped when the call returns, since the sandbox
 stops it. The `outside` setting sends the same texts as before, byte for byte.
 
 | Text | Bytes | Tokens | SHA-256 |
@@ -34,7 +35,7 @@ stops it. The `outside` setting sends the same texts as before, byte for byte.
 | Closing line of the project instructions | 26 | not measured yet | 75ecd5250765ccafe6d89d53b2911da95a20fd651349840b0e490d174d91a274 |
 | Note for cut project instructions | 55 | not measured yet | 986303039f2c126a2dda136a8f101b30f88ba0f09db7855e5baeaafbc6db905f |
 | Line for cleared output | 80 | not measured yet | 5ce9921760ede3c940ae4e963cdc27b59b7b496cbef5c4bf2f2ea1dd4c0cc3b1 |
-| Sandbox paragraph | 405 | not measured yet | c1bf254a52165c6bd21815ccccb3be9c1e0ae0b90a7e119cc4eba17f543460c1 |
+| Sandbox paragraph | 412 | not measured yet | 52fc84a5f7b3c763ae8aafdf95990ff7e91f2e9f7bc3606150d61a0747ee462e |
 | Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
 | Tool specs in the sandbox | 1100 | not measured yet | 4f8c53ea4cf75a125f788dd1f2e4e54b8c17847a357d6c570df8f6ddca195f77 |
 

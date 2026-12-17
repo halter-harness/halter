@@ -1,4 +1,5 @@
-//! The system prompt, compiled into the binary so every session a build starts gets the same text.
+//! The system prompt, compiled into the binary so every session a build starts in the same
+//! sandbox setting, on the same platform, gets the same text.
 
 use crate::manifest::PromptCopy;
 use crate::sandbox_setting::SandboxSetting;
@@ -23,8 +24,10 @@ const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
     ""
 };
 
-/// Raised with every change to the text. A test pins the hash of each version, so the text cannot
-/// change without it.
+/// Raised with every change to the base text. A test pins the hash of each version, so the base
+/// text cannot change without it. The sandbox paragraph is pinned by its own hashes rather than
+/// a version: a session's text is told apart by the version with the sandbox setting and
+/// platform line 0 records, and exactly by the hash.
 const VERSION: u32 = 1;
 
 /// The system prompt for a session in `sandbox`, with its version and hash, as line 0 stores
@@ -205,22 +208,23 @@ mod tests {
     fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
         assert_eq!(
             sha256_hex(sandbox_prompt("").as_bytes()),
-            "4f62b1f6056422779eae6d0b9cb6f1a0a9a1d3e3289e4ffaa264c643f63de197"
+            "917eb5aaa8dc71e92fcb9655c4322b9420f2207382ff6246e9a3dbf0c6cb8ffa"
         );
         assert_eq!(
             sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT).as_bytes()),
-            "5644ca4085b669abfab5e70a77597aca4825f41887d0056b28c668b9463857f8"
+            "fc866154348fc7b6c005b1d1f169a1d0187a707d05344f61362557f86c34fb17"
         );
     }
 
     #[test]
-    fn a_session_in_the_sandbox_gets_the_paragraph_for_its_platform() {
+    fn a_session_in_the_sandbox_gets_the_text_pinned_for_its_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            "fc866154348fc7b6c005b1d1f169a1d0187a707d05344f61362557f86c34fb17"
+        } else {
+            "917eb5aaa8dc71e92fcb9655c4322b9420f2207382ff6246e9a3dbf0c6cb8ffa"
+        };
         let prompt = system_prompt(SandboxSetting::Os);
-        assert_eq!(prompt.text, sandbox_prompt(PLATFORM_LINE));
+        assert_eq!(prompt.sha256, expected);
         assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
-        assert_eq!(
-            prompt.text.contains(SANDBOX_MACOS_TEXT),
-            cfg!(target_os = "macos")
-        );
     }
 }
