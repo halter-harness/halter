@@ -53,12 +53,15 @@ def test_only_a_sandbox_failure_before_the_agent_was_set_up_is_cleared(tmp_path:
     write_trial(job, "b__timed-out-in-setup", "RuntimeError", True, False)
     write_trial(job, "c__timed-out-while-running", "RuntimeError", True, True)
     write_trial(job, "d__agent-failed", "NonZeroAgentExitCodeError", False, False)
-    write_trial(job, "e__solved", None, True, True)
-    (job / "f__still-running").mkdir()
-    (job / "g__torn").mkdir()
-    (job / "g__torn" / "result.json").write_text("{not json")
+    write_trial(job, "e__environment-timed-out", "EnvironmentStartTimeoutError", False, False)
+    write_trial(job, "f__verifier-timed-out", "VerifierTimeoutError", False, False)
+    write_trial(job, "g__solved", None, True, True)
+    (job / "h__still-running").mkdir()
+    (job / "i__torn").mkdir()
+    (job / "i__torn" / "result.json").write_text("{not json")
+    late = write_trial(job, "j__pull-failed", "RuntimeError", False, False)
 
-    assert unstarted_trials(job) == [unstarted]
+    assert unstarted_trials(job) == [unstarted, late]
 
 
 @pytest.mark.parametrize("agent_set_up, agent_ran", [(True, False), (False, True)])
