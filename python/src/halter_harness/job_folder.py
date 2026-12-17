@@ -271,6 +271,8 @@ def _outcome(result: TrialResult) -> _Outcome | str:
             return f"ended with {exception_class}, so the job has not finished"
         if counted is Counted.LOST:
             return _Outcome(reward=None, lost_class=exception_class)
+        if counted is Counted.FAILED:
+            return _Outcome(reward=0, lost_class=None)
         if not _rewards(result):
             return _Outcome(reward=None, lost_class=GRADER_GAVE_NO_REWARD)
     return _graded_outcome(result)

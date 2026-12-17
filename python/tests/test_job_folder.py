@@ -226,6 +226,15 @@ def test_a_crash_is_a_graded_try_with_the_grader_reward(tmp_path: Path, reward: 
     assert trial.exception_class == "NonZeroAgentExitCodeError"
 
 
+@pytest.mark.parametrize("rewards", [None, {}, {"reward": 1}])
+def test_a_grader_that_ran_out_of_time_on_the_agents_code_is_a_failed_try(
+    tmp_path: Path, rewards: dict[str, float | int] | None
+):
+    trial = read_one(tmp_path, MadeUpTrial(rewards=rewards, exception="VerifierTimeoutError"))
+    assert (trial.reward, trial.lost_class) == (0, None)
+    assert trial.exception_class == "VerifierTimeoutError"
+
+
 @pytest.mark.parametrize("rewards", [None, {}])
 def test_a_graded_ending_whose_grader_wrote_nothing_is_a_lost_try(
     tmp_path: Path, rewards: dict[str, float | int] | None
@@ -340,10 +349,12 @@ def test_the_table_lists_every_class_harbor_knows():
 
 
 @pytest.mark.parametrize("name", sorted(ERROR_POLICIES))
-def test_the_table_counts_each_class_as_harbor_does_but_a_cancel(name: str):
+def test_the_table_counts_each_class_as_harbor_does_but_a_cancel_and_a_grader_timeout(name: str):
     harbor_counts_reward = ERROR_POLICIES[name].has_valid_reward
     if name == "CancelledError":
         assert COUNTED_FOR_CLASS[name] is Counted.UNFINISHED
+    elif name == "VerifierTimeoutError":
+        assert COUNTED_FOR_CLASS[name] is Counted.FAILED
     else:
         assert (COUNTED_FOR_CLASS[name] is Counted.GRADED) == harbor_counts_reward
 
