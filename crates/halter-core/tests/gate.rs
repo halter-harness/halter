@@ -591,6 +591,7 @@ fn statements_the_gate_cant_see_are_unreadable() {
         "psql --dbname=host=localhost -c 'DROP TABLE t'",
         "psql -h /var/run/postgresql,localhost -c 'DROP TABLE t'",
         "mongosh app --eval 'db.dropDatabase()'",
+        "mongosh mongodb://localhost/app --eval 'db.dropDatabase()'",
         "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({ old: true })'",
     ] {
         assert_eq!(verdict(command), Verdict::Clear, "{command}");
