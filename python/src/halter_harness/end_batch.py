@@ -14,12 +14,14 @@ import os
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SCALEWAY_API = "https://api.scaleway.com"
+VULTR_API = "https://api.vultr.com"
 
 # Harbor writes this file in every job folder it starts.
 JOB_CONFIG_FILE = "config.json"
@@ -36,13 +38,47 @@ class Refused(Exception):
 
 
 @dataclass(frozen=True)
-class Server:
-    """Where to find the server to delete, and the key that may delete it."""
+class Cloud:
+    """One provider's API: where its servers are listed and deleted, and the key that may."""
 
-    api: str
-    zone: str
+    title: str
+    servers_url: str
+    # The key is in these headers, so they stay out of the record's printed form.
+    headers: dict[str, str] = field(repr=False)
+    # The field of the server list that holds the servers, and the field and query parameter
+    # that hold a server's name.
+    list_field: str
+    name_field: str
+
+
+def scaleway(api: str, zone: str, secret_key: str) -> Cloud:
+    """Return Scaleway's Elastic Metal API for one zone."""
+    return Cloud(
+        title=f"Scaleway {zone}",
+        servers_url=f"{api}/baremetal/v1/zones/{zone}/servers",
+        headers={"X-Auth-Token": secret_key},
+        list_field="servers",
+        name_field="name",
+    )
+
+
+def vultr(api: str, api_key: str) -> Cloud:
+    """Return Vultr's API for cloud instances, where a server's name is its label."""
+    return Cloud(
+        title="Vultr",
+        servers_url=f"{api}/v2/instances",
+        headers={"Authorization": f"Bearer {api_key}"},
+        list_field="instances",
+        name_field="label",
+    )
+
+
+@dataclass(frozen=True)
+class Server:
+    """The server to delete: its cloud and its name there."""
+
+    cloud: Cloud
     name: str
-    secret_key: str
 
 
 Uploader = Callable[[Path], int]
@@ -82,38 +118,36 @@ def upload_all(jobs: Sequence[Path], upload: Uploader) -> None:
         raise Refused(f"upload failed for {', '.join(failed)}")
 
 
-def _request(server: Server, method: str, path: str) -> bytes:
-    request = urllib.request.Request(
-        f"{server.api}/baremetal/v1/zones/{server.zone}{path}",
-        method=method,
-        headers={"X-Auth-Token": server.secret_key},
-    )
+def _request(cloud: Cloud, method: str, url: str) -> bytes:
+    request = urllib.request.Request(url, method=method, headers=cloud.headers)
     try:
         with urllib.request.urlopen(request, timeout=HTTP_SECONDS) as response:
             return response.read()
     except urllib.error.HTTPError as error:
-        raise Refused(f"Scaleway answered {method} {path} with HTTP {error.code}") from None
+        raise Refused(f"{cloud.title} answered {method} {url} with HTTP {error.code}") from None
     except (urllib.error.URLError, TimeoutError) as error:
-        raise Refused(f"Scaleway could not be reached: {error}") from None
+        raise Refused(f"{cloud.title} could not be reached: {error}") from None
 
 
 def server_id(server: Server) -> str:
-    """Return the id of the one server in the zone with exactly this name."""
-    body = _request(server, "GET", f"/servers?name={urllib.request.quote(server.name)}")
+    """Return the id of the one server on the cloud with exactly this name."""
+    cloud = server.cloud
+    query = urllib.parse.urlencode({cloud.name_field: server.name})
+    body = _request(cloud, "GET", f"{cloud.servers_url}?{query}")
     try:
-        listed = json.loads(body)["servers"]
-        ids = [entry["id"] for entry in listed if entry["name"] == server.name]
+        listed = json.loads(body)[cloud.list_field]
+        ids = [entry["id"] for entry in listed if entry[cloud.name_field] == server.name]
     except (ValueError, KeyError, TypeError):
-        raise Refused("Scaleway's server list could not be read") from None
+        raise Refused(f"{cloud.title}'s server list could not be read") from None
     if len(ids) != 1:
-        raise Refused(f"{len(ids)} servers in {server.zone} are named {server.name}, not 1")
+        raise Refused(f"{len(ids)} servers on {cloud.title} are named {server.name}, not 1")
     return ids[0]
 
 
 def delete_server(server: Server) -> str:
     """Delete the server by its name and return its id."""
     found = server_id(server)
-    _request(server, "DELETE", f"/servers/{found}")
+    _request(server.cloud, "DELETE", f"{server.cloud.servers_url}/{found}")
     return found
 
 
@@ -133,17 +167,27 @@ def end_batch(jobs: Path, server: Server, upload: Uploader) -> Ended:
     return Ended(server_id=delete_server(server), unfinished=unfinished)
 
 
+# The settings each cloud needs, besides HALTER_CLOUD and HALTER_SERVER_NAME.
+CLOUD_SETTINGS = {
+    "scaleway": ("SCW_SECRET_KEY", "SCW_DEFAULT_ZONE"),
+    "vultr": ("VULTR_API_KEY",),
+}
+
+
 def _server_from_environment() -> Server:
-    names = ("SCW_SECRET_KEY", "SCW_DEFAULT_ZONE", "HALTER_SERVER_NAME")
+    cloud_name = os.environ.get("HALTER_CLOUD", "")
+    if cloud_name not in CLOUD_SETTINGS:
+        raise Refused(f"HALTER_CLOUD is {cloud_name!r}, not one of {', '.join(CLOUD_SETTINGS)}")
+    names = (*CLOUD_SETTINGS[cloud_name], "HALTER_SERVER_NAME")
     missing = [name for name in names if not os.environ.get(name)]
     if missing:
         raise Refused(f"not set: {', '.join(missing)}")
-    return Server(
-        api=SCALEWAY_API,
-        zone=os.environ["SCW_DEFAULT_ZONE"],
-        name=os.environ["HALTER_SERVER_NAME"],
-        secret_key=os.environ["SCW_SECRET_KEY"],
+    cloud = (
+        scaleway(SCALEWAY_API, os.environ["SCW_DEFAULT_ZONE"], os.environ["SCW_SECRET_KEY"])
+        if cloud_name == "scaleway"
+        else vultr(VULTR_API, os.environ["VULTR_API_KEY"])
     )
+    return Server(cloud=cloud, name=os.environ["HALTER_SERVER_NAME"])
 
 
 def main(argv: Sequence[str] | None = None) -> int:
