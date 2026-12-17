@@ -13,5 +13,7 @@ mod meter;
 mod model_server;
 mod resume;
 mod run;
+#[cfg(target_os = "linux")]
+mod sandbox;
 mod scratch;
 mod screen;

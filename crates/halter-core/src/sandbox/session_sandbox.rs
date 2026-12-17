@@ -1,0 +1,187 @@
+//! A session's sandbox in the `os` setting: its file rules, the program that applies them and
+//! the clean environment, made once when the session starts.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::boundary::{Boundary, SandboxTool};
+use crate::clock::Clock;
+use crate::policy::Policy;
+use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment};
+use crate::sandbox::file_rules::{FileRules, FileRulesError, PolicyPaths, SessionPaths};
+use crate::sandbox::startup_check::{StartupCheckError, check_sandbox};
+use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
+use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
+
+/// bubblewrap, the program that builds the sandbox on Linux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxProgram {
+    /// Where the `bwrap` program is.
+    pub program: PathBuf,
+    /// What `bwrap --version` printed, such as `bubblewrap 0.9.0`.
+    pub version: String,
+    /// The `halter` binary, which runs inside each sandbox to start the command.
+    pub entry: PathBuf,
+}
+
+/// A session's sandbox in the `os` setting.
+///
+/// Its environment holds the values of the variables commands get, so `Debug` shows only
+/// their names.
+#[derive(Clone)]
+pub struct SessionSandbox {
+    rules: FileRules,
+    bubblewrap: Bubblewrap,
+    environment: CleanEnvironment,
+    tool: SandboxTool,
+    halter_home: PathBuf,
+}
+
+impl SessionSandbox {
+    /// The sandbox `program` builds for a session in `paths`, under the user's `policy`, when
+    /// Halter's own environment is `current`. The variables in `hidden_env`, such as the API
+    /// key's, are held back even when the policy names them.
+    ///
+    /// Fails when Halter's home folder, the session's folder or the profile lies inside a
+    /// writable folder.
+    pub fn new(
+        program: SandboxProgram,
+        paths: &SessionPaths,
+        policy: &Policy,
+        hidden_env: &[String],
+        current: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<SessionSandbox, FileRulesError> {
+        let rules = FileRules::for_session(paths, &PolicyPaths::from_policy(policy))?;
+        let also_pass: Vec<String> = policy
+            .pass
+            .iter()
+            .filter(|name| !hidden_env.contains(name))
+            .cloned()
+            .collect();
+        let environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
+        let SandboxProgram {
+            program,
+            version,
+            entry,
+        } = program;
+        let bubblewrap = Bubblewrap::new(program, entry, &rules);
+        let tool = SandboxTool {
+            name: "bubblewrap".to_owned(),
+            version,
+        };
+        Ok(SessionSandbox {
+            rules,
+            bubblewrap,
+            environment,
+            tool,
+            halter_home: paths.halter_home.clone(),
+        })
+    }
+
+    /// Runs the start-up checks: each is a command the sandbox must stop. A session must not
+    /// start when this fails.
+    ///
+    /// Each check runs in a fresh shell, and nothing it starts outlives it.
+    pub async fn check(&self, clock: &impl Clock) -> Result<(), StartupCheckError> {
+        // The checks print a line at most, so the outputs folder is never made.
+        let outputs = OutputFolder::new(&self.rules.temp, OutputLimits::DEFAULT);
+        let mut shell = self.shell(outputs);
+        check_sandbox(&mut shell, &self.rules, &self.halter_home, clock).await
+    }
+
+    /// A shell that runs every command in this sandbox, starting in the workspace, and saves
+    /// long outputs in `outputs`.
+    pub(crate) fn shell(&self, outputs: OutputFolder) -> Shell {
+        Shell::in_bubblewrap(
+            self.bubblewrap.clone(),
+            self.environment.passed.clone(),
+            outputs,
+        )
+    }
+
+    /// Writes what this sandbox does into `boundary`: the program, the folders and the
+    /// variables commands get.
+    pub(crate) fn describe(&self, boundary: &mut Boundary) {
+        boundary.sandbox_tool = Some(self.tool.clone());
+        boundary.writable = self.rules.all_writable().map(path_text).collect();
+        boundary.protected = self
+            .rules
+            .protected
+            .iter()
+            .map(|path| path_text(path))
+            .collect();
+        boundary.hidden = self
+            .rules
+            .hidden
+            .iter()
+            .map(|path| path_text(path))
+            .collect();
+        let mut passed: Vec<String> = self
+            .environment
+            .passed
+            .iter()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .chain([GIT_PROMPT_VARIABLE.to_owned(), OUTPUTS_VARIABLE.to_owned()])
+            .collect();
+        passed.sort();
+        passed.dedup();
+        boundary.environment.passed = passed;
+        boundary
+            .environment
+            .held_back
+            .clone_from(&self.environment.held_back);
+    }
+}
+
+impl fmt::Debug for SessionSandbox {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self
+            .environment
+            .passed
+            .iter()
+            .map(|(name, _)| name)
+            .collect();
+        formatter
+            .debug_struct("SessionSandbox")
+            .field("rules", &self.rules)
+            .field("tool", &self.tool)
+            .field("passed", &names)
+            .finish_non_exhaustive()
+    }
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_names_the_variables_without_their_values() {
+        let paths = SessionPaths {
+            workspace: PathBuf::from("/no-such-root/work"),
+            temp: PathBuf::from("/no-such-root/home/.halter/temp/s1"),
+            cache: PathBuf::from("/no-such-root/home/.halter/cache/work"),
+            home: PathBuf::from("/no-such-root/home"),
+            halter_home: PathBuf::from("/no-such-root/home/.halter"),
+            sessions: PathBuf::from("/no-such-root/home/.halter/sessions"),
+            outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
+            profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
+        };
+        let program = SandboxProgram {
+            program: PathBuf::from("/usr/bin/bwrap"),
+            version: "bubblewrap 0.9.0".to_owned(),
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let current = [("PATH".into(), "/made/up/value".into())];
+        let sandbox =
+            SessionSandbox::new(program, &paths, &Policy::default(), &[], current).unwrap();
+        let shown = format!("{sandbox:?}");
+        assert!(shown.contains("\"PATH\""), "{shown}");
+        assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+}

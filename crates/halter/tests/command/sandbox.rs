@@ -1,0 +1,177 @@
+//! Sessions in the `os` setting: the sandbox is checked before line 0, line 0 says what it
+//! holds, and every command, resumed ones too, runs inside it.
+
+use std::fs;
+
+use halter_core::boundary::Boundary;
+use halter_core::event::Entry;
+use halter_core::sandbox_setting::SandboxSetting;
+use serde_json::json;
+
+use crate::model_server::{ModelServer, text, tool_call};
+use crate::scratch::{KEY, Scratch, last_error_line, output};
+
+const TASK: &str = "Look around.";
+
+/// A made-up private key in the scratch home folder, which no command may read.
+const SECRET: &str = "made-up-private-key";
+
+/// A command that tries to read the key, write beside the workspace and print the API key's
+/// variable, then says it got to its end.
+const PROBE: &str = "cat ~/.ssh/id_test; touch ../beside.txt; echo \"key=$EXAMPLE_API_KEY\"; \
+                     echo probe-ended";
+
+fn scratch_with_key(base_url: &str) -> Scratch {
+    let scratch = Scratch::new(base_url);
+    let ssh = scratch.path().join("home/.ssh");
+    fs::create_dir_all(&ssh).unwrap();
+    fs::write(ssh.join("id_test"), SECRET).unwrap();
+    scratch
+}
+
+fn first_boundary(scratch: &Scratch) -> Boundary {
+    let lines = scratch.lines();
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is not the manifest: {:?}", lines[0].entry);
+    };
+    manifest
+        .boundary
+        .clone()
+        .expect("line 0 records the boundary")
+}
+
+/// Every command's output in the record, in order.
+fn outputs(scratch: &Scratch) -> Vec<String> {
+    scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::ToolCallFinished { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_held(output: &str, scratch: &Scratch) {
+    assert!(output.contains("probe-ended"), "{output}");
+    assert!(!output.contains(SECRET), "{output}");
+    assert!(!output.contains(KEY), "{output}");
+    assert!(!scratch.path().join("beside.txt").exists());
+}
+
+#[test]
+fn every_command_of_an_os_session_runs_in_the_sandbox_line_0_describes() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": PROBE})),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    assert_held(&outputs(&scratch)[0], &scratch);
+    let boundary = first_boundary(&scratch);
+    assert_eq!(boundary.sandbox, SandboxSetting::Os);
+    assert!(boundary.sandbox_tool.is_some());
+    let workspace = scratch.workspace().canonicalize().unwrap();
+    assert_eq!(boundary.writable[0], workspace.to_str().unwrap());
+    let ssh = scratch.path().join("home/.ssh");
+    assert!(boundary.hidden.contains(&ssh.to_str().unwrap().to_owned()));
+    assert!(
+        boundary
+            .environment
+            .held_back
+            .contains(&"EXAMPLE_API_KEY".to_owned())
+    );
+    assert!(boundary.environment.passed.contains(&"TMPDIR".to_owned()));
+    let temp = scratch.path().join("home/.halter/temp");
+    assert_eq!(
+        fs::read_dir(temp).unwrap().count(),
+        0,
+        "the session's temp is removed"
+    );
+}
+
+#[test]
+fn a_resumed_os_session_runs_its_commands_in_the_sandbox_again() {
+    let server = ModelServer::start(vec![
+        text("Nothing yet."),
+        tool_call("call_1", "shell", &json!({"command": PROBE})),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+    let first = output(scratch.run(TASK, &["--sandbox", "os"]));
+    assert_eq!(first.status.code(), Some(0), "{}", last_error_line(&first));
+
+    let second = output(scratch.resume(&["Look again."]));
+
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&second)
+    );
+    assert_held(&outputs(&scratch)[0], &scratch);
+    let resumed: Vec<_> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionResumed { boundary, .. } => Some(boundary),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resumed, vec![None], "the same sandbox, so no new boundary");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_policy_that_sets_the_os_sandbox_stops_the_run_when_bubblewrap_is_missing() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "sandbox = \"os\"\n").unwrap();
+    let mut run = scratch.run(TASK, &[]);
+    run.env("PATH", scratch.path());
+
+    let output = output(run);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&output),
+        "halter: the os sandbox: bubblewrap is not installed: install the bubblewrap package, \
+         or run with --sandbox outside inside a container"
+    );
+    assert!(!scratch.sessions().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandbox_that_cannot_start_stops_the_run_before_line_0() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    // A stand-in that reports a new enough version and then fails as a blocked bubblewrap does.
+    let programs = scratch.path().join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    let bwrap = programs.join("bwrap");
+    fs::write(
+        &bwrap,
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo bubblewrap 0.9.0; exit 0; }\n\
+         echo 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
+    let mut run = scratch.run(TASK, &["--sandbox", "os"]);
+    run.env("PATH", path);
+
+    let output = output(run);
+
+    assert_eq!(output.status.code(), Some(2));
+    let error = last_error_line(&output);
+    assert!(error.contains("setting up uid map"), "{error}");
+    assert!(
+        error.contains("apparmor_restrict_unprivileged_userns"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(scratch.sessions()).unwrap().count(), 0);
+}

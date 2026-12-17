@@ -50,6 +50,7 @@ use crate::adapter::Adapter;
 use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
+use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::run::{profile, utc_day};
@@ -101,6 +102,15 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let session_dir = args.session_dir;
+    let sessions_folder = sessions_dir(session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let places = SandboxPlaces {
+        workspace: &workspace,
+        sessions_dir: &sessions_folder,
+        session_id: &session_id,
+        profile: &profile_file,
+    };
+    let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
+    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
     let mouse = if args.no_mouse {
         Mouse::LeftToTerminal
     } else {
@@ -121,7 +131,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         profile,
         workspace,
         limits: args.caps.limits(),
-        sessions_dir: sessions_dir(session_dir.clone()).map_err(Outcome::CannotRun)?,
+        sessions_dir: sessions_folder,
         halter: build_info(),
         session_id: session_id.clone(),
         clock: SystemClock,
@@ -130,12 +140,14 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         when_asked: policy.when_asked.unwrap_or(WhenAsked::Ask),
         policy,
         environment_names: environment_names(),
+        os_sandbox,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
     let resume_command = resume_command(&session_id, session_dir.as_deref());
+    let temp_of = session_id.clone();
     let print = move |state: &State| print_conversation(state, &session_id, &resume_command);
     let outcome = runtime.block_on(async move {
         let signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
@@ -143,6 +155,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         Ok::<_, Outcome>(run_both(handle, signals, facts, mouse, print).await)
     });
     runtime.shutdown_background();
+    remove_session_temp(&temp_of);
     let outcome = outcome?;
     leave_on_any_signal(&outcome);
     Ok(outcome)

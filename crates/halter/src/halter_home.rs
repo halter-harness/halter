@@ -47,7 +47,7 @@ pub(crate) fn home_folder() -> Option<PathBuf> {
 }
 
 /// Halter's home folder, from the environment.
-fn halter_home() -> Result<PathBuf, String> {
+pub(crate) fn halter_home() -> Result<PathBuf, String> {
     choose(std::env::var_os("HALTER_HOME"), std::env::var_os("HOME"))
 }
 

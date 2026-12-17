@@ -77,7 +77,9 @@ impl From<SessionError> for Outcome {
             | SessionError::NoPrompt => Outcome::CannotRun(text),
             SessionError::RecordDoesNotFit { .. } => Outcome::RecordFailed(text),
             SessionError::Record(record) => record.into(),
-            SessionError::Context(_) | SessionError::Stopped => Outcome::Bug(text),
+            SessionError::Context(_) | SessionError::Stopped | SessionError::NoSandbox => {
+                Outcome::Bug(text)
+            }
         }
     }
 }
