@@ -11,12 +11,14 @@ use uuid::Uuid;
 
 use crate::adapter::Adapter;
 use crate::drive::run_session;
+use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
+use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -37,7 +39,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         |provider| price_list::newest_in_home(provider, now),
     )?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
-    check_policy(&args.workspace)?;
+    let policy = check_policy(&args.workspace)?;
+    let sandbox = sandbox_setting(args.sandbox, &policy)?;
+    warn_of_unapplied_settings(sandbox, &policy);
     let setup = SessionSetup {
         profile,
         workspace: args.workspace,
@@ -48,6 +52,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         session_id: Uuid::now_v7().to_string(),
         clock: SystemClock,
         profile_defaults,
+        sandbox,
+        policy,
+        environment_names: environment_names(),
     };
     Ok(run_session(
         || start(setup, prompt, model),

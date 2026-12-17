@@ -4,15 +4,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::boundary::Boundary;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Line};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{ModelClient, ModelFailure, StopReason};
+use crate::policy::Policy;
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
 use crate::session::{Parts, SessionError, SessionHandle, end_after, spawn, workspace_folder};
+use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, EditPlan, plan_edit, temporary_path};
 use crate::tool_call::{Call, calls};
@@ -33,6 +36,12 @@ pub struct ResumeSetup<C> {
     pub halter: BuildInfo,
     /// The clock every line is stamped with and every wait is measured by.
     pub clock: C,
+    /// The policy read again for the session's workspace. The `session_resumed` line records
+    /// the boundary it makes when that differs from line 0's. The sandbox stays line 0's,
+    /// whatever the policy now sets.
+    pub policy: Policy,
+    /// The names of the variables in this process's environment, for the same comparison.
+    pub environment_names: Vec<String>,
 }
 
 impl StoppedSession {
@@ -116,19 +125,21 @@ where
         | Step::CallModel { .. }
         | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
+    let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
+    let boundary = changed_boundary(&manifest, &setup, &hidden_env);
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt,
         limits: setup.limits,
-        boundary: None,
+        boundary,
     };
     let parts = Parts {
         record: reopened.record,
         lines: reopened.lines,
         id: manifest.session_id,
         workspace,
-        hidden_env: manifest.profile.model.api_key_env.iter().cloned().collect(),
+        hidden_env,
         limits: setup.limits,
         prices: manifest.profile.price_usd_per_million_tokens,
         clock: setup.clock,
@@ -137,6 +148,24 @@ where
     Ok(spawn(parts, move |mut session| async move {
         session.resume(resumed, step).await
     }))
+}
+
+/// The boundary this process runs the session under, when line 0 records one and this one
+/// differs from it. The sandbox setting stays line 0's, so only the policy and the environment
+/// can change.
+fn changed_boundary<C>(
+    manifest: &Manifest,
+    setup: &ResumeSetup<C>,
+    hidden_env: &[String],
+) -> Option<Box<Boundary>> {
+    let first = manifest.boundary.as_ref()?;
+    let now = session_boundary(
+        first.sandbox,
+        &setup.policy,
+        hidden_env,
+        &setup.environment_names,
+    );
+    (now != *first).then(|| Box::new(now))
 }
 
 /// Writes a `session_resumed` line for a refused resume that cut a torn last line off the

@@ -21,11 +21,14 @@ use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults}
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
+use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
+use crate::sandbox_setting::SandboxSetting;
+use crate::session_boundary::session_boundary;
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
 use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
@@ -63,6 +66,13 @@ pub struct SessionSetup<C> {
     pub clock: C,
     /// What Halter filled in the profile from a catalog of models, for the record.
     pub profile_defaults: Option<ProfileDefaults>,
+    /// Which sandbox holds the commands.
+    pub sandbox: SandboxSetting,
+    /// The policy read for the workspace, which line 0 records with the sandbox.
+    pub policy: Policy,
+    /// The names of the variables in Halter's environment, which line 0 records as passed to
+    /// commands or held back.
+    pub environment_names: Vec<String>,
 }
 
 /// What a session tells its client.
@@ -355,6 +365,12 @@ fn create<C: Clock, M>(
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
+    manifest.boundary = Some(session_boundary(
+        setup.sandbox,
+        &setup.policy,
+        &hidden_env,
+        &setup.environment_names,
+    ));
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
         record,

@@ -3,6 +3,7 @@
 
 mod adapter;
 mod drive;
+mod environment_names;
 mod exit;
 mod halter_home;
 mod meter;
@@ -15,6 +16,7 @@ mod private_process;
 mod prompt_text;
 mod resume;
 mod run;
+mod sandbox_choice;
 mod signals;
 mod text_log;
 mod ui;
@@ -28,6 +30,7 @@ use halter_core::manifest::BuildInfo;
 
 use crate::exit::Outcome;
 use crate::output::OutputForm;
+use crate::sandbox_choice::SandboxChoice;
 
 /// The commit the binary was built from, or "unknown". Set by `build.rs`.
 const COMMIT: &str = env!("HALTER_COMMIT");
@@ -64,6 +67,9 @@ struct OpenArgs {
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
     session_dir: Option<PathBuf>,
+    /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
+    #[arg(long, value_enum, value_name = "SANDBOX")]
+    sandbox: Option<SandboxChoice>,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -121,6 +127,9 @@ struct RunArgs {
     /// Where the tools work.
     #[arg(long, value_name = "DIR", default_value = ".")]
     workspace: PathBuf,
+    /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
+    #[arg(long, value_enum, value_name = "SANDBOX")]
+    sandbox: Option<SandboxChoice>,
     #[command(flatten)]
     common: CommonArgs,
 }
