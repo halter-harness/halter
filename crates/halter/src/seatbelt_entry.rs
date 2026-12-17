@@ -4,15 +4,19 @@
 //! The profile lets a process signal only the processes in its own sandbox, which are this
 //! mode, bash and whatever the command started from it. So a signal sent to every process
 //! from here reaches exactly the command's processes, a job that left bash's group with
-//! `setsid` among them, as `kill -1` does inside a Linux sandbox's own list of processes.
+//! `setsid` among them, as `kill -1` does inside a Linux sandbox's own list of processes. On
+//! macOS such a signal reaches the sender too, so this mode writes how bash ended on a status
+//! pipe before it sends one, and Halter reads the status there rather than from its exit.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::Duration;
 
+use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE, STATUS_PIPE};
 use nix::errno::Errno;
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, kill, pthread_sigmask};
 use nix::unistd::{Pid, getppid};
@@ -24,41 +28,81 @@ const COULD_NOT_RUN: u8 = 125;
 /// second round finds only those forked while the first went on.
 const MOST_ROUNDS: usize = 100;
 
-/// Runs bash with `bash_arguments` and exits as bash did: with its status, or with 128 plus the
-/// signal that ended it. A SIGTERM sent to this process asks for a stop: every process in the
+/// Runs bash with `bash_arguments`, writes how it ended on the status pipe, then ends every
+/// process left in the sandbox and exits as bash did, if the last kill has not ended this
+/// process already. A SIGTERM sent to this process asks for a stop: every process in the
 /// sandbox gets SIGTERM and SIGCONT, and SIGKILL half of `grace` later, so all have ended
 /// before Halter's own kill at `grace`.
 pub(crate) fn seatbelt_entry(bash_arguments: &[OsString], grace: Duration) -> ExitCode {
-    match run(bash_arguments, grace) {
-        Ok(code) => ExitCode::from(code),
-        Err(problem) => {
-            // The message goes into the command's output. If that write fails too, there is
-            // nowhere left to say it.
-            let _ = writeln!(io::stderr(), "halter inside the sandbox: {problem}");
-            ExitCode::from(COULD_NOT_RUN)
+    let mut status = match take_status_pipe() {
+        Ok(status) => status,
+        Err(problem) => return could_not_run(&problem),
+    };
+    let ended = run(bash_arguments, grace, &mut status);
+    let line = match &ended {
+        Ok(ended) => ended.line(),
+        Err(problem) => EntryReport::failed_line(problem),
+    };
+    // Halter falls back on this process's exit if the status never arrives.
+    let _ = status.write_all(line.as_bytes());
+    drop(status);
+    end_everything();
+    match ended {
+        Ok(EntryStatus::Exited(code)) => ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
+        Ok(EntryStatus::Signalled(signal)) => {
+            ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
         }
+        Err(problem) => could_not_run(&problem),
     }
 }
 
-fn run(bash_arguments: &[OsString], grace: Duration) -> Result<u8, String> {
+/// Says why the command could not run, and gives the status for it.
+fn could_not_run(problem: &str) -> ExitCode {
+    // The message goes into the command's output. If that write fails too, there is nowhere
+    // left to say it.
+    let _ = writeln!(io::stderr(), "halter inside the sandbox: {problem}");
+    ExitCode::from(COULD_NOT_RUN)
+}
+
+/// Opens the status pipe Halter passed at [`STATUS_PIPE`] again, as a file bash does not
+/// inherit, and closes the inherited one, so no command can write a status of its own.
+fn take_status_pipe() -> Result<File, String> {
+    let status = OpenOptions::new()
+        .write(true)
+        .open(format!("/dev/fd/{STATUS_PIPE}"))
+        .map_err(|error| format!("cannot open the status pipe: {error}"))?;
+    nix::unistd::close(STATUS_PIPE)
+        .map_err(|error| format!("cannot close the inherited status pipe: {error}"))?;
+    Ok(status)
+}
+
+fn run(
+    bash_arguments: &[OsString],
+    grace: Duration,
+    status: &mut File,
+) -> Result<EntryStatus, String> {
     check_signals_stay_inside()?;
     // Blocked here, before any thread starts, so the stop thread alone takes it. A program
     // started from here gets an empty signal mask, so bash is not affected.
     let stop = SigSet::from(Signal::SIGTERM);
     pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&stop), None)
         .map_err(|error| format!("cannot wait for a stop: {error}"))?;
+    // Written before bash starts, so a command that kills this process cannot make the
+    // sandbox look as though it never ran.
+    status
+        .write_all(STARTED_LINE.as_bytes())
+        .map_err(|error| format!("cannot write the status: {error}"))?;
     let mut bash = Command::new("bash")
         .args(bash_arguments)
         .spawn()
         .map_err(|error| format!("cannot start bash: {error}"))?;
     thread::spawn(move || stop_when_asked(stop, grace));
-    let ended = bash.wait();
-    end_everything();
-    let ended = ended.map_err(|error| format!("waiting for bash failed: {error}"))?;
+    let ended = bash
+        .wait()
+        .map_err(|error| format!("waiting for bash failed: {error}"))?;
     match (ended.code(), ended.signal()) {
-        // A status is 0 to 255, so it always fits.
-        (Some(code), _) => Ok(u8::try_from(code).unwrap_or(u8::MAX)),
-        (None, Some(signal)) => Ok(u8::try_from(128 + signal).unwrap_or(u8::MAX)),
+        (Some(code), _) => Ok(EntryStatus::Exited(code)),
+        (None, Some(signal)) => Ok(EntryStatus::Signalled(signal)),
         (None, None) => Err("bash ended with neither an exit code nor a signal".to_owned()),
     }
 }
@@ -95,7 +139,8 @@ fn stop_when_asked(stop: SigSet, grace: Duration) {
     end_everything();
 }
 
-/// Kills every process in the sandbox but this one, round after round until none is left.
+/// Kills every process in the sandbox, round after round until none is left. On macOS the
+/// kill reaches this process too, so this may not return.
 fn end_everything() {
     for _ in 0..MOST_ROUNDS {
         if !signal_everything(Signal::SIGKILL) {
@@ -104,7 +149,8 @@ fn end_everything() {
     }
 }
 
-/// Sends `signal` to every process in the sandbox but this one, and says whether any got it.
+/// Sends `signal` to every process in the sandbox, this one too on macOS, and says whether any
+/// got it.
 fn signal_everything(signal: Signal) -> bool {
     // The one error is ESRCH: no process was left to signal.
     kill(Pid::from_raw(-1), signal).is_ok()
