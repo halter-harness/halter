@@ -10,6 +10,7 @@ mod edit_diff;
 mod editor;
 mod exit_print;
 mod foreground;
+mod gate_question;
 mod git_branch;
 mod glyphs;
 mod item_lines;
@@ -449,6 +450,9 @@ async fn run_both(
                 let command = match action {
                     Some(Action::Send(text)) => Command::Message(text),
                     Some(Action::Cancel) => Command::Cancel,
+                    Some(Action::Decide { call_id, decision }) => {
+                        Command::Decide { call_id, decision }
+                    }
                     // A screen that has gone ends the session as a quit does.
                     Some(Action::Quit) | None => Command::Close,
                 };

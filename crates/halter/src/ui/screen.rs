@@ -14,8 +14,9 @@ use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
 use crate::text_log::shown;
+use crate::ui::gate_question::{ANSWER_KEYS, GateQuestion, STOPPED};
 use crate::ui::item_lines::{
-    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, plain,
+    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
 };
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
@@ -528,6 +529,10 @@ fn cell(text: &str, width: usize) -> String {
 /// up to a third of the window.
 fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
     let text_width = writing_text_width(usize::from(area.width)).max(1);
+    if let Some(question) = &state.question {
+        let rows = question_lines(question, text_width, question_room(area, spacing)).len();
+        return u16::try_from(rows).unwrap_or(u16::MAX) + 2 * spacing.padding();
+    }
     let wrapped: usize = state
         .writing
         .lines()
@@ -539,6 +544,45 @@ fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
         .saturating_sub(usize::from(padding))
         .max(1);
     u16::try_from(wrapped.clamp(1, most)).unwrap_or(1) + padding
+}
+
+/// The rows the gate's question can take: half the window less the padding, so a long command
+/// leaves the conversation in sight.
+fn question_room(area: Rect, spacing: Spacing) -> usize {
+    usize::from(area.height / 2)
+        .saturating_sub(usize::from(2 * spacing.padding()))
+        .max(1)
+}
+
+/// The gate's question as lines of at most `width` columns and `room` rows: what stopped, the
+/// command from its `command_top` row, why, what it reaches, its script files and the keys
+/// that answer.
+/// A command too long for its rows shows a window of them, which Up and Down move.
+fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Vec<String> {
+    let command: Vec<String> = question
+        .command
+        .split('\n')
+        .flat_map(|line| pieces(line, width.saturating_sub(2).max(1)))
+        .map(|piece| format!("  {piece}"))
+        .collect();
+    let mut after: Vec<String> = Vec::new();
+    for text in [&question.finding, &question.reach]
+        .into_iter()
+        .chain(&question.script_files)
+    {
+        after.extend(wrap(text, width));
+    }
+    after.push(ANSWER_KEYS.to_owned());
+    let command_rows = room
+        .saturating_sub(1 + after.len())
+        .clamp(1, command.len().max(1));
+    let top = question
+        .command_top
+        .min(command.len().saturating_sub(command_rows));
+    let mut lines = vec![STOPPED.to_owned()];
+    lines.extend(command.into_iter().skip(top).take(command_rows));
+    lines.extend(after);
+    lines
 }
 
 /// The columns the writing area's text can use: from where text starts to a column before the
@@ -553,6 +597,8 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
     let area = frame.area();
     let fill = Style::new().bg(theme.writing_fill);
     let bar = match state.activity {
+        // A command the gate stopped waits for the user, which the bar says in red.
+        _ if state.question.is_some() => theme.red,
         // A command runs on the screen and not in the session, so its bar is neither colour.
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
@@ -577,6 +623,35 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
         u16::try_from(writing_text_width(usize::from(area.width))).unwrap_or(0),
         rows - 2 * pad,
     );
+    if let Some(question) = &mut state.question {
+        let room = question_room(area, Spacing::for_rows(area.height));
+        let width = usize::from(text.width);
+        // Kept within the command as it draws, as a page's top is.
+        let lines = question_lines(question, width, room);
+        let command_rows = lines
+            .len()
+            .saturating_sub(question_tail_rows(question, width) + 1);
+        let command_lines = question
+            .command
+            .split('\n')
+            .flat_map(|line| pieces(line, width.saturating_sub(2).max(1)))
+            .count();
+        question.command_top = question
+            .command_top
+            .min(command_lines.saturating_sub(command_rows));
+        let buffer = frame.buffer_mut();
+        for (row, line) in (text.y..text.y + text.height).zip(&lines) {
+            let style = if row == text.y {
+                fill.fg(theme.red).add_modifier(Modifier::BOLD)
+            } else if row + 1 == text.y + u16::try_from(lines.len()).unwrap_or(0) {
+                fill.fg(theme.faint)
+            } else {
+                fill.fg(theme.text)
+            };
+            buffer.set_line(text.x, row, &Line::styled(line.clone(), style), text.width);
+        }
+        return;
+    }
     let cursor = cursor_style(theme);
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
@@ -591,6 +666,17 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
     writing.set_cursor_style(cursor);
     writing.set_wrap_mode(WrapMode::WordOrGlyph);
     frame.render_widget(&*writing, text);
+}
+
+/// The rows below the command in the gate's question: why, what it reaches, its script files
+/// and the keys.
+fn question_tail_rows(question: &GateQuestion, width: usize) -> usize {
+    [&question.finding, &question.reach]
+        .into_iter()
+        .chain(&question.script_files)
+        .map(|text| wrap(text, width).len())
+        .sum::<usize>()
+        + 1
 }
 
 /// The writing area's cursor: a block in the text colour, or the cell's colours swapped when the
@@ -669,6 +755,11 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         format!("{} again to stop{stays}", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
+    } else if state.question.is_some() {
+        format!(
+            "↑ ↓ show more of the command · {} {} stop",
+            keys.escape, keys.escape
+        )
     } else if state.page.is_some() && !state.page_fits {
         format!("{} closes · ↑ ↓ {} scroll", keys.escape, keys.page)
     } else if state.page.is_some() {
@@ -2481,5 +2572,103 @@ mod tests {
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
 
         assert_fixture("reply-formatted", &buffer);
+    }
+
+    /// A running prompt whose shell call `command` the gate stopped.
+    fn questioned(command: &str) -> State {
+        let mut state = waiting();
+        state.take_event(reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[("call_7", "shell", json!({ "command": command }))],
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "command",
+                    "findings": [
+                        {"finding": "listed", "effect": "infrastructure_teardown", "words": ["terraform", "destroy"]},
+                        {"finding": "grant", "name": "CLOUD_TOKEN"}
+                    ],
+                    "script_files": [{"path": "deploy.sh", "size": 412, "sha256": "9".repeat(64), "changed_in_session": true}]
+                }
+            }),
+        ));
+        state
+    }
+
+    #[test]
+    fn a_gate_question_takes_the_writing_area_with_a_red_bar() {
+        let mut state = questioned("terraform destroy -auto-approve");
+
+        let buffer = drawn(&mut state, 100, 38, "00:03.000");
+
+        assert_fixture("gate-question", &buffer);
+        let screen = text(&buffer);
+        assert!(screen.contains(STOPPED), "{screen}");
+        assert!(
+            screen.contains("  terraform destroy -auto-approve"),
+            "{screen}"
+        );
+        assert!(screen.contains("CLOUD_TOKEN"), "{screen}");
+        assert!(
+            screen.contains("deploy.sh (412 bytes, changed in this session)"),
+            "{screen}"
+        );
+        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+        let first = writing_rows(&buffer)[0];
+        let rows: Vec<u16> = (0..38)
+            .filter(|y| colour_at(&buffer, 3, *y) == (DARK.red, DARK.writing_fill))
+            .collect();
+        assert!(
+            rows.contains(&first),
+            "the bar rows {rows:?} miss row {first}"
+        );
+    }
+
+    #[test]
+    fn an_answered_question_gives_the_writing_area_back() {
+        let mut state = questioned("terraform destroy -auto-approve");
+        state.take_event(line(
+            5,
+            "00:04.000",
+            "approval_decided",
+            json!({"call_id": "call_7", "decision": "allowed", "decided_by": "person", "waited_ms": 2000}),
+        ));
+
+        let screen = text(&drawn(&mut state, 100, 38, "00:05.000"));
+
+        assert!(!screen.contains(STOPPED), "{screen}");
+    }
+
+    #[test]
+    fn a_long_command_shows_a_window_of_its_rows_that_down_moves_and_the_keys_stay_in_sight() {
+        let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
+        let mut state = questioned(&steps.join("\n"));
+
+        let screen = text(&drawn(&mut state, 100, 30, "00:03.000"));
+        assert!(screen.contains("  echo step 1\n"), "{screen}");
+        assert!(!screen.contains("echo step 40"), "{screen}");
+        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+
+        for _ in 0..100 {
+            state.take_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        let screen = text(&drawn(&mut state, 100, 30, "00:03.000"));
+        assert!(screen.contains("  echo step 40\n"), "{screen}");
+        assert!(!screen.contains("  echo step 1\n"), "{screen}");
+        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+
+        // The draw kept the top within the command, so one Up moves the window one row back.
+        state.take_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        let screen = text(&drawn(&mut state, 100, 30, "00:03.000"));
+        assert!(screen.contains("  echo step 39\n"), "{screen}");
+        assert!(!screen.contains("echo step 40"), "{screen}");
     }
 }

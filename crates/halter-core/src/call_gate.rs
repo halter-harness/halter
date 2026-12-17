@@ -102,7 +102,7 @@ pub(crate) fn refusal(template: &str, findings: &[Finding]) -> String {
 
 /// What `findings` say, joined to follow "It", as in "would tear down infrastructure, and it
 /// uses the credential" with each finding's words.
-pub(crate) fn findings_text(findings: &[Finding]) -> String {
+pub fn findings_text(findings: &[Finding]) -> String {
     let said: Vec<String> = findings.iter().map(finding_phrase).collect();
     said.join(", and it ")
 }
