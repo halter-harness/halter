@@ -264,8 +264,34 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
         ),
         "{stderr}"
     );
+    let mut boundary = first_boundary(&scratch);
+    // The operating system may add variables of its own to every process, as macOS does, so
+    // the names the test set are checked and the rest left alone.
+    let environment = std::mem::replace(
+        &mut boundary.environment,
+        EnvironmentNames {
+            passed: Vec::new(),
+            held_back: Vec::new(),
+            granted: Vec::new(),
+        },
+    );
+    for name in ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS", "HOME", "PATH"] {
+        assert!(
+            environment.passed.iter().any(|passed| passed == name),
+            "{name} is not passed: {environment:?}"
+        );
+    }
+    assert!(
+        !environment
+            .passed
+            .iter()
+            .any(|passed| passed == "EXAMPLE_API_KEY"),
+        "{environment:?}"
+    );
+    assert_eq!(environment.held_back, ["EXAMPLE_API_KEY"]);
+    assert_eq!(environment.granted, Vec::<String>::new());
     assert_eq!(
-        first_boundary(&scratch),
+        boundary,
         Boundary {
             sandbox: SandboxSetting::Outside,
             sandbox_tool: None,
@@ -280,10 +306,8 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
                 sha256: sha256_hex(policy_text.as_bytes()),
             }],
             environment: EnvironmentNames {
-                passed: ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS", "HOME", "PATH"]
-                    .map(str::to_owned)
-                    .to_vec(),
-                held_back: vec!["EXAMPLE_API_KEY".to_owned()],
+                passed: Vec::new(),
+                held_back: Vec::new(),
                 granted: Vec::new(),
             },
         }
