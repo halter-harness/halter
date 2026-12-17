@@ -7,12 +7,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::sandbox_setting::SandboxSetting;
+use crate::when_asked::WhenAsked;
 
 /// The boundary a session's commands ran under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Boundary {
     /// Which sandbox holds the commands.
     pub sandbox: SandboxSetting,
+    /// Who answers a call that needs a decision.
+    pub when_asked: WhenAsked,
     /// The sandbox program and its version, or none in the `outside` setting.
     pub sandbox_tool: Option<SandboxTool>,
     /// The folders a command may write, after links are followed.

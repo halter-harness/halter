@@ -7,6 +7,7 @@ use halter_core::event::Entry;
 use halter_core::policy::Policy;
 use halter_core::record::read_lines;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session};
+use halter_core::when_asked::WhenAsked;
 
 use crate::adapter::Adapter;
 use crate::drive::run_session;
@@ -40,6 +41,8 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         limits,
         halter: build_info(),
         clock: SystemClock,
+        // A resume runs with nobody at a terminal, as a run does.
+        when_asked: policy.when_asked.unwrap_or(WhenAsked::Wait),
         policy,
         environment_names: environment_names(),
     };

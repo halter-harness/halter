@@ -13,6 +13,7 @@ use halter_core::boundary::{Boundary, EnvironmentNames, PolicyFile};
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
+use halter_core::when_asked::WhenAsked;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use serde_json::json;
@@ -274,6 +275,7 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
         boundary,
         Boundary {
             sandbox: SandboxSetting::Outside,
+            when_asked: WhenAsked::Wait,
             sandbox_tool: None,
             writable: Vec::new(),
             protected: Vec::new(),
@@ -294,6 +296,25 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
             },
         }
     );
+}
+
+#[test]
+fn the_policys_answer_setting_is_recorded_in_line_0() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    std::fs::write(&policy, "when_asked = \"refuse\"\n").unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    assert_eq!(first_boundary(&scratch).when_asked, WhenAsked::Refuse);
 }
 
 #[test]
@@ -338,6 +359,8 @@ fn a_run_with_no_policy_file_records_the_outside_sandbox_and_no_rules() {
     assert_eq!(output.status.code(), Some(0));
     let boundary = first_boundary(&scratch);
     assert_eq!(boundary.sandbox, SandboxSetting::Outside);
+    // With nobody at a terminal, a question would wait for a resume.
+    assert_eq!(boundary.when_asked, WhenAsked::Wait);
     assert_eq!(boundary.rules, Vec::new());
     assert_eq!(boundary.policy_files, Vec::new());
     assert_eq!(boundary.allowed_hosts, Vec::<String>::new());

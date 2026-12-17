@@ -42,6 +42,7 @@ use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
+use halter_core::when_asked::WhenAsked;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -126,6 +127,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         clock: SystemClock,
         profile_defaults,
         sandbox,
+        when_asked: policy.when_asked.unwrap_or(WhenAsked::Ask),
         policy,
         environment_names: environment_names(),
     };

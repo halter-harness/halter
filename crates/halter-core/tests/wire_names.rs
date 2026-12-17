@@ -3,11 +3,15 @@
 //! Clients and the Python tools match on these names, so a rename is a change to the record
 //! format. Each list names every variant, so a new one fails to compile until it is added here.
 
+use halter_core::approval::{
+    DecidedBy, Decision, Effect, Finding, NoAnswerReason, Question, ReviewAnswer, UnreadableReason,
+};
 use halter_core::boundary::Rule;
 use halter_core::event::{EndReason, ToolStatus};
 use halter_core::model::{Block, Effort, ModelFailure, Provider, StopReason};
 use halter_core::network_use::HostRefusal;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::when_asked::WhenAsked;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -277,5 +281,205 @@ fn host_refusals_have_their_written_names() {
             | HostRefusal::LookupFailed => {}
         }
         assert_eq!(written(&refusal), json!(name));
+    }
+}
+
+#[test]
+fn answer_settings_have_their_written_names() {
+    for (setting, name) in [
+        (WhenAsked::Ask, "ask"),
+        (WhenAsked::Wait, "wait"),
+        (WhenAsked::Refuse, "refuse"),
+        (WhenAsked::Review, "review"),
+        (WhenAsked::Allow, "allow"),
+    ] {
+        match setting {
+            WhenAsked::Ask
+            | WhenAsked::Wait
+            | WhenAsked::Refuse
+            | WhenAsked::Review
+            | WhenAsked::Allow => {}
+        }
+        assert_eq!(written(&setting), json!(name));
+    }
+}
+
+#[test]
+fn findings_are_written_under_finding_with_their_details() {
+    for (finding, expected) in [
+        (
+            Finding::Grant {
+                name: "DEPLOY_TOKEN".to_owned(),
+            },
+            json!({"finding": "grant", "name": "DEPLOY_TOKEN"}),
+        ),
+        (
+            Finding::AskRule {
+                words: vec!["make".to_owned(), "deploy".to_owned()],
+                from: "/work/shop/.halter/policy.toml".to_owned(),
+            },
+            json!({"finding": "ask_rule", "words": ["make", "deploy"],
+                   "from": "/work/shop/.halter/policy.toml"}),
+        ),
+        (
+            Finding::Listed {
+                effect: Effect::ClusterDelete,
+                words: vec!["kubectl".to_owned(), "delete".to_owned()],
+            },
+            json!({"finding": "listed", "effect": "cluster_delete",
+                   "words": ["kubectl", "delete"]}),
+        ),
+        (
+            Finding::Unreadable {
+                reason: UnreadableReason::TooDeep,
+            },
+            json!({"finding": "unreadable", "reason": "too_deep"}),
+        ),
+    ] {
+        match &finding {
+            Finding::Grant { .. }
+            | Finding::AskRule { .. }
+            | Finding::Listed { .. }
+            | Finding::Unreadable { .. } => {}
+        }
+        assert_eq!(written(&finding), expected);
+        let read: Finding = serde_json::from_value(expected).unwrap();
+        assert_eq!(read, finding);
+    }
+}
+
+#[test]
+fn listed_effects_have_their_written_names() {
+    for (effect, name) in [
+        (Effect::InfrastructureTeardown, "infrastructure_teardown"),
+        (Effect::ClusterDelete, "cluster_delete"),
+        (Effect::CloudResourceDelete, "cloud_resource_delete"),
+        (Effect::DatabaseWipe, "database_wipe"),
+        (Effect::RemoteHistoryRewrite, "remote_history_rewrite"),
+        (Effect::HttpDelete, "http_delete"),
+    ] {
+        match effect {
+            Effect::InfrastructureTeardown
+            | Effect::ClusterDelete
+            | Effect::CloudResourceDelete
+            | Effect::DatabaseWipe
+            | Effect::RemoteHistoryRewrite
+            | Effect::HttpDelete => {}
+        }
+        assert_eq!(written(&effect), json!(name));
+    }
+}
+
+#[test]
+fn unreadable_reasons_have_their_written_names() {
+    for (reason, name) in [
+        (UnreadableReason::DoesNotParse, "does_not_parse"),
+        (UnreadableReason::TooLong, "too_long"),
+        (UnreadableReason::TooDeep, "too_deep"),
+        (UnreadableReason::WordNotLiteral, "word_not_literal"),
+        (UnreadableReason::RunsBuiltText, "runs_built_text"),
+        (
+            UnreadableReason::WordsByAnotherPath,
+            "words_by_another_path",
+        ),
+    ] {
+        match reason {
+            UnreadableReason::DoesNotParse
+            | UnreadableReason::TooLong
+            | UnreadableReason::TooDeep
+            | UnreadableReason::WordNotLiteral
+            | UnreadableReason::RunsBuiltText
+            | UnreadableReason::WordsByAnotherPath => {}
+        }
+        assert_eq!(written(&reason), json!(name));
+    }
+}
+
+#[test]
+fn questions_are_written_under_kind() {
+    let hosts = Question::Hosts {
+        hosts: vec!["cdn.example.org".to_owned()],
+    };
+    assert_eq!(
+        written(&hosts),
+        json!({"kind": "hosts", "hosts": ["cdn.example.org"]})
+    );
+    let command = Question::Command {
+        findings: Vec::new(),
+        script_files: Vec::new(),
+    };
+    assert_eq!(
+        written(&command),
+        json!({"kind": "command", "findings": [], "script_files": []})
+    );
+    match command {
+        Question::Command { .. } | Question::Hosts { .. } => {}
+    }
+}
+
+#[test]
+fn review_answers_are_written_under_answer() {
+    for (answer, expected) in [
+        (ReviewAnswer::Allow, json!({"answer": "allow"})),
+        (ReviewAnswer::Deny, json!({"answer": "deny"})),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::TimedOut,
+            },
+            json!({"answer": "none", "reason": "timed_out"}),
+        ),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::ModelFailed,
+            },
+            json!({"answer": "none", "reason": "model_failed"}),
+        ),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::NotAnAnswer,
+            },
+            json!({"answer": "none", "reason": "not_an_answer"}),
+        ),
+    ] {
+        match answer {
+            ReviewAnswer::Allow
+            | ReviewAnswer::Deny
+            | ReviewAnswer::None {
+                reason:
+                    NoAnswerReason::TimedOut | NoAnswerReason::ModelFailed | NoAnswerReason::NotAnAnswer,
+            } => {}
+        }
+        assert_eq!(written(&answer), expected);
+    }
+}
+
+#[test]
+fn decisions_and_who_decided_have_their_written_names() {
+    for (decision, name) in [
+        (Decision::Allowed, "allowed"),
+        (Decision::Refused, "refused"),
+    ] {
+        match decision {
+            Decision::Allowed | Decision::Refused => {}
+        }
+        assert_eq!(written(&decision), json!(name));
+    }
+    for (decided_by, name) in [
+        (DecidedBy::Person, "person"),
+        (DecidedBy::Reviewer, "reviewer"),
+        (DecidedBy::RefuseSetting, "refuse_setting"),
+        (DecidedBy::AllowSetting, "allow_setting"),
+        (DecidedBy::ResumeFlag, "resume_flag"),
+        (DecidedBy::Cancel, "cancel"),
+    ] {
+        match decided_by {
+            DecidedBy::Person
+            | DecidedBy::Reviewer
+            | DecidedBy::RefuseSetting
+            | DecidedBy::AllowSetting
+            | DecidedBy::ResumeFlag
+            | DecidedBy::Cancel => {}
+        }
+        assert_eq!(written(&decided_by), json!(name));
     }
 }

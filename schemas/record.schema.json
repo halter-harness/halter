@@ -288,6 +288,155 @@
       ]
     },
     {
+      "description": "A call needs a decision before it runs, or before its result is written.\n\nA question about a command comes before the call's `tool_call_started` line, since\nnothing has run. A question about hosts comes between that line and the call's result,\nsince the command has run.",
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "description": "The id of the tool call in the reply.",
+          "type": "string"
+        },
+        "input_sha256": {
+          "description": "The SHA-256 of the call's input as the reply holds it, in lowercase hex. An approval\nholds for this input only.",
+          "type": "string"
+        },
+        "question": {
+          "description": "What is asked.",
+          "$ref": "#/$defs/Question"
+        },
+        "type": {
+          "type": "string",
+          "const": "approval_requested"
+        }
+      },
+      "required": [
+        "type",
+        "call_id",
+        "input_sha256",
+        "question"
+      ]
+    },
+    {
+      "description": "The reviewer model answered a question, or gave no answer. It follows the question for\nthe same call.",
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "description": "The id of the tool call in the reply.",
+          "type": "string"
+        },
+        "model": {
+          "description": "The model the profile names.",
+          "type": "string"
+        },
+        "profile": {
+          "description": "The reviewer's profile file.",
+          "type": "string"
+        },
+        "took_ms": {
+          "description": "How long the review took.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "approval_reviewed"
+        },
+        "usage": {
+          "description": "The tokens the review used.",
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Run the command once.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "allow"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "description": "Don't run the command.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "deny"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "description": "No answer, so the question goes to the session's fallback.",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "none"
+            },
+            "reason": {
+              "description": "Why there was no answer.",
+              "$ref": "#/$defs/NoAnswerReason"
+            }
+          },
+          "required": [
+            "answer",
+            "reason"
+          ]
+        }
+      ],
+      "required": [
+        "type",
+        "call_id",
+        "profile",
+        "model",
+        "usage",
+        "took_ms"
+      ]
+    },
+    {
+      "description": "A question was answered. It follows the question for the same call, and the review\nline when the reviewer decided.",
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "description": "The id of the tool call in the reply.",
+          "type": "string"
+        },
+        "decided_by": {
+          "description": "Who or what answered.",
+          "$ref": "#/$defs/DecidedBy"
+        },
+        "decision": {
+          "description": "The answer.",
+          "$ref": "#/$defs/Decision"
+        },
+        "type": {
+          "type": "string",
+          "const": "approval_decided"
+        },
+        "waited_ms": {
+          "description": "How long the session waited for the answer, across every process that held it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "type",
+        "call_id",
+        "decision",
+        "decided_by",
+        "waited_ms"
+      ]
+    },
+    {
       "description": "A tool is about to run. Written before the tool starts, so a resume knows it may have run.",
       "type": "object",
       "properties": {
@@ -782,6 +931,10 @@
             }
           ]
         },
+        "when_asked": {
+          "description": "Who answers a call that needs a decision.",
+          "$ref": "#/$defs/WhenAsked"
+        },
         "writable": {
           "description": "The folders a command may write, after links are followed.",
           "type": "array",
@@ -792,6 +945,7 @@
       },
       "required": [
         "sandbox",
+        "when_asked",
         "writable",
         "protected",
         "hidden",
@@ -947,6 +1101,91 @@
         "clear_at_least_tokens"
       ]
     },
+    "DecidedBy": {
+      "description": "Who or what answered a question.",
+      "oneOf": [
+        {
+          "description": "A person, at the terminal.",
+          "type": "string",
+          "const": "person"
+        },
+        {
+          "description": "The reviewer model. Its review line comes just before.",
+          "type": "string",
+          "const": "reviewer"
+        },
+        {
+          "description": "The session's refuse setting.",
+          "type": "string",
+          "const": "refuse_setting"
+        },
+        {
+          "description": "The session's allow setting.",
+          "type": "string",
+          "const": "allow_setting"
+        },
+        {
+          "description": "A flag given to `halter resume`.",
+          "type": "string",
+          "const": "resume_flag"
+        },
+        {
+          "description": "A cancel while the question was open.",
+          "type": "string",
+          "const": "cancel"
+        }
+      ]
+    },
+    "Decision": {
+      "description": "The answer to a question.",
+      "oneOf": [
+        {
+          "description": "Run the command once, or allow the hosts for the rest of the session.",
+          "type": "string",
+          "const": "allowed"
+        },
+        {
+          "description": "Don't run the command, or keep refusing the hosts.",
+          "type": "string",
+          "const": "refused"
+        }
+      ]
+    },
+    "Effect": {
+      "description": "What a command on the built-in list would do.",
+      "oneOf": [
+        {
+          "description": "Tear down infrastructure, such as `terraform destroy`.",
+          "type": "string",
+          "const": "infrastructure_teardown"
+        },
+        {
+          "description": "Delete something from a cluster, such as `kubectl delete`.",
+          "type": "string",
+          "const": "cluster_delete"
+        },
+        {
+          "description": "Delete a cloud resource, such as `aws s3 rm`.",
+          "type": "string",
+          "const": "cloud_resource_delete"
+        },
+        {
+          "description": "Wipe a database that is not on this machine, such as `DROP TABLE`.",
+          "type": "string",
+          "const": "database_wipe"
+        },
+        {
+          "description": "Rewrite or delete history on a remote Git repository, such as `git push --force`.",
+          "type": "string",
+          "const": "remote_history_rewrite"
+        },
+        {
+          "description": "Send an HTTP DELETE to a host that is not this machine.",
+          "type": "string",
+          "const": "http_delete"
+        }
+      ]
+    },
     "Effort": {
       "description": "How hard the model is asked to think before it answers.",
       "oneOf": [
@@ -1007,6 +1246,99 @@
         "passed",
         "held_back",
         "granted"
+      ]
+    },
+    "Finding": {
+      "description": "One thing the gate found in a command.",
+      "oneOf": [
+        {
+          "description": "The call asks for a granted credential whose use setting is `ask`.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "grant"
+            },
+            "name": {
+              "description": "The credential's variable name. Never its value.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "name"
+          ]
+        },
+        {
+          "description": "The command matches one of the user's or the project's ask rules.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "ask_rule"
+            },
+            "from": {
+              "description": "The policy file that holds the rule.",
+              "type": "string"
+            },
+            "words": {
+              "description": "The rule's words, which the command starts with.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "finding",
+            "words",
+            "from"
+          ]
+        },
+        {
+          "description": "The command reads as one of the destructive commands on the built-in list.",
+          "type": "object",
+          "properties": {
+            "effect": {
+              "description": "What the matched words would do.",
+              "$ref": "#/$defs/Effect"
+            },
+            "finding": {
+              "type": "string",
+              "const": "listed"
+            },
+            "words": {
+              "description": "The words of the command that matched, as the gate read them.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "finding",
+            "effect",
+            "words"
+          ]
+        },
+        {
+          "description": "The gate could not read the command.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "unreadable"
+            },
+            "reason": {
+              "description": "Why it could not.",
+              "$ref": "#/$defs/UnreadableReason"
+            }
+          },
+          "required": [
+            "finding",
+            "reason"
+          ]
+        }
       ]
     },
     "HostRefusal": {
@@ -1455,6 +1787,26 @@
         "refused"
       ]
     },
+    "NoAnswerReason": {
+      "description": "Why the reviewer gave no answer.",
+      "oneOf": [
+        {
+          "description": "The reviewer did not answer in time.",
+          "type": "string",
+          "const": "timed_out"
+        },
+        {
+          "description": "The call to the reviewer's model failed.",
+          "type": "string",
+          "const": "model_failed"
+        },
+        {
+          "description": "The reply was neither allow nor deny.",
+          "type": "string",
+          "const": "not_an_answer"
+        }
+      ]
+    },
     "PolicyFile": {
       "description": "A policy file that was read when the session started.",
       "type": "object",
@@ -1681,6 +2033,61 @@
         "message"
       ]
     },
+    "Question": {
+      "description": "What a session asks about.",
+      "oneOf": [
+        {
+          "description": "Whether to run a command the gate stopped. Asked before the call starts.",
+          "type": "object",
+          "properties": {
+            "findings": {
+              "description": "What the gate found, at least one finding.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Finding"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "command"
+            },
+            "script_files": {
+              "description": "The script files the command runs, as they were when the question was asked.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ScriptFile"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "findings",
+            "script_files"
+          ]
+        },
+        {
+          "description": "Whether to allow, for the rest of the session, hosts the proxy refused while the call\nran. Asked after the command ended and before its result is written.",
+          "type": "object",
+          "properties": {
+            "hosts": {
+              "description": "The refused hosts, each named once.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "hosts"
+            }
+          },
+          "required": [
+            "kind",
+            "hosts"
+          ]
+        }
+      ]
+    },
     "RefusedHost": {
       "description": "A host the proxy turned away.",
       "type": "object",
@@ -1730,6 +2137,36 @@
       "required": [
         "name",
         "version"
+      ]
+    },
+    "ScriptFile": {
+      "description": "A script file a questioned command runs. Its content never enters the record.",
+      "type": "object",
+      "properties": {
+        "changed_in_session": {
+          "description": "Whether a call in this session wrote the file.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The file's path, inside the workspace or absolute.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The SHA-256 of its bytes, in lowercase hex. An approval holds for these bytes only.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Its size in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "sha256",
+        "changed_in_session"
       ]
     },
     "StopReason": {
@@ -1857,6 +2294,41 @@
         "usage"
       ]
     },
+    "UnreadableReason": {
+      "description": "Why the gate could not read a command.",
+      "oneOf": [
+        {
+          "description": "The command does not parse as bash.",
+          "type": "string",
+          "const": "does_not_parse"
+        },
+        {
+          "description": "The command is longer than the gate parses.",
+          "type": "string",
+          "const": "too_long"
+        },
+        {
+          "description": "Shells and substitutions are nested too deep.",
+          "type": "string",
+          "const": "too_deep"
+        },
+        {
+          "description": "A command name or a word after it comes from a variable, a substitution, a wildcard or a\nbrace pattern.",
+          "type": "string",
+          "const": "word_not_literal"
+        },
+        {
+          "description": "The command runs text it builds itself, with `eval` or a shell that reads its script\nfrom a pipe or a file.",
+          "type": "string",
+          "const": "runs_built_text"
+        },
+        {
+          "description": "A tool on the list gets its words by another path, through `xargs`, `find -exec`,\n`watch` or `parallel`.",
+          "type": "string",
+          "const": "words_by_another_path"
+        }
+      ]
+    },
     "Usage": {
       "description": "Tokens used by one model call. Every adapter fills these the same way, so a cost worked out\nfrom them means the same thing for every provider.",
       "type": "object",
@@ -1891,6 +2363,36 @@
         "cache_read_tokens",
         "cache_write_tokens",
         "output_tokens"
+      ]
+    },
+    "WhenAsked": {
+      "description": "Who answers when a call needs a decision before it runs. Fixed for a whole session.",
+      "oneOf": [
+        {
+          "description": "The person at the terminal answers.",
+          "type": "string",
+          "const": "ask"
+        },
+        {
+          "description": "The session stops and waits for an answer given when it is resumed.",
+          "type": "string",
+          "const": "wait"
+        },
+        {
+          "description": "The call is refused with no question.",
+          "type": "string",
+          "const": "refuse"
+        },
+        {
+          "description": "A reviewer model the user names answers.",
+          "type": "string",
+          "const": "review"
+        },
+        {
+          "description": "The call runs with no question.",
+          "type": "string",
+          "const": "allow"
+        }
       ]
     }
   }

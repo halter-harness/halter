@@ -19,6 +19,7 @@ use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, EditPlan, plan_edit, temporary_path};
 use crate::tool_call::{Call, calls};
+use crate::when_asked::WhenAsked;
 
 /// A stopped session, its record open and locked, ready to resume.
 #[derive(Debug)]
@@ -40,6 +41,9 @@ pub struct ResumeSetup<C> {
     /// the boundary it makes when that differs from line 0's. The sandbox stays line 0's,
     /// whatever the policy now sets.
     pub policy: Policy,
+    /// Who answers a call that needs a decision from here on. The `session_resumed` line
+    /// records it with the boundary when it differs from line 0's.
+    pub when_asked: WhenAsked,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
 }
@@ -161,6 +165,7 @@ fn changed_boundary<C>(
     let first = manifest.boundary.as_ref()?;
     let now = session_boundary(
         first.sandbox,
+        setup.when_asked,
         &setup.policy,
         hidden_env,
         &setup.environment_names,

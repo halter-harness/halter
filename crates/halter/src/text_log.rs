@@ -1,5 +1,7 @@
 //! The plain log a person reads along with: one or a few lines of text for each recorded line.
 
+use std::fmt::Write as _;
+
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
 use halter_core::event::{EndReason, Entry, Line, Totals};
 use halter_core::model::{Block, ModelFailure};
@@ -136,11 +138,13 @@ fn approval_requested(question: &Question) -> String {
                 } else {
                     ""
                 };
-                text.push_str(&format!(
-                    "  runs {} ({} bytes{changed})\n",
+                // Writing to a String cannot fail.
+                let _ = writeln!(
+                    text,
+                    "  runs {} ({} bytes{changed})",
                     shown(&file.path),
                     file.size
-                ));
+                );
             }
             text
         }
