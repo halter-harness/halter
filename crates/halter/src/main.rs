@@ -23,6 +23,7 @@ mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
 mod resume;
+mod review_verdicts;
 mod reviewer_choice;
 mod run;
 mod sandbox_choice;
@@ -109,6 +110,10 @@ enum Command {
     /// line. For measuring the gate.
     #[command(hide = true)]
     GateVerdicts,
+    /// Put each command read from standard input, one per line, to the reviewer a profile
+    /// names, and print its answer. For measuring reviewers; it calls the model.
+    #[command(hide = true)]
+    ReviewVerdicts(ReviewVerdictsArgs),
     /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
     /// never does.
     #[command(hide = true)]
@@ -134,6 +139,14 @@ struct SeatbeltEntryArgs {
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
+}
+
+/// What the hidden reviewer measuring mode takes.
+#[derive(Debug, Args)]
+struct ReviewVerdictsArgs {
+    /// The reviewer's profile.
+    #[arg(long, value_name = "FILE")]
+    profile: PathBuf,
 }
 
 /// What the hidden sandbox mode takes.
@@ -275,6 +288,7 @@ fn main() -> ExitCode {
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
+            Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(&args.profile),
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
             }
