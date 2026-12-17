@@ -39,11 +39,22 @@ impl OpenProgram {
 
 /// A command that runs `script` through the shell, as `PAGER` and `EDITOR` are meant to be
 /// read. Arguments added to it become `$0`, `$1` and so on inside the script.
+///
+/// It starts in the root folder, not the workspace. The program shows Halter's own text and
+/// runs outside the sandbox, so it must not pick up a settings file the project carries, such
+/// as a `.exrc` an editor reads from the folder it starts in.
 pub(crate) fn shell_command(script: &str) -> Command {
     let mut command = Command::new("sh");
-    command.arg("-c").arg(script);
+    command
+        .arg("-c")
+        .arg(script)
+        .current_dir(OUTSIDE_ANY_PROJECT);
     command
 }
+
+/// The folder Halter starts its own helper programs in: the root folder, which belongs to the
+/// system and holds no project's files.
+pub(crate) const OUTSIDE_ANY_PROJECT: &str = "/";
 
 /// Runs `command` on `terminal` until it ends, with `input`, when given, on its standard input,
 /// and returns how it ended. `open` lets another thread end it.

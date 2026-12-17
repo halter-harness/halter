@@ -10,6 +10,8 @@ use std::time::Duration;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
+use super::foreground::OUTSIDE_ANY_PROJECT;
+
 /// How long the clipboard program may take. One takes a few milliseconds; one that takes
 /// longer, such as one waiting on a display that is gone, is stopped so the screen goes on.
 const TOOL_WAIT: Duration = Duration::from_secs(2);
@@ -98,8 +100,10 @@ fn run_tool(tool: &[String], text: &str, wait: Duration) -> bool {
     let Some((program, arguments)) = tool.split_first() else {
         return false;
     };
+    // Like the pager, it starts outside the workspace, so no project file can steer it.
     let Ok(mut child) = Command::new(program)
         .args(arguments)
+        .current_dir(OUTSIDE_ANY_PROJECT)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -199,7 +203,11 @@ mod tests {
     fn a_copy_goes_to_the_terminal_and_to_the_clipboard_program() {
         let file = std::env::temp_dir().join(format!("halter-clipboard-{}", std::process::id()));
         let clipboard = Clipboard {
-            tool: Some(owned(&["sh", "-c", &format!("cat > '{}'", file.display())])),
+            tool: Some(owned(&[
+                "sh",
+                "-c",
+                &format!("cat > '{}'; pwd >> '{}'", file.display(), file.display()),
+            ])),
             terminal_ignores_copy_code: true,
             wait: Duration::from_secs(60),
         };
@@ -208,7 +216,7 @@ mod tests {
         let copied = clipboard.copy("cargo test", &mut out).unwrap();
 
         assert_eq!(copied, Copied::ToTheClipboard);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "cargo test");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "cargo test/\n");
         assert_eq!(out, copy_code("cargo test").into_bytes());
         std::fs::remove_file(file).unwrap();
     }

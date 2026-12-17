@@ -57,8 +57,9 @@ impl SessionSandbox {
     /// Halter's own environment is `current`. The variables in `hidden_env`, such as the API
     /// key's, are held back even when the policy names them.
     ///
-    /// Fails when Halter's home folder, the session's folder or the profile lies inside a
-    /// writable folder.
+    /// Fails when Halter's home folder, the session's folder, the profile, bubblewrap or the
+    /// halter binary lies inside a writable folder. A command that could change bubblewrap
+    /// would decide what the next command's sandbox allows.
     pub fn new(
         program: SandboxProgram,
         paths: &SessionPaths,
@@ -79,13 +80,17 @@ impl SessionSandbox {
                 program,
                 version,
                 entry,
-            } => (
-                Launcher::Bubblewrap(Bubblewrap::new(program, entry, &rules)),
-                SandboxTool {
-                    name: "bubblewrap".to_owned(),
-                    version,
-                },
-            ),
+            } => {
+                rules.check_outside_writable("bubblewrap", &program)?;
+                rules.check_outside_writable("the halter binary", &entry)?;
+                (
+                    Launcher::Bubblewrap(Bubblewrap::new(program, entry, &rules)),
+                    SandboxTool {
+                        name: "bubblewrap".to_owned(),
+                        version,
+                    },
+                )
+            }
             SandboxProgram::Seatbelt => (
                 Launcher::Seatbelt(Seatbelt::new(&rules)),
                 SandboxTool {

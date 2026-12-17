@@ -403,7 +403,7 @@ async fn run_both(
     let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
     let keys = key_names::this_machine();
     let open_program = Arc::new(foreground::OpenProgram::default());
-    let editor_file = std::env::temp_dir().join(format!("halter-{}.md", facts.session_id));
+    let editor_file = editor_file(&std::env::temp_dir(), &facts.session_id);
     let handover = handover(mouse, Arc::clone(&open_program), editor_file.clone());
     let (settings, settings_problem) = match &handover.settings_file {
         Ok(path) => settings::read(path),
@@ -499,9 +499,25 @@ fn closed_with(
     }
 }
 
+/// The file a message is written in with the user's editor, in the temporary folder `temp`.
+/// It is made absolute, since the editor starts in another folder than Halter and would
+/// otherwise open a different file from a relative `TMPDIR`.
+fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
+    let file = temp.join(format!("halter-{session_id}.md"));
+    // Only an empty path has no absolute form, and this one ends in a file name.
+    std::path::absolute(&file).unwrap_or(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editors_file_is_absolute_from_a_relative_temporary_folder() {
+        let file = editor_file(Path::new("tmp"), "s1");
+        assert!(file.is_absolute(), "{}", file.display());
+        assert!(file.ends_with("tmp/halter-s1.md"));
+    }
 
     #[test]
     fn the_outcome_says_whether_the_session_had_a_prompt_and_keeps_a_failure() {

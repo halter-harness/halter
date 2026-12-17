@@ -187,7 +187,9 @@ impl FileRules {
         Ok(())
     }
 
-    fn check_outside_writable(
+    /// Fails when `path`, named by `what`, lies inside a folder commands can write: a command
+    /// could change it, and it is read or run outside the sandbox.
+    pub(crate) fn check_outside_writable(
         &self,
         what: &'static str,
         path: &Path,
