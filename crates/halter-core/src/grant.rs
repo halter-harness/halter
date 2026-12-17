@@ -1,0 +1,511 @@
+//! The credentials a user grants to one session by name, and the mask that keeps their values
+//! out of what the model and the record see.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+
+use crate::grant_use::GrantUse;
+
+/// The shortest value the mask replaces. A shorter one would match ordinary text.
+pub const SHORTEST_MASKED: usize = 8;
+
+/// One credential granted to a session.
+#[derive(Clone)]
+pub struct Grant {
+    /// The variable's name, which a call lists to get it.
+    pub name: String,
+    /// Whether a call that lists it stops for a decision first.
+    pub used: GrantUse,
+    value: OsString,
+}
+
+impl Grant {
+    /// Whether the mask replaces this value in output. A value under `SHORTEST_MASKED` bytes
+    /// is passed on but not masked.
+    pub fn is_masked(&self) -> bool {
+        self.value.len() >= SHORTEST_MASKED
+    }
+}
+
+// The value is a secret, so it never reaches `Debug` output.
+impl fmt::Debug for Grant {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Grant")
+            .field("name", &self.name)
+            .field("used", &self.used)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a name cannot be granted.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GrantError {
+    /// Halter's environment holds no variable by that name.
+    #[error("--grant {0}: the variable {0} is not set")]
+    NotSet(String),
+    /// The value holds a line break, which the mask could miss when a command prints it.
+    #[error("--grant {0}: its value holds a line break, so it cannot be masked in output")]
+    LineBreak(String),
+    /// The variable is the model's API key, which never reaches a command.
+    #[error("--grant {0}: it holds the model's API key, which no command may get")]
+    Hidden(String),
+    /// Every command gets the variable already.
+    #[error("--grant {0}: every command gets this variable already, so it needs no grant")]
+    AlreadyPassed(String),
+}
+
+/// The credentials granted to a session, each once, in the order they were named.
+#[derive(Debug, Clone, Default)]
+pub struct Grants(Vec<Grant>);
+
+impl Grants {
+    /// The grants for `names`, with their values from `current`, Halter's own environment.
+    /// A name in `uses` takes that use setting; any other is `Ask`. A name given twice counts
+    /// once.
+    ///
+    /// Fails for a name that is not set, that `hidden_env` holds back, that `passed` already
+    /// gives every command, or whose value holds a line break.
+    pub fn new(
+        names: &[String],
+        current: impl IntoIterator<Item = (OsString, OsString)>,
+        uses: &BTreeMap<String, GrantUse>,
+        hidden_env: &[String],
+        passed: &[(OsString, OsString)],
+    ) -> Result<Grants, GrantError> {
+        let current: BTreeMap<OsString, OsString> = current.into_iter().collect();
+        let mut grants: Vec<Grant> = Vec::new();
+        for name in names {
+            if grants.iter().any(|grant| &grant.name == name) {
+                continue;
+            }
+            if hidden_env.contains(name) {
+                return Err(GrantError::Hidden(name.clone()));
+            }
+            if passed.iter().any(|(passed, _)| passed == OsStr::new(name)) {
+                return Err(GrantError::AlreadyPassed(name.clone()));
+            }
+            let value = current
+                .get(OsStr::new(name))
+                .ok_or_else(|| GrantError::NotSet(name.clone()))?;
+            if value
+                .as_encoded_bytes()
+                .iter()
+                .any(|&byte| byte == b'\n' || byte == b'\r')
+            {
+                return Err(GrantError::LineBreak(name.clone()));
+            }
+            grants.push(Grant {
+                name: name.clone(),
+                used: uses.get(name).copied().unwrap_or(GrantUse::Ask),
+                value: value.clone(),
+            });
+        }
+        Ok(Grants(grants))
+    }
+
+    /// The grants, in the order they were named.
+    pub fn iter(&self) -> impl Iterator<Item = &Grant> {
+        self.0.iter()
+    }
+
+    /// The granted names, in the order they were named.
+    pub fn names(&self) -> Vec<String> {
+        self.0.iter().map(|grant| grant.name.clone()).collect()
+    }
+
+    /// Whether nothing was granted.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The use setting of each granted name, for the gate.
+    pub(crate) fn uses(&self) -> BTreeMap<String, GrantUse> {
+        self.0
+            .iter()
+            .map(|grant| (grant.name.clone(), grant.used))
+            .collect()
+    }
+
+    /// The variables a call gets for the grants it lists. A name that was not granted gives
+    /// nothing; the gate refuses such a call before it runs.
+    pub(crate) fn variables_for(&self, listed: &[String]) -> Vec<(OsString, OsString)> {
+        self.0
+            .iter()
+            .filter(|grant| listed.contains(&grant.name))
+            .map(|grant| (OsString::from(&grant.name), grant.value.clone()))
+            .collect()
+    }
+
+    /// The mask for these grants' values.
+    pub(crate) fn mask(&self) -> Mask {
+        Mask::new(
+            self.0
+                .iter()
+                .filter(|grant| grant.is_masked())
+                .map(|grant| {
+                    (
+                        grant.value.as_encoded_bytes().to_vec(),
+                        format!("[{}]", grant.name).into_bytes(),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Replaces each granted value in a stream of bytes with the variable's name in brackets.
+///
+/// It holds back the end of what it was given while that end could be the start of a value,
+/// so a value split across two reads is still replaced. `end` gives back what it held.
+#[derive(Clone, Default)]
+pub(crate) struct Mask {
+    // Each value with what replaces it, longest value first, so a value that holds another
+    // is replaced whole.
+    values: Vec<(Vec<u8>, Vec<u8>)>,
+    held: Vec<u8>,
+}
+
+// The values are secrets, so `Debug` shows only how many there are.
+impl fmt::Debug for Mask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Mask")
+            .field("values", &self.values.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Mask {
+    fn new(mut values: Vec<(Vec<u8>, Vec<u8>)>) -> Mask {
+        values.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+        Mask {
+            values,
+            held: Vec::new(),
+        }
+    }
+
+    /// A fresh mask with the same values and nothing held, for one more stream.
+    pub(crate) fn fresh(&self) -> Mask {
+        Mask::new(self.values.clone())
+    }
+
+    /// Takes the next bytes of the stream and returns what can be passed on.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.values.is_empty() {
+            return bytes.to_vec();
+        }
+        self.held.extend_from_slice(bytes);
+        let held = std::mem::take(&mut self.held);
+        let (out, keep_from) = self.replaced(&held, false);
+        self.held = held[keep_from..].to_vec();
+        out
+    }
+
+    /// Ends the stream: returns what was held back, with any value in it replaced.
+    pub(crate) fn end(&mut self) -> Vec<u8> {
+        let held = std::mem::take(&mut self.held);
+        self.replaced(&held, true).0
+    }
+
+    /// `text` with every value replaced, for a text that is whole.
+    pub(crate) fn text(&self, text: &str) -> String {
+        if self.values.is_empty() {
+            return text.to_owned();
+        }
+        String::from_utf8_lossy(&self.replaced(text.as_bytes(), true).0).into_owned()
+    }
+
+    /// `bytes` with every value replaced, up to where the stream must wait for more, and that
+    /// point. At the stream's `ended` nothing waits.
+    ///
+    /// Values found in the bytes can overlap, so the bytes any of them cover are replaced as
+    /// one run, by the names of the values that start in it. A run is never cut, so no part of
+    /// a value is passed on before the rest of it is known.
+    fn replaced(&self, bytes: &[u8], ended: bool) -> (Vec<u8>, usize) {
+        let runs = self.runs(bytes);
+        let mut keep_from = if ended {
+            bytes.len()
+        } else {
+            self.could_start_at(bytes)
+        };
+        if let Some(run) = runs
+            .iter()
+            .find(|run| run.start < keep_from && keep_from < run.end)
+        {
+            keep_from = run.start;
+        }
+        let mut out = Vec::with_capacity(keep_from);
+        let mut at = 0;
+        for run in runs.iter().filter(|run| run.end <= keep_from) {
+            out.extend_from_slice(&bytes[at..run.start]);
+            for &index in &run.values {
+                out.extend_from_slice(&self.values[index].1);
+            }
+            at = run.end;
+        }
+        out.extend_from_slice(&bytes[at..keep_from]);
+        (out, keep_from)
+    }
+
+    /// Where every value occurs in `bytes`, merged into runs where they overlap or touch none
+    /// apart, in order.
+    fn runs(&self, bytes: &[u8]) -> Vec<Run> {
+        let mut runs: Vec<Run> = Vec::new();
+        for start in 0..bytes.len() {
+            for (index, (value, _)) in self.values.iter().enumerate() {
+                if !bytes[start..].starts_with(value) {
+                    continue;
+                }
+                let end = start + value.len();
+                match runs.last_mut() {
+                    // A match wholly inside one already found is part of that value's text,
+                    // so its own replacement would add a name the output never held.
+                    Some(run) if start < run.end && end <= run.end => {}
+                    Some(run) if start < run.end => {
+                        run.end = end;
+                        if !run.values.contains(&index) {
+                            run.values.push(index);
+                        }
+                    }
+                    _ => runs.push(Run {
+                        start,
+                        end,
+                        values: vec![index],
+                    }),
+                }
+            }
+        }
+        runs
+    }
+
+    /// The first place from which the end of `bytes` could still become a value, once more
+    /// bytes come, or the length of `bytes` when none could.
+    fn could_start_at(&self, bytes: &[u8]) -> usize {
+        (0..bytes.len())
+            .find(|&start| {
+                let rest = &bytes[start..];
+                self.values
+                    .iter()
+                    .any(|(value, _)| value.len() > rest.len() && value.starts_with(rest))
+            })
+            .unwrap_or(bytes.len())
+    }
+}
+
+/// Bytes that one or more overlapping values cover.
+struct Run {
+    start: usize,
+    end: usize,
+    // The values that start in the run, as indexes into the mask's values, in the order found.
+    values: Vec<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "made-up-token-0123456789";
+
+    fn granted(pairs: &[(&str, &str)], names: &[&str]) -> Result<Grants, GrantError> {
+        let current: Vec<(OsString, OsString)> = pairs
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect();
+        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        Grants::new(
+            &names,
+            current,
+            &BTreeMap::new(),
+            &["MODEL_KEY".to_owned()],
+            &[(OsString::from("PATH"), OsString::from("/bin"))],
+        )
+    }
+
+    fn mask_for(value: &str) -> Mask {
+        granted(&[("CI_TOKEN", value)], &["CI_TOKEN"])
+            .unwrap()
+            .mask()
+    }
+
+    #[test]
+    fn a_granted_name_takes_its_value_and_asks_by_default() {
+        let grants = granted(&[("CI_TOKEN", TOKEN)], &["CI_TOKEN", "CI_TOKEN"]).unwrap();
+        assert_eq!(grants.names(), ["CI_TOKEN"]);
+        assert_eq!(grants.uses()["CI_TOKEN"], GrantUse::Ask);
+        assert_eq!(
+            grants.variables_for(&["CI_TOKEN".to_owned()]),
+            [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))]
+        );
+        assert_eq!(grants.variables_for(&["OTHER".to_owned()]), []);
+    }
+
+    #[test]
+    fn the_policy_can_mark_a_grant_free() {
+        let uses = BTreeMap::from([("CI_TOKEN".to_owned(), GrantUse::Free)]);
+        let grants = Grants::new(
+            &["CI_TOKEN".to_owned()],
+            [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))],
+            &uses,
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(grants.uses()["CI_TOKEN"], GrantUse::Free);
+    }
+
+    #[test]
+    fn names_that_cannot_be_granted_are_refused() {
+        let cases = [
+            (&["CI_TOKEN"][..], GrantError::NotSet("CI_TOKEN".to_owned())),
+            (&["MODEL_KEY"], GrantError::Hidden("MODEL_KEY".to_owned())),
+            (&["PATH"], GrantError::AlreadyPassed("PATH".to_owned())),
+            (&["BROKEN"], GrantError::LineBreak("BROKEN".to_owned())),
+            (&["CARRIAGE"], GrantError::LineBreak("CARRIAGE".to_owned())),
+        ];
+        for (names, expected) in cases {
+            let refused = granted(
+                &[
+                    ("MODEL_KEY", TOKEN),
+                    ("PATH", "/bin"),
+                    ("BROKEN", "made-up\nvalue"),
+                    ("CARRIAGE", "made-up\rvalue"),
+                ],
+                names,
+            )
+            .unwrap_err();
+            assert_eq!(refused, expected);
+        }
+    }
+
+    #[test]
+    fn debug_output_shows_no_value() {
+        let grants = granted(&[("CI_TOKEN", TOKEN)], &["CI_TOKEN"]).unwrap();
+        let shown = format!("{grants:?} {:?}", grants.mask());
+        assert!(!shown.contains(TOKEN), "{shown}");
+        assert!(shown.contains("CI_TOKEN"), "{shown}");
+        assert!(shown.contains("Mask { values: 1"), "{shown}");
+    }
+
+    #[test]
+    fn a_value_is_replaced_by_its_name() {
+        let mut mask = mask_for(TOKEN);
+        let mut out = mask.push(format!("token={TOKEN} and {TOKEN}\n").as_bytes());
+        out.extend(mask.end());
+        assert_eq!(out, b"token=[CI_TOKEN] and [CI_TOKEN]\n");
+    }
+
+    #[test]
+    fn a_value_written_twice_with_nothing_between_gets_two_names() {
+        let mut mask = mask_for(TOKEN);
+        let mut out = mask.push(format!("{TOKEN}{TOKEN}").as_bytes());
+        out.extend(mask.end());
+        assert_eq!(out, b"[CI_TOKEN][CI_TOKEN]");
+    }
+
+    #[test]
+    fn a_whole_value_at_the_end_of_a_read_is_passed_on_at_once() {
+        let mut mask = mask_for(TOKEN);
+        let out = mask.push(format!("token={TOKEN}").as_bytes());
+        assert_eq!(out, b"token=[CI_TOKEN]");
+        assert_eq!(mask.end(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_value_split_across_reads_is_replaced() {
+        let whole = format!("before {TOKEN} after");
+        for split in 0..=whole.len() {
+            let mut mask = mask_for(TOKEN);
+            let mut out = mask.push(&whole.as_bytes()[..split]);
+            out.extend(mask.push(&whole.as_bytes()[split..]));
+            out.extend(mask.end());
+            assert_eq!(out, b"before [CI_TOKEN] after", "split at {split}");
+        }
+    }
+
+    #[test]
+    fn a_start_of_a_value_that_never_finishes_comes_out_at_the_end() {
+        let mut mask = mask_for(TOKEN);
+        let mut out = mask.push(b"ends with made-up-tok");
+        assert_eq!(out, b"ends with ");
+        out.extend(mask.end());
+        assert_eq!(out, b"ends with made-up-tok");
+    }
+
+    #[test]
+    fn a_short_value_is_not_masked() {
+        let grants = granted(&[("PIN", "1234567")], &["PIN"]).unwrap();
+        assert!(!grants.iter().next().unwrap().is_masked());
+        let mut mask = grants.mask();
+        assert_eq!(mask.push(b"pin 1234567"), b"pin 1234567");
+        let eight = granted(&[("PIN", "12345678")], &["PIN"]).unwrap();
+        assert!(eight.iter().next().unwrap().is_masked());
+        assert_eq!(eight.mask().text("pin 12345678"), "pin [PIN]");
+    }
+
+    #[test]
+    fn a_value_that_holds_another_is_replaced_whole() {
+        let grants = Grants::new(
+            &["SHORT".to_owned(), "LONG".to_owned()],
+            [
+                (OsString::from("SHORT"), OsString::from("made-up-key")),
+                (
+                    OsString::from("LONG"),
+                    OsString::from("made-up-key-and-more"),
+                ),
+            ],
+            &BTreeMap::new(),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            grants.mask().text("a made-up-key-and-more b made-up-key"),
+            "a [LONG] b [SHORT]"
+        );
+    }
+
+    fn two_values(short: &str, long: &str) -> Mask {
+        Grants::new(
+            &["SHORT".to_owned(), "LONG".to_owned()],
+            [
+                (OsString::from("SHORT"), OsString::from(short)),
+                (OsString::from("LONG"), OsString::from(long)),
+            ],
+            &BTreeMap::new(),
+            &[],
+            &[],
+        )
+        .unwrap()
+        .mask()
+    }
+
+    #[test]
+    fn a_value_that_starts_with_another_is_replaced_whole_across_reads() {
+        let mut mask = two_values("made-up-key", "made-up-key-and-more");
+        let mut out = mask.push(b"a made-up-key-an");
+        out.extend(mask.push(b"d-more b made-up-key c"));
+        out.extend(mask.end());
+        assert_eq!(out, b"a [LONG] b [SHORT] c");
+    }
+
+    #[test]
+    fn overlapping_values_are_replaced_as_one_run() {
+        let mask = two_values("abcdefgh", "efgh12345678");
+        assert_eq!(mask.text("x abcdefgh12345678 y"), "x [SHORT][LONG] y");
+        let mut streamed = two_values("abcdefgh", "efgh12345678");
+        let mut out = streamed.push(b"x abcdefgh1234");
+        out.extend(streamed.push(b"5678 y"));
+        out.extend(streamed.end());
+        assert_eq!(out, b"x [SHORT][LONG] y");
+    }
+
+    #[test]
+    fn a_fresh_mask_holds_nothing_of_the_last_stream() {
+        let mut mask = mask_for(TOKEN);
+        assert_eq!(mask.push(b"made-up"), b"");
+        let mut fresh = mask.fresh();
+        assert_eq!(fresh.end(), b"");
+    }
+}

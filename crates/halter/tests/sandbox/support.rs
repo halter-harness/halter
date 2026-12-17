@@ -12,7 +12,7 @@ use std::time::Duration;
 use halter_core::clock::ManualClock;
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
-use halter_core::sandbox::file_rules::FileRules;
+use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
 #[cfg(target_os = "macos")]
 use halter_core::sandbox::seatbelt::{Network, Seatbelt};
 use halter_core::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
@@ -70,6 +70,7 @@ impl Scratch {
     pub(crate) fn rules(&self) -> FileRules {
         FileRules {
             workspace: self.path("work"),
+            workspace_access: WorkspaceAccess::Writable,
             temp: self.path("temp"),
             writable: Vec::new(),
             readable: Vec::new(),

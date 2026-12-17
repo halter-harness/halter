@@ -1,9 +1,12 @@
 //! What a session does with a shell call before it runs: the gate's verdict under the session's
 //! two settings, and the fixed texts a refused call's result gives the model.
 
+use std::collections::BTreeMap;
+
 use crate::approval::{Effect, Finding, UnreadableReason};
 use crate::gate::{Verdict, read_command};
 use crate::gate_environment::GateEnvironment;
+use crate::grant_use::GrantUse;
 use crate::policy::SourcedRule;
 use crate::sandbox_setting::SandboxSetting;
 use crate::when_asked::WhenAsked;
@@ -27,6 +30,12 @@ on.";
 pub(crate) const REFUSED_BY_THE_REVIEWER: &str = "Halter did not run this command. It \
 {finding}, and the reviewer the user chose refused it. Do not try another way to do the same \
 thing; tell the user what you wanted to do.";
+
+/// The result of a call that lists a credential the session was not granted. `{name}` is
+/// filled in.
+pub(crate) const REFUSED_UNKNOWN_GRANT: &str = "Halter did not run this command. Its call \
+lists the credential {name}, which the user did not grant to this session. Do not try another \
+way to get it; tell the user what you need it for.";
 
 /// The result of a call whose question was open when the prompt was stopped.
 pub(crate) const REFUSED_BY_A_STOP: &str = "Halter did not run this command: the prompt was stopped while it waited for the user's answer.";
@@ -56,6 +65,8 @@ pub(crate) struct CallGate {
     pub(crate) rules: Vec<SourcedRule>,
     /// The values the gate reads from where commands run.
     pub(crate) environment: GateEnvironment,
+    /// The credentials granted to the session, each with its use setting.
+    pub(crate) grants: BTreeMap<String, GrantUse>,
 }
 
 /// What happens to a shell call before it runs.
@@ -70,13 +81,26 @@ pub(crate) enum GateStep {
 }
 
 impl CallGate {
-    /// What happens to `command`. An unreadable command needs a decision only in the `outside`
-    /// setting without the refuse setting: in `os` the sandbox holds it, and the refuse setting
-    /// would cost a benchmark task for a command nobody can judge.
-    pub(crate) fn check(&self, command: &str) -> GateStep {
+    /// What happens to `command`, whose call lists the grants in `listed`.
+    ///
+    /// A name the session was not granted refuses the call before anything else. A granted
+    /// name whose use setting is `ask` needs a decision. An unreadable command needs a decision
+    /// only in the `outside` setting without the refuse setting: in `os` the sandbox holds it,
+    /// and the refuse setting would cost a benchmark task for a command nobody can judge.
+    pub(crate) fn check(&self, command: &str, listed: &[String]) -> GateStep {
+        if let Some(unknown) = listed.iter().find(|name| !self.grants.contains_key(*name)) {
+            return GateStep::Refuse(REFUSED_UNKNOWN_GRANT.replace("{name}", unknown));
+        }
+        let mut asked: Vec<Finding> = Vec::new();
+        for name in listed {
+            let asks = self.grants.get(name) == Some(&GrantUse::Ask);
+            if asks && !asked.contains(&Finding::Grant { name: name.clone() }) {
+                asked.push(Finding::Grant { name: name.clone() });
+            }
+        }
         let environment = |name: &str| self.environment.get(name);
         let findings = match read_command(command, &self.rules, &environment) {
-            Verdict::Clear => return GateStep::Run,
+            Verdict::Clear => Vec::new(),
             Verdict::Refused { words, from } => {
                 return GateStep::Refuse(
                     REFUSED_BY_RULE
@@ -88,10 +112,11 @@ impl CallGate {
         };
         let unreadable_asks =
             self.sandbox == SandboxSetting::Outside && self.when_asked != WhenAsked::Refuse;
-        let asked: Vec<Finding> = findings
-            .into_iter()
-            .filter(|finding| unreadable_asks || !matches!(finding, Finding::Unreadable { .. }))
-            .collect();
+        asked.extend(
+            findings.into_iter().filter(|finding| {
+                unreadable_asks || !matches!(finding, Finding::Unreadable { .. })
+            }),
+        );
         if asked.is_empty() {
             GateStep::Run
         } else {
@@ -160,7 +185,83 @@ mod tests {
             when_asked,
             rules: Vec::new(),
             environment: GateEnvironment::default(),
+            grants: BTreeMap::new(),
         }
+    }
+
+    fn granted(uses: &[(&str, GrantUse)]) -> CallGate {
+        let mut gate = gate(SandboxSetting::Os, WhenAsked::Ask);
+        gate.grants = uses
+            .iter()
+            .map(|(name, used)| ((*name).to_owned(), *used))
+            .collect();
+        gate
+    }
+
+    fn listed(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_call_that_lists_an_ask_grant_needs_a_decision() {
+        let gate = granted(&[("CI_TOKEN", GrantUse::Ask)]);
+        assert_eq!(
+            gate.check("make release", &listed(&["CI_TOKEN", "CI_TOKEN"])),
+            GateStep::Ask(vec![Finding::Grant {
+                name: "CI_TOKEN".to_owned()
+            }])
+        );
+        assert_eq!(gate.check("make release", &[]), GateStep::Run);
+    }
+
+    #[test]
+    fn a_free_grant_runs_with_no_question() {
+        let gate = granted(&[("READ_TOKEN", GrantUse::Free)]);
+        assert_eq!(
+            gate.check("make report", &listed(&["READ_TOKEN"])),
+            GateStep::Run
+        );
+    }
+
+    #[test]
+    fn a_grant_question_comes_before_the_list_s_finding() {
+        let gate = granted(&[("CLOUD_TOKEN", GrantUse::Ask)]);
+        assert_eq!(
+            gate.check("terraform destroy", &listed(&["CLOUD_TOKEN"])),
+            GateStep::Ask(vec![
+                Finding::Grant {
+                    name: "CLOUD_TOKEN".to_owned()
+                },
+                teardown()
+            ])
+        );
+    }
+
+    #[test]
+    fn a_call_that_lists_a_name_not_granted_is_refused() {
+        let gate = granted(&[("CI_TOKEN", GrantUse::Free)]);
+        assert_eq!(
+            gate.check("ls", &listed(&["CI_TOKEN", "OTHER_TOKEN"])),
+            GateStep::Refuse(
+                "Halter did not run this command. Its call lists the credential OTHER_TOKEN, \
+                 which the user did not grant to this session. Do not try another way to get \
+                 it; tell the user what you need it for."
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_refuse_rule_beats_a_grant_question() {
+        let mut gate = granted(&[("CI_TOKEN", GrantUse::Ask)]);
+        gate.rules = vec![SourcedRule {
+            rule: PolicyRule::Refuse(vec!["make".to_owned()]),
+            from: PathBuf::from("/home/me/.halter/policy.toml"),
+        }];
+        assert!(matches!(
+            gate.check("make release", &listed(&["CI_TOKEN"])),
+            GateStep::Refuse(_)
+        ));
     }
 
     fn teardown() -> Finding {
@@ -181,7 +282,7 @@ mod tests {
         ] {
             for sandbox in [SandboxSetting::Outside, SandboxSetting::Os] {
                 assert_eq!(
-                    gate(sandbox, when_asked).check("terraform destroy"),
+                    gate(sandbox, when_asked).check("terraform destroy", &[]),
                     GateStep::Ask(vec![teardown()]),
                     "{when_asked:?} {sandbox:?}"
                 );
@@ -195,19 +296,19 @@ mod tests {
             reason: UnreadableReason::RunsBuiltText,
         }]);
         assert_eq!(
-            gate(SandboxSetting::Outside, WhenAsked::Ask).check("eval \"$X\""),
+            gate(SandboxSetting::Outside, WhenAsked::Ask).check("eval \"$X\"", &[]),
             unreadable
         );
         assert_eq!(
-            gate(SandboxSetting::Outside, WhenAsked::Allow).check("eval \"$X\""),
+            gate(SandboxSetting::Outside, WhenAsked::Allow).check("eval \"$X\"", &[]),
             unreadable
         );
         assert_eq!(
-            gate(SandboxSetting::Outside, WhenAsked::Refuse).check("eval \"$X\""),
+            gate(SandboxSetting::Outside, WhenAsked::Refuse).check("eval \"$X\"", &[]),
             GateStep::Run
         );
         assert_eq!(
-            gate(SandboxSetting::Os, WhenAsked::Ask).check("eval \"$X\""),
+            gate(SandboxSetting::Os, WhenAsked::Ask).check("eval \"$X\"", &[]),
             GateStep::Run
         );
     }
@@ -227,7 +328,7 @@ mod tests {
                 from: PathBuf::from("/home/me/.halter/policy.toml"),
             }];
             assert_eq!(
-                gate.check("make deploy"),
+                gate.check("make deploy", &[]),
                 GateStep::Refuse(
                     "Halter did not run this command. It matches the user's rule to refuse \
                      `make deploy`, from /home/me/.halter/policy.toml. Do not try another way \
@@ -242,13 +343,13 @@ mod tests {
     #[test]
     fn the_environment_points_a_database_client_elsewhere() {
         let mut gate = gate(SandboxSetting::Outside, WhenAsked::Ask);
-        assert_eq!(gate.check("psql -c 'DROP TABLE t'"), GateStep::Run);
+        assert_eq!(gate.check("psql -c 'DROP TABLE t'", &[]), GateStep::Run);
         gate.environment = GateEnvironment::new(BTreeMap::from([(
             "PGHOST".to_owned(),
             "db.example".to_owned(),
         )]));
         assert!(matches!(
-            gate.check("psql -c 'DROP TABLE t'"),
+            gate.check("psql -c 'DROP TABLE t'", &[]),
             GateStep::Ask(_)
         ));
     }

@@ -131,12 +131,14 @@ plan_batch() {
   done
 }
 
-# Whether Phoenix answers within a minute, starting its container again if it stopped.
+# Whether Phoenix takes API calls within a minute, starting its container again if it stopped.
+# An API path is asked, not the home page, since a Phoenix that wants a login still serves the
+# home page but refuses the dataset upload the plugin makes as each job starts.
 phoenix_answers() {
   docker start halter-phoenix >/dev/null 2>&1 || true
   local second
   for second in $(seq 60); do
-    if curl --silent --fail --output /dev/null http://127.0.0.1:6006/; then
+    if curl --silent --fail --output /dev/null http://127.0.0.1:6006/v1/datasets; then
       return 0
     fi
     sleep 1
@@ -148,12 +150,15 @@ start_phoenix() {
   if ! grep -q -- '--plugin arize-phoenix' "$commands_file"; then
     return
   fi
+  # Phoenix in Docker wants a login unless told not to. It listens only on this server, and the
+  # plugin has no way to log in, so logins are switched off.
   if [ -z "$(docker ps --all --quiet --filter name=^halter-phoenix$)" ]; then
     docker run --detach --name halter-phoenix --restart unless-stopped \
-      --publish 127.0.0.1:6006:6006 "$phoenix_image"
+      --env PHOENIX_ENABLE_AUTH=false --publish 127.0.0.1:6006:6006 "$phoenix_image"
   fi
   if ! phoenix_answers; then
-    echo "Phoenix did not answer on 127.0.0.1:6006 within a minute" >&2
+    echo "Phoenix did not take API calls on 127.0.0.1:6006 within a minute." >&2
+    echo "If halter-phoenix is left from an older batch, remove it: docker rm -f halter-phoenix" >&2
     exit 1
   fi
 }
@@ -201,7 +206,7 @@ run_batch() {
     if [[ " $command " == *" --plugin arize-phoenix "* ]] && ! phoenix_answers; then
       # The plugin calls Phoenix when a job starts and fails the job if it can't.
       read -ra words <<<"${command/ --plugin arize-phoenix/}"
-      echo "== Phoenix does not answer, so this job runs without it"
+      echo "== Phoenix does not take API calls, so this job runs without it"
     fi
     echo "== ${words[*]}"
     # A job that fails as a whole is named and the batch goes on, since the jobs that did run

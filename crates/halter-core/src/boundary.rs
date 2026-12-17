@@ -21,6 +21,12 @@ pub struct Boundary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "WhenAsked")]
     pub when_asked: Option<WhenAsked>,
+    /// Whether nothing in the workspace could be changed, as `--read-only` asks. False in a
+    /// record written before the setting existed.
+    // Left out of the line when false, so a line written before the setting existed is
+    // written back byte for byte.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// The sandbox program and its version, or none in the `outside` setting.
     pub sandbox_tool: Option<SandboxTool>,
     /// The folders a command may write, after links are followed.

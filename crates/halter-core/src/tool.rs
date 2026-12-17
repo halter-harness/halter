@@ -35,6 +35,11 @@ const JOBS_OUTSIDE: &str = "A job started with & keeps running after the call re
 const JOBS_IN_SANDBOX: &str = "A job started with & is stopped when the call returns, so start a \
     server and use it in the same command.";
 
+/// What the shell tool's description says of granted credentials in the `os` setting, where
+/// the tool has the `grants` field.
+const GRANTS_IN_SANDBOX: &str = "A command gets a credential the user granted only when grants \
+    lists its name.";
+
 /// The end of the shell tool's description, the same in every setting.
 const SHELL_END: &str = "The time limit is 120 seconds unless timeout_seconds sets another, up \
     to 3600. Long output is shortened in the middle.";
@@ -45,22 +50,34 @@ pub(crate) fn tool_specs(sandbox: SandboxSetting) -> Vec<ToolSpec> {
 }
 
 fn shell_spec(sandbox: SandboxSetting) -> ToolSpec {
-    let jobs = match sandbox {
-        SandboxSetting::Os => JOBS_IN_SANDBOX,
-        SandboxSetting::Outside => JOBS_OUTSIDE,
-    };
-    ToolSpec {
-        name: "shell".to_owned(),
-        description: format!("{SHELL_START} {jobs} {SHELL_END}"),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "command": {"type": "string"},
-                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600}
-            },
-            "required": ["command"],
-            "additionalProperties": false
-        }),
+    match sandbox {
+        SandboxSetting::Os => ToolSpec {
+            name: "shell".to_owned(),
+            description: format!("{SHELL_START} {JOBS_IN_SANDBOX} {GRANTS_IN_SANDBOX} {SHELL_END}"),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+                    "grants": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        SandboxSetting::Outside => ToolSpec {
+            name: "shell".to_owned(),
+            description: format!("{SHELL_START} {JOBS_OUTSIDE} {SHELL_END}"),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600}
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
     }
 }
 
@@ -106,7 +123,7 @@ mod tests {
         let json = serde_json::to_vec(&tool_specs(SandboxSetting::Os)).unwrap();
         assert_eq!(
             sha256_hex(&json),
-            "4f8c53ea4cf75a125f788dd1f2e4e54b8c17847a357d6c570df8f6ddca195f77"
+            "2285305ef0566861037e0d21c9c6d1adf53512b750f4c93e5fc3866a623b05c3"
         );
     }
 }

@@ -905,3 +905,21 @@ fn a_bad_policy_file_stops_halter_before_the_screen_or_a_session() {
     assert!(!written.contains(ENTER_ALTERNATE_SCREEN), "{written:?}");
     assert!(!scratch.sessions().exists());
 }
+
+#[test]
+fn a_read_only_session_outside_the_sandbox_does_not_open() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    let profile = scratch.path().join("profile.toml");
+    let halter = OnTerminal::start_with(
+        &scratch,
+        &["--profile", profile.to_str().unwrap(), "--read-only"],
+    );
+
+    let (ended, written) = halter.end_with(Last::Keys(""));
+
+    assert_eq!(ended.status.code(), Some(2), "{written}");
+    assert!(
+        written.contains("--read-only needs --sandbox os"),
+        "{written}"
+    );
+}
