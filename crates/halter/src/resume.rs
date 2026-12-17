@@ -118,6 +118,7 @@ fn prepare(
     sessions_dir: &Path,
     granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
+    check_granted_at_start(manifest, granted)?;
     let policy = check_policy(Path::new(&manifest.workspace))?;
     let setting = manifest
         .boundary
@@ -135,6 +136,23 @@ fn prepare(
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
     Ok((policy, sandbox))
+}
+
+/// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names
+/// the credentials the model may ask for, and the record must show every credential a session
+/// held, so a resume may keep some of them but add none.
+fn check_granted_at_start(manifest: &Manifest, granted: &[String]) -> Result<(), Outcome> {
+    let at_start = manifest
+        .boundary
+        .as_ref()
+        .map_or(&[][..], |boundary| boundary.environment.granted.as_slice());
+    match granted.iter().find(|name| !at_start.contains(name)) {
+        Some(name) => Err(Outcome::CannotRun(format!(
+            "--grant {name}: the session did not start with this credential, and a resume can \
+             only keep credentials granted at the start"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Reads the policy for the session's workspace and checks its sandbox before the record is

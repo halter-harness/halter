@@ -197,17 +197,16 @@ impl Mask {
             return bytes.to_vec();
         }
         self.held.extend_from_slice(bytes);
-        let replaced = self.replace_all(&self.held);
-        let keep = self.partial_end(&replaced);
-        let (out, held) = replaced.split_at(replaced.len() - keep);
-        let out = out.to_vec();
-        self.held = held.to_vec();
+        let held = std::mem::take(&mut self.held);
+        let (out, keep_from) = self.replaced(&held, false);
+        self.held = held[keep_from..].to_vec();
         out
     }
 
-    /// Ends the stream: returns what was held back, which can no longer become a value.
+    /// Ends the stream: returns what was held back, with any value in it replaced.
     pub(crate) fn end(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.held)
+        let held = std::mem::take(&mut self.held);
+        self.replaced(&held, true).0
     }
 
     /// `text` with every value replaced, for a text that is whole.
@@ -215,38 +214,92 @@ impl Mask {
         if self.values.is_empty() {
             return text.to_owned();
         }
-        String::from_utf8_lossy(&self.replace_all(text.as_bytes())).into_owned()
+        String::from_utf8_lossy(&self.replaced(text.as_bytes(), true).0).into_owned()
     }
 
-    fn replace_all(&self, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(bytes.len());
+    /// `bytes` with every value replaced, up to where the stream must wait for more, and that
+    /// point. At the stream's `ended` nothing waits.
+    ///
+    /// Values found in the bytes can overlap, so the bytes any of them cover are replaced as
+    /// one run, by the names of the values that start in it. A run is never cut, so no part of
+    /// a value is passed on before the rest of it is known.
+    fn replaced(&self, bytes: &[u8], ended: bool) -> (Vec<u8>, usize) {
+        let runs = self.runs(bytes);
+        let mut keep_from = if ended {
+            bytes.len()
+        } else {
+            self.could_start_at(bytes)
+        };
+        if let Some(run) = runs
+            .iter()
+            .find(|run| run.start < keep_from && keep_from < run.end)
+        {
+            keep_from = run.start;
+        }
+        let mut out = Vec::with_capacity(keep_from);
         let mut at = 0;
-        'bytes: while at < bytes.len() {
-            for (value, replacement) in &self.values {
-                if bytes[at..].starts_with(value) {
-                    out.extend_from_slice(replacement);
-                    at += value.len();
-                    continue 'bytes;
+        for run in runs.iter().filter(|run| run.end <= keep_from) {
+            out.extend_from_slice(&bytes[at..run.start]);
+            for &index in &run.values {
+                out.extend_from_slice(&self.values[index].1);
+            }
+            at = run.end;
+        }
+        out.extend_from_slice(&bytes[at..keep_from]);
+        (out, keep_from)
+    }
+
+    /// Where every value occurs in `bytes`, merged into runs where they overlap or touch none
+    /// apart, in order.
+    fn runs(&self, bytes: &[u8]) -> Vec<Run> {
+        let mut runs: Vec<Run> = Vec::new();
+        for start in 0..bytes.len() {
+            for (index, (value, _)) in self.values.iter().enumerate() {
+                if !bytes[start..].starts_with(value) {
+                    continue;
+                }
+                let end = start + value.len();
+                match runs.last_mut() {
+                    // A match wholly inside one already found is part of that value's text,
+                    // so its own replacement would add a name the output never held.
+                    Some(run) if start < run.end && end <= run.end => {}
+                    Some(run) if start < run.end => {
+                        run.end = end;
+                        if !run.values.contains(&index) {
+                            run.values.push(index);
+                        }
+                    }
+                    _ => runs.push(Run {
+                        start,
+                        end,
+                        values: vec![index],
+                    }),
                 }
             }
-            out.push(bytes[at]);
-            at += 1;
         }
-        out
+        runs
     }
 
-    /// How many bytes at the end of `bytes` could be the start of a value.
-    fn partial_end(&self, bytes: &[u8]) -> usize {
-        let longest = self.values.first().map_or(0, |(value, _)| value.len());
-        let most = longest.saturating_sub(1).min(bytes.len());
-        (1..=most)
-            .rev()
-            .find(|&length| {
-                let end = &bytes[bytes.len() - length..];
-                self.values.iter().any(|(value, _)| value.starts_with(end))
+    /// The first place from which the end of `bytes` could still become a value, once more
+    /// bytes come, or the length of `bytes` when none could.
+    fn could_start_at(&self, bytes: &[u8]) -> usize {
+        (0..bytes.len())
+            .find(|&start| {
+                let rest = &bytes[start..];
+                self.values
+                    .iter()
+                    .any(|(value, _)| value.len() > rest.len() && value.starts_with(rest))
             })
-            .unwrap_or(0)
+            .unwrap_or(bytes.len())
     }
+}
+
+/// Bytes that one or more overlapping values cover.
+struct Run {
+    start: usize,
+    end: usize,
+    // The values that start in the run, as indexes into the mask's values, in the order found.
+    values: Vec<usize>,
 }
 
 #[cfg(test)]
@@ -332,6 +385,7 @@ mod tests {
         let shown = format!("{grants:?} {:?}", grants.mask());
         assert!(!shown.contains(TOKEN), "{shown}");
         assert!(shown.contains("CI_TOKEN"), "{shown}");
+        assert!(shown.contains("Mask { values: 1"), "{shown}");
     }
 
     #[test]
@@ -394,6 +448,41 @@ mod tests {
             grants.mask().text("a made-up-key-and-more b made-up-key"),
             "a [LONG] b [SHORT]"
         );
+    }
+
+    fn two_values(short: &str, long: &str) -> Mask {
+        Grants::new(
+            &["SHORT".to_owned(), "LONG".to_owned()],
+            [
+                (OsString::from("SHORT"), OsString::from(short)),
+                (OsString::from("LONG"), OsString::from(long)),
+            ],
+            &BTreeMap::new(),
+            &[],
+            &[],
+        )
+        .unwrap()
+        .mask()
+    }
+
+    #[test]
+    fn a_value_that_starts_with_another_is_replaced_whole_across_reads() {
+        let mut mask = two_values("made-up-key", "made-up-key-and-more");
+        let mut out = mask.push(b"a made-up-key-an");
+        out.extend(mask.push(b"d-more b made-up-key c"));
+        out.extend(mask.end());
+        assert_eq!(out, b"a [LONG] b [SHORT] c");
+    }
+
+    #[test]
+    fn overlapping_values_are_replaced_as_one_run() {
+        let mask = two_values("abcdefgh", "efgh12345678");
+        assert_eq!(mask.text("x abcdefgh12345678 y"), "x [SHORT][LONG] y");
+        let mut streamed = two_values("abcdefgh", "efgh12345678");
+        let mut out = streamed.push(b"x abcdefgh1234");
+        out.extend(streamed.push(b"5678 y"));
+        out.extend(streamed.end());
+        assert_eq!(out, b"x [SHORT][LONG] y");
     }
 
     #[test]

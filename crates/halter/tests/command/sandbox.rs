@@ -289,6 +289,18 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it_and_never_the_record
             "edit",
             &json!({"path": format!("{TOKEN}.txt"), "old_text": "", "new_text": "x\n"}),
         ),
+        // Output that ends part way into the value is held back until the command ends.
+        tool_call(
+            "call_5",
+            "shell",
+            &json!({"command": "printf made-up-ci", "grants": ["CI_TOKEN"]}),
+        ),
+        // Refused when it is planned, with the path in the refusal.
+        tool_call(
+            "call_6",
+            "edit",
+            &json!({"path": format!("{TOKEN}.txt"), "old_text": "absent", "new_text": "y"}),
+        ),
         text("Done."),
     ]);
     let scratch = scratch_with_key(&server.base_url);
@@ -301,6 +313,9 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it_and_never_the_record
     assert_eq!(results[1], "exit code 0\ntoken=[CI_TOKEN]\n");
     assert_eq!(results[2], "exit code 0\ntoken=\n");
     assert_eq!(results[3], "created [CI_TOKEN].txt with 1 line");
+    assert_eq!(results[4], "exit code 0\nmade-up-ci");
+    assert!(!results[5].contains(TOKEN), "{}", results[5]);
+    assert!(results[5].contains("[CI_TOKEN].txt"), "{}", results[5]);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
         stderr.contains("This session is granted CI_TOKEN"),
@@ -387,4 +402,25 @@ fn a_grant_outside_the_sandbox_or_of_an_unset_name_stops_the_run() {
         "{}",
         last_error_line(&unset)
     );
+}
+
+#[test]
+fn a_resume_may_not_grant_a_credential_the_session_did_not_start_with() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = scratch_with_key(&server.base_url);
+    let run = run_granted(&scratch, &[]);
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let lines_before = scratch.lines().len();
+
+    let mut resume = scratch.resume(&["again", "--grant", "OTHER_TOKEN"]);
+    resume.env("OTHER_TOKEN", TOKEN);
+    let resumed = output(resume);
+
+    assert_eq!(resumed.status.code(), Some(2));
+    assert!(
+        last_error_line(&resumed).contains("--grant OTHER_TOKEN: the session did not start with"),
+        "{}",
+        last_error_line(&resumed)
+    );
+    assert_eq!(scratch.lines().len(), lines_before);
 }
