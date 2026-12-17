@@ -80,8 +80,6 @@ impl HostRule {
             .filter(|entry| entry.pattern.matches(&target.host))
             .collect();
         let name = match &target.host {
-            TargetHost::Address(_) if named.is_empty() => return Err(HostRefusal::BadForm),
-            TargetHost::Name(_) if named.is_empty() => return Err(HostRefusal::NotAllowed),
             TargetHost::Address(address) => {
                 return if named.iter().any(|entry| entry.allows_port(target)) {
                     Ok(SocketAddr::new(*address, target.port))
@@ -91,6 +89,9 @@ impl HostRule {
             }
             TargetHost::Name(name) => name,
         };
+        if named.is_empty() {
+            return Err(HostRefusal::NotAllowed);
+        }
         if !named.iter().any(|entry| entry.allows_port(target)) {
             return Err(HostRefusal::BadForm);
         }

@@ -79,6 +79,7 @@ async fn a_star_entry_allows_names_under_the_domain_and_not_the_domain_or_a_look
         ("pythonhosted.org:443", false),
         ("evilpythonhosted.org:443", false),
         ("pythonhosted.org.evil.example:443", false),
+        (".pythonhosted.org:443", false),
     ] {
         let (result, _) = check(&rule, &connect(target), &[PUBLIC]).await;
         assert_eq!(result.is_ok(), allowed, "{target}: {result:?}");
@@ -209,6 +210,15 @@ async fn the_lookup_gets_the_name_in_its_compared_form_and_the_port() {
         asked.take(),
         Some(("xn--bcher-kva.example".to_owned(), 443))
     );
+}
+
+#[tokio::test]
+async fn an_ipv6_entry_in_brackets_allows_that_address() {
+    let rule = rule(&["[2001:db8::1]"], &[]);
+
+    let (result, _) = check(&rule, &connect("[2001:db8::1]:443"), &[]).await;
+
+    assert_eq!(result, Ok(SocketAddr::new(address("2001:db8::1"), 443)));
 }
 
 #[test]
