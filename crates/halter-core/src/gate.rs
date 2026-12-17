@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::approval::{Finding, UnreadableReason};
 use crate::command_walk::{Call, walk_command};
 use crate::database_wipe::CallText;
-use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list};
+use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list, verb_rules_out};
 use crate::policy::{PolicyRule, SourcedRule};
 use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
@@ -97,8 +97,8 @@ pub fn read_command(
     }
 }
 
-/// What one call raises: an ask rule it matches, a word the gate can't read in a watched
-/// program, words handed on to a watched program, and a row of the list.
+/// What one call raises: an ask rule it matches, a word the gate can't read that could still
+/// decide a match, words handed on to a watched program, and a row of the list.
 fn call_findings(
     call: &Call,
     rules: &[SourcedRule],
@@ -115,7 +115,7 @@ fn call_findings(
     let Some(name) = call.words.first().and_then(Option::as_deref) else {
         return found;
     };
-    if watched.contains(&program_name(name)) && call.words[1..].iter().any(Option::is_none) {
+    if call.words[1..].iter().any(Option::is_none) && unread_word_matters(&call.words, rules) {
         found.push(Finding::Unreadable {
             reason: UnreadableReason::WordNotLiteral,
         });
@@ -146,6 +146,29 @@ fn call_findings(
         ListMatch::NotListed => {}
     }
     found
+}
+
+/// Whether a word the gate can't read could still make the call a listed command or match a
+/// rule. A listed program counts unless its literal verb already keeps it off the list. A rule
+/// counts when the call's literal words before the first unread one agree with the rule's and
+/// the rule goes on past them.
+fn unread_word_matters(words: &[Word], rules: &[SourcedRule]) -> bool {
+    let Some(program) = words.first().and_then(Option::as_deref) else {
+        return true;
+    };
+    if LISTED_PROGRAMS.contains(&program_name(program)) && !verb_rules_out(program, &words[1..]) {
+        return true;
+    }
+    let unread = words
+        .iter()
+        .position(Option::is_none)
+        .unwrap_or(words.len());
+    rules.iter().any(|sourced| match &sourced.rule {
+        PolicyRule::Ask(rule) | PolicyRule::Refuse(rule) => {
+            rule.len() > unread && starts_with(&words[..unread], &rule[..unread])
+        }
+        PolicyRule::Frozen(_) | PolicyRule::RefusedHost(_) => false,
+    })
 }
 
 /// Which kind of rule to match.

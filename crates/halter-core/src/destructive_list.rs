@@ -59,10 +59,10 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
     let arguments = call.arguments;
     let found = match program {
         "terraform" | "tofu" => infrastructure_teardown(arguments, &TERRAFORM, &["destroy"]),
-        "pulumi" => infrastructure_teardown(arguments, &PULUMI, &["destroy", "down"]),
+        "pulumi" => infrastructure_teardown(arguments, &PULUMI, &PULUMI_VERBS),
         "cdk" => infrastructure_teardown(arguments, &CDK, &["destroy"]),
         "kubectl" => first_verb_is(arguments, &KUBECTL, &["delete"]),
-        "helm" => first_verb_is(arguments, &HELM, &["uninstall", "delete", "del", "un"]),
+        "helm" => first_verb_is(arguments, &HELM, &HELM_VERBS),
         "aws" => aws_delete(arguments),
         "gcloud" => any_verb_deletes(arguments, &GCLOUD, "storage"),
         "az" => any_verb_deletes(arguments, &AZ, ""),
@@ -92,6 +92,37 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
         ListMatch::NotListed
     }
 }
+
+/// Whether the call's literal words already keep every row of the list for `program` from
+/// matching, whatever the words the gate can't read turn out to be. That holds for a program
+/// whose rows all turn on its first verb, when every word up to that verb is literal and the
+/// verb is none the rows name: `git show $commit` can never become a push. For any other
+/// program it is false, so a word the gate can't read stays unreadable.
+pub(crate) fn verb_rules_out(program: &str, arguments: &[Word]) -> bool {
+    let (options, verbs): (&ValueOptions, &[&str]) = match program_name(program) {
+        "terraform" | "tofu" => (&TERRAFORM, &["destroy", "apply"]),
+        "pulumi" => (&PULUMI, &["destroy", "down", "apply"]),
+        "cdk" => (&CDK, &["destroy", "apply"]),
+        "kubectl" => (&KUBECTL, &["delete"]),
+        "helm" => (&HELM, &HELM_VERBS),
+        "gsutil" => (&GSUTIL, &["rm"]),
+        "gh" => (&GH, &["repo", "release"]),
+        "git" => (&GIT, &["push"]),
+        _ => return false,
+    };
+    BOTH_READINGS.iter().all(|unknown| {
+        first_positional(arguments, options, *unknown).is_some_and(|at| {
+            arguments[..at].iter().all(Option::is_some)
+                && arguments[at]
+                    .as_deref()
+                    .is_some_and(|verb| !verbs.contains(&verb))
+        })
+    })
+}
+
+const PULUMI_VERBS: [&str; 2] = ["destroy", "down"];
+
+const HELM_VERBS: [&str; 4] = ["uninstall", "delete", "del", "un"];
 
 const TERRAFORM: ValueOptions = ValueOptions {
     short: "",

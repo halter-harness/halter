@@ -798,6 +798,54 @@ fn a_word_built_at_run_time_is_fine_for_a_program_nobody_watches() {
 }
 
 #[test]
+fn a_word_built_at_run_time_is_fine_after_a_verb_the_list_never_names() {
+    for command in [
+        "for c in a1 b2; do git show --stat --summary $c; git ls-tree -r $c; done",
+        "for h in a1 b2; do git cat-file -t $h; git cat-file -p $h; done",
+        "git log --oneline \"$base\"..HEAD",
+        "git -C repo diff $commit",
+        "kubectl get pods -n \"$ns\"",
+        "helm list --namespace $ns",
+        "terraform plan -var \"region=$REGION\"",
+        "pulumi preview --stack $stack",
+        "cdk diff $stack",
+        "gsutil ls gs://$bucket",
+        "gh pr view $number",
+    ] {
+        assert_eq!(verdict(command), Verdict::Clear, "{command}");
+    }
+}
+
+#[test]
+fn a_word_built_at_run_time_stays_unreadable_where_it_could_decide_a_row() {
+    for command in [
+        "git push $remote $branch",
+        "git push origin \"$refspec\"",
+        "git $verb origin main",
+        "git -C $dir push -f",
+        "git $options show",
+        "kubectl delete pod $name",
+        "kubectl $verb pod web",
+        "helm uninstall $release",
+        "terraform apply $flags",
+        "pulumi destroy --stack $stack",
+        "cdk apply $stack",
+        "gsutil rm gs://$bucket/x",
+        "gh repo $action org/name",
+        "gh release delete $tag",
+        "aws s3 ls $bucket",
+        "gcloud compute instances list $filter",
+        "curl $url",
+    ] {
+        assert_eq!(
+            unreadable(command),
+            [UnreadableReason::WordNotLiteral],
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn a_thousand_levels_of_nesting_end_as_unreadable_without_a_crash() {
     for (open, close) in [("( ", " )"), ("{ ", "; }"), ("if a; then ", "; fi")] {
         let command = format!(
@@ -861,6 +909,19 @@ fn an_ask_rule_raises_a_question_and_a_refuse_rule_wins() {
         Verdict::Findings {
             findings: vec![Finding::Unreadable {
                 reason: UnreadableReason::WordNotLiteral
+            }],
+        }
+    );
+    assert_eq!(
+        read_command("npm test $suite", &rules, &no_variables),
+        Verdict::Clear
+    );
+    assert_eq!(
+        read_command("npm publish $tag", &rules, &no_variables),
+        Verdict::Findings {
+            findings: vec![Finding::AskRule {
+                words: words("npm publish"),
+                from: "/home/someone/.halter/policy.toml".to_owned(),
             }],
         }
     );
