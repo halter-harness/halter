@@ -1,0 +1,42 @@
+schema_version = 2
+kind = "comparison"
+title = "Pilot: the same Halter build as both arms on 12 development tasks"
+hypothesis = """
+The three commands and the batch server carry a comparison from plan to result. The same build
+runs as both arms, one try each, on the first 6 development tasks of each benchmark in the split
+file's order, so not-proven is the expected answer. With one try on 12 tasks a few one-way flips
+can still give keep or vetoed by chance, and such an answer is written down, not acted on. The
+pilot passes when both arms of a task run
+next to each other under their own names, a sealed DeepSWE trial reaches the model and its work
+reaches the grader, every trace passes Harbor's validator and opens in Phoenix, and halter-result
+writes a result the checker works out again. It also measures the cost and minutes of a trial on
+each benchmark, which the larger runs are planned from. The build is the one the second smoke run
+passed.
+"""
+change = "None. The same build and profile on both arms."
+claim = "score"
+expected_effect_points = 0.0
+tries_per_task = 1
+sandbox = "docker"
+cost_cap_usd = 15.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
+tasks_per_benchmark = 6

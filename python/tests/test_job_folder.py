@@ -50,6 +50,7 @@ class MadeUpTrial:
     minutes: float = 12.5
     with_lock: bool = True
     digest: str = DIGEST
+    model_provider: str | None = None
 
 
 def write_trial(job: Path, trial: MadeUpTrial) -> None:
@@ -83,7 +84,9 @@ def write_trial(job: Path, trial: MadeUpTrial) -> None:
         task_checksum="unused",
         config=config,
         agent_info=AgentInfo(
-            name=trial.agent, version="0.1.0", model_info=ModelInfo(name="example-model-1")
+            name=trial.agent,
+            version="0.1.0",
+            model_info=ModelInfo(name="example-model-1", provider=trial.model_provider),
         ),
         agent_result=context,
         verifier_result=VerifierResult(rewards=trial.rewards),
@@ -196,6 +199,11 @@ def test_trials_come_in_order_of_their_names(tmp_path: Path):
 def test_a_failed_trial_has_reward_zero(tmp_path: Path):
     trial = read_one(tmp_path, MadeUpTrial(rewards={"reward": 0}))
     assert (trial.reward, trial.lost_class) == (0, None)
+
+
+def test_a_model_with_a_provider_is_read_as_harbor_was_given_it(tmp_path: Path):
+    trial = read_one(tmp_path, MadeUpTrial(model_provider="example-provider"))
+    assert trial.model_name == "example-provider/example-model-1"
 
 
 def test_a_provider_failure_is_a_lost_try(tmp_path: Path):
