@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -185,29 +186,73 @@ impl BubblewrapStart {
     /// nothing may be made. Call it once the command and everything it started have ended.
     ///
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
-    /// file a person made at that path since is kept.
-    pub fn restore_protected(&self) {
+    /// file a person made at that path since is kept. Fails, saying which path, when something
+    /// the command made cannot be removed: that path would then point Git at the command's
+    /// own settings.
+    pub fn restore_protected(&self) -> Result<(), String> {
         for path in &self.leftovers {
             remove_if_left_over(path);
         }
         for path in &self.undone {
-            remove_made(path);
+            remove_made(path)
+                .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
         }
+        Ok(())
     }
 }
 
 /// Removes whatever is at `path`. A link is removed itself, never what it points at.
-fn remove_made(path: &Path) {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return;
+///
+/// The command could have taken the write permission off the folder holding `path`, or off
+/// folders it made there, which it owns as Halter does. Those permissions are given back to
+/// their owner first.
+fn remove_made(path: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        // A `.git` that is a file, as in a linked worktree, has nothing under it.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
     };
-    // A path that cannot be removed is left; the next command's start sees it there and
-    // protects it as it is, read-only.
-    let _ = if metadata.is_dir() {
+    if let Some(parent) = path.parent() {
+        let parent_metadata = fs::symlink_metadata(parent)?;
+        open_to_owner(parent, &parent_metadata)?;
+    }
+    if metadata.is_dir() {
+        open_folders_to_owner(path)?;
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
-    };
+    }
+}
+
+/// Gives the owner of every folder under `folder`, and of `folder` itself, read, write and
+/// search permission. Links are not followed.
+fn open_folders_to_owner(folder: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(folder)?;
+    if !metadata.is_dir() {
+        return Ok(());
+    }
+    open_to_owner(folder, &metadata)?;
+    for entry in fs::read_dir(folder)? {
+        open_folders_to_owner(&entry?.path())?;
+    }
+    Ok(())
+}
+
+/// Adds read, write and search permission for the owner to the folder at `path`.
+fn open_to_owner(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    let mode = metadata.permissions().mode();
+    if !metadata.is_dir() || mode & 0o700 == 0o700 {
+        return Ok(());
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))
 }
 
 /// Removes `path` when it is a file bubblewrap left, and says whether it did.
@@ -313,8 +358,14 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     let mut mounts = Vec::new();
     for folder in rules.folders_between(path) {
         remove_stale_leftover(rules, &folder);
-        if fs::symlink_metadata(&folder).is_err() {
+        let Ok(metadata) = fs::symlink_metadata(&folder) else {
             mounts.push(Mount::Blocked(folder));
+            return mounts;
+        };
+        // A file on the way, such as the `.git` file of a linked worktree, has nothing under
+        // it. It names where Git finds its settings, so it is kept read-only itself.
+        if !metadata.is_dir() {
+            mounts.push(Mount::Protected(folder));
             return mounts;
         }
         // A folder that is itself protected, or lies in one, is read-only already, and a

@@ -199,6 +199,9 @@ enum Launch {
         // Boxed: it holds the session's file rules, which a plain command never needs.
         bubblewrap: Box<Bubblewrap>,
         environment: Vec<(OsString, OsString)>,
+        // Why the protected paths could not be put back after a command, once that has
+        // happened. No command runs after it, since the sandbox's rules no longer hold.
+        broken: Option<String>,
     },
 }
 
@@ -235,6 +238,7 @@ impl Shell {
             launch: Launch::Bubblewrap {
                 bubblewrap: Box::new(bubblewrap),
                 environment,
+                broken: None,
             },
         }
     }
@@ -279,7 +283,7 @@ impl Shell {
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
-        let (ending, capped) = match &self.launch {
+        let (ending, capped) = match &mut self.launch {
             Launch::Plain => match self.start(command) {
                 Ok(running) => {
                     let (ending, capped, still_open) =
@@ -292,8 +296,16 @@ impl Shell {
                 Err(ending) => (ending, Capped::default()),
             },
             Launch::Bubblewrap {
+                broken: Some(problem),
+                ..
+            } => (
+                Ending::CouldNotStart(format!("no command runs in the sandbox after {problem}")),
+                Capped::default(),
+            ),
+            Launch::Bubblewrap {
                 bubblewrap,
                 environment,
+                broken,
             } => {
                 let sandboxed = bubblewrap_run::Sandboxed {
                     bubblewrap,
@@ -301,12 +313,18 @@ impl Shell {
                     outputs: self.outputs.path(),
                 };
                 let start = bubblewrap.start(GRACE.as_millis());
-                let run = match bubblewrap_run::start(&sandboxed, &start, command) {
+                let (ending, capped) = match bubblewrap_run::start(&sandboxed, &start, command) {
                     Ok(running) => running.finish(limit, clock, cancel, saver, &mut live).await,
                     Err(ending) => (ending, Capped::default()),
                 };
-                start.restore_protected();
-                run
+                match start.restore_protected() {
+                    Ok(()) => (ending, capped),
+                    Err(problem) => {
+                        let ending = Ending::Abandoned(problem.clone());
+                        *broken = Some(problem);
+                        (ending, capped)
+                    }
+                }
             }
         };
         live.finish();

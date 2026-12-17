@@ -344,6 +344,48 @@ async fn a_command_cannot_point_git_at_settings_of_its_own() {
 }
 
 #[tokio::test]
+async fn a_command_cannot_keep_a_git_pointer_by_locking_the_git_folder() {
+    let scratch = Scratch::new();
+    let rules = rules_with_git_pointers(&scratch);
+    let mut shell = scratch.sandboxed_with(&rules);
+    for command in [
+        "echo ../elsewhere > .git/commondir; chmod 555 .git",
+        "mkdir -p .git/commondir/inner; chmod 0 .git/commondir/inner .git/commondir; chmod 555 .git",
+    ] {
+        let run = run(&mut shell, command).await;
+        assert_eq!(run.ending, Ending::Exited(0), "{command}: {}", run.output);
+        assert!(
+            fs::symlink_metadata(scratch.path("work/.git/commondir")).is_err(),
+            "{command}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_git_file_runs_its_commands_and_cannot_be_changed() {
+    let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.path("work/.git")).unwrap();
+    fs::write(
+        scratch.path("work/.git"),
+        "gitdir: /no-such-repo/.git/worktrees/w\n",
+    )
+    .unwrap();
+    let rules = rules_with_git_pointers(&scratch);
+    let mut shell = scratch.sandboxed_with(&rules);
+    for _ in 0..2 {
+        let run = run(
+            &mut shell,
+            "echo gitdir: ../evil > .git; mv .git moved; echo ok",
+        )
+        .await;
+        assert!(run.output.ends_with("ok\n"), "{}", run.output);
+        assert_eq!(run.ending, Ending::Exited(0), "{}", run.output);
+    }
+    let kept = fs::read_to_string(scratch.path("work/.git")).unwrap();
+    assert!(kept.starts_with("gitdir: /no-such-repo"), "{kept}");
+}
+
+#[tokio::test]
 async fn git_still_works_inside_the_sandbox() {
     let scratch = Scratch::new();
     let work = scratch.path("work");
