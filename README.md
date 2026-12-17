@@ -65,7 +65,13 @@ The reviewer sees your prompts, the command and what Halter found, never the age
 
 `halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
 
-Commands run in the workspace with your own permissions. Nothing is sandboxed yet.
+By default commands run in the workspace with your own permissions. With `--sandbox os`, each command runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS.
+
+A command in a sandbox can still write files that Git reads when you run it yourself in the workspace. Halter keeps it out of `.git/hooks` and `.git/config`, and runs no command while the workspace folder looks like a bare Git repository (it holds `HEAD` and `objects`). A command could make a folder inside the workspace look like one too, so set Git to use a bare repository only when you name it:
+
+```sh
+git config --global safe.bareRepository explicit
+```
 
 ## Contributing
 
