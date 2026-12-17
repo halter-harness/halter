@@ -233,6 +233,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_head_of_twelve_kib_is_read() {
+        // Browsers send heads of up to about 8 KiB, with large cookies.
+        let mut bytes = b"GET http://example.com/ HTTP/1.1\r\nCookie: ".to_vec();
+        bytes.resize(12 * 1024, b'a');
+        bytes.extend_from_slice(b"\r\n\r\n");
+        assert!(head_of(&bytes).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn first_lines_that_arrive_in_uneven_pieces_are_refused_past_the_limit() {
+        // One header line that never ends, so the line count stays within its limit.
+        let rest = vec![b'a'; 2 * MOST_HEAD_BYTES];
+        // The first piece is shorter than a read, so the reads never land on the limit exactly.
+        let first = b"GET http://example.com/ HTTP/1.1\r\nCookie: ";
+        let mut client = (&first[..]).chain(&rest[..]);
+        assert_eq!(read_head(&mut client).await, Err(HeadError::TooLong));
+    }
+
+    #[tokio::test]
     async fn too_many_headers_are_refused() {
         let mut bytes = b"GET http://example.com/ HTTP/1.1\r\n".to_vec();
         for _ in 0..=MOST_HEADERS {
