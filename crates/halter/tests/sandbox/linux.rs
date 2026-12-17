@@ -280,3 +280,48 @@ async fn run_as_check(scratch: &Scratch, command: &str) -> String {
     let run = run(&mut scratch.sandboxed(), command).await;
     run.output.lines().nth(1).unwrap_or_default().to_owned()
 }
+
+/// The scratch rules with the Git paths that point Git at other settings protected too.
+fn rules_with_git_pointers(scratch: &Scratch) -> halter_core::sandbox::file_rules::FileRules {
+    let mut rules = scratch.rules();
+    for path in [".git/commondir", ".git/modules", ".git/worktrees"] {
+        rules.protected.push(scratch.path("work").join(path));
+    }
+    rules
+}
+
+#[tokio::test]
+async fn a_command_cannot_point_git_at_settings_of_its_own() {
+    let scratch = Scratch::new();
+    let rules = rules_with_git_pointers(&scratch);
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        "echo ../elsewhere > .git/commondir; mkdir -p .git/modules/sub; echo done",
+    )
+    .await;
+    assert!(run.output.contains("done"), "{}", run.output);
+    assert!(!scratch.path("work/.git/commondir").exists());
+    assert!(!scratch.path("work/.git/modules/sub").exists());
+}
+
+#[tokio::test]
+async fn git_still_works_inside_the_sandbox() {
+    let scratch = Scratch::new();
+    let work = scratch.path("work");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&work)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let rules = rules_with_git_pointers(&scratch);
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        "git -c safe.directory='*' -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
+         commit -q --allow-empty -m first && git -c safe.directory='*' log --oneline | wc -l",
+    )
+    .await;
+    assert_eq!(run.ending, Ending::Exited(0), "{}", run.output);
+    assert!(run.output.ends_with("1\n"), "{}", run.output);
+    assert!(!scratch.path("work/.git/commondir").exists());
+}

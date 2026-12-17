@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE};
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
 /// binary is reachable even when it is installed under a hidden folder.
@@ -48,6 +48,10 @@ enum Mount {
     /// A protected path that does not exist yet. An empty read-only file is bound there, so
     /// nothing can be made at that name.
     Blocked(PathBuf),
+    /// A protected path that does not exist and where even an empty file would change what
+    /// Git does. Nothing is bound there; whatever a command makes is removed when it ends,
+    /// with every process that could still use it already gone.
+    Undone(PathBuf),
     /// A folder shown as an empty, read-only folder. A mount may lie inside it, such as the
     /// session's saved outputs inside Halter's home.
     HiddenFolder(PathBuf),
@@ -63,6 +67,7 @@ impl Mount {
             | Mount::Pinned(path)
             | Mount::Protected(path)
             | Mount::Blocked(path)
+            | Mount::Undone(path)
             | Mount::HiddenFolder(path)
             | Mount::HiddenFile(path) => path,
         }
@@ -83,6 +88,7 @@ impl Mount {
             // Made read-only only once every mount is in place, since a mount inside it needs
             // a folder made in it first.
             Mount::HiddenFolder(_) => vec!["--tmpfs".into(), path.to_owned()],
+            Mount::Undone(_) => Vec::new(),
         }
     }
 }
@@ -106,6 +112,7 @@ pub struct Bubblewrap {
 pub struct BubblewrapStart {
     arguments: Vec<OsString>,
     leftovers: Vec<PathBuf>,
+    undone: Vec<PathBuf>,
 }
 
 impl Bubblewrap {
@@ -139,6 +146,13 @@ impl Bubblewrap {
                 _ => None,
             })
             .collect();
+        let undone = mounts
+            .iter()
+            .filter_map(|mount| match mount {
+                Mount::Undone(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
         let mut arguments = layout(&self.rules, &mounts, self.as_root);
         arguments.push("--ro-bind".into());
         arguments.push(self.entry.clone().into_os_string());
@@ -151,6 +165,7 @@ impl Bubblewrap {
         BubblewrapStart {
             arguments,
             leftovers,
+            undone,
         }
     }
 }
@@ -161,15 +176,34 @@ impl BubblewrapStart {
         &self.arguments
     }
 
-    /// Removes the empty files bubblewrap left where it blocked a missing protected path.
+    /// Puts the protected paths back as they were before the command: removes the empty files
+    /// bubblewrap left where it blocked a missing path, and whatever the command made where
+    /// nothing may be made. Call it once the command and everything it started have ended.
     ///
-    /// A file is removed only while it still looks as bubblewrap left it, so a file a person
-    /// made at that path since is kept.
-    pub fn remove_leftovers(&self) {
+    /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
+    /// file a person made at that path since is kept.
+    pub fn restore_protected(&self) {
         for path in &self.leftovers {
             remove_if_left_over(path);
         }
+        for path in &self.undone {
+            remove_made(path);
+        }
     }
+}
+
+/// Removes whatever is at `path`. A link is removed itself, never what it points at.
+fn remove_made(path: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    // A path that cannot be removed is left; the next command's start sees it there and
+    // protects it as it is, read-only.
+    let _ = if metadata.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
 }
 
 /// Removes `path` when it is a file bubblewrap left, and says whether it did.
@@ -288,6 +322,8 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     remove_stale_leftover(rules, path);
     if fs::symlink_metadata(path).is_ok() {
         mounts.push(Mount::Protected(path.to_owned()));
+    } else if *path == rules.workspace.join(GIT_COMMON_FOLDER_FILE) {
+        mounts.push(Mount::Undone(path.to_owned()));
     } else {
         mounts.push(Mount::Blocked(path.to_owned()));
     }

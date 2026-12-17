@@ -7,8 +7,21 @@ use crate::sandbox::hidden_paths::built_in_hidden;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
 /// by a command would run outside the sandbox the next time the user runs Git, and `.halter`
-/// holds the project's own rules.
-const ALWAYS_PROTECTED: [&str; 3] = [".git/hooks", ".git/config", ".halter"];
+/// holds the project's own rules. Git also reads settings and hooks from the folder
+/// `.git/commondir` names, and from the folders of submodules and linked worktrees.
+const ALWAYS_PROTECTED: [&str; 6] = [
+    ".git/hooks",
+    ".git/config",
+    GIT_COMMON_FOLDER_FILE,
+    ".git/modules",
+    ".git/worktrees",
+    ".halter",
+];
+
+/// The file that points Git at another folder for its settings and hooks. A main repository
+/// has none, and Git stops working when it is there and empty, so a sandbox keeps it from
+/// being made rather than putting an empty file there.
+pub const GIT_COMMON_FOLDER_FILE: &str = ".git/commondir";
 
 /// The folders and files a session's rules are worked out from.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -305,7 +305,7 @@ impl Shell {
                     Ok(running) => running.finish(limit, clock, cancel, saver, &mut live).await,
                     Err(ending) => (ending, Capped::default()),
                 };
-                start.remove_leftovers();
+                start.restore_protected();
                 run
             }
         };
