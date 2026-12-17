@@ -120,6 +120,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         when_asked: WhenAsked::Ask,
         policy: Policy::default(),
         environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
+        gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
     }

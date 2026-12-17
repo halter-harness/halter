@@ -4,6 +4,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use halter_core::approval::{Decision, Question};
+use halter_core::boundary::Boundary;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus, Totals};
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
@@ -20,6 +22,7 @@ use serde_json::Value;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
+use crate::ui::gate_question::GateQuestion;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::selection::{ScreenText, Selection, Spot};
@@ -152,6 +155,13 @@ pub(crate) enum Action {
     Cancel,
     /// End the session and leave.
     Quit,
+    /// Answer the gate's question about this call.
+    Decide {
+        /// The call the question is about.
+        call_id: String,
+        /// Run it once, or don't run it.
+        decision: Decision,
+    },
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -312,6 +322,10 @@ pub(crate) struct State {
     calls: Vec<Call>,
     // The edit that is running, which its diff is worked out from once it ends.
     running_edit: Option<RunningEdit>,
+    /// The gate's question shown in place of the writing area, until it is answered.
+    pub(crate) question: Option<GateQuestion>,
+    // The session's boundary from line 0, which says what a stopped command could reach.
+    boundary: Option<Boundary>,
     // Every prompt and message sent from this screen, oldest first, for Up and Down.
     sent: Vec<String>,
     // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
@@ -331,6 +345,8 @@ struct Call {
     id: String,
     name: String,
     input: String,
+    // The command a shell call runs, kept for the gate's question about it.
+    command: Option<String>,
     // The file an edit names, kept for an edit that fails before it starts.
     path: Option<String>,
 }
@@ -353,6 +369,8 @@ impl State {
             meter: None,
             quit_armed: false,
             stop_armed: false,
+            question: None,
+            boundary: None,
             sent: Vec::new(),
             recall: None,
             waiting: Vec::new(),
@@ -423,6 +441,7 @@ impl State {
             Entry::SessionStarted(manifest) => {
                 self.workspace = PathBuf::from(&manifest.workspace);
                 self.instructions.clone_from(&manifest.project_instructions);
+                self.boundary.clone_from(&manifest.boundary);
             }
             Entry::PromptStarted { text, .. } => {
                 self.message_became_a_prompt(text);
@@ -496,12 +515,13 @@ impl State {
                 text: cleared_words(*results),
             }),
             Entry::UserMessage { text, .. } => self.message_recorded(text),
-            // The question in the terminal comes with its own command; the call's result line
-            // shows how a question ended.
-            Entry::SessionResumed { .. }
-            | Entry::ApprovalRequested { .. }
-            | Entry::ApprovalReviewed { .. }
-            | Entry::ApprovalDecided { .. } => {}
+            Entry::ApprovalRequested {
+                call_id, question, ..
+            } => self.ask(call_id, question),
+            // However the question was answered, it is no longer open. The call's result line
+            // shows how it ended.
+            Entry::ApprovalDecided { .. } => self.question = None,
+            Entry::SessionResumed { .. } | Entry::ApprovalReviewed { .. } => {}
         }
         let ends_a_call = matches!(
             line.entry,
@@ -686,6 +706,9 @@ impl State {
         if key.kind == KeyEventKind::Release {
             return None;
         }
+        if self.question.is_some() {
+            return self.key_in_question(key);
+        }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.page.is_some() && !self.key_in_page(key.code, control) {
             return None;
@@ -785,6 +808,69 @@ impl State {
                 None
             }
         }
+    }
+
+    /// Shows the gate's `question` about a call of the latest reply. An open page closes, since
+    /// it would hide the question that now takes the keys.
+    fn ask(&mut self, call_id: &str, question: &Question) {
+        let command = self
+            .calls
+            .iter()
+            .find(|call| call.id == call_id)
+            .map_or_else(String::new, |call| {
+                call.command.clone().unwrap_or_else(|| call.input.clone())
+            });
+        self.question = GateQuestion::new(call_id, question, &command, self.boundary.as_ref());
+        if self.question.is_some() {
+            self.page = None;
+        }
+    }
+
+    /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
+    /// every key is dropped, so a key meant for the text being written can't answer it.
+    pub(crate) fn take_key_at(&mut self, key: KeyEvent, now: Timestamp) -> Option<Action> {
+        match &self.question {
+            Some(question) if !question.takes_keys_at(now) => None,
+            Some(_) | None => self.take_key(key),
+        }
+    }
+
+    /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
+    /// and `n` answer it, Up and Down scroll
+    /// a long command, Esc twice and Ctrl+C stop the prompt, which refuses the call, and every
+    /// other key does nothing. Enter does nothing, so a stray Enter can't approve. The text
+    /// being written is kept for after the question.
+    fn key_in_question(&mut self, key: KeyEvent) -> Option<Action> {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let stop_armed = std::mem::take(&mut self.stop_armed);
+        let decision = match key.code {
+            KeyCode::Char('y' | 'Y')
+                if !control && self.question.as_ref().is_some_and(|q| q.seen_all) =>
+            {
+                Decision::Allowed
+            }
+            KeyCode::Char('n' | 'N') if !control => Decision::Refused,
+            KeyCode::Esc => return self.escape(stop_armed),
+            KeyCode::Char('c') if control => return Some(Action::Cancel),
+            KeyCode::Up => {
+                if let Some(question) = &mut self.question {
+                    question.command_top = question.command_top.saturating_sub(1);
+                }
+                return None;
+            }
+            KeyCode::Down => {
+                if let Some(question) = &mut self.question {
+                    question.command_top += 1;
+                }
+                return None;
+            }
+            _ => return None,
+        };
+        let question = self.question.take()?;
+        Some(Action::Decide {
+            call_id: question.call_id,
+            decision,
+        })
     }
 
     /// Takes a key while a page is shown: Esc, Enter, q and ? close it, the arrows and the
@@ -1098,6 +1184,10 @@ impl State {
 
     /// Takes in pasted text as it is, line breaks included.
     pub(crate) fn take_paste(&mut self, text: &str) {
+        // Pasted text could hold a `y`, so it never reaches an open question.
+        if self.question.is_some() {
+            return;
+        }
         self.recall = None;
         self.chosen = 0;
         self.writing
@@ -1377,6 +1467,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 id: id.clone(),
                 name: name.clone(),
                 input: input.to_string(),
+                command: input["command"].as_str().map(str::to_owned),
                 path: input["path"].as_str().map(str::to_owned),
             }),
             Block::MalformedToolCall {
@@ -1388,6 +1479,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 id: id.clone(),
                 name: name.clone(),
                 input: arguments.replace('\n', " "),
+                command: None,
                 path: None,
             }),
         })
@@ -3009,5 +3101,249 @@ mod tests {
         state.take_copied(Copied::Nowhere);
 
         assert_eq!(state.note.as_deref(), Some(NOT_COPIED));
+    }
+
+    /// A state whose running prompt has a shell call the gate stopped, drawn at 00:02.000.
+    fn questioned() -> State {
+        let mut state = asked();
+        let question = state.question.as_mut().unwrap();
+        question.shown_at = Some(at("00:02.000"));
+        question.seen_all = true;
+        state
+    }
+
+    /// A state whose running prompt has a shell call the gate stopped, not drawn yet.
+    fn asked() -> State {
+        let mut state = working();
+        stop_a_command(&mut state);
+        state
+    }
+
+    /// Takes in a reply with a shell call and the gate's question about it.
+    fn stop_a_command(state: &mut State) {
+        state.take_event(crate::ui::sample::reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[(
+                "call_7",
+                "shell",
+                serde_json::json!({"command": "terraform destroy -auto-approve"}),
+            )],
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "command",
+                    "findings": [{"finding": "listed", "effect": "infrastructure_teardown", "words": ["terraform", "destroy"]}],
+                    "script_files": []
+                }
+            }),
+        ));
+    }
+
+    fn at(time: &str) -> Timestamp {
+        format!("2027-01-10T09:{time}Z").parse().unwrap()
+    }
+
+    #[test]
+    fn a_stopped_command_shows_its_question_with_the_command_and_why() {
+        let state = questioned();
+
+        let question = state.question.as_ref().unwrap();
+        assert_eq!(question.call_id, "call_7");
+        assert_eq!(question.command, "terraform destroy -auto-approve");
+        assert!(
+            question.finding.contains("terraform destroy"),
+            "{}",
+            question.finding
+        );
+    }
+
+    #[test]
+    fn y_runs_the_command_once_and_n_does_not_run_it() {
+        for (letter, decision) in [
+            ('y', Decision::Allowed),
+            ('Y', Decision::Allowed),
+            ('n', Decision::Refused),
+            ('N', Decision::Refused),
+        ] {
+            let mut state = questioned();
+
+            let action = state.take_key_at(press(KeyCode::Char(letter)), at("00:03.000"));
+
+            assert_eq!(
+                action,
+                Some(Action::Decide {
+                    call_id: "call_7".to_owned(),
+                    decision
+                })
+            );
+            assert_eq!(state.question, None);
+        }
+    }
+
+    #[test]
+    fn keys_pressed_just_after_the_question_appears_are_dropped() {
+        let mut state = questioned();
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:02.499")),
+            None
+        );
+        assert!(state.question.is_some());
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:02.500")),
+            Some(Action::Decide {
+                call_id: "call_7".to_owned(),
+                decision: Decision::Allowed
+            })
+        );
+    }
+
+    #[test]
+    fn y_does_nothing_until_the_whole_command_has_been_shown_but_n_refuses_at_once() {
+        let mut state = questioned();
+        state.question.as_mut().unwrap().seen_all = false;
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:03.000")),
+            None
+        );
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('n')), at("00:03.000")),
+            Some(Action::Decide {
+                call_id: "call_7".to_owned(),
+                decision: Decision::Refused
+            })
+        );
+    }
+
+    #[test]
+    fn keys_before_the_question_is_drawn_are_dropped_however_late() {
+        let mut state = asked();
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:59.000")),
+            None
+        );
+        assert!(state.question.is_some());
+    }
+
+    #[test]
+    fn a_question_closes_an_open_page_so_the_keys_go_to_what_is_shown() {
+        let mut state = working();
+        state.take_key(press(KeyCode::Char('?')));
+        assert!(state.page.is_some());
+
+        stop_a_command(&mut state);
+
+        assert_eq!(state.page, None);
+        assert!(state.question.is_some());
+    }
+
+    #[test]
+    fn enter_and_other_keys_leave_the_question_open_and_the_writing_as_it_was() {
+        let mut state = working();
+        typed(&mut state, "next");
+        let mut state = {
+            let mut asked = questioned();
+            asked.writing = state.writing.clone();
+            asked
+        };
+
+        for key in [
+            press(KeyCode::Enter),
+            press(KeyCode::Char('x')),
+            press(KeyCode::Char('c')),
+            press(KeyCode::Backspace),
+            control('y'),
+            control('n'),
+            control('d'),
+        ] {
+            assert_eq!(state.take_key_at(key, at("00:03.000")), None);
+        }
+        state.take_paste("y");
+
+        assert!(state.question.is_some());
+        assert_eq!(state.writing.lines(), ["next"]);
+    }
+
+    #[test]
+    fn escape_twice_or_control_c_stops_the_prompt_while_the_question_is_open() {
+        let mut state = questioned();
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Esc), at("00:03.000")),
+            None
+        );
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Esc), at("00:03.000")),
+            Some(Action::Cancel)
+        );
+
+        let mut state = questioned();
+        assert_eq!(
+            state.take_key_at(control('c'), at("00:03.000")),
+            Some(Action::Cancel)
+        );
+    }
+
+    #[test]
+    fn up_and_down_move_the_command_rows_and_stop_at_the_top() {
+        let mut state = questioned();
+
+        state.take_key_at(press(KeyCode::Up), at("00:03.000"));
+        assert_eq!(state.question.as_ref().unwrap().command_top, 0);
+        state.take_key_at(press(KeyCode::Down), at("00:03.000"));
+        state.take_key_at(press(KeyCode::Down), at("00:03.000"));
+        state.take_key_at(press(KeyCode::Up), at("00:03.000"));
+
+        assert_eq!(state.question.as_ref().unwrap().command_top, 1);
+    }
+
+    #[test]
+    fn an_answer_in_the_record_closes_the_question() {
+        let mut state = questioned();
+
+        state.take_event(line(
+            5,
+            "00:04.000",
+            "approval_decided",
+            serde_json::json!({
+                "call_id": "call_7",
+                "decision": "refused",
+                "decided_by": "cancel",
+                "waited_ms": 2000
+            }),
+        ));
+
+        assert_eq!(state.question, None);
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:05.000")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_hosts_question_is_not_shown_in_place_of_the_writing() {
+        let mut state = working();
+
+        state.take_event(line(
+            3,
+            "00:02.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {"kind": "hosts", "hosts": ["metrics.example.org"]}
+            }),
+        ));
+
+        assert_eq!(state.question, None);
     }
 }
