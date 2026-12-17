@@ -84,8 +84,8 @@ impl SessionSandbox {
                 version,
                 entry,
             } => {
-                rules.check_outside_writable("bubblewrap", &program)?;
-                rules.check_outside_writable("the halter binary", &entry)?;
+                let program = rules.outside_writable("bubblewrap", &program)?;
+                let entry = rules.outside_writable("the halter binary", &entry)?;
                 (
                     Launcher::Bubblewrap(Bubblewrap::new(program, entry, &rules)),
                     SandboxTool {
@@ -95,7 +95,7 @@ impl SessionSandbox {
                 )
             }
             SandboxProgram::Seatbelt { entry } => {
-                rules.check_outside_writable("the halter binary", &entry)?;
+                let entry = rules.outside_writable("the halter binary", &entry)?;
                 (
                     Launcher::Seatbelt(Seatbelt::new(&rules, &entry)),
                     SandboxTool {
