@@ -52,6 +52,10 @@ fn sandbox_prompt(platform_line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call_gate::{
+        FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_USER,
+        REFUSED_WITH_NOBODY_TO_ASK,
+    };
     use crate::model::CLEARED_LINE;
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
@@ -120,6 +124,23 @@ mod tests {
                 "Tool specs in the sandbox",
                 serde_json::to_vec(&tool_specs(SandboxSetting::Os))
                     .expect("the specs convert to JSON"),
+            ),
+            ("Refusal by a rule", REFUSED_BY_RULE.as_bytes().to_vec()),
+            (
+                "Refusal with nobody to ask",
+                REFUSED_WITH_NOBODY_TO_ASK.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal by the user",
+                REFUSED_BY_THE_USER.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal after a stop",
+                REFUSED_BY_A_STOP.as_bytes().to_vec(),
+            ),
+            (
+                "Gate finding phrases, one per line",
+                FINDING_PHRASES.join("\n").into_bytes(),
             ),
         ]
     }

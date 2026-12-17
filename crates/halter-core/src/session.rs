@@ -12,12 +12,18 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::boundary::Boundary;
+use crate::call_gate::{
+    CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_USER, REFUSED_WITH_NOBODY_TO_ASK,
+    findings_text, refusal,
+};
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::event::{EndReason, Entry, Line, ToolStatus};
+use crate::gate_environment::GateEnvironment;
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults};
 use crate::model::{
@@ -32,6 +38,7 @@ use crate::retry::{retry_wait, spread_permille};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session_boundary::session_boundary;
+use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
 use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
@@ -79,6 +86,9 @@ pub struct SessionSetup<C> {
     /// The names of the variables in Halter's environment, which line 0 records as passed to
     /// commands or held back.
     pub environment_names: Vec<String>,
+    /// The values in Halter's environment of the variables the gate reads. In the `os`
+    /// setting the gate reads only those the sandbox passes on to commands.
+    pub gate_environment: GateEnvironment,
     /// The sandbox that runs the commands in the `os` setting, already checked. The `outside`
     /// setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
@@ -138,6 +148,15 @@ pub enum Command {
     /// End the session: a running prompt is cancelled first. For a one-prompt session this is
     /// the same as a cancel.
     Close,
+    /// Answer the open question about the call with this id, which an `approval_requested`
+    /// line asked. An answer for any other call, or while no question is open, is dropped, so
+    /// a late answer can't approve a later call.
+    Decide {
+        /// The call the question is about.
+        call_id: String,
+        /// Run it once, or don't run it.
+        decision: Decision,
+    },
 }
 
 /// Why a session could not start or carry on.
@@ -193,6 +212,21 @@ pub enum SessionError {
     /// in.
     #[error("the os setting needs a sandbox, and none was set up")]
     NoSandbox,
+    /// A gated call waits for a person who answers later. The question is the record's last
+    /// line and the prompt has not ended, so a resume that carries the decision goes on.
+    #[error("call {call_id} waits for a decision: it {finding}")]
+    WaitingForDecision {
+        /// The call the question is about.
+        call_id: String,
+        /// What the gate found, in the words a refused call's result uses.
+        finding: String,
+    },
+    /// A resume was given a decision that does not answer the question the record waits on.
+    #[error("the decision does not fit the session: {problem}")]
+    DecisionDoesNotFit {
+        /// What does not fit.
+        problem: String,
+    },
 }
 
 /// A running session.
@@ -382,6 +416,12 @@ fn create<C: Clock, M>(
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
     let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
+    let gate = CallGate {
+        sandbox: setup.sandbox,
+        when_asked: setup.when_asked,
+        rules: setup.policy.rules.clone(),
+        environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
+    };
     let mut boundary = boundary_with_sandbox(
         session_boundary(
             setup.sandbox,
@@ -402,6 +442,7 @@ fn create<C: Clock, M>(
         workspace,
         hidden_env,
         sandbox,
+        gate,
         limits: setup.limits,
         prices,
         clock: setup.clock,
@@ -420,6 +461,14 @@ pub(crate) fn os_sandbox(
         SandboxSetting::Os => given.map(Some).ok_or(SessionError::NoSandbox),
         SandboxSetting::Outside => Ok(None),
     }
+}
+
+/// What the gate reads where commands run: `given`, or in a sandbox what it passes on.
+pub(crate) fn gate_environment(
+    given: GateEnvironment,
+    sandbox: Option<&SessionSandbox>,
+) -> GateEnvironment {
+    sandbox.map_or(given, GateEnvironment::in_sandbox)
 }
 
 /// `boundary` with what `sandbox` does written into it, when there is one.
@@ -444,6 +493,8 @@ pub(crate) struct Parts<C, M> {
     pub(crate) hidden_env: Vec<String>,
     /// The sandbox every command runs in, or none in the `outside` setting.
     pub(crate) sandbox: Option<SessionSandbox>,
+    /// What a shell call meets before it runs.
+    pub(crate) gate: CallGate,
     pub(crate) limits: Limits,
     pub(crate) prices: Option<Prices>,
     pub(crate) clock: C,
@@ -495,6 +546,7 @@ where
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
         },
         workspace: parts.workspace,
+        gate: parts.gate,
         limits: parts.limits,
         prices: parts.prices,
         clock: parts.clock,
@@ -533,6 +585,7 @@ pub(crate) struct Session<C, M> {
     id: String,
     shell: Shell,
     workspace: PathBuf,
+    gate: CallGate,
     limits: Limits,
     prices: Option<Prices>,
     clock: C,
@@ -827,6 +880,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
             return Ok(Some(EndReason::Completed));
         }
+        let calls = calls
+            .into_iter()
+            .map(|call| StartingCall {
+                call,
+                asked: Asked::Nothing,
+            })
+            .collect();
         self.run_calls(calls).await
     }
 
@@ -858,10 +918,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// Runs a reply's calls one at a time, in order. Once one ends the prompt, the rest are
     /// closed as not run, so every call has a result.
-    async fn run_calls(&mut self, calls: Vec<Call>) -> Result<Option<EndReason>, SessionError> {
+    async fn run_calls(
+        &mut self,
+        calls: Vec<StartingCall>,
+    ) -> Result<Option<EndReason>, SessionError> {
         let mut ends = None;
-        for call in calls {
+        for StartingCall { call, asked } in calls {
             self.write_messages().await?;
+            // A decision the resume carries is written before anything else, so a prompt that
+            // ends here still records it.
+            let asked = self.write_resume_decision(&call.id, asked).await?;
             if ends.is_none() && self.inbox.take_cancel() {
                 ends = Some(EndReason::Cancelled);
             }
@@ -872,14 +938,41 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 self.write(not_run(call.id)).await?;
                 continue;
             }
-            ends = self.run_call(call).await?;
+            ends = self.run_call(call, asked).await?;
         }
         Ok(ends)
     }
 
     /// Runs one call and writes its lines. Returns the reason the prompt ends, if the call was
-    /// cut off by a cancel or by the prompt's time running out.
-    async fn run_call(&mut self, call: Call) -> Result<Option<EndReason>, SessionError> {
+    /// cut off by a cancel or by the prompt's time running out. What the call was `asked`
+    /// before a resume comes first: a refused call gets its result, and an open question fails
+    /// with `WaitingForDecision`. A shell call then meets the gate; one allowed before is not
+    /// asked about again, but a refuse rule still stops it.
+    async fn run_call(
+        &mut self,
+        call: Call,
+        asked: Asked,
+    ) -> Result<Option<EndReason>, SessionError> {
+        let mut asked = asked;
+        let allowed = loop {
+            match asked {
+                Asked::Nothing => break false,
+                Asked::Allowed => break true,
+                Asked::Refused {
+                    findings,
+                    decided_by,
+                } => return self.write_refusal(call.id, &findings, decided_by).await,
+                Asked::Open { findings, .. } => {
+                    return Err(SessionError::WaitingForDecision {
+                        call_id: call.id,
+                        finding: findings_text(&findings),
+                    });
+                }
+                Asked::AnsweredOnResume { .. } => {
+                    asked = self.write_resume_decision(&call.id, asked).await?;
+                }
+            }
+        };
         match call.checked {
             Checked::Rejected(reason) => {
                 self.write(finished(call.id, ToolStatus::Rejected, reason))
@@ -891,6 +984,19 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 command,
                 limit,
             } => {
+                match self.gate.check(&command) {
+                    GateStep::Run => {}
+                    GateStep::Refuse(text) => {
+                        self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
+                            .await?;
+                        return Ok(None);
+                    }
+                    GateStep::Ask(_) if allowed => {}
+                    GateStep::Ask(findings) => match self.ask(&call.id, &input, findings).await? {
+                        Answer::Allowed => {}
+                        Answer::Refused(ends) => return Ok(ends),
+                    },
+                }
                 self.write(started(&call.id, call.name, input, None, None))
                     .await?;
                 self.run_shell(call.id, &command, limit).await
@@ -898,6 +1004,152 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Checked::Edit { input, edit } => {
                 self.run_edit(call.id, call.name, input, &edit).await?;
                 Ok(None)
+            }
+        }
+    }
+
+    /// Writes the question about a call, gets the answer the session's setting gives, and
+    /// writes the decision. A refused call gets its result here. The prompt's time does not run
+    /// while the question is open. Under `wait` the question stays open and the session stops
+    /// with `WaitingForDecision`, its prompt not ended.
+    async fn ask(
+        &mut self,
+        call_id: &str,
+        input: &serde_json::Value,
+        findings: Vec<Finding>,
+    ) -> Result<Answer, SessionError> {
+        let input_bytes = serde_json::to_vec(input).expect("a JSON value converts to JSON");
+        self.write(Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256: sha256_hex(&input_bytes),
+            question: Question::Command {
+                findings: findings.clone(),
+                script_files: Vec::new(),
+            },
+        })
+        .await?;
+        let asked_at = self.clock.now();
+        let decided = match self.gate.when_asked {
+            WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
+            WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
+            WhenAsked::Wait => {
+                return Err(SessionError::WaitingForDecision {
+                    call_id: call_id.to_owned(),
+                    finding: findings_text(&findings),
+                });
+            }
+            WhenAsked::Ask | WhenAsked::Review => self.wait_for_person(call_id).await?,
+        };
+        let waited = self.since(asked_at);
+        self.prompt_started = self
+            .prompt_started
+            .checked_add(waited)
+            .unwrap_or(self.prompt_started);
+        self.decide(call_id, &findings, decided, waited).await
+    }
+
+    /// Writes the decision a resume carries for `call_id`, and returns what the call was asked
+    /// once it is written. Any other `asked` comes back as it was.
+    async fn write_resume_decision(
+        &mut self,
+        call_id: &str,
+        asked: Asked,
+    ) -> Result<Asked, SessionError> {
+        let Asked::AnsweredOnResume {
+            findings,
+            asked_at,
+            decided: (decision, decided_by),
+        } = asked
+        else {
+            return Ok(asked);
+        };
+        self.write(Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by,
+            waited_ms: millis(self.since(asked_at)),
+        })
+        .await?;
+        Ok(match decision {
+            Decision::Allowed => Asked::Allowed,
+            Decision::Refused => Asked::Refused {
+                findings,
+                decided_by,
+            },
+        })
+    }
+
+    /// Writes the decision about a call that waited `waited` for it. A refused call gets its
+    /// result here.
+    async fn decide(
+        &mut self,
+        call_id: &str,
+        findings: &[Finding],
+        (decision, decided_by): (Decision, DecidedBy),
+        waited: Duration,
+    ) -> Result<Answer, SessionError> {
+        self.write(Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by,
+            waited_ms: millis(waited),
+        })
+        .await?;
+        match decision {
+            Decision::Allowed => Ok(Answer::Allowed),
+            Decision::Refused => {
+                let ends = self
+                    .write_refusal(call_id.to_owned(), findings, decided_by)
+                    .await?;
+                Ok(Answer::Refused(ends))
+            }
+        }
+    }
+
+    /// Writes the result of a call `decided_by` refused, and returns the reason the prompt
+    /// ends: a cancel while the question was open ends it.
+    async fn write_refusal(
+        &mut self,
+        call_id: String,
+        findings: &[Finding],
+        decided_by: DecidedBy,
+    ) -> Result<Option<EndReason>, SessionError> {
+        let (text, ends) = match decided_by {
+            DecidedBy::Cancel => (REFUSED_BY_A_STOP.to_owned(), Some(EndReason::Cancelled)),
+            DecidedBy::RefuseSetting => (refusal(REFUSED_WITH_NOBODY_TO_ASK, findings), None),
+            DecidedBy::Person
+            | DecidedBy::Reviewer
+            | DecidedBy::AllowSetting
+            | DecidedBy::ResumeFlag => (refusal(REFUSED_BY_THE_USER, findings), None),
+        };
+        let line = finished(call_id, ToolStatus::RefusedByBoundary, text);
+        self.write(line).await?;
+        Ok(ends)
+    }
+
+    /// Waits for the client's answer to the question about `call_id`. A message that comes
+    /// meanwhile is written at once. A cancel, a close, or every sender going away refuses the
+    /// call, since nobody is left to answer.
+    async fn wait_for_person(
+        &mut self,
+        call_id: &str,
+    ) -> Result<(Decision, DecidedBy), SessionError> {
+        loop {
+            tokio::select! {
+                biased;
+                arrival = self.inbox.next_while_open() => match arrival {
+                    None | Some(Arrival::Cancel) => return Ok((Decision::Refused, DecidedBy::Cancel)),
+                    Some(Arrival::Message(text)) => {
+                        let entry = Entry::UserMessage { prompt: self.prompt, text };
+                        self.log.write_now(&self.clock, entry)?;
+                    }
+                    Some(Arrival::Decide { call_id: answered, decision }) => {
+                        if answered == call_id {
+                            return Ok((decision, DecidedBy::Person));
+                        }
+                    }
+                },
+                () = self.log.send_one() => {}
             }
         }
     }
@@ -982,6 +1234,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = Entry::UserMessage { prompt: self.prompt, text };
                         self.log.write_now(&self.clock, entry)?;
                     }
+                    Arrival::Decide { .. } => {}
                 },
                 () = self.log.send_one() => {}
                 // Last, so output that never pauses can't hold up a cancel or queued lines.
@@ -1119,6 +1372,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                                 let entry = Entry::UserMessage { prompt: self.prompt, text };
                                 self.log.write_now(&self.clock, entry)?;
                             }
+                            Arrival::Decide { .. } => {}
                         },
                         () = &mut waited => break,
                         () = self.log.send_one() => {}
@@ -1184,6 +1438,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = Entry::UserMessage { prompt: self.prompt, text };
                         self.log.write_now(&self.clock, entry)?;
                     }
+                    Arrival::Decide { .. } => {}
                 },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
                 Some(text) = deltas.recv() => {
@@ -1297,6 +1552,46 @@ struct Inbox {
 enum Arrival {
     Cancel,
     Message(String),
+    Decide { call_id: String, decision: Decision },
+}
+
+/// A call about to run, and what the record shows it was asked before.
+#[derive(Debug)]
+pub(crate) struct StartingCall {
+    pub(crate) call: Call,
+    pub(crate) asked: Asked,
+}
+
+/// What a call that has not started was asked before a resume, as the record shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Asked {
+    /// No question: the gate reads the call now.
+    Nothing,
+    /// Allowed: the call runs unless a refuse rule now stops it.
+    Allowed,
+    /// Refused, with no result yet.
+    Refused {
+        findings: Vec<Finding>,
+        decided_by: DecidedBy,
+    },
+    /// A question with no decision, written at `asked_at`.
+    Open {
+        findings: Vec<Finding>,
+        asked_at: Timestamp,
+    },
+    /// An open question that a resume answers, by its flag or by the setting.
+    AnsweredOnResume {
+        findings: Vec<Finding>,
+        asked_at: Timestamp,
+        decided: (Decision, DecidedBy),
+    },
+}
+
+/// How a call's question came out.
+enum Answer {
+    Allowed,
+    /// The call was refused and has its result; the prompt ends for the reason given, if any.
+    Refused(Option<EndReason>),
 }
 
 impl Inbox {
@@ -1306,13 +1601,25 @@ impl Inbox {
         if self.take_cancel() {
             return Arrival::Cancel;
         }
+        match self.next_while_open().await {
+            Some(arrival) => arrival,
+            None => pending().await,
+        }
+    }
+
+    /// Resolves with the next cancel, message or answer, or with none once no command can
+    /// come. A close counts as a cancel.
+    async fn next_while_open(&mut self) -> Option<Arrival> {
+        if self.take_cancel() {
+            return Some(Arrival::Cancel);
+        }
         while self.open {
             match self.commands.recv().await {
-                Some(command) => return self.arrival(command),
+                Some(command) => return Some(self.arrival(command)),
                 None => self.open = false,
             }
         }
-        pending().await
+        None
     }
 
     /// Takes every command already in the channel, and returns the messages among them. A
@@ -1323,6 +1630,8 @@ impl Inbox {
             match self.arrival(command) {
                 Arrival::Message(text) => messages.push(text),
                 Arrival::Cancel => self.cancel_waiting = true,
+                // No question is open between steps.
+                Arrival::Decide { .. } => {}
             }
         }
         messages
@@ -1339,7 +1648,7 @@ impl Inbox {
         while self.open && !self.closing {
             match self.commands.recv().await {
                 Some(Command::Message(text)) => return Some(text),
-                Some(Command::Cancel) => {}
+                Some(Command::Cancel | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
             }
         }
@@ -1354,6 +1663,7 @@ impl Inbox {
                 self.closing = true;
                 Arrival::Cancel
             }
+            Command::Decide { call_id, decision } => Arrival::Decide { call_id, decision },
         }
     }
 }

@@ -68,7 +68,7 @@ impl RunningProxy {
     pub fn at_socket(rule: HostRule, socket: &Path) -> io::Result<RunningProxy> {
         let folder = socket.parent().unwrap_or(Path::new("/"));
         let folder = fs::File::open(folder)?;
-        let short = short_path(socket, &folder)?;
+        let short = short_path(socket, &folder);
         if fs::symlink_metadata(socket).is_ok_and(|found| found.file_type().is_socket()) {
             if std::os::unix::net::UnixStream::connect(&short).is_ok() {
                 return Err(io::Error::new(
@@ -124,21 +124,17 @@ impl MadeSocket {
 /// must fit in about 100 bytes, and Halter's home may lie deeper than that; the path through
 /// this process's open file for the folder is short wherever the folder is.
 #[cfg(target_os = "linux")]
-fn short_path(socket: &Path, folder: &fs::File) -> io::Result<PathBuf> {
+fn short_path(socket: &Path, folder: &fs::File) -> PathBuf {
     use std::os::fd::AsRawFd;
-    let name = socket.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} does not name a file", socket.display()),
-        )
-    })?;
-    Ok(PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name))
+    // A path with no file name gives the folder's own path, which then fails to bind.
+    let name = socket.file_name().unwrap_or_default();
+    PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name)
 }
 
 /// `socket` itself: only Linux gives an open folder a path of its own.
 #[cfg(not(target_os = "linux"))]
-fn short_path(socket: &Path, _folder: &fs::File) -> io::Result<PathBuf> {
-    Ok(socket.to_owned())
+fn short_path(socket: &Path, _folder: &fs::File) -> PathBuf {
+    socket.to_owned()
 }
 
 fn runtime() -> io::Result<Runtime> {
@@ -266,7 +262,7 @@ mod tests {
         assert!(socket.as_os_str().len() > 108);
         let _proxy = RunningProxy::at_socket(rule(), &socket).unwrap();
         let open = fs::File::open(&folder).unwrap();
-        assert!(UnixStream::connect(short_path(&socket, &open).unwrap()).is_ok());
+        assert!(UnixStream::connect(short_path(&socket, &open)).is_ok());
     }
 
     #[test]

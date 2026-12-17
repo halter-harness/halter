@@ -112,7 +112,7 @@ pub(crate) fn run_screen(
             changed = true;
             match event::read()? {
                 TerminalEvent::Key(key) => {
-                    if let Some(action) = state.take_key(key) {
+                    if let Some(action) = state.take_key_at(key, clock.now()) {
                         // The send fails only once the session has ended, and then `events`
                         // closes too.
                         let _ = actions.blocking_send(action);
