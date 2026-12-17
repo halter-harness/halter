@@ -41,7 +41,70 @@ impl fmt::Debug for GateEnvironment {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::policy::Policy;
+    use crate::sandbox::file_rules::SessionPaths;
+    use crate::sandbox::session_sandbox::SandboxProgram;
+    use crate::session::gate_environment;
+
+    /// A sandbox whose policy passes `PGHOST` on, made where Halter's own environment sets
+    /// `PGHOST` and `DATABASE_URL`.
+    fn sandbox_passing_pghost() -> SessionSandbox {
+        let paths = SessionPaths {
+            workspace: PathBuf::from("/no-such-root/work"),
+            temp: PathBuf::from("/no-such-root/home/.halter/temp/s1"),
+            cache: PathBuf::from("/no-such-root/home/.halter/cache/work"),
+            home: PathBuf::from("/no-such-root/home"),
+            halter_home: PathBuf::from("/no-such-root/home/.halter"),
+            sessions: PathBuf::from("/no-such-root/home/.halter/sessions"),
+            outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
+            profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
+        };
+        let program = SandboxProgram {
+            program: PathBuf::from("/usr/bin/bwrap"),
+            version: "bubblewrap 0.9.0".to_owned(),
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let policy = Policy {
+            pass: vec!["PGHOST".to_owned()],
+            ..Policy::default()
+        };
+        let current = [
+            ("PGHOST".into(), "db.example".into()),
+            (
+                "DATABASE_URL".into(),
+                "postgres://elsewhere.example/app".into(),
+            ),
+        ];
+        SessionSandbox::new(program, &paths, &policy, &[], current).unwrap()
+    }
+
+    #[test]
+    fn a_sandbox_gives_the_gate_only_the_variables_it_passes_on() {
+        assert_eq!(
+            GateEnvironment::in_sandbox(&sandbox_passing_pghost()),
+            GateEnvironment::new(BTreeMap::from([(
+                "PGHOST".to_owned(),
+                "db.example".to_owned()
+            )]))
+        );
+    }
+
+    #[test]
+    fn the_gate_reads_halters_environment_only_with_no_sandbox() {
+        let given = GateEnvironment::new(BTreeMap::from([(
+            "DATABASE_URL".to_owned(),
+            "postgres://elsewhere.example/app".to_owned(),
+        )]));
+        assert_eq!(gate_environment(given.clone(), None), given);
+        let sandbox = sandbox_passing_pghost();
+        assert_eq!(
+            gate_environment(given, Some(&sandbox)),
+            GateEnvironment::in_sandbox(&sandbox)
+        );
+    }
 
     #[test]
     fn debug_output_names_the_variables_without_their_values() {
