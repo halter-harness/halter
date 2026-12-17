@@ -52,7 +52,7 @@ use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::run::{profile, utc_day};
-use crate::sandbox_choice::sandbox_setting;
+use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
@@ -96,6 +96,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
+    warn_of_unapplied_settings(sandbox, &policy);
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let session_dir = args.session_dir;

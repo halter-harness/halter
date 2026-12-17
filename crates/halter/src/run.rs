@@ -18,7 +18,7 @@ use crate::model_catalog::{self, ProviderList};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
-use crate::sandbox_choice::sandbox_setting;
+use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -41,6 +41,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let policy = check_policy(&args.workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
+    warn_of_unapplied_settings(sandbox, &policy);
     let setup = SessionSetup {
         profile,
         workspace: args.workspace,

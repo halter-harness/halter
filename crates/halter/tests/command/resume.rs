@@ -225,7 +225,7 @@ fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
     assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
-    fs::write(&policy, "[network]\nallowed_hosts = [\"pypi.org\"]\n").unwrap();
+    fs::write(&policy, "sandbox = \"os\"\n").unwrap();
 
     let second = output(scratch.resume(&[SECOND]));
 
@@ -240,9 +240,9 @@ fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
     let boundary = boundaries[0]
         .as_ref()
         .expect("the changed boundary is recorded");
-    assert_eq!(boundary.allowed_hosts, vec!["pypi.org".to_owned()]);
     assert_eq!(boundary.sandbox, SandboxSetting::Outside);
     assert_eq!(boundary.policy_files.len(), 1);
+    assert_eq!(boundary.policy_files[0].path, policy.to_str().unwrap());
 }
 
 #[test]

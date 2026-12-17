@@ -37,7 +37,8 @@ pub struct ResumeSetup<C> {
     /// The clock every line is stamped with and every wait is measured by.
     pub clock: C,
     /// The policy read again for the session's workspace. The `session_resumed` line records
-    /// the boundary it makes when that differs from line 0's.
+    /// the boundary it makes when that differs from line 0's. The sandbox stays line 0's,
+    /// whatever the policy now sets.
     pub policy: Policy,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,

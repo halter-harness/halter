@@ -11,23 +11,32 @@ use crate::tool::shell::{BASH_STARTUP_VARIABLE, GIT_PROMPT_VARIABLE};
 /// The boundary for `sandbox` and `policy`, when Halter's own environment holds the variables
 /// named in `environment` and the session takes those in `hidden_env` out of every command's.
 ///
-/// In the `outside` setting Halter adds no limit of its own, so no folder is listed as writable,
-/// protected or hidden, and a command starts with Halter's environment less the held-back names.
+/// In the `outside` setting Halter applies none of the policy's limits, so the boundary lists no
+/// folder, host or rule, only the policy files that were read, and a command starts with Halter's
+/// environment less the held-back names.
 pub(crate) fn session_boundary(
     sandbox: SandboxSetting,
     policy: &Policy,
     hidden_env: &[String],
     environment: &[String],
 ) -> Boundary {
+    let (allowed_hosts, loopback, rules) = match sandbox {
+        SandboxSetting::Os => (
+            policy.allowed_hosts.clone(),
+            policy.loopback,
+            policy.rules.iter().map(boundary_rule).collect(),
+        ),
+        SandboxSetting::Outside => (Vec::new(), false, Vec::new()),
+    };
     Boundary {
         sandbox,
         sandbox_tool: None,
         writable: Vec::new(),
         protected: Vec::new(),
         hidden: Vec::new(),
-        allowed_hosts: policy.allowed_hosts.clone(),
-        loopback: policy.loopback,
-        rules: policy.rules.iter().map(boundary_rule).collect(),
+        allowed_hosts,
+        loopback,
+        rules,
         policy_files: policy
             .sources
             .iter()
@@ -111,6 +120,45 @@ mod tests {
                 granted: Vec::new(),
             }
         );
+    }
+
+    fn policy_with_everything() -> Policy {
+        Policy {
+            allowed_hosts: vec!["pypi.org".to_owned()],
+            loopback: true,
+            rules: vec![SourcedRule {
+                rule: PolicyRule::Refuse(vec!["terraform".to_owned(), "destroy".to_owned()]),
+                from: "/home/example/.halter/policy.toml".into(),
+            }],
+            ..Policy::default()
+        }
+    }
+
+    #[test]
+    fn the_os_sandbox_records_the_policys_hosts_ports_and_rules() {
+        let boundary = session_boundary(SandboxSetting::Os, &policy_with_everything(), &[], &[]);
+
+        assert_eq!(boundary.allowed_hosts, ["pypi.org"]);
+        assert!(boundary.loopback);
+        assert_eq!(
+            boundary.rules,
+            [BoundaryRule {
+                rule: Rule::Refuse {
+                    words: vec!["terraform".to_owned(), "destroy".to_owned()]
+                },
+                from: "/home/example/.halter/policy.toml".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_outside_sandbox_records_no_host_port_or_rule() {
+        let boundary =
+            session_boundary(SandboxSetting::Outside, &policy_with_everything(), &[], &[]);
+
+        assert_eq!(boundary.allowed_hosts, Vec::<String>::new());
+        assert!(!boundary.loopback);
+        assert_eq!(boundary.rules, []);
     }
 
     #[test]
