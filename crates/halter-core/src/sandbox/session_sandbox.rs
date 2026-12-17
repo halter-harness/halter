@@ -11,32 +11,19 @@ use crate::policy::Policy;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment};
 use crate::sandbox::file_rules::{FileRules, FileRulesError, PolicyPaths, SessionPaths};
-use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::startup_check::{StartupCheckError, check_sandbox};
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 
-/// The program that builds the sandbox on this system.
+/// bubblewrap, the program that builds the sandbox on Linux.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SandboxProgram {
-    /// bubblewrap, on Linux.
-    Bubblewrap {
-        /// Where the `bwrap` program is.
-        program: PathBuf,
-        /// What `bwrap --version` printed, such as `bubblewrap 0.9.0`.
-        version: String,
-        /// The `halter` binary, which runs inside each sandbox to start the command.
-        entry: PathBuf,
-    },
-    /// `sandbox-exec` with a Seatbelt profile, on macOS.
-    Seatbelt,
-}
-
-/// How the commands start: in a fresh bubblewrap sandbox each, or under a Seatbelt profile.
-#[derive(Clone)]
-enum Launcher {
-    Bubblewrap(Bubblewrap),
-    Seatbelt(Seatbelt),
+pub struct SandboxProgram {
+    /// Where the `bwrap` program is.
+    pub program: PathBuf,
+    /// What `bwrap --version` printed, such as `bubblewrap 0.9.0`.
+    pub version: String,
+    /// The `halter` binary, which runs inside each sandbox to start the command.
+    pub entry: PathBuf,
 }
 
 /// A session's sandbox in the `os` setting.
@@ -46,7 +33,7 @@ enum Launcher {
 #[derive(Clone)]
 pub struct SessionSandbox {
     rules: FileRules,
-    launcher: Launcher,
+    bubblewrap: Bubblewrap,
     environment: CleanEnvironment,
     tool: SandboxTool,
     halter_home: PathBuf,
@@ -74,29 +61,19 @@ impl SessionSandbox {
             .cloned()
             .collect();
         let environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
-        let (launcher, tool) = match program {
-            SandboxProgram::Bubblewrap {
-                program,
-                version,
-                entry,
-            } => (
-                Launcher::Bubblewrap(Bubblewrap::new(program, entry, &rules)),
-                SandboxTool {
-                    name: "bubblewrap".to_owned(),
-                    version,
-                },
-            ),
-            SandboxProgram::Seatbelt => (
-                Launcher::Seatbelt(Seatbelt::new(&rules)),
-                SandboxTool {
-                    name: SANDBOX_EXEC.to_owned(),
-                    version: "unknown".to_owned(),
-                },
-            ),
+        let SandboxProgram {
+            program,
+            version,
+            entry,
+        } = program;
+        let bubblewrap = Bubblewrap::new(program, entry, &rules);
+        let tool = SandboxTool {
+            name: "bubblewrap".to_owned(),
+            version,
         };
         Ok(SessionSandbox {
             rules,
-            launcher,
+            bubblewrap,
             environment,
             tool,
             halter_home: paths.halter_home.clone(),
@@ -110,22 +87,18 @@ impl SessionSandbox {
     pub async fn check(&self, clock: &impl Clock) -> Result<(), StartupCheckError> {
         // The checks print a line at most, so the outputs folder is never made.
         let outputs = OutputFolder::new(&self.rules.temp, OutputLimits::DEFAULT);
-        let mut shell = self.shell(self.rules.workspace.clone(), outputs);
+        let mut shell = self.shell(outputs);
         check_sandbox(&mut shell, &self.rules, &self.halter_home, clock).await
     }
 
-    /// A shell that runs every command in this sandbox, starting in `workspace`, and saves long
-    /// outputs in `outputs`.
-    pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
-        let environment = self.environment.passed.clone();
-        match &self.launcher {
-            Launcher::Bubblewrap(bubblewrap) => {
-                Shell::in_bubblewrap(bubblewrap.clone(), environment, outputs)
-            }
-            Launcher::Seatbelt(seatbelt) => {
-                Shell::in_seatbelt(workspace, seatbelt.clone(), environment, outputs)
-            }
-        }
+    /// A shell that runs every command in this sandbox, starting in the workspace, and saves
+    /// long outputs in `outputs`.
+    pub(crate) fn shell(&self, outputs: OutputFolder) -> Shell {
+        Shell::in_bubblewrap(
+            self.bubblewrap.clone(),
+            self.environment.passed.clone(),
+            outputs,
+        )
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the

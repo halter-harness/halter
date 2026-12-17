@@ -12,7 +12,7 @@ pub(crate) enum SandboxChoice {
     /// A container or a virtual machine around Halter holds the commands, so Halter adds no
     /// sandbox of its own.
     Outside,
-    /// The operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS.
+    /// The operating system's sandbox: bubblewrap on Linux.
     Os,
 }
 
@@ -29,7 +29,7 @@ pub(crate) fn sandbox_setting(
     };
     match setting {
         SandboxSetting::Outside => Ok(setting),
-        SandboxSetting::Os if cfg!(any(target_os = "linux", target_os = "macos")) => Ok(setting),
+        SandboxSetting::Os if cfg!(target_os = "linux") => Ok(setting),
         SandboxSetting::Os => Err(Outcome::CannotRun(
             "the os setting needs a sandbox, and this system has none Halter can use; set sandbox = \"outside\" when a container or a virtual machine holds Halter, \
              or pass --sandbox outside"
