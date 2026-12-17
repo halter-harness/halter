@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::policy::{Policy, PolicyRule};
 use crate::sandbox::hidden_paths::built_in_hidden;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
@@ -39,6 +40,25 @@ pub struct PolicyPaths {
     pub hidden: Vec<PathBuf>,
     /// Paths that stay read-only, absolute or relative to the workspace.
     pub frozen: Vec<PathBuf>,
+}
+
+impl PolicyPaths {
+    /// The paths the user's policy and the project's rules add.
+    pub fn from_policy(policy: &Policy) -> PolicyPaths {
+        let frozen = policy
+            .rules
+            .iter()
+            .filter_map(|sourced| match &sourced.rule {
+                PolicyRule::Frozen(path) => Some(path.clone()),
+                PolicyRule::RefusedHost(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
+            })
+            .collect();
+        PolicyPaths {
+            writable: policy.writable.clone(),
+            hidden: policy.hidden.clone(),
+            frozen,
+        }
+    }
 }
 
 /// Why a session's rules cannot be used.
@@ -221,6 +241,31 @@ mod tests {
             rules.writable,
             [PathBuf::from("/home/someone/.halter/cache/shop")]
         );
+    }
+
+    #[test]
+    fn the_policy_gives_its_folders_and_its_frozen_paths() {
+        use crate::policy::SourcedRule;
+        let rule = |rule| SourcedRule {
+            rule,
+            from: PathBuf::from("/home/someone/.halter/policy.toml"),
+        };
+        let policy = Policy {
+            writable: vec![PathBuf::from("/data")],
+            hidden: vec![PathBuf::from("/home/someone/.secret")],
+            rules: vec![
+                rule(PolicyRule::Frozen(PathBuf::from("Makefile"))),
+                rule(PolicyRule::Refuse(vec![
+                    "npm".to_owned(),
+                    "publish".to_owned(),
+                ])),
+            ],
+            ..Policy::default()
+        };
+        let paths = PolicyPaths::from_policy(&policy);
+        assert_eq!(paths.writable, [PathBuf::from("/data")]);
+        assert_eq!(paths.hidden, [PathBuf::from("/home/someone/.secret")]);
+        assert_eq!(paths.frozen, [PathBuf::from("Makefile")]);
     }
 
     #[test]
