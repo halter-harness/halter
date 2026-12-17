@@ -1259,5 +1259,16 @@ mod tests {
             matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
             "{refused:?}"
         );
+        // A decision for another call does not answer this one.
+        let mut record = boundary_record_through(15);
+        let Entry::ApprovalDecided { call_id, .. } = &mut record[14].entry else {
+            panic!("line 14 is {:?}", record[14].entry);
+        };
+        *call_id = "call_9".to_owned();
+        let refused = next_step(&record, None);
+        assert!(
+            matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
+            "{refused:?}"
+        );
     }
 }
