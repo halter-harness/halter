@@ -305,7 +305,7 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
     let workspace = scratch.workspace().canonicalize().unwrap();
     let policy_text = format!(
         "[environment]\npass = [\"LANG\"]\n[files]\nhidden = [\"~/notes\"]\n\
-         [[project]]\npath = {:?}\nwritable = [\"~/cache\"]\nloopback = true\n",
+         [[project]]\npath = {:?}\nwritable = [\"~/cache\"]\nloopback = \"open\"\n",
         workspace.to_str().unwrap()
     );
     std::fs::write(&policy, policy_text).unwrap();
