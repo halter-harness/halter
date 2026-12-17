@@ -11,6 +11,10 @@ from halter_harness.session_record import RecordTokens, SessionRecord, read_reco
 FIXTURE = REPO / "crates" / "halter-core" / "tests" / "fixtures" / "record.jsonl"
 
 
+def read_lines_of(path: Path) -> list[dict[str, object]]:
+    return [json.loads(text) for text in path.read_text().splitlines()]
+
+
 def read_ok(path: Path) -> SessionRecord:
     record = read_record(path)
     assert isinstance(record, SessionRecord), record
@@ -33,6 +37,23 @@ def test_the_made_up_record_gives_its_build_tokens_and_last_end_reason() -> None
     assert record.backend_ids == frozenset()
     # The edit tool's call is not a command.
     assert record.commands == ("python -m pytest tests/test_dates.py",)
+    assert record.refused_calls == 0
+
+
+def test_a_gated_record_counts_each_call_its_boundary_refused() -> None:
+    record = read_ok(FIXTURE.with_name("boundary_record.jsonl"))
+    # One call refused by a rule with no question, and one the reviewer refused. The call the
+    # person allowed is not counted.
+    assert record.refused_calls == 2
+
+
+def test_a_status_that_is_not_text_is_refused(tmp_path: Path) -> None:
+    lines = read_lines_of(FIXTURE.with_name("boundary_record.jsonl"))
+    finished = next(line for line in lines if line["type"] == "tool_call_finished")
+    finished["status"] = 7
+    assert "a line's status is missing or not a str" in str(
+        read_record(write_record(tmp_path, lines))
+    )
 
 
 def test_failed_calls_count_their_tokens_and_cost(tmp_path: Path) -> None:

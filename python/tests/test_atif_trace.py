@@ -419,3 +419,68 @@ def test_reading_refuses_a_line_that_is_not_an_object(tmp_path: Path):
     record.write_text(RECORD.read_text().splitlines()[0] + "\n[1, 2]\n{}\n")
     with pytest.raises(RecordNotTraceable, match="line 2 is not a JSON object"):
         read_record(record)
+
+
+GATED = RECORD.with_name("boundary_record.jsonl")
+
+
+def gated_trace() -> dict[str, Any]:
+    return trace_from_record(read_record(GATED))
+
+
+def call_of(document: dict[str, Any], call_id: str) -> dict[str, Any]:
+    return next(
+        call
+        for step in document["steps"]
+        for call in step.get("tool_calls") or []
+        if call["tool_call_id"] == call_id
+    )
+
+
+def test_a_gated_record_makes_a_trace_that_harbors_model_accepts():
+    Trajectory.model_validate(gated_trace())
+
+
+def test_the_trace_carries_the_sessions_boundary():
+    first = read_record(GATED)[0]
+    assert gated_trace()["extra"]["boundary"] == first["boundary"]
+    assert "boundary" not in trace()["extra"]
+
+
+def test_each_question_review_and_decision_goes_on_its_call_in_order():
+    document = gated_trace()
+    asked_about_hosts = call_of(document, "call_2")["extra"]["approval"]
+    assert [line["type"] for line in asked_about_hosts] == [
+        "approval_requested",
+        "approval_decided",
+    ]
+    assert asked_about_hosts[0]["question"] == {"kind": "hosts", "hosts": ["metrics.example.org"]}
+    assert asked_about_hosts[1]["decided_by"] == "person"
+    reviewed = call_of(document, "call_3")["extra"]["approval"]
+    assert [line["type"] for line in reviewed] == [
+        "approval_requested",
+        "approval_reviewed",
+        "approval_decided",
+    ]
+    assert reviewed[2]["decision"] == "refused"
+    assert all("call_id" not in line and "seq" not in line for line in reviewed)
+    # A call refused by a rule raised no question.
+    assert not call_of(document, "call_1").get("extra")
+
+
+def test_refused_calls_show_their_status_on_the_result():
+    results = [
+        result
+        for step in gated_trace()["steps"]
+        for result in (step.get("observation") or {}).get("results", [])
+    ]
+    statuses = {result["source_call_id"]: result["extra"]["status"] for result in results}
+    assert statuses == {"call_1": "refused", "call_2": "completed", "call_3": "refused"}
+
+
+def test_an_approval_line_for_an_unknown_call_is_refused():
+    lines = read_record(GATED)
+    asked = next(line for line in lines if line["type"] == "approval_requested")
+    asked["call_id"] = "call_99"
+    with pytest.raises(RecordNotTraceable, match="unknown call call_99"):
+        trace_from_record(lines)

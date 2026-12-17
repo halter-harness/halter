@@ -1,5 +1,5 @@
 """What the eval tool reads from a Halter session record: the build, the profile, the tokens, the
-end reason, the models that answered and the commands that ran.
+end reason, the models that answered, the commands that ran and the calls the boundary refused.
 
 A record is one JSON object per line, as `schemas/record.schema.json` describes. A last line cut
 short by a kill is skipped, the way Halter itself treats it. The sandbox can write the folder a
@@ -45,6 +45,7 @@ class SessionRecord:
     models: frozenset[str]
     backend_ids: frozenset[str]
     commands: tuple[str, ...]
+    refused_calls: int
 
 
 class _WrongShape(Exception):
@@ -95,6 +96,7 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
             _field(line, "backend", str) for line in replies if line.get("backend") is not None
         ),
         commands=_commands(lines),
+        refused_calls=_refused_calls(lines),
     )
 
 
@@ -139,3 +141,9 @@ def _commands(lines: Sequence[dict[str, Any]]) -> tuple[str, ...]:
         and isinstance(line.get("input"), dict)
         and isinstance(line["input"].get("command"), str)
     )
+
+
+def _refused_calls(lines: Sequence[dict[str, Any]]) -> int:
+    """Count the calls the session's boundary refused: by a rule, by a setting or by a no."""
+    finished = [line for line in lines if line.get("type") == "tool_call_finished"]
+    return sum(_field(line, "status", str) == "refused" for line in finished)
