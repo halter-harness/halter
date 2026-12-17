@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::approval::{Finding, UnreadableReason};
 use crate::command_walk::{Call, walk_command};
 use crate::database_wipe::CallText;
-use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list};
+use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list, verb_rules_out};
 use crate::policy::{PolicyRule, SourcedRule};
 use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
@@ -97,8 +97,8 @@ pub fn read_command(
     }
 }
 
-/// What one call raises: an ask rule it matches, a word the gate can't read in a watched
-/// program, words handed on to a watched program, and a row of the list.
+/// What one call raises: an ask rule it matches, a word the gate can't read that could still
+/// decide a match, words handed on to a watched program, and a row of the list.
 fn call_findings(
     call: &Call,
     rules: &[SourcedRule],
@@ -115,7 +115,10 @@ fn call_findings(
     let Some(name) = call.words.first().and_then(Option::as_deref) else {
         return found;
     };
-    if watched.contains(&program_name(name)) && call.words[1..].iter().any(Option::is_none) {
+    if watched.contains(&program_name(name))
+        && call.words[1..].iter().any(Option::is_none)
+        && unread_word_matters(name, &call.words[1..], rules)
+    {
         found.push(Finding::Unreadable {
             reason: UnreadableReason::WordNotLiteral,
         });
@@ -146,6 +149,20 @@ fn call_findings(
         ListMatch::NotListed => {}
     }
     found
+}
+
+/// Whether a word the gate can't read in a call to `program`, a watched program, could still
+/// make the call a listed command or match a rule. Only a listed program's reading verb rules
+/// that out. A program a rule names anywhere, also behind a wrapper as in `sudo kubectl get`,
+/// stays unreadable whatever its verb, since the gate knows nothing of what the rule is after.
+fn unread_word_matters(program: &str, arguments: &[Word], rules: &[SourcedRule]) -> bool {
+    let named_by_rule = rules.iter().any(|sourced| match &sourced.rule {
+        PolicyRule::Ask(rule) | PolicyRule::Refuse(rule) => rule
+            .iter()
+            .any(|word| program_name(word) == program_name(program)),
+        PolicyRule::Frozen(_) | PolicyRule::RefusedHost(_) => false,
+    });
+    named_by_rule || !verb_rules_out(program, arguments)
 }
 
 /// Which kind of rule to match.

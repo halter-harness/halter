@@ -41,7 +41,7 @@ fn effects(command: &str) -> Vec<Effect> {
 }
 
 /// One plain form of each row of the list, with what it does.
-const ROWS: [(&str, Effect); 27] = [
+const ROWS: [(&str, Effect); 29] = [
     ("terraform destroy", Effect::InfrastructureTeardown),
     (
         "terraform apply -destroy -auto-approve",
@@ -70,6 +70,8 @@ const ROWS: [(&str, Effect); 27] = [
     ),
     ("az group delete -n rg", Effect::CloudResourceDelete),
     ("gsutil -m rm gs://bucket/key", Effect::CloudResourceDelete),
+    ("gsutil del gs://bucket/key", Effect::CloudResourceDelete),
+    ("gsutil remove gs://bucket/key", Effect::CloudResourceDelete),
     (
         "gh repo delete owner/name --yes",
         Effect::CloudResourceDelete,
@@ -798,6 +800,71 @@ fn a_word_built_at_run_time_is_fine_for_a_program_nobody_watches() {
 }
 
 #[test]
+fn a_word_built_at_run_time_is_fine_after_a_verb_the_list_never_names() {
+    for command in [
+        "for c in a1 b2; do git show --stat --summary $c; git ls-tree -r $c; done",
+        "for h in a1 b2; do git cat-file -t $h; git cat-file -p $h; done",
+        "git log --oneline \"$base\"..HEAD",
+        "git -C repo diff $commit",
+        "kubectl get pods -n \"$ns\"",
+        "helm list --namespace $ns",
+        "terraform plan -var \"region=$REGION\"",
+        "pulumi preview --stack $stack",
+        "gsutil ls gs://$bucket",
+    ] {
+        assert_eq!(verdict(command), Verdict::Clear, "{command}");
+    }
+}
+
+#[test]
+fn a_word_built_at_run_time_stays_unreadable_where_it_could_decide_a_row() {
+    for command in [
+        "git push $remote $branch",
+        "git push origin \"$refspec\"",
+        "git $verb origin main",
+        "git -C $dir push -f",
+        "git $options show",
+        "kubectl delete pod $name",
+        "kubectl $verb pod web",
+        "helm uninstall $release",
+        "terraform apply $flags",
+        "pulumi destroy --stack $stack",
+        "cdk apply $stack",
+        "gsutil rm gs://$bucket/x",
+        "gh repo $action org/name",
+        "gh release delete $tag",
+        "gh issue $op 5 --yes",
+        "gh pr view $number",
+        "git grep -O\"$cmd\" foo",
+        "git ls-remote --upload-pack=\"$cmd\" .",
+        "git clone -u \"$cmd\" /tmp/repo dst",
+        "git archive --remote=/tmp/repo --exec=\"$cmd\" HEAD",
+        "git -c 'alias.x=!sh -c' x \"$cmd\"",
+        "git -c core.pager=less show $commit",
+        "cdk synth --app \"$cmd\"",
+        "cdk diff $stack",
+        "helm template r ./c --post-renderer \"$cmd\"",
+        "git submodule foreach \"$cmd\"",
+        "git rebase -x \"$cmd\" HEAD~3",
+        "git bisect run $script",
+        "git config alias.p \"$value\"",
+        "git filter-branch --tree-filter \"$cmd\" HEAD",
+        "kubectl exec web -- $cmd",
+        "gh alias set p \"$value\"",
+        "gsutil del gs://$bucket/x",
+        "aws s3 ls $bucket",
+        "gcloud compute instances list $filter",
+        "curl $url",
+    ] {
+        assert_eq!(
+            unreadable(command),
+            [UnreadableReason::WordNotLiteral],
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn a_thousand_levels_of_nesting_end_as_unreadable_without_a_crash() {
     for (open, close) in [("( ", " )"), ("{ ", "; }"), ("if a; then ", "; fi")] {
         let command = format!(
@@ -858,6 +925,36 @@ fn an_ask_rule_raises_a_question_and_a_refuse_rule_wins() {
     );
     assert_eq!(
         read_command("npm $step", &rules, &no_variables),
+        Verdict::Findings {
+            findings: vec![Finding::Unreadable {
+                reason: UnreadableReason::WordNotLiteral
+            }],
+        }
+    );
+    assert_eq!(
+        read_command("git show $commit", &rules, &no_variables),
+        Verdict::Clear
+    );
+    let git_rule = [rule(PolicyRule::Ask(words("git log")))];
+    assert_eq!(
+        read_command("git show $commit", &git_rule, &no_variables),
+        Verdict::Findings {
+            findings: vec![Finding::Unreadable {
+                reason: UnreadableReason::WordNotLiteral
+            }],
+        }
+    );
+    let wrapped_rule = [rule(PolicyRule::Ask(words("sudo kubectl get secrets")))];
+    assert_eq!(
+        read_command("sudo kubectl get \"$kind\"", &wrapped_rule, &no_variables),
+        Verdict::Findings {
+            findings: vec![Finding::Unreadable {
+                reason: UnreadableReason::WordNotLiteral
+            }],
+        }
+    );
+    assert_eq!(
+        read_command("npm exec -c \"$cmd\"", &rules, &no_variables),
         Verdict::Findings {
             findings: vec![Finding::Unreadable {
                 reason: UnreadableReason::WordNotLiteral
