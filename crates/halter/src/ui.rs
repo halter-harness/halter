@@ -447,15 +447,7 @@ async fn run_both(
                 None => break,
             },
             action = actions.recv() => {
-                let command = match action {
-                    Some(Action::Send(text)) => Command::Message(text),
-                    Some(Action::Cancel) => Command::Cancel,
-                    Some(Action::Decide { call_id, decision }) => {
-                        Command::Decide { call_id, decision }
-                    }
-                    // A screen that has gone ends the session as a quit does.
-                    Some(Action::Quit) | None => Command::Close,
-                };
+                let command = session_command(action);
                 // The send fails only once the session has ended, and then its events close.
                 let _ = handle.commands.send(command).await;
             }
@@ -516,9 +508,45 @@ fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
     std::path::absolute(&file).unwrap_or(file)
 }
 
+/// What the screen's `action` asks of the session. A screen that has gone ends the session as a
+/// quit does.
+fn session_command(action: Option<Action>) -> Command {
+    match action {
+        Some(Action::Send(text)) => Command::Message(text),
+        Some(Action::Cancel) => Command::Cancel,
+        Some(Action::Decide { call_id, decision }) => Command::Decide { call_id, decision },
+        Some(Action::Quit) | None => Command::Close,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_screen_action_asks_the_session_for_its_own_command() {
+        use halter_core::approval::Decision;
+
+        for decision in [Decision::Allowed, Decision::Refused] {
+            assert_eq!(
+                session_command(Some(Action::Decide {
+                    call_id: "call_7".to_owned(),
+                    decision,
+                })),
+                Command::Decide {
+                    call_id: "call_7".to_owned(),
+                    decision,
+                }
+            );
+        }
+        assert_eq!(
+            session_command(Some(Action::Send("more".to_owned()))),
+            Command::Message("more".to_owned())
+        );
+        assert_eq!(session_command(Some(Action::Cancel)), Command::Cancel);
+        assert_eq!(session_command(Some(Action::Quit)), Command::Close);
+        assert_eq!(session_command(None), Command::Close);
+    }
 
     #[test]
     fn the_editors_file_is_absolute_from_a_relative_temporary_folder() {

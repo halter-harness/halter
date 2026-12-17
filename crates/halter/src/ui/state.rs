@@ -517,7 +517,7 @@ impl State {
             Entry::UserMessage { text, .. } => self.message_recorded(text),
             Entry::ApprovalRequested {
                 call_id, question, ..
-            } => self.ask(call_id, question, line.ts),
+            } => self.ask(call_id, question),
             // However the question was answered, it is no longer open. The call's result line
             // shows how it ended.
             Entry::ApprovalDecided { .. } => self.question = None,
@@ -810,8 +810,9 @@ impl State {
         }
     }
 
-    /// Shows the gate's `question` about a call of the latest reply, written at `asked_at`.
-    fn ask(&mut self, call_id: &str, question: &Question, asked_at: Timestamp) {
+    /// Shows the gate's `question` about a call of the latest reply. An open page closes, since
+    /// it would hide the question that now takes the keys.
+    fn ask(&mut self, call_id: &str, question: &Question) {
         let command = self
             .calls
             .iter()
@@ -819,17 +820,14 @@ impl State {
             .map_or_else(String::new, |call| {
                 call.command.clone().unwrap_or_else(|| call.input.clone())
             });
-        self.question = GateQuestion::new(
-            call_id,
-            question,
-            &command,
-            self.boundary.as_ref(),
-            asked_at,
-        );
+        self.question = GateQuestion::new(call_id, question, &command, self.boundary.as_ref());
+        if self.question.is_some() {
+            self.page = None;
+        }
     }
 
-    /// Takes a key pressed at `now`. While the gate's question has just appeared, every key is
-    /// dropped, so a key meant for the text being written can't answer it.
+    /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
+    /// every key is dropped, so a key meant for the text being written can't answer it.
     pub(crate) fn take_key_at(&mut self, key: KeyEvent, now: Timestamp) -> Option<Action> {
         match &self.question {
             Some(question) if !question.takes_keys_at(now) => None,
@@ -3070,9 +3068,22 @@ mod tests {
         assert_eq!(state.note.as_deref(), Some(NOT_COPIED));
     }
 
-    /// A state whose running prompt has a shell call the gate stopped at 00:02.000.
+    /// A state whose running prompt has a shell call the gate stopped, drawn at 00:02.000.
     fn questioned() -> State {
+        let mut state = asked();
+        state.question.as_mut().unwrap().shown_at = Some(at("00:02.000"));
+        state
+    }
+
+    /// A state whose running prompt has a shell call the gate stopped, not drawn yet.
+    fn asked() -> State {
         let mut state = working();
+        stop_a_command(&mut state);
+        state
+    }
+
+    /// Takes in a reply with a shell call and the gate's question about it.
+    fn stop_a_command(state: &mut State) {
         state.take_event(crate::ui::sample::reply_with_calls(
             3,
             "00:01.000",
@@ -3097,7 +3108,6 @@ mod tests {
                 }
             }),
         ));
-        state
     }
 
     fn at(time: &str) -> Timestamp {
@@ -3160,6 +3170,29 @@ mod tests {
     }
 
     #[test]
+    fn keys_before_the_question_is_drawn_are_dropped_however_late() {
+        let mut state = asked();
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:59.000")),
+            None
+        );
+        assert!(state.question.is_some());
+    }
+
+    #[test]
+    fn a_question_closes_an_open_page_so_the_keys_go_to_what_is_shown() {
+        let mut state = working();
+        state.take_key(press(KeyCode::Char('?')));
+        assert!(state.page.is_some());
+
+        stop_a_command(&mut state);
+
+        assert_eq!(state.page, None);
+        assert!(state.question.is_some());
+    }
+
+    #[test]
     fn enter_and_other_keys_leave_the_question_open_and_the_writing_as_it_was() {
         let mut state = working();
         typed(&mut state, "next");
@@ -3172,6 +3205,7 @@ mod tests {
         for key in [
             press(KeyCode::Enter),
             press(KeyCode::Char('x')),
+            press(KeyCode::Char('c')),
             press(KeyCode::Backspace),
             control('y'),
             control('d'),
