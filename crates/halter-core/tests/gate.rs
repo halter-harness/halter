@@ -811,7 +811,6 @@ fn a_word_built_at_run_time_is_fine_after_a_verb_the_list_never_names() {
         "terraform plan -var \"region=$REGION\"",
         "pulumi preview --stack $stack",
         "gsutil ls gs://$bucket",
-        "gh pr view $number",
     ] {
         assert_eq!(verdict(command), Verdict::Clear, "{command}");
     }
@@ -834,6 +833,8 @@ fn a_word_built_at_run_time_stays_unreadable_where_it_could_decide_a_row() {
         "gsutil rm gs://$bucket/x",
         "gh repo $action org/name",
         "gh release delete $tag",
+        "gh issue $op 5 --yes",
+        "gh pr view $number",
         "git grep -O\"$cmd\" foo",
         "git ls-remote --upload-pack=\"$cmd\" .",
         "git clone -u \"$cmd\" /tmp/repo dst",
@@ -937,6 +938,15 @@ fn an_ask_rule_raises_a_question_and_a_refuse_rule_wins() {
     let git_rule = [rule(PolicyRule::Ask(words("git log")))];
     assert_eq!(
         read_command("git show $commit", &git_rule, &no_variables),
+        Verdict::Findings {
+            findings: vec![Finding::Unreadable {
+                reason: UnreadableReason::WordNotLiteral
+            }],
+        }
+    );
+    let wrapped_rule = [rule(PolicyRule::Ask(words("sudo kubectl get secrets")))];
+    assert_eq!(
+        read_command("sudo kubectl get \"$kind\"", &wrapped_rule, &no_variables),
         Verdict::Findings {
             findings: vec![Finding::Unreadable {
                 reason: UnreadableReason::WordNotLiteral

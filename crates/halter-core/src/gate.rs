@@ -153,13 +153,13 @@ fn call_findings(
 
 /// Whether a word the gate can't read in a call to `program`, a watched program, could still
 /// make the call a listed command or match a rule. Only a listed program's reading verb rules
-/// that out; a program a rule names stays unreadable whatever its verb, since the gate knows
-/// nothing of that program's options.
+/// that out. A program a rule names anywhere, also behind a wrapper as in `sudo kubectl get`,
+/// stays unreadable whatever its verb, since the gate knows nothing of what the rule is after.
 fn unread_word_matters(program: &str, arguments: &[Word], rules: &[SourcedRule]) -> bool {
     let named_by_rule = rules.iter().any(|sourced| match &sourced.rule {
         PolicyRule::Ask(rule) | PolicyRule::Refuse(rule) => rule
-            .first()
-            .is_some_and(|first| program_name(first) == program_name(program)),
+            .iter()
+            .any(|word| program_name(word) == program_name(program)),
         PolicyRule::Frozen(_) | PolicyRule::RefusedHost(_) => false,
     });
     named_by_rule || !verb_rules_out(program, arguments)

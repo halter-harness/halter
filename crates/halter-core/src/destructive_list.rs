@@ -134,10 +134,6 @@ pub(crate) fn verb_rules_out(program: &str, arguments: &[Word]) -> bool {
         ),
         "pulumi" => (&PULUMI, &["preview", "version", "whoami"]),
         "gsutil" => (&GSUTIL, &["ls", "cat", "stat", "du", "hash", "version"]),
-        "gh" => (
-            &GH,
-            &["pr", "issue", "run", "label", "search", "status", "browse"],
-        ),
         _ => return false,
     };
     BOTH_READINGS.iter().all(|unknown| {
