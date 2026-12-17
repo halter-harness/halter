@@ -144,3 +144,34 @@ fn a_policy_that_sets_the_os_sandbox_stops_the_run_when_bubblewrap_is_missing() 
     );
     assert!(!scratch.sessions().exists());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sandbox_that_cannot_start_stops_the_run_before_line_0() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    // A stand-in that reports a new enough version and then fails as a blocked bubblewrap does.
+    let programs = scratch.path().join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    let bwrap = programs.join("bwrap");
+    fs::write(
+        &bwrap,
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo bubblewrap 0.9.0; exit 0; }\n\
+         echo 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
+    let mut run = scratch.run(TASK, &["--sandbox", "os"]);
+    run.env("PATH", path);
+
+    let output = output(run);
+
+    assert_eq!(output.status.code(), Some(2));
+    let error = last_error_line(&output);
+    assert!(error.contains("setting up uid map"), "{error}");
+    assert!(
+        error.contains("apparmor_restrict_unprivileged_userns"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(scratch.sessions()).unwrap().count(), 0);
+}

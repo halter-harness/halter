@@ -222,12 +222,12 @@ mod tests {
     #[test]
     fn the_cache_folder_names_the_project_and_tells_two_of_the_same_name_apart() {
         let home = Path::new("/h/.halter");
-        let one = cache_folder(home, Path::new("/work/my app"));
-        let two = cache_folder(home, Path::new("/other/my app"));
+        let one = cache_folder(home, Path::new("/work/my_app 2"));
+        let two = cache_folder(home, Path::new("/other/my_app 2"));
         assert!(one.starts_with("/h/.halter/cache"));
         let name = one.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("my-app-"), "{name}");
-        assert_eq!(name.len(), "my-app-".len() + 12);
+        assert!(name.starts_with("my_app-2-"), "{name}");
+        assert_eq!(name.len(), "my_app-2-".len() + 12);
         assert_ne!(one, two);
     }
 

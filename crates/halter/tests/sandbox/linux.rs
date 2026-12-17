@@ -82,12 +82,19 @@ async fn no_process_in_the_sandbox_shows_more_than_the_clean_environment() {
 #[tokio::test]
 async fn a_command_cannot_write_a_status_line_of_its_own() {
     let scratch = Scratch::new();
+    // bubblewrap's first process holds the status pipe as its standard error. Killing the
+    // halter binary inside, the command's parent, leaves the written line as the last one.
     let run = run(
         &mut scratch.sandboxed(),
-        "for fd in /proc/1/fd/*; do echo 'exited 0' > $fd; done 2>/dev/null; exit 1",
+        "echo 'exited 0' > /proc/1/fd/2; kill -KILL $PPID; exit 1",
     )
     .await;
-    assert_eq!(run.ending, Ending::Exited(1), "{}", run.output);
+    assert!(
+        !matches!(run.ending, Ending::Exited(_)),
+        "{:?} {}",
+        run.ending,
+        run.output
+    );
 }
 
 #[tokio::test]
@@ -324,4 +331,79 @@ async fn git_still_works_inside_the_sandbox() {
     assert_eq!(run.ending, Ending::Exited(0), "{}", run.output);
     assert!(run.output.ends_with("1\n"), "{}", run.output);
     assert!(!scratch.path("work/.git/commondir").exists());
+}
+
+/// A stand-in for bubblewrap that runs the real one without the flags in `dropped` and with
+/// those in `added`, as a broken or older sandbox would.
+fn bubblewrap_changed(scratch: &Scratch, dropped: &str, added: &str) -> PathBuf {
+    let script = scratch.path("bwrap-without");
+    let real = ["/usr/bin/bwrap", "/bin/bwrap"]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+        .expect("bubblewrap is installed");
+    // The flags `--cap-drop`, `--uid` and `--gid` take a value, which goes with them.
+    let text = format!(
+        "#!/bin/bash\nargs=()\nskip=0\nfor a in \"$@\"; do\n\
+         \x20 if [ $skip -gt 0 ]; then skip=0; continue; fi\n\
+         \x20 case \" {dropped} \" in *\" $a \"*)\n\
+         \x20   case $a in --cap-drop|--uid|--gid) skip=1;; esac; continue;; esac\n\
+         \x20 args+=(\"$a\")\ndone\nexec {real} {added} \"${{args[@]}}\"\n"
+    );
+    fs::write(&script, text).expect("the scratch folder is writable");
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("the test owns the script");
+    script
+}
+
+async fn check_with_bubblewrap(scratch: &Scratch, program: PathBuf) -> String {
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home"));
+    let bubblewrap = Bubblewrap::new(program, PathBuf::from(env!("CARGO_BIN_EXE_halter")), &rules);
+    let shell = Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs());
+    check(scratch, shell, &rules)
+        .await
+        .expect_err("the stand-in's sandbox must fail a check")
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_sandbox_that_keeps_its_capabilities_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    // Run as a user and not root, bubblewrap drops every capability unless told to keep them.
+    let program = bubblewrap_changed(&scratch, "--cap-drop --uid --gid", "--cap-add ALL");
+    let error = check_with_bubblewrap(&scratch, program).await;
+    assert!(error.contains("a command held a capability"), "{error}");
+}
+
+#[tokio::test]
+async fn a_sandbox_that_lets_a_command_make_a_user_namespace_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    let program = bubblewrap_changed(&scratch, "--disable-userns", "");
+    let error = check_with_bubblewrap(&scratch, program).await;
+    assert!(error.contains("could make a user namespace"), "{error}");
+}
+
+#[tokio::test]
+async fn a_sandbox_that_shares_the_network_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    let program = bubblewrap_changed(&scratch, "--unshare-net", "");
+    let error = check_with_bubblewrap(&scratch, program).await;
+    assert!(error.contains("connection"), "{error}");
+}
+
+#[tokio::test]
+async fn a_sandbox_that_ends_without_a_status_is_reported_as_abandoned() {
+    let scratch = Scratch::new();
+    let silent = scratch.path("silent-bwrap");
+    fs::write(&silent, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&silent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let rules = scratch.rules();
+    let bubblewrap = Bubblewrap::new(silent, PathBuf::from(env!("CARGO_BIN_EXE_halter")), &rules);
+    let mut shell = Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs());
+    let run = run(&mut shell, "true").await;
+    assert!(
+        matches!(run.ending, Ending::Abandoned(_)),
+        "{:?}",
+        run.ending
+    );
 }

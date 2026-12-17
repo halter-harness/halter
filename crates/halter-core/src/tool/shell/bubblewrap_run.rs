@@ -5,7 +5,9 @@
 //! halter binary inside stops everything when Halter closes the stop pipe.
 
 use std::ffi::OsString;
-use std::io::{self, PipeWriter};
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{self, PipeWriter, Read, Write};
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitStatus;
@@ -41,6 +43,8 @@ pub(super) struct Running {
 struct Sandbox {
     bubblewrap: Child,
     status: Receiver,
+    // The status line starts with it. Only the halter binary inside is told it.
+    key: String,
     // Closing it asks the halter binary inside to stop everything.
     stop: Option<PipeWriter>,
 }
@@ -62,7 +66,13 @@ pub(super) fn start(
     let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
     let (status, status_writer) = io::pipe().map_err(could_not_start)?;
     let status = Receiver::from_owned_fd(status.into()).map_err(could_not_start)?;
-    let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
+    let (stop_reader, mut stop) = io::pipe().map_err(could_not_start)?;
+    let key = status_key().map_err(could_not_start)?;
+    // The halter binary inside reads the key before it starts bash, so the pipe is empty again
+    // by the time a command could look at it. The pipe holds far more than one line, so this
+    // write does not wait.
+    stop.write_all(format!("{key}\n").as_bytes())
+        .map_err(could_not_start)?;
     let mut bubblewrap = Command::new(sandboxed.bubblewrap.program());
     bubblewrap
         .args(start.arguments())
@@ -87,10 +97,26 @@ pub(super) fn start(
         sandbox: Sandbox {
             bubblewrap: child,
             status,
+            key,
             stop: Some(stop),
         },
         output,
     })
+}
+
+/// A new key for one sandbox's status line: 16 bytes from the kernel's random source, in hex.
+///
+/// It is a secret the command must not guess, not an id a test would need to know, so it
+/// comes from the kernel and not from the id source passed around.
+fn status_key() -> io::Result<String> {
+    let mut bytes = [0_u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut key = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(key, "{byte:02x}");
+    }
+    Ok(key)
 }
 
 impl Running {
@@ -148,7 +174,7 @@ impl Sandbox {
             }
         };
         let text = self.status_text(clock).await;
-        match EntryStatus::read(&text) {
+        match EntryStatus::read(&text, &self.key) {
             Ok(EntryStatus::Exited(code)) => Ending::Exited(code),
             Ok(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
             Err(message) if message.is_empty() => Ending::Abandoned(format!(
@@ -173,7 +199,7 @@ impl Sandbox {
         let _ = self.bubblewrap.wait().await;
     }
 
-    /// Everything written to the status pipe. bubblewrap and the program inside hold its only
+    /// Everything written to the status pipe. bubblewrap and the processes inside hold its only
     /// writing ends, and both have exited, so the read ends at once; `DRAIN` bounds it all the
     /// same.
     async fn status_text(&mut self, clock: &impl Clock) -> String {

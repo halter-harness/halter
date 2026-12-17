@@ -14,6 +14,7 @@ use nix::fcntl::OFlag;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::host_rule::check_host;
 use crate::profile::{is_variable_name, toml_problem, type_problem};
 use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
@@ -346,8 +347,8 @@ fn apply_user_file(
         problem,
     };
     policy.sandbox = file.sandbox;
-    check_hosts(&file.network.allowed_hosts)
-        .map_err(|problem| bad("network.allowed_hosts", problem))?;
+    check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")
+        .map_err(|(key, problem)| bad(&key, problem))?;
     policy.allowed_hosts = file.network.allowed_hosts;
     for (index, name) in file.environment.pass.iter().enumerate() {
         let key = format!("environment.pass[{index}]");
@@ -368,8 +369,8 @@ fn apply_user_file(
             let folder = expand(folder, home).map_err(|problem| bad(&entry_key, problem))?;
             writable.push(folder);
         }
-        check_hosts(&project.allowed_hosts)
-            .map_err(|problem| bad(&key("allowed_hosts"), problem))?;
+        check_hosts(&project.allowed_hosts, &key("allowed_hosts"))
+            .map_err(|(key, problem)| bad(&key, problem))?;
         if applies_to(&folder, workspace) {
             policy.writable.append(&mut writable);
             policy.allowed_hosts.extend(project.allowed_hosts);
@@ -409,7 +410,8 @@ fn add_rules(
         let frozen = inside_workspace(frozen).map_err(|problem| bad(&key, problem))?;
         push(PolicyRule::Frozen(frozen));
     }
-    check_hosts(&rules.refused_hosts).map_err(|problem| bad("refused_hosts", problem))?;
+    check_hosts(&rules.refused_hosts, "refused_hosts")
+        .map_err(|(key, problem)| bad(&key, problem))?;
     for host in rules.refused_hosts {
         push(PolicyRule::RefusedHost(host));
     }
@@ -460,12 +462,18 @@ fn inside_workspace(text: &str) -> Result<PathBuf, String> {
     Ok(path.to_owned())
 }
 
-/// Checks the names of hosts. The proxy checks their form when it reads them.
-fn check_hosts(hosts: &[String]) -> Result<(), String> {
-    if hosts.iter().any(String::is_empty) {
-        return Err("a host is empty".to_owned());
+/// Checks that each host reads as the proxy will read it, and names the first that does not by
+/// its key under `list`.
+fn check_hosts(hosts: &[String], list: &str) -> Result<(), (String, String)> {
+    match hosts.iter().position(|host| !check_host(host)) {
+        Some(index) => Err((
+            format!("{list}[{index}]"),
+            "it is not a host name, `*.` and a domain name, or an address, with an optional \
+             port from 1 to 65535"
+                .to_owned(),
+        )),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Checks a rule's words: at least one, and none empty.
