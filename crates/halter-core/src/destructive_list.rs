@@ -94,44 +94,90 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
 }
 
 /// Whether the call's literal words already keep every row of the list for `program` from
-/// matching, whatever the words the gate can't read turn out to be. That holds for a program
-/// whose rows all turn on its first verb, when every word up to that verb is literal and the
-/// verb is none the rows name: `git show $commit` can never become a push. A verb that runs a
-/// command it is handed, or sets what a later verb runs, never rules a call out:
-/// `git rebase -x "$cmd"` may run a push. For any other program it is false, so a word the gate
-/// can't read stays unreadable.
+/// matching, whatever the words the gate can't read turn out to be. That holds when every word
+/// up to the program's first verb is literal, no option before the verb sets configuration,
+/// and the verb is one that only reads: `git show $commit` can never become a push. Many other
+/// verbs take an option that runs a command it is handed, such as `git grep -O "$cmd"`, so any
+/// verb not named here leaves a word the gate can't read unreadable, and so does any program
+/// not named here.
 pub(crate) fn verb_rules_out(program: &str, arguments: &[Word]) -> bool {
-    let (options, verbs): (&ValueOptions, &[&str]) = match program_name(program) {
-        "terraform" | "tofu" => (&TERRAFORM, &["destroy", "apply"]),
-        "pulumi" => (&PULUMI, &["destroy", "down", "apply"]),
-        "cdk" => (&CDK, &["destroy", "apply"]),
-        "kubectl" => (&KUBECTL, &["delete", "exec", "run", "debug", "plugin"]),
-        "helm" => (&HELM, &["uninstall", "delete", "del", "un", "plugin"]),
-        "gsutil" => (&GSUTIL, &GSUTIL_RM),
-        "gh" => (&GH, &["repo", "release", "alias", "extension", "ext"]),
-        "git" => (
-            &GIT,
+    let (options, reading_verbs): (&ValueOptions, &[&str]) = match program_name(program) {
+        "git" => (&GIT, &GIT_READING_VERBS),
+        "kubectl" => (
+            &KUBECTL,
             &[
-                "push",
-                "submodule",
-                "rebase",
-                "bisect",
-                "config",
-                "filter-branch",
-                "difftool",
-                "mergetool",
+                "get",
+                "describe",
+                "logs",
+                "explain",
+                "api-resources",
+                "api-versions",
+                "version",
             ],
+        ),
+        "helm" => (
+            &HELM,
+            &["list", "ls", "status", "history", "version", "search"],
+        ),
+        "terraform" | "tofu" => (
+            &TERRAFORM,
+            &[
+                "plan",
+                "show",
+                "output",
+                "validate",
+                "fmt",
+                "version",
+                "providers",
+                "graph",
+            ],
+        ),
+        "pulumi" => (&PULUMI, &["preview", "version", "whoami"]),
+        "gsutil" => (&GSUTIL, &["ls", "cat", "stat", "du", "hash", "version"]),
+        "gh" => (
+            &GH,
+            &["pr", "issue", "run", "label", "search", "status", "browse"],
         ),
         _ => return false,
     };
     BOTH_READINGS.iter().all(|unknown| {
         first_positional(arguments, options, *unknown).is_some_and(|at| {
-            arguments[..at].iter().all(Option::is_some)
-                && arguments[at]
-                    .as_deref()
-                    .is_some_and(|verb| !verbs.contains(&verb))
+            arguments[..at].iter().all(|word| {
+                word.as_deref()
+                    .is_some_and(|word| !sets_configuration(word))
+            }) && arguments[at]
+                .as_deref()
+                .is_some_and(|verb| reading_verbs.contains(&verb))
         })
     })
+}
+
+/// The git verbs that only read the repository and take no option that runs a command.
+const GIT_READING_VERBS: [&str; 18] = [
+    "show",
+    "log",
+    "diff",
+    "status",
+    "ls-tree",
+    "ls-files",
+    "cat-file",
+    "rev-parse",
+    "rev-list",
+    "blame",
+    "describe",
+    "shortlog",
+    "reflog",
+    "merge-base",
+    "show-ref",
+    "for-each-ref",
+    "name-rev",
+    "count-objects",
+];
+
+/// Whether an option before the verb sets configuration, which can name a command to run,
+/// as in `git -c 'alias.x=!sh -c' x`.
+fn sets_configuration(word: &str) -> bool {
+    word.starts_with("-c") || word.starts_with("--config")
 }
 
 const PULUMI_VERBS: [&str; 2] = ["destroy", "down"];

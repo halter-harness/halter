@@ -115,7 +115,10 @@ fn call_findings(
     let Some(name) = call.words.first().and_then(Option::as_deref) else {
         return found;
     };
-    if call.words[1..].iter().any(Option::is_none) && unread_word_matters(&call.words, rules) {
+    if watched.contains(&program_name(name))
+        && call.words[1..].iter().any(Option::is_none)
+        && unread_word_matters(name, &call.words[1..], rules)
+    {
         found.push(Finding::Unreadable {
             reason: UnreadableReason::WordNotLiteral,
         });
@@ -148,27 +151,18 @@ fn call_findings(
     found
 }
 
-/// Whether a word the gate can't read could still make the call a listed command or match a
-/// rule. A listed program counts unless its literal verb already keeps it off the list. A rule
-/// counts when the call's literal words before the first unread one agree with the rule's and
-/// the rule goes on past them.
-fn unread_word_matters(words: &[Word], rules: &[SourcedRule]) -> bool {
-    let Some(program) = words.first().and_then(Option::as_deref) else {
-        return true;
-    };
-    if LISTED_PROGRAMS.contains(&program_name(program)) && !verb_rules_out(program, &words[1..]) {
-        return true;
-    }
-    let unread = words
-        .iter()
-        .position(Option::is_none)
-        .unwrap_or(words.len());
-    rules.iter().any(|sourced| match &sourced.rule {
-        PolicyRule::Ask(rule) | PolicyRule::Refuse(rule) => {
-            rule.len() > unread && starts_with(&words[..unread], &rule[..unread])
-        }
+/// Whether a word the gate can't read in a call to `program`, a watched program, could still
+/// make the call a listed command or match a rule. Only a listed program's reading verb rules
+/// that out; a program a rule names stays unreadable whatever its verb, since the gate knows
+/// nothing of that program's options.
+fn unread_word_matters(program: &str, arguments: &[Word], rules: &[SourcedRule]) -> bool {
+    let named_by_rule = rules.iter().any(|sourced| match &sourced.rule {
+        PolicyRule::Ask(rule) | PolicyRule::Refuse(rule) => rule
+            .first()
+            .is_some_and(|first| program_name(first) == program_name(program)),
         PolicyRule::Frozen(_) | PolicyRule::RefusedHost(_) => false,
-    })
+    });
+    named_by_rule || !verb_rules_out(program, arguments)
 }
 
 /// Which kind of rule to match.

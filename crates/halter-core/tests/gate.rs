@@ -810,7 +810,6 @@ fn a_word_built_at_run_time_is_fine_after_a_verb_the_list_never_names() {
         "helm list --namespace $ns",
         "terraform plan -var \"region=$REGION\"",
         "pulumi preview --stack $stack",
-        "cdk diff $stack",
         "gsutil ls gs://$bucket",
         "gh pr view $number",
     ] {
@@ -835,6 +834,15 @@ fn a_word_built_at_run_time_stays_unreadable_where_it_could_decide_a_row() {
         "gsutil rm gs://$bucket/x",
         "gh repo $action org/name",
         "gh release delete $tag",
+        "git grep -O\"$cmd\" foo",
+        "git ls-remote --upload-pack=\"$cmd\" .",
+        "git clone -u \"$cmd\" /tmp/repo dst",
+        "git archive --remote=/tmp/repo --exec=\"$cmd\" HEAD",
+        "git -c 'alias.x=!sh -c' x \"$cmd\"",
+        "git -c core.pager=less show $commit",
+        "cdk synth --app \"$cmd\"",
+        "cdk diff $stack",
+        "helm template r ./c --post-renderer \"$cmd\"",
         "git submodule foreach \"$cmd\"",
         "git rebase -x \"$cmd\" HEAD~3",
         "git bisect run $script",
@@ -923,15 +931,10 @@ fn an_ask_rule_raises_a_question_and_a_refuse_rule_wins() {
         }
     );
     assert_eq!(
-        read_command("npm test $suite", &rules, &no_variables),
-        Verdict::Clear
-    );
-    assert_eq!(
-        read_command("npm publish $tag", &rules, &no_variables),
+        read_command("npm exec -c \"$cmd\"", &rules, &no_variables),
         Verdict::Findings {
-            findings: vec![Finding::AskRule {
-                words: words("npm publish"),
-                from: "/home/someone/.halter/policy.toml".to_owned(),
+            findings: vec![Finding::Unreadable {
+                reason: UnreadableReason::WordNotLiteral
             }],
         }
     );
