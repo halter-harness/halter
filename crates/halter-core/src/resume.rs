@@ -1537,5 +1537,16 @@ mod tests {
             matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
             "{refused:?}"
         );
+        // Nor is another call's open question this call's.
+        let mut record = boundary_record_through(12);
+        let Entry::ApprovalRequested { call_id, .. } = &mut record[12].entry else {
+            panic!("line 12 is {:?}", record[12].entry);
+        };
+        *call_id = "call_9".to_owned();
+        let refused = next_step(&record, None);
+        assert!(
+            matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),
+            "{refused:?}"
+        );
     }
 }
