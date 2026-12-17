@@ -98,9 +98,9 @@ def files_holding(folder: Path, secrets: Sequence[str]) -> list[str]:
     """Return each name under `folder` that is a link or holds, or whose file holds, a secret.
 
     Names are relative to `folder`, sorted, with each secret in them replaced by `<key>`. Links
-    are named, since an upload may follow one, and are never followed or read here. A file or folder removed during the search is passed over, since
-    nothing is left of it to upload. Raise `Unreadable` for one that can't be read, since a file
-    that was not searched may hold a secret.
+    are named, since an upload may follow one, and are never followed or read here. A file or
+    folder removed during the search is passed over, since nothing is left of it to upload. Raise
+    `Unreadable` for one that can't be read, since a file that was not searched may hold a secret.
     """
     wanted = [secret for secret in secrets if secret]
     if not wanted:
