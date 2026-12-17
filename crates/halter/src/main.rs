@@ -9,6 +9,7 @@ mod exit;
 mod gate_environment;
 mod gate_verdicts;
 mod halter_home;
+mod inherited_files;
 mod meter;
 mod meter_line;
 mod model_catalog;
@@ -24,6 +25,8 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+#[cfg(target_os = "macos")]
+mod seatbelt_entry;
 mod signals;
 mod text_log;
 mod ui;
@@ -107,6 +110,23 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     SandboxEntry(SandboxEntryArgs),
+    /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
+    /// never does.
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    SeatbeltEntry(SeatbeltEntryArgs),
+}
+
+/// What the hidden macOS sandbox mode takes.
+#[cfg(target_os = "macos")]
+#[derive(Args)]
+struct SeatbeltEntryArgs {
+    /// How long, in milliseconds, the processes get between the polite stop and the kill.
+    #[arg(long, value_name = "MS")]
+    grace_ms: u64,
+    /// The arguments for bash, after `--`.
+    #[arg(last = true)]
+    bash_arguments: Vec<std::ffi::OsString>,
 }
 
 /// What the hidden sandbox mode takes.
@@ -226,7 +246,15 @@ fn main() -> ExitCode {
         let grace = std::time::Duration::from_millis(args.grace_ms);
         return sandbox_entry::sandbox_entry(&args.command, grace);
     }
-    let outcome = match private_process::make_private() {
+    // This mode's standard error is the command's, so it skips that last line too.
+    #[cfg(target_os = "macos")]
+    if let Some(Command::SeatbeltEntry(args)) = &cli.command {
+        let grace = std::time::Duration::from_millis(args.grace_ms);
+        return seatbelt_entry::seatbelt_entry(&args.bash_arguments, grace);
+    }
+    let ready =
+        inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());
+    let outcome = match ready {
         Err(problem) => Outcome::CannotRun(problem),
         Ok(()) => match cli.command {
             Some(Command::Run(args)) => run::run(args),
@@ -235,6 +263,10 @@ fn main() -> ExitCode {
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
+                Outcome::Bug("the sandbox mode is handled before this".to_owned())
+            }
+            #[cfg(target_os = "macos")]
+            Some(Command::SeatbeltEntry(_)) => {
                 Outcome::Bug("the sandbox mode is handled before this".to_owned())
             }
             None => ui::open(cli.open),

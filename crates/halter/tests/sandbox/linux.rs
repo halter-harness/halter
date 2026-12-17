@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::sandbox::bubblewrap::Bubblewrap;
-use halter_core::tool::shell::{Ending, Shell, ShellRun};
+use halter_core::tool::shell::{Ending, Shell};
 
-use crate::support::{LIMIT, Scratch, check, clock, environment, exit_code, run, unwatched};
+use crate::support::{
+    LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
+};
 
 #[tokio::test]
 async fn an_exit_code_over_128_is_not_taken_for_a_signal() {
@@ -171,58 +173,21 @@ async fn a_new_user_namespace_cannot_be_made() {
     assert_ne!(exit_code(&run), 0);
 }
 
-/// Runs a command that writes to a named pipe once ready, then lets the test clock run.
-async fn run_letting_time_pass(
-    scratch: &Scratch,
-    template: &str,
-    waits: &[Duration],
-    bound: Duration,
-) -> ShellRun {
-    let ready = scratch.path("work/ready");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&ready)
-        .status()
-        .expect("mkfifo is installed");
-    assert!(made.success());
-    let command = template.replace("READY", "echo > ready");
-    let clock = clock();
-    let mut shell = scratch.sandboxed();
-    let run = shell.run(&command, 1, LIMIT, &clock, pending(), unwatched());
-    let pass_time = async {
-        let (opened, wait) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            fs::read(ready).expect("the named pipe can be read");
-            // The test may have ended already, and then nobody is waiting.
-            let _ = opened.send(());
-        });
-        wait.await
-            .expect("the thread reading the pipe sends once it is closed");
-        for &wait in waits {
-            clock.advance_through_sleep(wait).await;
-        }
-    };
-    tokio::time::timeout(bound, async { tokio::join!(run, pass_time).0 })
-        .await
-        .expect("the command should have been stopped")
-}
-
 #[tokio::test]
 async fn the_time_limit_stops_the_command_and_it_handles_the_polite_stop() {
     let scratch = Scratch::new();
     let template = "trap 'echo stopping; exit 9' TERM; READY; sleep 30 & wait";
-    let waits = [LIMIT_DURATION];
+    let waits = [crate::support::LIMIT_DURATION];
     let run = run_letting_time_pass(&scratch, template, &waits, Duration::from_secs(3)).await;
     assert_eq!(run.ending, Ending::TimedOut(LIMIT));
     assert!(run.output.contains("stopping"), "{}", run.output);
 }
 
-const LIMIT_DURATION: Duration = Duration::from_secs(120);
-
 #[tokio::test]
 async fn a_command_that_ignores_the_polite_stop_is_killed_after_the_grace() {
     let scratch = Scratch::new();
     let template = "trap '' TERM; READY; exec sleep 30";
-    let waits = [LIMIT_DURATION, Duration::from_secs(2)];
+    let waits = [crate::support::LIMIT_DURATION, Duration::from_secs(2)];
     // The program inside also kills after 2 seconds of real time, for when Halter has died.
     // Halter's own kill follows the test's clock, so the stop must come well before that.
     let run = run_letting_time_pass(&scratch, template, &waits, Duration::from_secs(1)).await;

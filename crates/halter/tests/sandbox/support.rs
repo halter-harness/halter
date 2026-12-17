@@ -10,14 +10,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
+#[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::FileRules;
+#[cfg(target_os = "macos")]
+use halter_core::sandbox::seatbelt::Seatbelt;
 use halter_core::sandbox::startup_check::{StartupCheckError, check_sandbox};
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 
-pub(crate) const LIMIT: TimeLimit = TimeLimit::Command(Duration::from_secs(120));
+pub(crate) const LIMIT_DURATION: Duration = Duration::from_secs(120);
+pub(crate) const LIMIT: TimeLimit = TimeLimit::Command(LIMIT_DURATION);
 
 /// The made-up secret in the hidden folder.
 pub(crate) const SECRET: &str = "made-up-key-for-a-test";
@@ -78,6 +82,7 @@ impl Scratch {
         self.sandboxed_with(&self.rules())
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn sandboxed_with(&self, rules: &FileRules) -> Shell {
         let bubblewrap = Bubblewrap::new(
             PathBuf::from("bwrap"),
@@ -85,6 +90,17 @@ impl Scratch {
             rules,
         );
         Shell::in_bubblewrap(bubblewrap, environment(), self.outputs())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sandboxed_with(&self, rules: &FileRules) -> Shell {
+        let seatbelt = Seatbelt::new(rules, Path::new(env!("CARGO_BIN_EXE_halter")));
+        Shell::in_seatbelt(
+            rules.workspace.clone(),
+            seatbelt,
+            environment(),
+            self.outputs(),
+        )
     }
 
     pub(crate) fn unsandboxed(&self) -> Shell {
@@ -162,4 +178,39 @@ pub(crate) async fn check(
     let home = scratch.path("home");
     let clock = clock();
     within_3_seconds(check_sandbox(&mut shell, rules, &home, &clock)).await
+}
+
+/// Runs a command that writes to a named pipe once ready, then lets the test clock run.
+pub(crate) async fn run_letting_time_pass(
+    scratch: &Scratch,
+    template: &str,
+    waits: &[Duration],
+    bound: Duration,
+) -> ShellRun {
+    let ready = scratch.path("work/ready");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&ready)
+        .status()
+        .expect("mkfifo is installed");
+    assert!(made.success());
+    let command = template.replace("READY", "echo > ready");
+    let clock = clock();
+    let mut shell = scratch.sandboxed();
+    let run = shell.run(&command, 1, LIMIT, &clock, pending(), unwatched());
+    let pass_time = async {
+        let (opened, wait) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            fs::read(ready).expect("the named pipe can be read");
+            // The test may have ended already, and then nobody is waiting.
+            let _ = opened.send(());
+        });
+        wait.await
+            .expect("the thread reading the pipe sends once it is closed");
+        for &wait in waits {
+            clock.advance_through_sleep(wait).await;
+        }
+    };
+    tokio::time::timeout(bound, async { tokio::join!(run, pass_time).0 })
+        .await
+        .expect("the command should have been stopped")
 }

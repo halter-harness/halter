@@ -1,7 +1,10 @@
 //! Runs real commands through the shell tool inside the operating system's sandbox, and checks
 //! what each one could reach.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod both;
+#[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod support;

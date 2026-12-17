@@ -11,19 +11,35 @@ use crate::policy::Policy;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment};
 use crate::sandbox::file_rules::{FileRules, FileRulesError, PolicyPaths, SessionPaths};
+use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::startup_check::{StartupCheckError, check_sandbox};
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 
-/// bubblewrap, the program that builds the sandbox on Linux.
+/// The program that builds the sandbox on this system.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxProgram {
-    /// Where the `bwrap` program is.
-    pub program: PathBuf,
-    /// What `bwrap --version` printed, such as `bubblewrap 0.9.0`.
-    pub version: String,
-    /// The `halter` binary, which runs inside each sandbox to start the command.
-    pub entry: PathBuf,
+pub enum SandboxProgram {
+    /// bubblewrap, on Linux.
+    Bubblewrap {
+        /// Where the `bwrap` program is.
+        program: PathBuf,
+        /// What `bwrap --version` printed, such as `bubblewrap 0.9.0`.
+        version: String,
+        /// The `halter` binary, which runs inside each sandbox to start the command.
+        entry: PathBuf,
+    },
+    /// `sandbox-exec` with a Seatbelt profile, on macOS.
+    Seatbelt {
+        /// The `halter` binary, which runs first under the profile to start each command.
+        entry: PathBuf,
+    },
+}
+
+/// How the commands start: in a fresh bubblewrap sandbox each, or under a Seatbelt profile.
+#[derive(Clone)]
+enum Launcher {
+    Bubblewrap(Bubblewrap),
+    Seatbelt(Seatbelt),
 }
 
 /// A session's sandbox in the `os` setting.
@@ -33,7 +49,7 @@ pub struct SandboxProgram {
 #[derive(Clone)]
 pub struct SessionSandbox {
     rules: FileRules,
-    bubblewrap: Bubblewrap,
+    launcher: Launcher,
     environment: CleanEnvironment,
     tool: SandboxTool,
     halter_home: PathBuf,
@@ -71,21 +87,36 @@ impl SessionSandbox {
             .cloned()
             .collect();
         let environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
-        let SandboxProgram {
-            program,
-            version,
-            entry,
-        } = program;
-        rules.check_outside_writable("bubblewrap", &program)?;
-        rules.check_outside_writable("the halter binary", &entry)?;
-        let bubblewrap = Bubblewrap::new(program, entry, &rules);
-        let tool = SandboxTool {
-            name: "bubblewrap".to_owned(),
-            version,
+        let (launcher, tool) = match program {
+            SandboxProgram::Bubblewrap {
+                program,
+                version,
+                entry,
+            } => {
+                let program = rules.outside_writable("bubblewrap", &program)?;
+                let entry = rules.outside_writable("the halter binary", &entry)?;
+                (
+                    Launcher::Bubblewrap(Bubblewrap::new(program, entry, &rules)),
+                    SandboxTool {
+                        name: "bubblewrap".to_owned(),
+                        version,
+                    },
+                )
+            }
+            SandboxProgram::Seatbelt { entry } => {
+                let entry = rules.outside_writable("the halter binary", &entry)?;
+                (
+                    Launcher::Seatbelt(Seatbelt::new(&rules, &entry)),
+                    SandboxTool {
+                        name: SANDBOX_EXEC.to_owned(),
+                        version: "unknown".to_owned(),
+                    },
+                )
+            }
         };
         Ok(SessionSandbox {
             rules,
-            bubblewrap,
+            launcher,
             environment,
             tool,
             halter_home: paths.halter_home.clone(),
@@ -99,18 +130,22 @@ impl SessionSandbox {
     pub async fn check(&self, clock: &impl Clock) -> Result<(), StartupCheckError> {
         // The checks print a line at most, so the outputs folder is never made.
         let outputs = OutputFolder::new(&self.rules.temp, OutputLimits::DEFAULT);
-        let mut shell = self.shell(outputs);
+        let mut shell = self.shell(self.rules.workspace.clone(), outputs);
         check_sandbox(&mut shell, &self.rules, &self.halter_home, clock).await
     }
 
-    /// A shell that runs every command in this sandbox, starting in the workspace, and saves
-    /// long outputs in `outputs`.
-    pub(crate) fn shell(&self, outputs: OutputFolder) -> Shell {
-        Shell::in_bubblewrap(
-            self.bubblewrap.clone(),
-            self.environment.passed.clone(),
-            outputs,
-        )
+    /// A shell that runs every command in this sandbox, starting in `workspace`, and saves long
+    /// outputs in `outputs`.
+    pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
+        let environment = self.environment.passed.clone();
+        match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                Shell::in_bubblewrap(bubblewrap.clone(), environment, outputs)
+            }
+            Launcher::Seatbelt(seatbelt) => {
+                Shell::in_seatbelt(workspace, seatbelt.clone(), environment, outputs)
+            }
+        }
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
@@ -184,7 +219,7 @@ mod tests {
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         };
-        let program = SandboxProgram {
+        let program = SandboxProgram::Bubblewrap {
             program: PathBuf::from("/usr/bin/bwrap"),
             version: "bubblewrap 0.9.0".to_owned(),
             entry: PathBuf::from("/usr/bin/halter"),

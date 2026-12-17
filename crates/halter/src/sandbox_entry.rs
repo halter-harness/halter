@@ -7,14 +7,15 @@
 //! own first process inside closes both, and this process cannot be looked into, so no
 //! command can read, write or hold either of them.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use crate::inherited_files::close_inherited;
 use halter_core::sandbox::entry_status::{
     EntryReport, EntryStatus, STARTED_LINE, STATUS_PIPE, STOP_PIPE,
 };
@@ -60,29 +61,9 @@ fn prepare() -> Result<(File, File), String> {
         .map_err(|error| format!("cannot hide the pipes: {error}"))?;
     let status = open_pipe(STATUS_PIPE, OpenOptions::new().write(true))?;
     let stop = open_pipe(STOP_PIPE, OpenOptions::new().read(true))?;
+    // bubblewrap passes on every file it was given open, and bash must get none of them.
     close_inherited(&[status.as_raw_fd(), stop.as_raw_fd()])?;
     Ok((status, stop))
-}
-
-/// Closes every file this process inherited beyond the standard three, but `keep`, so bash
-/// and the command get none of them. Whatever started Halter may have left files open
-/// without marking them to close, and bubblewrap passes them all on.
-fn close_inherited(keep: &[RawFd]) -> Result<(), String> {
-    let listed = fs::read_dir("/proc/self/fd")
-        .map_err(|error| format!("cannot list the open files: {error}"))?;
-    let numbers: Vec<RawFd> = listed
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .collect();
-    for number in numbers {
-        if number > 2 && !keep.contains(&number) {
-            // The listing's own file is closed already, and EBADF says so.
-            match nix::unistd::close(number) {
-                Ok(()) | Err(Errno::EBADF) => {}
-                Err(error) => return Err(format!("cannot close file {number}: {error}")),
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Opens the pipe at file number `number` again, as a file that bash does not inherit, and

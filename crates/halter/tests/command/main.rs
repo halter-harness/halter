@@ -14,7 +14,7 @@ mod meter;
 mod model_server;
 mod resume;
 mod run;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sandbox;
 mod scratch;
 mod screen;

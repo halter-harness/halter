@@ -62,9 +62,7 @@ mod tests {
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         };
-        let program = SandboxProgram {
-            program: PathBuf::from("/usr/bin/bwrap"),
-            version: "bubblewrap 0.9.0".to_owned(),
+        let program = SandboxProgram::Seatbelt {
             entry: PathBuf::from("/usr/bin/halter"),
         };
         let policy = Policy {

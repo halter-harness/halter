@@ -1,0 +1,550 @@
+//! The Seatbelt profile that holds a session's commands on macOS, passed to `sandbox-exec`.
+//!
+//! The profile starts from deny-everything. Codex's base profile, which it adapted from
+//! Chromium's, is the reference for what an ordinary command needs beyond the file rules
+//! (Apache-2.0; see github.com/openai/codex, codex-rs/sandboxing/src/seatbelt_base_policy.sbpl).
+//!
+//! Every path reaches the profile as a `-D` parameter rather than inside its text, so no path
+//! can change the profile's meaning however it is spelled.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::sandbox::file_rules::FileRules;
+
+/// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
+pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// What every command may do, whatever the session's rules.
+///
+/// Reads, processes, signals and process information stay within what the sandbox allows.
+/// A command may write to its own open files by name, as `echo x > /dev/stderr` does: opening
+/// one of those names only copies a file the command already holds.
+/// The system values and services listed are the ones ordinary tools read at start: the
+/// processor and the system's version for compilers and runtimes, the user directory for
+/// `id` and `whoami`, and the shared semaphores Python's multiprocessing uses.
+const BASE_RULES: &str = r#"(version 1)
+(deny default)
+(allow process-exec)
+(allow process-fork)
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))
+(allow file-write-data
+  (literal "/dev/stdout")
+  (literal "/dev/stderr")
+  (regex #"^/dev/fd/[0-9]+$"))
+(allow sysctl-read
+  (sysctl-name-prefix "hw.")
+  (sysctl-name "machdep.cpu.brand_string")
+  (sysctl-name "kern.argmax")
+  (sysctl-name "kern.hostname")
+  (sysctl-name "kern.maxfilesperproc")
+  (sysctl-name "kern.maxproc")
+  (sysctl-name "kern.osproductversion")
+  (sysctl-name "kern.osrelease")
+  (sysctl-name "kern.ostype")
+  (sysctl-name "kern.osvariant_status")
+  (sysctl-name "kern.osversion")
+  (sysctl-name "kern.secure_kernel")
+  (sysctl-name "kern.sysv.semmns")
+  (sysctl-name "kern.usrstack64")
+  (sysctl-name "kern.version")
+  (sysctl-name "sysctl.proc_cputype")
+  (sysctl-name "vm.loadavg")
+  (sysctl-name-prefix "kern.proc.pgrp.")
+  (sysctl-name-prefix "kern.proc.pid."))
+(allow sysctl-write (sysctl-name "kern.grade_cputype"))
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.bsd.dirhelper"))
+(allow ipc-posix-sem)
+"#;
+
+/// The terminal's device files. A command that can open the terminal can push keys into it,
+/// such as a `y` into Halter's question, so they are denied even for reading.
+const TERMINAL_RULES: &str = r#"(deny file-read* file-write* file-ioctl
+  (literal "/dev/tty")
+  (literal "/dev/ptmx")
+  (regex #"^/dev/ttys[0-9]+$")
+  (regex #"^/dev/pty"))
+"#;
+
+/// The name of the parameter that holds the halter binary's path.
+const ENTRY_PARAMETER: &str = "ENTRY";
+
+/// A session's Seatbelt profile, the paths it names, and the halter binary that runs first
+/// inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seatbelt {
+    profile: String,
+    parameters: Vec<(String, PathBuf)>,
+    entry: PathBuf,
+}
+
+impl Seatbelt {
+    /// The profile for `rules`, under which the halter binary at `entry` starts each command.
+    /// Paths are resolved once, now, so `/tmp` and `/var` match under their real names under
+    /// `/private`.
+    pub fn new(rules: &FileRules, entry: &Path) -> Seatbelt {
+        let mut profile = Profile::default();
+        profile.text.push_str(BASE_RULES);
+        // Reads are open everywhere but the hidden paths.
+        profile.text.push_str("(allow file-read*)\n");
+        profile.place_rules(rules);
+        profile.pin_folders(rules);
+        profile.allow_unix_sockets(rules);
+        // The binary has to load even when it is installed in a hidden folder. Reading it
+        // shows nothing a command could not download.
+        profile.add(&format!(
+            "(allow file-read* (literal (param \"{ENTRY_PARAMETER}\")))"
+        ));
+        profile
+            .parameters
+            .push((ENTRY_PARAMETER.to_owned(), entry.to_owned()));
+        profile.text.push_str(TERMINAL_RULES);
+        Seatbelt {
+            profile: profile.text,
+            parameters: profile.parameters,
+            entry: entry.to_owned(),
+        }
+    }
+
+    /// The arguments to `sandbox-exec` before bash's own: the profile, its paths, and the
+    /// halter binary's hidden mode, which starts bash and, once bash has ended, ends every
+    /// process the command left. A stop gives the processes `grace_ms` between the polite
+    /// signal and the kill.
+    pub fn arguments(&self, grace_ms: u128) -> Vec<OsString> {
+        let mut arguments = self.profile_arguments();
+        arguments.push(self.entry.clone().into_os_string());
+        arguments.push("seatbelt-entry".into());
+        arguments.push(format!("--grace-ms={grace_ms}").into());
+        arguments.push("--".into());
+        arguments
+    }
+
+    /// The profile and its paths.
+    fn profile_arguments(&self) -> Vec<OsString> {
+        let mut arguments: Vec<OsString> = vec!["-p".into(), self.profile.clone().into()];
+        for (name, path) in &self.parameters {
+            let mut parameter = OsString::from(format!("-D{name}="));
+            parameter.push(path);
+            arguments.push(parameter);
+        }
+        arguments
+    }
+
+    /// The profile's text, without the paths.
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+}
+
+/// A profile being written, with its parameters.
+#[derive(Debug, Default)]
+struct Profile {
+    text: String,
+    parameters: Vec<(String, PathBuf)>,
+}
+
+impl Profile {
+    /// Adds one rule on a line of its own.
+    fn add(&mut self, rule: &str) {
+        self.text.push_str(rule);
+        self.text.push('\n');
+    }
+
+    /// Adds a parameter for `path`, under each name the system gives it, and returns the
+    /// filters that match the path or anything under it.
+    fn under(&mut self, prefix: &str, path: &Path) -> Vec<String> {
+        let mut filters = Vec::new();
+        for name in names_of(path) {
+            let parameter = format!("{prefix}_{}", self.parameters.len());
+            filters.push(format!("(subpath (param \"{parameter}\"))"));
+            self.parameters.push((parameter, name));
+        }
+        filters
+    }
+
+    /// The rules for the writable, readable and hidden paths, from the shortest path to the
+    /// longest. A later rule wins in a profile, so the deeper of two nested paths decides:
+    /// a hidden file inside the workspace stays hidden, and the session's temporary folder
+    /// inside Halter's hidden home can still be used.
+    fn place_rules(&mut self, rules: &FileRules) {
+        let except = self.protected_exceptions(rules);
+        let mut places: Vec<(&Path, Place)> = Vec::new();
+        places.extend(rules.all_writable().map(|path| (path, Place::Writable)));
+        places.extend(
+            rules
+                .readable
+                .iter()
+                .map(|path| (path.as_path(), Place::Readable)),
+        );
+        places.extend(
+            rules
+                .hidden
+                .iter()
+                .map(|path| (path.as_path(), Place::Hidden)),
+        );
+        // Stable, and hidden last among equals, so a path both hidden and open stays hidden.
+        places.sort_by_key(|(path, place)| (path.components().count(), *place));
+        for (path, place) in places {
+            for filter in self.under(place.prefix(), path) {
+                match place {
+                    Place::Writable => {
+                        self.add(&format!("(allow file-read* {filter})"));
+                        self.add(&format!(
+                            "(allow file-write* (require-all {filter} {except}))"
+                        ));
+                    }
+                    Place::Readable => self.add(&format!("(allow file-read* {filter})")),
+                    Place::Hidden => self.add(&format!("(deny file-read* file-write* {filter})")),
+                }
+            }
+        }
+    }
+
+    /// The filters that leave each protected path out of the writes. A protected path is left
+    /// out with its own name too, so a missing one cannot be made, and so is the first missing
+    /// folder on the way to it, so `mkdir -p .git/hooks` cannot leave a `.git`.
+    fn protected_exceptions(&mut self, rules: &FileRules) -> String {
+        let mut except = Vec::new();
+        let mut blocked: Vec<PathBuf> = rules
+            .protected
+            .iter()
+            .map(|path| blocked_part(rules, path))
+            .collect();
+        // Two protected paths in the same missing folder block that folder once.
+        blocked.dedup();
+        for path in blocked {
+            for filter in self.under("PROTECTED", &path) {
+                except.push(format!(
+                    "(require-not {})",
+                    filter.replace("subpath", "literal")
+                ));
+                except.push(format!("(require-not {filter})"));
+            }
+        }
+        except.join(" ")
+    }
+
+    /// The workspace and every folder above it, a protected path or a hidden path are pinned:
+    /// they cannot be removed or renamed. Every rule here matches a path, so a folder moved
+    /// aside would take what is under it out of reach of its rules: `mv .git x` and a new
+    /// `.git` with a hook, or the workspace moved into the temporary folder, its hooks
+    /// written and the folder moved back. Making one is denied too, so a swap that puts another
+    /// folder in its place, as `renamex_np` with `RENAME_SWAP` does, fails as well.
+    fn pin_folders(&mut self, rules: &FileRules) {
+        let mut folders: Vec<&Path> = vec![rules.workspace.as_path()];
+        for path in rules.protected.iter().chain(&rules.hidden) {
+            folders.extend(path.ancestors().skip(1));
+        }
+        folders.extend(rules.workspace.ancestors().skip(1));
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            for name in names_of(folder) {
+                let parameter = format!("PINNED_{}", self.parameters.len());
+                self.add(&format!(
+                    "(deny file-write-unlink file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))"
+                ));
+                self.parameters.push((parameter, name));
+            }
+        }
+    }
+
+    /// A Unix socket can be made or reached only inside the workspace and the temporary
+    /// folder, so the Docker socket and the SSH agent's socket are out of reach.
+    fn allow_unix_sockets(&mut self, rules: &FileRules) {
+        for folder in [&rules.workspace, &rules.temp] {
+            for filter in self.under("SOCKETS", folder) {
+                self.add(&format!(
+                    "(allow network-bind (local unix-socket {filter}))\n\
+                     (allow network-outbound (remote unix-socket {filter}))"
+                ));
+            }
+        }
+    }
+}
+
+/// How a path is open to the commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Writable,
+    Readable,
+    Hidden,
+}
+
+impl Place {
+    /// The start of the names of this place's parameters.
+    fn prefix(self) -> &'static str {
+        match self {
+            Place::Writable => "WRITABLE",
+            Place::Readable => "READABLE",
+            Place::Hidden => "HIDDEN",
+        }
+    }
+}
+
+/// What to leave out of the writes for a protected path: the path itself, or the first folder
+/// on the way to it that does not exist yet, which holds the path.
+fn blocked_part(rules: &FileRules, path: &Path) -> PathBuf {
+    rules
+        .folders_between(path)
+        .into_iter()
+        .find(|folder| std::fs::symlink_metadata(folder).is_err())
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// The names a path has: as given, and with its links followed when that differs. A path that
+/// does not exist yet is resolved through its nearest existing parent.
+fn names_of(path: &Path) -> Vec<PathBuf> {
+    let resolved = resolve(path);
+    if resolved == path {
+        vec![path.to_owned()]
+    } else {
+        vec![path.to_owned(), resolved]
+    }
+}
+
+fn resolve(path: &Path) -> PathBuf {
+    if let Ok(resolved) = path.canonicalize() {
+        return resolved;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolve(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENTRY: &str = "/nonexistent/bin/halter";
+
+    fn rules() -> FileRules {
+        FileRules {
+            workspace: PathBuf::from("/nonexistent/work"),
+            temp: PathBuf::from("/nonexistent/temp"),
+            writable: vec![PathBuf::from("/nonexistent/cache")],
+            readable: Vec::new(),
+            protected: vec![PathBuf::from("/nonexistent/work/.git/hooks")],
+            hidden: vec![PathBuf::from("/nonexistent/home/.ssh")],
+        }
+    }
+
+    fn parameter_for(seatbelt: &Seatbelt, path: &str) -> Vec<String> {
+        seatbelt
+            .parameters
+            .iter()
+            .filter(|(_, value)| value == Path::new(path))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn no_path_appears_in_the_profile_text() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        assert!(!seatbelt.profile().contains("/nonexistent"));
+        assert!(
+            seatbelt
+                .arguments(2000)
+                .iter()
+                .any(|argument| argument.to_string_lossy().ends_with("=/nonexistent/work"))
+        );
+    }
+
+    #[test]
+    fn the_halter_binary_starts_bash_and_can_be_read_even_when_hidden() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let arguments = seatbelt.arguments(2000);
+        let tail: Vec<_> = arguments[arguments.len() - 4..]
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(tail, [ENTRY, "seatbelt-entry", "--grace-ms=2000", "--"]);
+        let profile = seatbelt.profile();
+        let read_entry = profile
+            .find("(allow file-read* (literal (param \"ENTRY\")))")
+            .expect("the profile lets the binary be read");
+        let last_hidden = profile
+            .rfind("(deny file-read* file-write* (subpath")
+            .expect("the profile hides paths");
+        assert!(read_entry > last_hidden, "{profile}");
+        assert_eq!(parameter_for(&seatbelt, ENTRY), ["ENTRY"]);
+    }
+
+    /// A workspace with `.git/hooks` in it, removed when dropped.
+    struct GitWorkspace(PathBuf);
+
+    impl GitWorkspace {
+        fn new(name: &str) -> GitWorkspace {
+            let path =
+                std::env::temp_dir().join(format!("halter-seatbelt-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(path.join(".git/hooks")).unwrap();
+            GitWorkspace(path)
+        }
+
+        fn rules(&self) -> FileRules {
+            FileRules {
+                workspace: self.0.clone(),
+                protected: vec![self.0.join(".git/hooks"), self.0.join(".git/config")],
+                ..rules()
+            }
+        }
+    }
+
+    impl Drop for GitWorkspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn left_out_of_writes(seatbelt: &Seatbelt, path: &Path) -> bool {
+        let names = parameter_for(seatbelt, &path.to_string_lossy());
+        names.iter().any(|name| {
+            let profile = seatbelt.profile();
+            profile.contains(&format!("(require-not (literal (param \"{name}\")))"))
+                && profile.contains(&format!("(require-not (subpath (param \"{name}\")))"))
+        })
+    }
+
+    #[test]
+    fn a_protected_path_is_left_out_of_the_writes_by_name_and_below() {
+        let workspace = GitWorkspace::new("protected");
+        let seatbelt = Seatbelt::new(&workspace.rules(), Path::new(ENTRY));
+        assert!(left_out_of_writes(
+            &seatbelt,
+            &workspace.0.join(".git/hooks")
+        ));
+        assert!(left_out_of_writes(
+            &seatbelt,
+            &workspace.0.join(".git/config")
+        ));
+        assert!(!left_out_of_writes(&seatbelt, &workspace.0.join(".git")));
+    }
+
+    #[test]
+    fn a_missing_folder_on_the_way_to_a_protected_path_is_left_out_whole() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        assert!(left_out_of_writes(
+            &seatbelt,
+            Path::new("/nonexistent/work/.git")
+        ));
+    }
+
+    #[test]
+    fn the_folders_on_the_way_to_a_protected_path_are_pinned() {
+        let workspace = GitWorkspace::new("pinned");
+        let seatbelt = Seatbelt::new(&workspace.rules(), Path::new(ENTRY));
+        let names = parameter_for(&seatbelt, &workspace.0.join(".git").to_string_lossy());
+        assert!(names.iter().any(|name| seatbelt.profile().contains(&format!(
+            "(deny file-write-unlink file-write-create (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
+        ))));
+    }
+
+    #[test]
+    fn a_hidden_path_is_denied_to_reads_and_writes() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let names = parameter_for(&seatbelt, "/nonexistent/home/.ssh");
+        let name = names.first().expect("the hidden path has a parameter");
+        assert!(seatbelt.profile().contains(&format!(
+            "(deny file-read* file-write* (subpath (param \"{name}\")))"
+        )));
+    }
+
+    #[test]
+    fn a_path_through_a_link_is_named_both_ways() {
+        let scratch = std::env::temp_dir().join(format!("halter-seatbelt-{}", std::process::id()));
+        std::fs::create_dir_all(scratch.join("real")).unwrap();
+        let link = scratch.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(scratch.join("real"), &link).unwrap();
+        let names = names_of(&link.join("missing"));
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names[0], link.join("missing"));
+        assert!(names[1].ends_with("real/missing"), "{names:?}");
+    }
+
+    fn position(profile: &str, rule: &str) -> usize {
+        profile
+            .find(rule)
+            .unwrap_or_else(|| panic!("{rule} is not in the profile"))
+    }
+
+    #[test]
+    fn the_terminal_is_denied_after_every_rule_that_opens_files() {
+        let profile = Seatbelt::new(&rules(), Path::new(ENTRY))
+            .profile()
+            .to_owned();
+        let terminal = position(&profile, "(deny file-read* file-write* file-ioctl");
+        for device in [
+            "(literal \"/dev/tty\")",
+            "(literal \"/dev/ptmx\")",
+            "^/dev/ttys[0-9]+$",
+        ] {
+            assert!(position(&profile, device) > terminal, "{device}");
+        }
+        assert!(terminal > profile.rfind("(allow file-").unwrap());
+    }
+
+    #[test]
+    fn a_writable_folder_inside_a_hidden_one_is_ruled_after_it() {
+        let seatbelt = Seatbelt::new(
+            &FileRules {
+                temp: PathBuf::from("/nonexistent/home/sessions/temp"),
+                hidden: vec![PathBuf::from("/nonexistent/home")],
+                ..rules()
+            },
+            Path::new(ENTRY),
+        );
+        let hidden = &parameter_for(&seatbelt, "/nonexistent/home")[0];
+        let temp = &parameter_for(&seatbelt, "/nonexistent/home/sessions/temp")[0];
+        let profile = seatbelt.profile();
+        let hidden_at = position(profile, &format!("(subpath (param \"{hidden}\"))"));
+        let temp_at = position(profile, &format!("(subpath (param \"{temp}\"))"));
+        assert!(temp_at > hidden_at);
+    }
+
+    #[test]
+    fn a_hidden_path_inside_the_workspace_is_ruled_after_it() {
+        let seatbelt = Seatbelt::new(
+            &FileRules {
+                hidden: vec![PathBuf::from("/nonexistent/work/.env")],
+                ..rules()
+            },
+            Path::new(ENTRY),
+        );
+        let work = &parameter_for(&seatbelt, "/nonexistent/work")[0];
+        let hidden = &parameter_for(&seatbelt, "/nonexistent/work/.env")[0];
+        let profile = seatbelt.profile();
+        let work_at = position(profile, &format!("(subpath (param \"{work}\"))"));
+        let hidden_at = position(profile, &format!("(subpath (param \"{hidden}\"))"));
+        assert!(hidden_at > work_at);
+    }
+
+    fn pinned(seatbelt: &Seatbelt, path: &str) -> bool {
+        parameter_for(seatbelt, path).iter().any(|name| {
+            seatbelt.profile().contains(&format!(
+                "(deny file-write-unlink file-write-create (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
+            ))
+        })
+    }
+
+    #[test]
+    fn the_workspace_and_the_folders_above_hidden_paths_are_pinned() {
+        let seatbelt = Seatbelt::new(
+            &FileRules {
+                hidden: vec![PathBuf::from("/nonexistent/work/config/secret.txt")],
+                ..rules()
+            },
+            Path::new(ENTRY),
+        );
+        assert!(pinned(&seatbelt, "/nonexistent/work"));
+        assert!(pinned(&seatbelt, "/nonexistent/work/config"));
+        assert!(pinned(&seatbelt, "/nonexistent"));
+        assert!(!pinned(&seatbelt, "/nonexistent/work/config/secret.txt"));
+    }
+}
