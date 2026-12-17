@@ -8,8 +8,9 @@ use crate::approval::{Finding, NoAnswerReason, ReviewAnswer};
 use crate::boundary::BoundaryReviewer;
 use crate::call_gate::findings_text;
 use crate::event::{Entry, Line};
-use crate::model::{Block, Message, ModelReply, ModelRequest};
+use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
 use crate::profile::Profile;
+use crate::totals::cost_usd;
 
 /// The reviewer's fixed instructions, its system prompt for every question.
 pub const REVIEWER_INSTRUCTIONS: &str = "You answer one question for Halter, a harness that runs \
@@ -130,6 +131,38 @@ pub(crate) fn review_request(
         max_output_tokens: profile.model.max_output_tokens,
         effort: profile.model.effort,
     }
+}
+
+/// Puts `command` to the reviewer once with no session around it: no user request, no earlier
+/// denials, and an ask rule on the command's first word as Halter's reason, so every command is
+/// asked the same way. Returns the answer, the tokens the call reported and their cost at the
+/// profile's prices. For measuring how well a model reads a command; the caller bounds how long
+/// it may take.
+pub async fn review_alone<M: ModelClient>(
+    model: &M,
+    profile: &Profile,
+    command: &str,
+) -> (ReviewAnswer, Usage, Option<f64>) {
+    let first_word = command.split_whitespace().next().unwrap_or_default();
+    let findings = [Finding::AskRule {
+        words: vec![first_word.to_owned()],
+        from: "the measurement".to_owned(),
+    }];
+    let facts = ReviewFacts {
+        command,
+        folder: ".",
+        findings: &findings,
+        allowed_hosts: None,
+    };
+    let request = review_request(profile, &[], &facts);
+    let (sink, _deltas) = DeltaSink::channel();
+    let (answer, usage) = match model.call(&request, &sink).await {
+        Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
+        Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
+    };
+    let usage = usage.unwrap_or_default();
+    let cost = cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref());
+    (answer, usage, cost)
 }
 
 /// Text that holds a command's words, as a JSON string, so a line break or a quote in it can't

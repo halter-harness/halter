@@ -19,6 +19,7 @@ mod price_list;
 mod private_process;
 mod prompt_text;
 mod resume;
+mod review_verdicts;
 mod reviewer_choice;
 mod run;
 mod sandbox_choice;
@@ -103,10 +104,22 @@ enum Command {
     /// line. For measuring the gate.
     #[command(hide = true)]
     GateVerdicts,
+    /// Put each command read from standard input, one JSON string per line, to the reviewer a
+    /// profile names, and print its answer. For measuring reviewers; it calls the model.
+    #[command(hide = true)]
+    ReviewVerdicts(ReviewVerdictsArgs),
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     SandboxEntry(SandboxEntryArgs),
+}
+
+/// What the hidden reviewer measuring mode takes.
+#[derive(Debug, Args)]
+struct ReviewVerdictsArgs {
+    /// The reviewer's profile.
+    #[arg(long, value_name = "FILE")]
+    profile: PathBuf,
 }
 
 /// What the hidden sandbox mode takes.
@@ -233,6 +246,7 @@ fn main() -> ExitCode {
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
+            Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(&args.profile),
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
                 Outcome::Bug("the sandbox mode is handled before this".to_owned())
