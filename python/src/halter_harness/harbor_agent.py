@@ -194,6 +194,13 @@ class HalterAgent(BaseInstalledAgent):
             filename="instruction.md",
         )
         run_help = await environment.exec(command=f"{BINARY} run --help")
+        if run_help.return_code != 0:
+            # Without the help text the flags can't be chosen, and running without them would
+            # leave the trial waiting for an answer nobody gives.
+            raise NonZeroAgentExitCodeError(
+                f"halter run --help exited with status {run_help.return_code}: "
+                f"{self._truncate_output(run_help.stdout)}"
+            )
         self._boundary_flags = boundary_flags(run_help.stdout or "")
         try:
             result = await environment.exec(command=self.command(), env=self.session_env())

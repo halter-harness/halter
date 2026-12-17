@@ -72,6 +72,7 @@ class FakeSandbox:
     halter_output: Executed = field(default_factory=Executed)
     halter_is_cancelled: bool = False
     run_help: str = "      --sandbox <SANDBOX>\n      --when-asked <WHO>\n"
+    run_help_status: int = 0
     default_user: str | None = None
     commands: list[tuple[str, dict[str, str] | None, str | None]] = field(default_factory=list)
     uploads: dict[str, bytes] = field(default_factory=dict)
@@ -83,7 +84,7 @@ class FakeSandbox:
         if command == "uname -m":
             return Executed(stdout=f"WARN[0000] a made-up compose warning\n{self.machine}\n")
         if command == f"{BINARY} run --help":
-            return Executed(stdout=self.run_help)
+            return Executed(stdout=self.run_help, return_code=self.run_help_status)
         if BINARY in command and " run " in command:
             if self.halter_is_cancelled:
                 raise asyncio.CancelledError
@@ -290,6 +291,18 @@ def test_an_older_build_gets_only_the_flags_it_knows(
         assert flag in command
     for flag in left_out:
         assert flag not in command
+
+
+def test_a_build_whose_help_fails_is_not_run_without_its_flags(
+    setup_files: dict[str, Path],
+) -> None:
+    sandbox = FakeSandbox(halter_output=Executed(stdout="halter: prompt ended: completed\n"))
+    sandbox.run_help = "bash: /installed-agent/halter: Text file busy\n"
+    sandbox.run_help_status = 126
+    agent = make_agent(setup_files)
+    with pytest.raises(NonZeroAgentExitCodeError, match="status 126"):
+        asyncio.run(agent.run("Do the task.", sandbox, AgentContext()))  # type: ignore[arg-type]
+    assert not [command for command, _, _ in sandbox.commands if "--profile" in command]
 
 
 def test_run_passes_the_time_and_cost_caps(setup_files: dict[str, Path]) -> None:
