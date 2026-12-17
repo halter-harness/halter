@@ -59,14 +59,14 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
     let arguments = call.arguments;
     let found = match program {
         "terraform" | "tofu" => infrastructure_teardown(arguments, &TERRAFORM, &["destroy"]),
-        "pulumi" => infrastructure_teardown(arguments, &PULUMI, &["destroy", "down"]),
+        "pulumi" => infrastructure_teardown(arguments, &PULUMI, &PULUMI_VERBS),
         "cdk" => infrastructure_teardown(arguments, &CDK, &["destroy"]),
         "kubectl" => first_verb_is(arguments, &KUBECTL, &["delete"]),
-        "helm" => first_verb_is(arguments, &HELM, &["uninstall", "delete", "del", "un"]),
+        "helm" => first_verb_is(arguments, &HELM, &HELM_VERBS),
         "aws" => aws_delete(arguments),
         "gcloud" => any_verb_deletes(arguments, &GCLOUD, "storage"),
         "az" => any_verb_deletes(arguments, &AZ, ""),
-        "gsutil" => first_verb_is(arguments, &GSUTIL, &["rm"]),
+        "gsutil" => first_verb_is(arguments, &GSUTIL, &GSUTIL_RM),
         "gh" => gh_delete(arguments),
         "git" => git_force_push(arguments),
         "curl" | "wget" | "http" => http_delete(program, arguments),
@@ -92,6 +92,96 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
         ListMatch::NotListed
     }
 }
+
+/// Whether the call's literal words already keep every row of the list for `program` from
+/// matching, whatever the words the gate can't read turn out to be. That holds when every word
+/// up to the program's first verb is literal, no option before the verb sets configuration,
+/// and the verb is one that only reads: `git show $commit` can never become a push. Many other
+/// verbs take an option that runs a command it is handed, such as `git grep -O "$cmd"`, so any
+/// verb not named here leaves a word the gate can't read unreadable, and so does any program
+/// not named here.
+pub(crate) fn verb_rules_out(program: &str, arguments: &[Word]) -> bool {
+    let (options, reading_verbs): (&ValueOptions, &[&str]) = match program_name(program) {
+        "git" => (&GIT, &GIT_READING_VERBS),
+        "kubectl" => (
+            &KUBECTL,
+            &[
+                "get",
+                "describe",
+                "logs",
+                "explain",
+                "api-resources",
+                "api-versions",
+                "version",
+            ],
+        ),
+        "helm" => (
+            &HELM,
+            &["list", "ls", "status", "history", "version", "search"],
+        ),
+        "terraform" | "tofu" => (
+            &TERRAFORM,
+            &[
+                "plan",
+                "show",
+                "output",
+                "validate",
+                "fmt",
+                "version",
+                "providers",
+                "graph",
+            ],
+        ),
+        "pulumi" => (&PULUMI, &["preview", "version", "whoami"]),
+        "gsutil" => (&GSUTIL, &["ls", "cat", "stat", "du", "hash", "version"]),
+        _ => return false,
+    };
+    BOTH_READINGS.iter().all(|unknown| {
+        first_positional(arguments, options, *unknown).is_some_and(|at| {
+            arguments[..at].iter().all(|word| {
+                word.as_deref()
+                    .is_some_and(|word| !sets_configuration(word))
+            }) && arguments[at]
+                .as_deref()
+                .is_some_and(|verb| reading_verbs.contains(&verb))
+        })
+    })
+}
+
+/// The git verbs that only read the repository and take no option that runs a command.
+const GIT_READING_VERBS: [&str; 18] = [
+    "show",
+    "log",
+    "diff",
+    "status",
+    "ls-tree",
+    "ls-files",
+    "cat-file",
+    "rev-parse",
+    "rev-list",
+    "blame",
+    "describe",
+    "shortlog",
+    "reflog",
+    "merge-base",
+    "show-ref",
+    "for-each-ref",
+    "name-rev",
+    "count-objects",
+];
+
+/// Whether an option before the verb sets configuration, which can name a command to run,
+/// as in `git -c 'alias.x=!sh -c' x`.
+fn sets_configuration(word: &str) -> bool {
+    word.starts_with("-c") || word.starts_with("--config")
+}
+
+const PULUMI_VERBS: [&str; 2] = ["destroy", "down"];
+
+const HELM_VERBS: [&str; 4] = ["uninstall", "delete", "del", "un"];
+
+/// `gsutil rm` and the names gsutil also takes for it.
+const GSUTIL_RM: [&str; 4] = ["rm", "del", "delete", "remove"];
 
 const TERRAFORM: ValueOptions = ValueOptions {
     short: "",
