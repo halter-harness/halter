@@ -385,6 +385,17 @@ mod tests {
         assert_eq!(parameter_for(&seatbelt, ENTRY), ["ENTRY"]);
     }
 
+    #[test]
+    fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let arguments = seatbelt.edit_arguments();
+        let command = seatbelt.arguments(2000);
+        let profile_part = &command[..command.len() - 4];
+        assert_eq!(&arguments[..arguments.len() - 2], profile_part);
+        assert_eq!(arguments[arguments.len() - 2], ENTRY);
+        assert_eq!(arguments[arguments.len() - 1], EDIT_MODE);
+    }
+
     /// A workspace with `.git/hooks` in it, removed when dropped.
     struct GitWorkspace(PathBuf);
 

@@ -11,7 +11,7 @@ use std::sync::PoisonError;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::STARTING;
+use super::{Group, STARTING, Watchdog, group_of};
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
 
 /// Takes the step `request` asks for with `program`, a command that starts the edit mode in
@@ -38,6 +38,20 @@ pub(super) async fn take_step(mut program: Command, request: &EditRequest) -> Ed
         Ok(child) => child,
         Err(error) => return not_started(request, &format!("cannot start the sandbox: {error}")),
     };
+    // The watchdog ends the edit if Halter dies part way, so a resume never races a write
+    // still going on.
+    let mut group = Group {
+        command: group_of(&child),
+        watchdog: None,
+    };
+    match Watchdog::start(group.command) {
+        Ok(watchdog) => group.watchdog = Some(watchdog),
+        Err(error) => {
+            // The edit mode is still waiting for its request, so nothing has been done.
+            group.kill();
+            return not_started(request, &format!("its watchdog could not start: {error}"));
+        }
+    }
     let sent = match serde_json::to_vec(request) {
         Ok(bytes) => match child.stdin.take() {
             Some(mut input) => input
@@ -49,6 +63,7 @@ pub(super) async fn take_step(mut program: Command, request: &EditRequest) -> Ed
         Err(error) => Err(error.to_string()),
     };
     let ended = child.wait_with_output().await;
+    group.stop_watchdog().await;
     let problem = match (sent, ended) {
         (Err(problem), _) => problem,
         (Ok(()), Err(error)) => error.to_string(),

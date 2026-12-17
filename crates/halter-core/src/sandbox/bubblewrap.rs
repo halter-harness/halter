@@ -222,27 +222,33 @@ impl BubblewrapStart {
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
     /// file a person made at that path since is kept. Something the command made that cannot
     /// be removed stays, and the next start refuses to run while it is there.
-    pub fn restore_protected(&self) {
+    ///
+    /// Returns whether the command had made anything where nothing may be made.
+    pub fn restore_protected(&self) -> bool {
         for path in self.leftovers.iter().chain(&self.undone) {
             open_parent_to_owner(path);
         }
         for path in &self.leftovers {
             remove_if_left_over(path);
         }
+        let mut made = false;
         for path in &self.undone {
-            remove_made(path);
+            made |= remove_made(path);
         }
+        made
     }
 }
 
-/// Removes whatever is at `path`. A link is removed itself, never what it points at.
-fn remove_made(path: &Path) {
+/// Removes whatever is at `path`, and says whether anything was there. A link is removed
+/// itself, never what it points at.
+fn remove_made(path: &Path) -> bool {
     // A failure leaves the path for the next start to refuse.
     let _ = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
-        Err(_) => Ok(()),
+        Err(_) => return false,
     };
+    true
 }
 
 /// Gives the owner of the folder holding `path` read, write and search permission back.

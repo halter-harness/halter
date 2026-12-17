@@ -168,3 +168,23 @@ async fn an_interrupted_edit_is_found_and_made_in_the_sandbox() {
         EditReply::Landed
     );
 }
+
+#[tokio::test]
+async fn an_edit_that_makes_git_s_folder_pointer_is_refused() {
+    let pointer = Path::new(".git/commondir");
+    let plain = Scratch::new();
+    let made = edit(
+        &plain.unsandboxed(),
+        request(&plain, pointer, "", "../other\n"),
+    )
+    .await;
+    assert!(is_made(&made), "without the sandbox: {made:?}");
+
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.protected.push(scratch.path("work/.git/commondir"));
+    let shell = scratch.sandboxed_with(&rules);
+    let refused = edit(&shell, request(&scratch, pointer, "", "../other\n")).await;
+    assert!(is_refused(&refused), "{refused:?}");
+    assert!(!scratch.path("work/.git/commondir").exists());
+}

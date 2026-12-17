@@ -563,3 +563,21 @@ fn a_refused_plan_says_why() {
         }
     );
 }
+
+#[test]
+fn a_step_by_step_edit_writes_nothing_when_only_the_after_hash_differs() {
+    let scratch = Scratch::new();
+    scratch.write("src/dates.py", DATES.as_bytes());
+    let (before_sha256, _) = planned(&scratch);
+
+    let reply = answer(&step_request(
+        &scratch,
+        EditStep::Apply {
+            before_sha256,
+            after_sha256: "0".repeat(64),
+        },
+    ));
+
+    assert!(matches!(reply, EditReply::Refused { .. }), "{reply:?}");
+    assert_eq!(scratch.read("src/dates.py"), DATES);
+}

@@ -387,8 +387,18 @@ impl Shell {
                     let mut program = Command::new(bubblewrap.program());
                     program.args(start.arguments());
                     let reply = sandboxed_edit::take_step(program, request).await;
-                    start.restore_protected();
-                    reply
+                    let undone = start.restore_protected();
+                    match reply {
+                        // The only thing that ran in this sandbox was the edit, so it made what
+                        // was removed.
+                        EditReply::Made { .. } if undone => EditReply::Refused {
+                            text: format!(
+                                "{} is protected, so what the edit made there was removed",
+                                request.input.path
+                            ),
+                        },
+                        other => other,
+                    }
                 }
                 Err(problem) => sandboxed_edit::not_started(request, &problem),
             },
