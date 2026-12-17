@@ -23,7 +23,7 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, Parts, Review, SessionError, SessionHandle, StartingCall, boundary_with_sandbox,
-    end_after, gate_environment, os_sandbox, review_setup, spawn, workspace_folder,
+    end_after, gate_environment, hidden_keys, os_sandbox, review_setup, spawn, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -166,7 +166,7 @@ where
         | Step::CallModel { .. }
         | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
-    let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(&manifest.profile, review.as_ref());
     let boundary = changed_boundary(
         &manifest,
         &setup,
@@ -605,8 +605,16 @@ fn take_approval<'a>(
         _ => return Ok(Asked::Nothing),
     };
     rest.next();
-    let reviewed = matches!(rest.peek().map(|line| &line.entry), Some(Entry::ApprovalReviewed { call_id, .. }) if ours(call_id));
-    if reviewed {
+    let reviewed = if let Some(Entry::ApprovalReviewed {
+        call_id, answer, ..
+    }) = rest.peek().map(|line| &line.entry)
+        && ours(call_id)
+    {
+        Some(*answer)
+    } else {
+        None
+    };
+    if reviewed.is_some() {
         rest.next();
     }
     let asked = match rest.peek().map(|line| &line.entry) {
@@ -1399,7 +1407,7 @@ mod tests {
                 Asked::Open {
                     findings: call_3_findings(),
                     asked_at: record[12].ts,
-                    reviewed: last_seq == 13,
+                    reviewed: (last_seq == 13).then_some(crate::approval::ReviewAnswer::Deny),
                 },
                 "after line {last_seq}"
             );

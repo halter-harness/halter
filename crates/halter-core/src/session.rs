@@ -417,7 +417,7 @@ fn create<C: Clock, M>(
     };
     let workspace_text = workspace_text.to_owned();
     let prices = setup.profile.price_usd_per_million_tokens;
-    let hidden_env: Vec<String> = setup.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(&setup.profile, review.as_ref());
     let mut manifest = Manifest::new(
         setup.session_id.clone(),
         setup.halter,
@@ -467,6 +467,18 @@ fn create<C: Clock, M>(
         review,
     };
     Ok((parts, first_line))
+}
+
+/// The key variables no command may see: the session model's and the reviewer's.
+pub(crate) fn hidden_keys<M>(profile: &Profile, review: Option<&Review<M>>) -> Vec<String> {
+    let reviewer_key = review.and_then(|review| review.reviewer.profile.model.api_key_env.clone());
+    profile
+        .model
+        .api_key_env
+        .iter()
+        .cloned()
+        .chain(reviewer_key)
+        .collect()
 }
 
 /// The session's reviewer with what it is told a command can reach. A session set to `review`
@@ -989,6 +1001,17 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 ends = Some(EndReason::TimeCap);
             }
             if ends.is_some() {
+                // A question left open for the reviewer is closed first, so the record never
+                // holds a question its call's result does not answer.
+                if let Asked::Open { asked_at, .. } = asked {
+                    self.write(Entry::ApprovalDecided {
+                        call_id: call.id.clone(),
+                        decision: Decision::Refused,
+                        decided_by: DecidedBy::Cancel,
+                        waited_ms: millis(self.since(asked_at)),
+                    })
+                    .await?;
+                }
                 self.write(not_run(call.id)).await?;
                 continue;
             }
@@ -1111,7 +1134,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
             WhenAsked::Ask => self.wait_for_person(call_id).await?,
             WhenAsked::Review => {
-                self.reviewed_or_fallback(call_id, input, &findings, false)
+                self.reviewed_or_fallback(call_id, input, &findings, None)
                     .await?
             }
         };
@@ -1123,27 +1146,34 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         self.decide(call_id, &findings, decided, waited).await
     }
 
-    /// Puts the question about `call_id` to the reviewer and returns its allow or deny, unless
-    /// it `reviewed` this call before or is no longer asked. A question it gives no answer goes
-    /// to the fallback: the person, a stop with `WaitingForDecision`, or a refusal. No answer
-    /// never counts as yes. A cancel during the review refuses the call.
+    /// Puts the question about `call_id` to the reviewer and returns its allow or deny. An
+    /// answer the reviewer already gave, `reviewed`, is used as it is, and a reviewer no longer
+    /// asked is skipped. A question with no answer goes to the fallback: the person, a stop with
+    /// `WaitingForDecision`, or a refusal. No answer never counts as yes. The person may answer
+    /// while the review runs, and a cancel refuses the call.
     async fn reviewed_or_fallback(
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
         findings: &[Finding],
-        reviewed: bool,
+        reviewed: Option<ReviewAnswer>,
     ) -> Result<(Decision, DecidedBy), SessionError> {
         let Some(fallback) = self.review.as_ref().map(|review| review.reviewer.fallback) else {
             return Err(SessionError::NoReviewer);
         };
-        if !reviewed && !reviewer_retired(&self.log.lines) {
-            match self.review_once(call_id, input, findings).await? {
-                None => return Ok((Decision::Refused, DecidedBy::Cancel)),
-                Some(ReviewAnswer::Allow) => return Ok((Decision::Allowed, DecidedBy::Reviewer)),
-                Some(ReviewAnswer::Deny) => return Ok((Decision::Refused, DecidedBy::Reviewer)),
-                Some(ReviewAnswer::None { .. }) => {}
-            }
+        let answer = match reviewed {
+            Some(answer) => answer,
+            None if reviewer_retired(&self.log.lines) => no_answer(NoAnswerReason::NotAnAnswer),
+            None => match self.review_once(call_id, input, findings).await? {
+                Reviewed::Answer(answer) => answer,
+                Reviewed::ByPerson(decision) => return Ok((decision, DecidedBy::Person)),
+                Reviewed::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
+            },
+        };
+        match answer {
+            ReviewAnswer::Allow => return Ok((Decision::Allowed, DecidedBy::Reviewer)),
+            ReviewAnswer::Deny => return Ok((Decision::Refused, DecidedBy::Reviewer)),
+            ReviewAnswer::None { .. } => {}
         }
         match fallback {
             Fallback::Person => self.wait_for_person(call_id).await,
@@ -1155,16 +1185,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Asks the reviewer about `call_id` in a fresh context, writes its review and returns its
-    /// answer. A failed call, a reply that is not allow or deny, or `REVIEW_TIME` passing is no
-    /// answer. A message that comes meanwhile is written at once. A cancel drops the call and
-    /// returns none, with no review written.
+    /// Asks the reviewer about `call_id` in a fresh context and writes its review. A failed
+    /// call, a reply that is not allow or deny, or `REVIEW_TIME` passing is no answer. A message
+    /// that comes meanwhile is written at once. A cancel, or the person answering the question
+    /// first, drops the call, and the review is written as dropped with the tokens it used.
     async fn review_once(
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
         findings: &[Finding],
-    ) -> Result<Option<ReviewAnswer>, SessionError> {
+    ) -> Result<Reviewed, SessionError> {
         let Some(review) = self.review.as_ref() else {
             return Err(SessionError::NoReviewer);
         };
@@ -1182,27 +1212,37 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let call = review.reviewer.model.call(&request, &sink);
         let out_of_time = self.clock.sleep(REVIEW_TIME);
         tokio::pin!(call, out_of_time);
-        let (answer, usage) = loop {
+        let dropped = || no_answer(NoAnswerReason::Dropped);
+        let (reviewed, answer, usage) = loop {
             tokio::select! {
                 biased;
                 arrival = self.inbox.next() => match arrival {
-                    Arrival::Cancel => return Ok(None),
+                    Arrival::Cancel => break (Reviewed::Cancelled, dropped(), sink.usage_seen()),
                     Arrival::Message(text) => {
                         let entry = Entry::UserMessage { prompt: self.prompt, text };
                         self.log.write_now(&self.clock, entry)?;
                     }
-                    Arrival::Decide { .. } => {}
+                    Arrival::Decide { call_id: answered, decision } => {
+                        if answered == call_id {
+                            break (Reviewed::ByPerson(decision), dropped(), sink.usage_seen());
+                        }
+                    }
                 },
                 () = &mut out_of_time => {
-                    break (no_answer(NoAnswerReason::TimedOut), sink.usage_seen());
+                    let answer = no_answer(NoAnswerReason::TimedOut);
+                    break (Reviewed::Answer(answer), answer, sink.usage_seen());
                 }
-                result = &mut call => break match result {
-                    Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
-                    Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
-                },
+                result = &mut call => {
+                    let (answer, usage) = match result {
+                        Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
+                        Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
+                    };
+                    break (Reviewed::Answer(answer), answer, usage);
+                }
                 () = self.log.send_one() => {}
             }
         };
+        // Tokens a provider never reported add nothing, as for the session's own failed calls.
         let usage = usage.unwrap_or_default();
         let profile = &review.reviewer.profile;
         let entry = Entry::ApprovalReviewed {
@@ -1215,7 +1255,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             took_ms: millis(self.since(started)),
         };
         self.log.write(&self.clock, entry).await?;
-        Ok(Some(answer))
+        Ok(reviewed)
     }
 
     /// Writes the decision a resume carries for `call_id`, and returns what the call was asked
@@ -1748,8 +1788,8 @@ pub(crate) enum Asked {
     Open {
         findings: Vec<Finding>,
         asked_at: Timestamp,
-        /// Whether the reviewer already answered it, with no answer that settled it.
-        reviewed: bool,
+        /// What the reviewer already said about it, when a review line follows the question.
+        reviewed: Option<ReviewAnswer>,
     },
     /// An open question that a resume answers, by its flag or by the setting.
     AnsweredOnResume {
@@ -1764,6 +1804,16 @@ enum Answer {
     Allowed,
     /// The call was refused and has its result; the prompt ends for the reason given, if any.
     Refused(Option<EndReason>),
+}
+
+/// How a review ended.
+enum Reviewed {
+    /// The reviewer's answer, or its lack of one.
+    Answer(ReviewAnswer),
+    /// The person answered the question while the review ran.
+    ByPerson(Decision),
+    /// The prompt was stopped while the review ran.
+    Cancelled,
 }
 
 impl Inbox {

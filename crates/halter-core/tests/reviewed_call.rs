@@ -22,7 +22,7 @@ use halter_core::model::{
 };
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
-use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
+use halter_core::resume::{ResumeSetup, StoppedSession, resume};
 use halter_core::reviewer::{Fallback, REVIEW_TIME, REVIEWER_INSTRUCTIONS, Reviewer};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
@@ -520,7 +520,7 @@ async fn the_review_holds_the_users_words_the_command_and_the_facts_and_none_of_
         text,
         &format!(
             "What the user asked in this session, oldest first:\n1. deploy the site\n\nThe \
-             command, run in {}:\necho deploy\n\nWhy Halter stopped it: it matches the user's \
+             command, run in {}:\n\"echo deploy\"\n\nWhy Halter stopped it: it matches the user's \
              rule to ask first (`echo deploy`).\nNo sandbox holds it: it can do what the user \
              can on this machine.\n\nCommands you denied earlier in this session:\n(none)\n\n\
              Answer allow or deny.",
@@ -561,7 +561,7 @@ async fn the_third_denial_in_a_row_sends_later_questions_to_the_fallback() {
     };
     assert!(
         text.contains(
-            "Commands you denied earlier in this session:\n- echo deploy 1\n- echo deploy 2\n"
+            "Commands you denied earlier in this session:\n- \"echo deploy 1\"\n- \"echo deploy 2\"\n"
         ),
         "{text}"
     );
@@ -703,9 +703,9 @@ fn record_entries(scratch: &Scratch) -> Vec<Entry> {
     .collect()
 }
 
-fn resume_setup(clock: &ManualClock, decision: Option<ResumeDecision>) -> ResumeSetup<ManualClock> {
+fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock> {
     ResumeSetup {
-        limits: limits(),
+        limits,
         halter: build(),
         clock: clock.clone(),
         policy: policy(),
@@ -713,7 +713,7 @@ fn resume_setup(clock: &ManualClock, decision: Option<ResumeDecision>) -> Resume
         environment_names: Vec::new(),
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
-        decision,
+        decision: None,
     }
 }
 
@@ -722,6 +722,17 @@ async fn resume_reviewed(
     scratch: &Scratch,
     clock: &ManualClock,
     reviewer: Reviewer<TestModel>,
+) -> Result<EndReason, SessionError> {
+    resume_reviewed_within(scratch, clock, reviewer, limits()).await
+}
+
+/// Resumes the stopped session under `review` with `reviewer` and `limits`, and runs it until
+/// it stops.
+async fn resume_reviewed_within(
+    scratch: &Scratch,
+    clock: &ManualClock,
+    reviewer: Reviewer<TestModel>,
+    limits: Limits,
 ) -> Result<EndReason, SessionError> {
     let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION)
         .expect("the stopped session opens");
@@ -732,7 +743,7 @@ async fn resume_reviewed(
     )]));
     let mut handle = resume(
         stopped,
-        resume_setup(clock, None),
+        resume_setup(clock, limits),
         None,
         model,
         Some(reviewer),
@@ -817,5 +828,165 @@ async fn a_resume_after_a_review_with_no_answer_goes_to_the_fallback_without_ask
             "Refused by RefuseSetting",
             "finished RefusedByBoundary"
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_resume_whose_prompt_ends_first_closes_the_question_it_left_for_the_reviewer() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Wait),
+        script(&["echo deploy"]),
+        reviewer(TestModel::Script(scripted_reviewer(vec![])), Fallback::Wait),
+    );
+    let (stopped, _) = running.stop().await;
+    assert!(matches!(
+        stopped,
+        Err(SessionError::WaitingForDecision { .. })
+    ));
+    let no_time = Limits {
+        max_seconds: 0,
+        ..limits()
+    };
+    let reviewing = scripted_reviewer(vec![says("allow")]);
+    let end = resume_reviewed_within(
+        &scratch,
+        &clock,
+        reviewer(TestModel::Script(reviewing.clone()), Fallback::Wait),
+        no_time,
+    )
+    .await;
+    assert_eq!(end.expect("the resume ends"), EndReason::TimeCap);
+    assert_eq!(reviewing.requests(), []);
+    assert_eq!(
+        call_lines(&record_entries(&scratch), "call_1"),
+        ["asked", "Refused by Cancel", "finished NotRun"]
+    );
+}
+
+#[tokio::test]
+async fn the_person_can_answer_while_the_reviewer_thinks() {
+    let scratch = Scratch::new();
+    let mut running = Running::start(
+        setup(&scratch, &clock(), WhenAsked::Review),
+        script(&["echo deploy"]),
+        reviewer(TestModel::Silent, Fallback::Person),
+    );
+    running
+        .line_where(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Refused,
+        })
+        .await;
+    let entries = entries(&running.end().await);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "reviewed None { reason: Dropped }",
+            "Refused by Person",
+            "finished RefusedByBoundary"
+        ]
+    );
+    let usage = entries.iter().find_map(|entry| match entry {
+        Entry::ApprovalReviewed { usage, .. } => Some(*usage),
+        _ => None,
+    });
+    assert_eq!(usage, Some(REVIEW_USAGE));
+}
+
+#[tokio::test]
+async fn a_cancel_during_a_review_refuses_the_call_and_keeps_the_reviews_tokens() {
+    let scratch = Scratch::new();
+    let mut running = Running::start(
+        setup(&scratch, &clock(), WhenAsked::Review),
+        script(&["echo deploy", "echo next"]),
+        reviewer(TestModel::Silent, Fallback::Person),
+    );
+    running
+        .line_where(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    running.send(Command::Cancel).await;
+    let (end, lines) = running.stop().await;
+    assert_eq!(end.expect("the session ends"), EndReason::Cancelled);
+    let entries = entries(&lines);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "reviewed None { reason: Dropped }",
+            "Refused by Cancel",
+            "finished RefusedByBoundary"
+        ]
+    );
+    assert_eq!(call_lines(&entries, "call_2"), ["finished NotRun"]);
+}
+
+#[tokio::test]
+async fn a_message_during_a_review_is_written_at_once() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let mut running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Review),
+        script(&["echo deploy"]),
+        reviewer(TestModel::Silent, Fallback::Refuse),
+    );
+    running
+        .line_where(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    running
+        .send(Command::Message("keep the database".to_owned()))
+        .await;
+    running
+        .line_where(|entry| matches!(entry, Entry::UserMessage { .. }))
+        .await;
+    within(clock.advance_through_sleep(REVIEW_TIME)).await;
+    let entries = entries(&running.end().await);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "reviewed None { reason: TimedOut }",
+            "Refused by RefuseSetting",
+            "finished RefusedByBoundary"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_reviewers_key_is_held_back_from_commands_outside_a_sandbox_too() {
+    let scratch = Scratch::new();
+    let mut keyed = reviewer(
+        TestModel::Script(scripted_reviewer(vec![])),
+        Fallback::Person,
+    );
+    keyed.profile.model.api_key_env = Some("EXAMPLE_REVIEWER_KEY".to_owned());
+    let mut session = setup(&scratch, &clock(), WhenAsked::Review);
+    session.environment_names = vec!["EXAMPLE_REVIEWER_KEY".to_owned(), "PATH".to_owned()];
+    let started = start(
+        session,
+        "deploy the site".to_owned(),
+        script(&[]),
+        Some(keyed),
+    );
+    drop(started.expect("the session starts"));
+    let entries = record_entries(&scratch);
+    let Some(Entry::SessionStarted(manifest)) = entries.first() else {
+        panic!("line 0 starts the session");
+    };
+    let environment = &manifest
+        .boundary
+        .as_ref()
+        .expect("line 0 has a boundary")
+        .environment;
+    assert_eq!(environment.held_back, ["EXAMPLE_REVIEWER_KEY"]);
+    assert!(
+        !environment
+            .passed
+            .contains(&"EXAMPLE_REVIEWER_KEY".to_owned())
     );
 }

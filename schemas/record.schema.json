@@ -1867,6 +1867,11 @@
           "description": "The reply was neither allow nor deny.",
           "type": "string",
           "const": "not_an_answer"
+        },
+        {
+          "description": "The review was dropped before it ended: the prompt was stopped, or the person answered\nfirst.",
+          "type": "string",
+          "const": "dropped"
         }
       ]
     },

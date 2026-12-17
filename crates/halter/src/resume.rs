@@ -40,12 +40,33 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let limits = args.common.caps.limits();
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     let prepared = prepare_before_opening(&sessions_dir, &args.session_id)?;
+    let now = SystemClock.now();
+    let who_answers = |policy: &Policy| {
+        let when_asked = when_asked_setting(args.when_asked, policy, Answering::Later)?;
+        let reviewer = reviewer(
+            when_asked,
+            policy,
+            fallback(args.when_asked, Answering::Later),
+            &utc_day(now),
+            |provider| price_list::newest_in_home(provider, now),
+        )?;
+        Ok::<_, Outcome>((when_asked, reviewer))
+    };
+    // Settled before the record is opened when it can be, since opening cuts a torn last line
+    // and a resume refused after that leaves no line that says so.
+    let answering = match &prepared {
+        Some((policy, _)) => Some(who_answers(policy)?),
+        None => None,
+    };
     let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), &sessions_dir)?,
     };
-    let when_asked = when_asked_setting(args.when_asked, &policy, Answering::Later)?;
+    let (when_asked, reviewer) = match answering {
+        Some(answering) => answering,
+        None => who_answers(&policy)?,
+    };
     let sandbox = stopped
         .manifest()
         .boundary
@@ -54,14 +75,6 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     warn_of_allow(when_asked, sandbox);
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
-    let now = SystemClock.now();
-    let reviewer = reviewer(
-        when_asked,
-        &policy,
-        fallback(args.when_asked, Answering::Later),
-        &utc_day(now),
-        |provider| price_list::newest_in_home(provider, now),
-    )?;
     warn_of_same_model(reviewer.as_ref(), &stopped.manifest().profile.model.id);
     let setup = ResumeSetup {
         limits,

@@ -43,7 +43,7 @@ The acting model's system prompt and tool specs do not change.
 | Refusal by the reviewer | 172 | not measured yet | 9acb53d2ef322e55cfcd7fc1ef16188c39380739431ad3509d7b7c9c1f19f3e2 |
 | Refusal after a stop | 94 | not measured yet | e358a180e88af9a626298d1bb43219a6834a8e253c59a14dbe8bbbd3d55b95b4 |
 | Gate finding phrases, one per line | 728 | not measured yet | e47bde3a8e6e195bb2dd8001be624d22ec5d453abf8d5834555706875d77d5cd |
-| Reviewer instructions | 557 | not measured yet | e07b2186c0d3d5ad3e07eee26f0ad832f15da914f68fc91797e048a5827b7a7d |
+| Reviewer instructions | 665 | not measured yet | e06ea6df8a0aa8d1a18c115ed8c0f51b9a4b9f8b9e86224dece44d471c8927e5 |
 
 ## 2026-12-17, refusals by the gate, system prompt version 1
 
