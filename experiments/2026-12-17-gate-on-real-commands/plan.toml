@@ -58,7 +58,7 @@ answers = "How well a reviewer reads a command, beside CARE's own model judge (6
 [[inputs]]
 name = "Halter build"
 source = "halter-harness/halter, the binary's gate-verdicts and review-verdicts modes"
-pin = "HALTER_COMMIT"
+pin = "82f252b9df97f18e2a83f93dca221720c1e576bb"
 
 [[inputs]]
 name = "recorded commands"
