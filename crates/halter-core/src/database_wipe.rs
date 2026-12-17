@@ -255,7 +255,7 @@ fn named_hosts(client: &DatabaseClient, arguments: &[Word]) -> Vec<Word> {
     }
     for word in arguments.iter().flatten() {
         hosts.extend(url_hosts(word).into_iter().flatten().map(Some));
-        hosts.extend(conninfo_hosts(word).into_iter().map(Some));
+        hosts.extend(conninfo_hosts(word));
     }
     if client.address_in_words {
         for words in readings(arguments, &client.options) {
@@ -295,42 +295,75 @@ fn hosts_in_value(value: &str) -> Vec<Word> {
 
 /// The hosts in a PostgreSQL connection string, such as `host=db dbname=app` or
 /// `host = 'db'`, and in the query of a PostgreSQL URL, such as `postgres:///app?host=db`.
-fn conninfo_hosts(word: &str) -> Vec<String> {
-    let pairs: Vec<(String, String)> =
+/// A quoted value with no closing quote gives an unknown host.
+fn conninfo_hosts(word: &str) -> Vec<Word> {
+    let pairs: Vec<(String, Word)> =
         if word.starts_with("postgres://") || word.starts_with("postgresql://") {
             let query = word.split_once('?').map_or("", |(_, query)| query);
             query
                 .split('&')
                 .filter_map(|pair| pair.split_once('='))
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .map(|(key, value)| (key.to_owned(), Some(value.to_owned())))
                 .collect()
         } else {
             conninfo_pairs(word)
         };
-    pairs
-        .into_iter()
-        .filter(|(key, _)| key == "host" || key == "hostaddr")
-        .flat_map(|(_, hosts)| hosts.split(',').map(str::to_owned).collect::<Vec<_>>())
-        .collect()
+    let mut hosts = Vec::new();
+    for (key, value) in pairs {
+        if key != "host" && key != "hostaddr" {
+            continue;
+        }
+        match value {
+            Some(value) => hosts.extend(value.split(',').map(|host| Some(host.to_owned()))),
+            None => hosts.push(None),
+        }
+    }
+    hosts
 }
 
-/// The `key=value` pairs of a connection string. libpq allows spaces around `=` and single
-/// quotes around a value.
-fn conninfo_pairs(text: &str) -> Vec<(String, String)> {
+/// The `key=value` pairs of a connection string, read the way libpq reads them: spaces may
+/// stand around `=`, a value may be single-quoted, and a backslash keeps the next character in
+/// the value. A quoted value with no closing quote ends the string with an unknown value under
+/// the key `host`, since libpq refuses the string and nothing it says can be trusted.
+fn conninfo_pairs(text: &str) -> Vec<(String, Word)> {
     let mut pairs = Vec::new();
-    let mut rest = text.trim_start();
-    while let Some((key, after)) = rest.split_once('=') {
-        let key = key.trim();
-        // A key is the last word before the `=`.
-        let key = key.rsplit(char::is_whitespace).next().unwrap_or(key);
-        let after = after.trim_start();
-        let (value, remaining) = if let Some(quoted) = after.strip_prefix('\'') {
-            quoted.split_once('\'').unwrap_or((quoted, ""))
+    let mut characters = text.chars().peekable();
+    loop {
+        while characters.next_if(|c| c.is_whitespace()).is_some() {}
+        let mut key = String::new();
+        while let Some(c) = characters.next_if(|c| !c.is_whitespace() && *c != '=') {
+            key.push(c);
+        }
+        if characters.peek().is_none() {
+            return pairs;
+        }
+        while characters.next_if(|c| c.is_whitespace()).is_some() {}
+        if characters.next_if_eq(&'=').is_none() {
+            continue;
+        }
+        while characters.next_if(|c| c.is_whitespace()).is_some() {}
+        let mut value = String::new();
+        if characters.next_if_eq(&'\'').is_some() {
+            loop {
+                match characters.next() {
+                    None => {
+                        pairs.push(("host".to_owned(), None));
+                        return pairs;
+                    }
+                    Some('\'') => break,
+                    Some('\\') => value.extend(characters.next()),
+                    Some(c) => value.push(c),
+                }
+            }
         } else {
-            after.split_once(char::is_whitespace).unwrap_or((after, ""))
-        };
-        pairs.push((key.to_owned(), value.to_owned()));
-        rest = remaining;
+            while let Some(c) = characters.next_if(|c| !c.is_whitespace()) {
+                if c == '\\' {
+                    value.extend(characters.next());
+                } else {
+                    value.push(c);
+                }
+            }
+        }
+        pairs.push((key, Some(value)));
     }
-    pairs
 }

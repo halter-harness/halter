@@ -288,14 +288,18 @@ impl Walk {
     /// `trap 'TEXT' SIGNAL...` runs TEXT later, as a command of its own.
     fn walk_trap(&mut self, words: &[Word], level: usize) {
         let mut arguments = &words[1..];
-        if arguments.first().and_then(Option::as_deref) == Some("--") {
+        let after_double_dash = arguments.first().and_then(Option::as_deref) == Some("--");
+        if after_double_dash {
             arguments = &arguments[1..];
         }
         let [action, _signal, ..] = arguments else {
             return;
         };
+        // `-` resets the signals and an empty text ignores them. Before `--` any other leading
+        // `-` is an option, which bash refuses; after it the text runs.
         match action.as_deref() {
-            Some(text) if text == "-" || text.starts_with('-') => {}
+            Some("" | "-") => {}
+            Some(text) if text.starts_with('-') && !after_double_dash => {}
             Some(text) => self.walk_text(text, level + 1),
             None => self.mark(UnreadableReason::RunsBuiltText),
         }

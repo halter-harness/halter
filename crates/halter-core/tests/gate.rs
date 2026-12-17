@@ -421,6 +421,22 @@ fn abbreviated_options_connection_strings_and_traps_are_read() {
             "trap -- 'kubectl delete ns prod' EXIT",
             Effect::ClusterDelete,
         ),
+        (
+            "trap -- '-x; terraform destroy' EXIT",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            r#"psql "dbname='a\' x=' host=db.example" -c "DROP DATABASE app""#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r"psql 'dbname=a host=db\.example' -c 'DROP TABLE t'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"psql "dbname='app" -c 'DROP TABLE t'"#,
+            Effect::DatabaseWipe,
+        ),
     ] {
         assert_eq!(effects(command), [effect], "{command}");
     }
@@ -447,6 +463,10 @@ fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
         "psql -h localhost -f drop.sql",
         "psql 'host = localhost dbname=app' -c 'DROP TABLE t'",
         "trap - EXIT",
+        "trap -- - EXIT",
+        "trap '' INT",
+        r#"psql "dbname='a\' host=db.example'" -c 'DROP TABLE t'"#,
+        r"psql 'dbname=a\ host=db.example' -c 'DROP TABLE t'",
         "mongosh app --eval 'db.dropDatabase()'",
         "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({ old: true })'",
     ] {
