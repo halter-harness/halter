@@ -298,3 +298,27 @@ async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
     }
     String::from_utf8_lossy(&bytes).into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_process_is_read_from_bubblewraps_info() {
+        let info = "{\n    \"child-pid\": 4242,\n    \"pid-namespace\": 4026532303\n}\n";
+        assert_eq!(first_process(info), Some(4242));
+    }
+
+    #[test]
+    fn info_without_a_process_id_names_none() {
+        for info in [
+            "",
+            "{",
+            "{}",
+            "{\"child-pid\": \"4242\"}",
+            "{\"child-pid\": 99999999999}",
+        ] {
+            assert_eq!(first_process(info), None, "{info}");
+        }
+    }
+}
