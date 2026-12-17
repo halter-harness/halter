@@ -1,4 +1,7 @@
-//! What the program inside a Linux sandbox writes on its status pipe, and how Halter reads it.
+//! What the program inside a sandbox writes on its status pipe, and how Halter reads it.
+//!
+//! On macOS the program's own exit cannot carry the status, since the kill that ends the
+//! command's last processes ends the program too. The rest of this note is about Linux.
 //!
 //! bubblewrap reports a death by signal as exit status 128 plus the signal, so a command that
 //! ran `exit 143` and one stopped by SIGTERM look the same from outside. The program inside

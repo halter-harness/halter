@@ -13,6 +13,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use command_fds::{CommandFdExt, FdMapping};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
@@ -23,6 +24,7 @@ use tokio::task::JoinSet;
 use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::edit_step::{EditReply, EditRequest, answer};
 use crate::tool::live_output::LiveOutput;
@@ -457,6 +459,10 @@ impl Shell {
         {
             bash.arg(startup);
         }
+        let status = match self.launch {
+            Launch::Seatbelt { .. } => Some(pass_status_pipe(&mut bash)?),
+            Launch::Plain | Launch::Bubblewrap { .. } => None,
+        };
         let bash_process = bash.spawn().map_err(could_not_start)?;
         // The parent's ends of the pipe go with `bash`, so the output ends when the command's
         // processes close it.
@@ -492,8 +498,24 @@ impl Shell {
             output,
             group,
             jobs,
+            status,
         })
     }
+}
+
+/// Gives `bash`, which starts the halter binary's mode inside a Seatbelt sandbox, the write end
+/// of a pipe at [`STATUS_PIPE`], and returns the read end. The mode writes there how bash
+/// ended before it ends every process the command left, itself among them.
+fn pass_status_pipe(bash: &mut Command) -> Result<Receiver, Ending> {
+    let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
+    let (reader, writer) = io::pipe().map_err(could_not_start)?;
+    let reader = Receiver::from_owned_fd(reader.into()).map_err(could_not_start)?;
+    bash.fd_mappings(vec![FdMapping {
+        parent_fd: writer.into(),
+        child_fd: STATUS_PIPE,
+    }])
+    .map_err(|collision| Ending::CouldNotStart(collision.to_string()))?;
+    Ok(reader)
 }
 
 /// What happens to the jobs a command leaves in its group when bash exits.
@@ -511,6 +533,9 @@ struct Running {
     output: Receiver,
     group: Group,
     jobs: Jobs,
+    /// The status pipe of a command in a Seatbelt sandbox, which says how bash ended. The
+    /// process Halter waits for there may have ended itself with SIGKILL once it had written.
+    status: Option<Receiver>,
 }
 
 impl Running {
@@ -548,7 +573,10 @@ impl Running {
                     }
                     self.group.stop_watchdog().await;
                     drain(&mut read, &mut reading, clock).await;
-                    exit_ending(status)
+                    match &mut self.status {
+                        Some(pipe) => seatbelt_ending(status, pipe, clock).await,
+                        None => exit_ending(status),
+                    }
                 }
                 Stop::Stopped(ending) => {
                     stop_group(
@@ -666,6 +694,22 @@ async fn discard(mut pipe: Receiver) {
 }
 
 /// How bash ended, from what waiting for it returned.
+/// How a command in a Seatbelt sandbox ended: as its status pipe says, or, when the pipe
+/// says nothing, as the sandbox's process exited, which is all there is to go on when a
+/// command killed it or `sandbox-exec` refused to start.
+async fn seatbelt_ending(
+    status: io::Result<ExitStatus>,
+    pipe: &mut Receiver,
+    clock: &impl Clock,
+) -> Ending {
+    match EntryReport::read(&bubblewrap_run::read_all(pipe, clock).await) {
+        EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
+        EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
+        EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
+        EntryReport::Started | EntryReport::NotStarted => exit_ending(status),
+    }
+}
+
 fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
     match status {
         Ok(status) => match (status.code(), status.signal()) {

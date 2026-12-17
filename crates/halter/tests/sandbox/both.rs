@@ -17,6 +17,19 @@ async fn output_and_exit_code_come_back() {
 }
 
 #[tokio::test]
+async fn a_command_can_stop_its_own_job_with_sigterm() {
+    let scratch = Scratch::new();
+    // A job that inherited a blocked SIGTERM would sleep on past the test's 3 seconds.
+    let command = "sleep 10 & kill $!; wait $!; echo \"the job ended with $?\"";
+    let run = run(&mut scratch.sandboxed(), command).await;
+    assert!(
+        run.output.contains("the job ended with 143"),
+        "{}",
+        run.output
+    );
+}
+
+#[tokio::test]
 async fn the_command_starts_in_the_workspace() {
     let scratch = Scratch::new();
     let run = run(&mut scratch.sandboxed(), "pwd").await;
