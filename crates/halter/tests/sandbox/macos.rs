@@ -403,3 +403,55 @@ async fn with_hosts_reachable_a_command_can_ask_the_system_whether_a_certificate
     let checked = run(&mut shell, command).await;
     assert_eq!(exit_code(&checked), 0, "{}", checked.output);
 }
+
+#[tokio::test]
+async fn with_hosts_reachable_a_command_still_cannot_read_an_unlocked_keychain() {
+    let scratch = Scratch::new();
+    let keychain = scratch.path("outside/check.keychain");
+    let keychain_text = keychain
+        .to_str()
+        .expect("the scratch path is text")
+        .to_owned();
+    let security = |arguments: &[&str]| {
+        let done = std::process::Command::new("/usr/bin/security")
+            .args(arguments)
+            .output()
+            .expect("security runs");
+        assert!(done.status.success(), "{arguments:?}: {done:?}");
+    };
+    security(&["create-keychain", "-p", "made-up", &keychain_text]);
+    security(&["unlock-keychain", "-p", "made-up", &keychain_text]);
+    security(&[
+        "add-generic-password",
+        "-s",
+        "halter-check",
+        "-a",
+        "made-up",
+        "-w",
+        "made-up-token",
+        "-T",
+        "/usr/bin/security",
+        &keychain_text,
+    ]);
+    let command =
+        format!("/usr/bin/security find-generic-password -s halter-check -w '{keychain_text}'");
+    let plain = run(&mut scratch.unsandboxed(), &command).await;
+    let with_hosts = Network {
+        proxy_port: Some(9),
+        loopback: false,
+    };
+    let mut shell = scratch.sandboxed_with_network(&scratch.rules(), with_hosts);
+    let sandboxed = run(&mut shell, &command).await;
+    security(&["delete-keychain", &keychain_text]);
+
+    assert!(
+        plain.output.contains("made-up-token"),
+        "without the sandbox: {}",
+        plain.output
+    );
+    assert!(
+        !sandboxed.output.contains("made-up-token"),
+        "{}",
+        sandboxed.output
+    );
+}

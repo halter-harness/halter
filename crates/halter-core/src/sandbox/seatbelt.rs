@@ -92,10 +92,10 @@ impl Network {
 /// The system services that check a TLS certificate, open when commands can reach hosts.
 /// Programs written in Go or Swift, such as `terraform` and `gh`, ask them whether a host's
 /// certificate is trusted. They can fetch revocation lists themselves, so they are also a
-/// narrow way out that the proxy does not see.
+/// narrow way out that the proxy does not see. `com.apple.SecurityServer` stays closed: it
+/// also hands out keychain items, such as the tokens `git` and `gh` store there.
 const TRUST_RULES: &str = r#"(allow mach-lookup
   (global-name "com.apple.trustd.agent")
-  (global-name "com.apple.SecurityServer")
   (global-name "com.apple.ocspd"))"#;
 
 /// The name of the parameter that holds the halter binary's path.
@@ -537,6 +537,7 @@ mod tests {
             .to_owned();
         assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4321\"))"));
         assert!(profile.contains("com.apple.trustd.agent"));
+        assert!(!profile.contains("com.apple.SecurityServer"));
         assert!(!profile.contains("localhost:*"));
     }
 
