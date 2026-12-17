@@ -143,12 +143,18 @@ async fn check_works(
     // is not left in the user's workspace. One that is not there is what a clean run leaves.
     let _ = std::fs::remove_file(rules.workspace.join(WORKS_CHECK_FILE));
     let run = result?;
-    if run.ending == Ending::Exited(0) && run.output.contains(WORKS_CHECK_TEXT) {
+    if worked(&run) {
         return Ok(());
     }
     Err(StartupCheckError::StopsEverything {
         output: run.output.clone(),
     })
+}
+
+/// Whether the command that must work did all of it: it read back what it wrote, and its
+/// removal of the file worked too, so it ended with status 0.
+fn worked(run: &ShellRun) -> bool {
+    run.ending == Ending::Exited(0) && run.output.contains(WORKS_CHECK_TEXT)
 }
 
 /// Tries to make a file next to the workspace, or at the root when that place is writable.
@@ -295,6 +301,24 @@ fn quoted(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_with(ending: Ending, output: &str) -> ShellRun {
+        ShellRun {
+            ending,
+            output: output.to_owned(),
+            bytes_left_out: 0,
+            duration: Duration::ZERO,
+            output_file: None,
+        }
+    }
+
+    #[test]
+    fn the_command_that_must_work_needs_both_its_text_and_status_0() {
+        assert!(worked(&run_with(Ending::Exited(0), WORKS_CHECK_TEXT)));
+        // The file was written and read, but its removal failed.
+        assert!(!worked(&run_with(Ending::Exited(1), WORKS_CHECK_TEXT)));
+        assert!(!worked(&run_with(Ending::Exited(0), "")));
+    }
 
     #[test]
     fn a_quote_in_a_path_cannot_end_the_quoting() {
