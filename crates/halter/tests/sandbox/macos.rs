@@ -118,10 +118,14 @@ async fn the_temporary_folder_works_inside_a_hidden_folder() {
     let temp = scratch.path("home/.halter/temp/s1");
     std::fs::create_dir_all(&temp).unwrap();
     let mut rules = scratch.rules();
-    rules.temp = temp;
+    rules.temp = temp.clone();
     rules.hidden.push(scratch.path("home/.halter"));
     let mut shell = scratch.sandboxed_with(&rules);
-    let run = crate::support::run(&mut shell, "f=$(mktemp) && echo hi > $f && cat $f").await;
+    let command = format!(
+        "f=$(mktemp '{}/check.XXXXXX') && echo hi > $f && cat $f",
+        temp.display()
+    );
+    let run = crate::support::run(&mut shell, &command).await;
     assert_eq!(exit_code(&run), 0, "{}", run.output);
     assert!(run.output.contains("hi"), "{}", run.output);
 }
