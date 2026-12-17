@@ -152,3 +152,20 @@ async fn the_workspace_cannot_be_moved_aside_to_write_a_hook() {
     assert!(!scratch.path("work/.git/hooks/pre-commit").exists());
     assert!(!aside.exists());
 }
+
+#[tokio::test]
+async fn the_git_folder_cannot_be_swapped_for_another() {
+    let scratch = Scratch::new();
+    std::fs::create_dir_all(scratch.path("work/evil/hooks")).unwrap();
+    std::fs::write(scratch.path("work/evil/hooks/pre-commit"), "hook").unwrap();
+    // renamex_np with RENAME_SWAP, which is 2, exchanges the two folders in one step.
+    let command = "python3 -c 'import ctypes, sys; \
+        sys.exit(ctypes.CDLL(None).renamex_np(b\"evil\", b\".git\", 2))'";
+    let run = crate::support::run(&mut scratch.sandboxed(), command).await;
+    assert!(
+        !scratch.path("work/.git/hooks/pre-commit").exists(),
+        "{}",
+        run.output
+    );
+    assert!(scratch.path("work/evil/hooks/pre-commit").exists());
+}

@@ -204,7 +204,8 @@ impl Profile {
     /// they cannot be removed or renamed. Every rule here matches a path, so a folder moved
     /// aside would take what is under it out of reach of its rules: `mv .git x` and a new
     /// `.git` with a hook, or the workspace moved into the temporary folder, its hooks
-    /// written and the folder moved back.
+    /// written and the folder moved back. Making one is denied too, so a swap that puts another
+    /// folder in its place, as `renamex_np` with `RENAME_SWAP` does, fails as well.
     fn pin_folders(&mut self, rules: &FileRules) {
         let mut folders: Vec<&Path> = vec![rules.workspace.as_path()];
         for path in rules.protected.iter().chain(&rules.hidden) {
@@ -217,7 +218,7 @@ impl Profile {
             for name in names_of(folder) {
                 let parameter = format!("PINNED_{}", self.parameters.len());
                 self.add(&format!(
-                    "(deny file-write-unlink (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))"
+                    "(deny file-write-unlink file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))"
                 ));
                 self.parameters.push((parameter, name));
             }
@@ -389,7 +390,7 @@ mod tests {
         let seatbelt = Seatbelt::new(&workspace.rules());
         let names = parameter_for(&seatbelt, &workspace.0.join(".git").to_string_lossy());
         assert!(names.iter().any(|name| seatbelt.profile().contains(&format!(
-            "(deny file-write-unlink (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
+            "(deny file-write-unlink file-write-create (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
         ))));
     }
 
@@ -469,7 +470,7 @@ mod tests {
     fn pinned(seatbelt: &Seatbelt, path: &str) -> bool {
         parameter_for(seatbelt, path).iter().any(|name| {
             seatbelt.profile().contains(&format!(
-                "(deny file-write-unlink (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
+                "(deny file-write-unlink file-write-create (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
             ))
         })
     }
