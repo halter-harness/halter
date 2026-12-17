@@ -36,10 +36,10 @@ pub(crate) fn database_call(
     variable: &dyn Fn(&str) -> Vec<Word>,
 ) -> DatabaseCall {
     let client = database_client(program);
-    if is_local(&client, arguments, variable) {
+    let statements = statements(&client, arguments, text);
+    if is_local(&client, arguments, variable) && !reconnects(&client, &statements) {
         return DatabaseCall::Clear;
     }
-    let statements = statements(&client, arguments, text);
     if program == "dropdb" || wipes_data(&statements) {
         return DatabaseCall::Wipe;
     }
@@ -68,6 +68,9 @@ struct DatabaseClient {
     service_variables: &'static [&'static str],
     /// Options whose value may be a whole connection string, as psql's `--dbname`.
     connection_options: &'static [&'static str],
+    /// Text that, in lower case, marks a statement that moves the client to another server, as
+    /// psql's `\c app me db.example`.
+    reconnect_marks: &'static [&'static str],
 }
 
 fn database_client(program: &str) -> DatabaseClient {
@@ -103,6 +106,7 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &["PGHOSTADDR"],
             service_variables: &["PGSERVICE", "PGSERVICEFILE"],
             connection_options: &["d", "dbname", "maintenance-db"],
+            reconnect_marks: &["\\c"],
         },
         "mysql" | "mariadb" => DatabaseClient {
             options: ValueOptions {
@@ -119,6 +123,7 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &[],
             service_variables: &[],
             connection_options: &[],
+            reconnect_marks: &["\\r", "connect"],
         },
         "mongosh" => DatabaseClient {
             options: ValueOptions {
@@ -143,6 +148,7 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &[],
             service_variables: &[],
             connection_options: &[],
+            reconnect_marks: &["connect(", "mongo("],
         },
         _ => DatabaseClient {
             options: ValueOptions {
@@ -159,6 +165,7 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &[],
             service_variables: &[],
             connection_options: &[],
+            reconnect_marks: &[],
         },
     }
 }
@@ -178,6 +185,17 @@ fn statements(client: &DatabaseClient, arguments: &[Word], text: CallText<'_>) -
         texts.push(text.to_owned());
     }
     texts
+}
+
+/// Whether a statement may move the client to a server its words do not name.
+fn reconnects(client: &DatabaseClient, texts: &[String]) -> bool {
+    texts.iter().any(|text| {
+        let text = text.to_ascii_lowercase();
+        client
+            .reconnect_marks
+            .iter()
+            .any(|mark| text.contains(mark))
+    })
 }
 
 fn wipes_data(texts: &[String]) -> bool {
@@ -305,33 +323,36 @@ fn connection_words(client: &DatabaseClient, arguments: &[Word]) -> Vec<Word> {
 
 /// The hosts a database URL names, or `None` when the text is not a URL. libpq reads a user
 /// name up to an `@` that comes before any `/`, so a `?` or `#` before that `@` is part of the
-/// user name to it and the end of the host to a plainer reader. Such a URL, and one with a `#`
-/// anywhere before its path, gives an unknown host rather than a guess.
+/// user name to it and the end of the host to a plainer reader, and a second `@` starts another
+/// host to it. Such a URL, and one with a `#` anywhere before its path, gives an unknown host
+/// rather than a guess.
 fn database_url_hosts(text: &str) -> Option<Vec<Word>> {
     let hosts = url_hosts(text)?;
     let (_, rest) = text.split_once("://")?;
     let authority = rest.split('/').next().unwrap_or_default();
     let before_user_end = authority.split_once('@').map_or("", |(user, _)| user);
-    if authority.contains('#') || before_user_end.contains('?') {
+    let more_than_one_user_end = authority.matches('@').count() > 1;
+    if authority.contains('#') || before_user_end.contains('?') || more_than_one_user_end {
         return Some(vec![None]);
     }
     Some(hosts.into_iter().map(Some).collect())
 }
 
+/// The hosts in a host option's value: a URL, or a comma list where each part is a socket
+/// folder, a host, or MongoDB's replica set form `set/host`.
 fn hosts_in_value(value: &str) -> Vec<Word> {
     if let Some(hosts) = database_url_hosts(value) {
         return hosts;
     }
-    if value.starts_with('/') {
-        return vec![Some(value.to_owned())];
-    }
-    // MongoDB writes a replica set as `set/host1,host2`.
     value
-        .rsplit('/')
-        .next()
-        .unwrap_or(value)
         .split(',')
-        .map(|host| Some(host.to_owned()))
+        .map(|host| {
+            if host.starts_with('/') {
+                Some(host.to_owned())
+            } else {
+                Some(host.rsplit('/').next().unwrap_or(host).to_owned())
+            }
+        })
         .collect()
 }
 

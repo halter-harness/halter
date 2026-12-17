@@ -434,6 +434,27 @@ fn abbreviated_options_connection_strings_and_traps_are_read() {
 fn postgres_connection_strings_are_read_as_libpq_reads_them() {
     for (command, effect) in [
         (
+            "psql 'postgres://u@db.example,x@localhost/app' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql -h /nonexistent,db.example -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        ("dropdb -h /tmp,db.example app", Effect::DatabaseWipe),
+        (
+            r"psql -h localhost -c '\c app postgres db.example' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql -h localhost <<'E'\n\\connect app postgres db.example\nDROP DATABASE app;\nE",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "mysql -h localhost -e 'connect app db.example; DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
             r#"psql "dbname='a\' x=' host=db.example" -c "DROP DATABASE app""#,
             Effect::DatabaseWipe,
         ),
@@ -538,6 +559,7 @@ fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
         "psql 'postgresql://localhost/app?application_name=a%20b' -c 'DROP TABLE t'",
         "psql 'postgres://me:pw@localhost:5432/app?sslmode=disable' -c 'DROP TABLE t'",
         "psql --dbname=host=localhost -c 'DROP TABLE t'",
+        "psql -h /var/run/postgresql,localhost -c 'DROP TABLE t'",
         "mongosh app --eval 'db.dropDatabase()'",
         "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({ old: true })'",
     ] {
