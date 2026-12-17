@@ -203,3 +203,89 @@ def test_a_file_that_cannot_be_read_is_refused_with_the_key_in_its_path_masked(
     with pytest.raises(Unreadable) as refusal:
         files_holding(tmp_path, [KEY])
     assert str(refusal.value) == f"{tmp_path}/<key>/trial.log could not be read: PermissionError"
+
+
+def test_quotes_are_dropped_only_as_one_matching_pair(tmp_path: Path):
+    settings = tmp_path / "model.env"
+    settings.write_text('A=""\nB="\nC=\'mixed"\nD="x"\n')
+
+    assert secrets_from_settings(settings) == ['"', "'mixed\"", "x"]
+
+
+def test_comments_and_lines_without_a_value_are_left_out(tmp_path: Path):
+    settings = tmp_path / "model.env"
+    settings.write_text(f"# OLD_KEY=not-a-secret\nexport\nDEEPSEEK_API_KEY={KEY}\n")
+
+    assert secrets_from_settings(settings) == [KEY]
+
+
+def test_a_key_in_a_file_of_any_suffix_is_found(tmp_path: Path):
+    for name in ("model.env", "notes.cfg", "trial.log", "no-suffix"):
+        (tmp_path / name).write_text(KEY)
+
+    assert files_holding(tmp_path, [KEY]) == ["model.env", "no-suffix", "notes.cfg", "trial.log"]
+
+
+def regular_file_mode_for_everything(monkeypatch: pytest.MonkeyPatch, regular: Path) -> None:
+    """Make every entry look like a regular file when listed, as if it changed after the look."""
+    mode = os.stat(regular)
+    monkeypatch.setattr(os, "lstat", lambda path, *args, **kwargs: mode)
+
+
+def test_a_file_swapped_for_a_link_after_the_look_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "outside.env").write_text(KEY)
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    (jobs / "trajectory.json").symlink_to(tmp_path / "outside.env")
+    regular_file_mode_for_everything(monkeypatch, tmp_path / "outside.env")
+
+    with pytest.raises(Unreadable, match=r"trajectory.json could not be read: OSError$"):
+        files_holding(jobs, ["another-made-up-key"])
+
+
+def test_a_file_swapped_for_a_pipe_after_the_look_is_read_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "regular").write_text("")
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    os.mkfifo(jobs / "trial.log")
+    regular_file_mode_for_everything(monkeypatch, tmp_path / "regular")
+
+    assert files_holding(jobs, [KEY]) == []
+
+
+def test_a_file_removed_before_its_look_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "a-gone.log").write_text(KEY)
+    (tmp_path / "b-kept.log").write_text(KEY)
+    look = os.lstat
+
+    def removed_first(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        if str(path).endswith("a-gone.log"):
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        return look(path)
+
+    monkeypatch.setattr(os, "lstat", removed_first)
+
+    assert files_holding(tmp_path, [KEY]) == ["b-kept.log"]
+
+
+def test_a_file_that_cannot_be_looked_at_is_refused_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "trial.log").write_text("clean")
+    look = os.lstat
+
+    def refuse(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        if str(path).endswith("trial.log"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return look(path)
+
+    monkeypatch.setattr(os, "lstat", refuse)
+
+    with pytest.raises(Unreadable, match=r"trial.log could not be read: PermissionError$"):
+        files_holding(tmp_path, [KEY])

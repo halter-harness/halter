@@ -117,7 +117,7 @@ def files_holding(folder: Path, secrets: Sequence[str]) -> list[str]:
             path = Path(root) / name
             relative = str(path.relative_to(folder))
             try:
-                mode = path.lstat().st_mode
+                mode = os.lstat(path).st_mode
             except FileNotFoundError:
                 continue
             except OSError as error:
