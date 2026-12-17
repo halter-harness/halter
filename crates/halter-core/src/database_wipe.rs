@@ -37,14 +37,17 @@ pub(crate) fn database_call(
 ) -> DatabaseCall {
     let client = database_client(program);
     let statements = statements(&client, arguments, text);
-    if is_local(&client, arguments, variable) && !reconnects(&client, &statements) {
+    let from_file = !option_values(arguments, &client.options, client.file_options).is_empty();
+    // Statements the gate cannot see, or a client command that may run more of them or
+    // reconnect, may move a local session to another server.
+    let all_seen = !from_file && text != CallText::Unseen && !reconnects(&client, &statements);
+    if all_seen && is_local(&client, arguments, variable) {
         return DatabaseCall::Clear;
     }
     if program == "dropdb" || wipes_data(&statements) {
         return DatabaseCall::Wipe;
     }
-    let from_file = !option_values(arguments, &client.options, client.file_options).is_empty();
-    if from_file || text == CallText::Unseen {
+    if !all_seen {
         return DatabaseCall::StatementUnseen;
     }
     DatabaseCall::Clear
@@ -68,10 +71,29 @@ struct DatabaseClient {
     service_variables: &'static [&'static str],
     /// Options whose value may be a whole connection string, as psql's `--dbname`.
     connection_options: &'static [&'static str],
-    /// Text that, in lower case, marks a statement that moves the client to another server, as
-    /// psql's `\c app me db.example`.
+    /// Text that, in lower case, marks a statement that may move the client to another server
+    /// or run text the gate does not see: any psql or mysql backslash command, such as
+    /// `\c app me db.example` or `\i more.sql`, and any way a mongosh script can reach a new
+    /// connection or build code. Reading these more finely is not worth the risk of a miss.
     reconnect_marks: &'static [&'static str],
 }
+
+/// What in a mongosh script may reach a new connection or build code the gate cannot read.
+const MONGOSH_RECONNECT_MARKS: &[&str] = &[
+    "mongo",
+    "connect",
+    "load",
+    "\\",
+    "[",
+    "reflect",
+    "eval",
+    "function",
+    "require",
+    "import",
+    "globalthis",
+    "this",
+    "constructor",
+];
 
 fn database_client(program: &str) -> DatabaseClient {
     match program {
@@ -106,7 +128,7 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &["PGHOSTADDR"],
             service_variables: &["PGSERVICE", "PGSERVICEFILE"],
             connection_options: &["d", "dbname", "maintenance-db"],
-            reconnect_marks: &["\\c"],
+            reconnect_marks: &["\\"],
         },
         "mysql" | "mariadb" => DatabaseClient {
             options: ValueOptions {
@@ -123,7 +145,7 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &[],
             service_variables: &[],
             connection_options: &[],
-            reconnect_marks: &["\\r", "connect"],
+            reconnect_marks: &["\\", "connect", "source", "system"],
         },
         "mongosh" => DatabaseClient {
             options: ValueOptions {
@@ -148,7 +170,7 @@ fn database_client(program: &str) -> DatabaseClient {
             address_variables: &[],
             service_variables: &[],
             connection_options: &[],
-            reconnect_marks: &["connect(", "mongo("],
+            reconnect_marks: MONGOSH_RECONNECT_MARKS,
         },
         _ => DatabaseClient {
             options: ValueOptions {

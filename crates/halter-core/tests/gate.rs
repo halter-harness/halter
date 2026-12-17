@@ -443,18 +443,6 @@ fn postgres_connection_strings_are_read_as_libpq_reads_them() {
         ),
         ("dropdb -h /tmp,db.example app", Effect::DatabaseWipe),
         (
-            r"psql -h localhost -c '\c app postgres db.example' -c 'DROP DATABASE app'",
-            Effect::DatabaseWipe,
-        ),
-        (
-            "psql -h localhost <<'E'\n\\connect app postgres db.example\nDROP DATABASE app;\nE",
-            Effect::DatabaseWipe,
-        ),
-        (
-            "mysql -h localhost -e 'connect app db.example; DROP DATABASE app'",
-            Effect::DatabaseWipe,
-        ),
-        (
             r#"psql "dbname='a\' x=' host=db.example" -c "DROP DATABASE app""#,
             Effect::DatabaseWipe,
         ),
@@ -532,7 +520,39 @@ fn postgres_connection_strings_are_read_as_libpq_reads_them() {
 }
 
 #[test]
-fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
+fn a_client_command_that_may_reconnect_is_not_local() {
+    for (command, effect) in [
+        (
+            r"psql -h localhost -c '\c app postgres db.example' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql -h localhost <<'E'\n\\connect app postgres db.example\nDROP DATABASE app;\nE",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "mysql -h localhost -e 'connect app db.example; DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"mongosh --host localhost --eval 'new Mongo ("db.example").getDB("app").dropDatabase()'"#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r#"mongosh --host localhost --eval 'connect ("db.example/app").dropDatabase()'"#,
+            Effect::DatabaseWipe,
+        ),
+        (
+            r"psql -h localhost -c '\i reconnect.sql' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+    ] {
+        assert_eq!(effects(command), [effect], "{command}");
+    }
+}
+
+#[test]
+fn statements_the_gate_cant_see_are_unreadable() {
     for command in [
         "echo 'DROP DATABASE app' | psql -h db.example",
         "mysql -h db.example < drop.sql",
@@ -540,6 +560,9 @@ fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
         "psql -h db.example -f drop.sql",
         "mongosh mongodb://db.example/app -f wipe.js",
         "psql -h db.example 0< drop.sql",
+        "cat schema.sql | psql",
+        "psql -h localhost -f drop.sql",
+        "psql -h localhost -c '\\i more.sql'",
     ] {
         assert_eq!(
             unreadable(command),
@@ -548,8 +571,6 @@ fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
         );
     }
     for command in [
-        "cat schema.sql | psql",
-        "psql -h localhost -f drop.sql",
         "psql 'host = localhost dbname=app' -c 'DROP TABLE t'",
         "trap - EXIT",
         "trap -- - EXIT",
