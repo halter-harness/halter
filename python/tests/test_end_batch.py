@@ -8,36 +8,50 @@ from pathlib import Path
 
 import pytest
 
-from halter_harness.end_batch import Refused, Server, end_batch, job_folders, main
+from halter_harness.end_batch import (
+    Refused,
+    Server,
+    end_batch,
+    job_folders,
+    main,
+    scaleway,
+    vultr,
+)
 
 ZONE = "fr-par-2"
 NAME = "halter-runs"
 SECRET = "made-up-secret-key"
 
 
-class FakeScaleway:
-    """A local stand-in for Scaleway's Elastic Metal API that records each request."""
+class FakeCloud:
+    """A local stand-in for a cloud's server API that records each request."""
 
     def __init__(self) -> None:
+        self.list_field = "servers"
+        self.name_field = "name"
         self.servers: list[dict[str, str]] = [{"id": "11111111-aaaa", "name": NAME}]
         self.requests: list[tuple[str, str, str | None]] = []
         self.status = 200
         self.body: bytes | None = None
 
+    def act_as_vultr(self) -> None:
+        self.list_field = "instances"
+        self.name_field = "label"
+        self.servers = [{"id": "22222222-bbbb", "label": NAME}]
+
 
 @pytest.fixture
-def scaleway() -> Iterator[tuple[FakeScaleway, str]]:
-    fake = FakeScaleway()
+def cloud_api() -> Iterator[tuple[FakeCloud, str]]:
+    fake = FakeCloud()
 
     class Handler(BaseHTTPRequestHandler):
         def _answer(self) -> None:
-            fake.requests.append((self.command, self.path, self.headers.get("X-Auth-Token")))
+            key = self.headers.get("X-Auth-Token") or self.headers.get("Authorization")
+            fake.requests.append((self.command, self.path, key))
             body = (
                 fake.body
                 if fake.body is not None
-                else json.dumps(
-                    {"servers": fake.servers, "total_count": len(fake.servers)}
-                ).encode()
+                else json.dumps({fake.list_field: fake.servers}).encode()
             )
             self.send_response(fake.status)
             self.send_header("Content-Length", str(len(body)))
@@ -68,13 +82,13 @@ def make_jobs(root: Path, *names: str) -> Path:
 
 
 def server(api: str) -> Server:
-    return Server(api=api, zone=ZONE, name=NAME, secret_key=SECRET)
+    return Server(cloud=scaleway(api, ZONE, SECRET), name=NAME)
 
 
 def test_every_job_is_uploaded_and_then_the_named_server_is_deleted(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     jobs = make_jobs(tmp_path, "checks-b", "checks-a")
     (jobs / "not-a-job").mkdir()
     uploaded: list[str] = []
@@ -91,9 +105,9 @@ def test_every_job_is_uploaded_and_then_the_named_server_is_deleted(
 
 
 def test_a_failed_upload_keeps_the_server_and_names_the_job(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     jobs = make_jobs(tmp_path, "checks-a", "checks-b")
 
     with pytest.raises(Refused, match="upload failed for checks-b$"):
@@ -104,9 +118,9 @@ def test_a_failed_upload_keeps_the_server_and_names_the_job(
 
 @pytest.mark.parametrize("status", [1, -9])
 def test_an_upload_that_fails_or_is_killed_keeps_the_server(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str], status: int
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str], status: int
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
 
     with pytest.raises(Refused, match="upload failed for checks-a$"):
         end_batch(make_jobs(tmp_path, "checks-a"), server(api), lambda job: status)
@@ -124,31 +138,31 @@ def test_an_upload_that_fails_or_is_killed_keeps_the_server(
     ],
 )
 def test_no_server_is_deleted_unless_exactly_one_has_the_name(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str], listed: list[dict[str, str]]
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str], listed: list[dict[str, str]]
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     fake.servers = listed
 
-    with pytest.raises(Refused, match=f"servers in {ZONE} are named {NAME}, not 1"):
+    with pytest.raises(Refused, match=f"servers on Scaleway {ZONE} are named {NAME}, not 1"):
         end_batch(make_jobs(tmp_path, "checks-a"), server(api), lambda job: 0)
 
     assert [method for method, _, _ in fake.requests] == ["GET"]
 
 
-def test_an_http_error_from_scaleway_keeps_the_server(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+def test_an_http_error_from_the_cloud_keeps_the_server(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     fake.status = 403
 
-    with pytest.raises(Refused, match="HTTP 403"):
+    with pytest.raises(Refused, match=f"Scaleway {ZONE} answered GET .* with HTTP 403"):
         end_batch(make_jobs(tmp_path, "checks-a"), server(api), lambda job: 0)
 
 
 def test_a_server_list_that_cannot_be_read_keeps_the_server(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     fake.body = b"not json"
 
     with pytest.raises(Refused, match="could not be read"):
@@ -166,9 +180,9 @@ def test_a_missing_jobs_folder_is_refused(tmp_path: Path):
 
 
 def test_a_jobs_folder_with_no_job_keeps_the_server(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     jobs = make_jobs(tmp_path)
     (jobs / "not-a-job").mkdir()
 
@@ -179,9 +193,9 @@ def test_a_jobs_folder_with_no_job_keeps_the_server(
 
 
 def test_trials_without_a_result_are_named_as_lost(
-    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
 ):
-    _, api = scaleway
+    _, api = cloud_api
     jobs = make_jobs(tmp_path, "checks-a")
     for trial in ("task-1__done", "task-2__running"):
         (jobs / "checks-a" / trial).mkdir()
@@ -197,6 +211,7 @@ def test_the_command_keeps_the_server_when_a_setting_is_missing(
 ):
     for name in ("SCW_SECRET_KEY", "SCW_DEFAULT_ZONE", "HALTER_SERVER_NAME"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HALTER_CLOUD", "scaleway")
     monkeypatch.setenv("SCW_DEFAULT_ZONE", ZONE)
 
     status = main([str(make_jobs(tmp_path, "checks-a"))])
@@ -220,6 +235,7 @@ def fake_harbor(
     monkeypatch.setattr("sys.executable", str(bin_folder / "python"))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.setattr("halter_harness.end_batch.SCALEWAY_API", api)
+    monkeypatch.setenv("HALTER_CLOUD", "scaleway")
     monkeypatch.setenv("SCW_SECRET_KEY", SECRET)
     monkeypatch.setenv("SCW_DEFAULT_ZONE", ZONE)
     monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
@@ -228,11 +244,11 @@ def fake_harbor(
 
 def test_the_command_keeps_the_server_when_harbor_fails_an_upload(
     tmp_path: Path,
-    scaleway: tuple[FakeScaleway, str],
+    cloud_api: tuple[FakeCloud, str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     fake_harbor(tmp_path, monkeypatch, api, exit_status=1)
 
     status = main([str(make_jobs(tmp_path, "checks-a"))])
@@ -246,11 +262,11 @@ def test_the_command_keeps_the_server_when_harbor_fails_an_upload(
 
 def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_server(
     tmp_path: Path,
-    scaleway: tuple[FakeScaleway, str],
+    cloud_api: tuple[FakeCloud, str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
-    fake, api = scaleway
+    fake, api = cloud_api
     calls = fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
     jobs = make_jobs(tmp_path, "checks-a")
     (jobs / "checks-a" / "task-1__running").mkdir()
@@ -264,3 +280,87 @@ def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_serve
         "halter-end-batch: unfinished, not uploaded: checks-a/task-1__running\n"
     )
     assert [method for method, _, _ in fake.requests] == ["GET", "DELETE"]
+
+
+def test_a_vultr_server_is_found_by_its_label_and_deleted_with_a_bearer_key(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
+):
+    fake, api = cloud_api
+    fake.act_as_vultr()
+    fake.servers.append({"id": "33333333-cccc", "label": NAME + "-2"})
+
+    ended = end_batch(
+        make_jobs(tmp_path, "checks-a"), Server(cloud=vultr(api, SECRET), name=NAME), lambda job: 0
+    )
+
+    assert ended.server_id == "22222222-bbbb"
+    assert fake.requests == [
+        ("GET", f"/v2/instances?label={NAME}", f"Bearer {SECRET}"),
+        ("DELETE", "/v2/instances/22222222-bbbb", f"Bearer {SECRET}"),
+    ]
+
+
+def test_the_key_stays_out_of_the_printed_server(tmp_path: Path):
+    printed = repr(Server(cloud=vultr("http://127.0.0.1:9", SECRET), name=NAME))
+
+    assert SECRET not in printed
+
+
+@pytest.mark.parametrize("cloud", [None, "", "aws"])
+def test_the_command_keeps_the_server_unless_the_cloud_is_known(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    cloud: str | None,
+):
+    monkeypatch.delenv("HALTER_CLOUD", raising=False)
+    if cloud is not None:
+        monkeypatch.setenv("HALTER_CLOUD", cloud)
+    monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
+    monkeypatch.setenv("VULTR_API_KEY", SECRET)
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 1
+    assert capsys.readouterr().err == (
+        f"halter-end-batch: server kept: HALTER_CLOUD is {cloud or ''!r},"
+        " not one of scaleway, vultr\n"
+    )
+
+
+def test_the_command_deletes_a_vultr_server_with_the_vultr_key(
+    tmp_path: Path,
+    cloud_api: tuple[FakeCloud, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = cloud_api
+    fake.act_as_vultr()
+    fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
+    monkeypatch.setattr("halter_harness.end_batch.VULTR_API", api)
+    monkeypatch.setenv("HALTER_CLOUD", "vultr")
+    monkeypatch.setenv("VULTR_API_KEY", "made-up-vultr-key")
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 0
+    assert (
+        capsys.readouterr().out == "halter-end-batch: jobs uploaded, server 22222222-bbbb deleted\n"
+    )
+    assert fake.requests == [
+        ("GET", f"/v2/instances?label={NAME}", "Bearer made-up-vultr-key"),
+        ("DELETE", "/v2/instances/22222222-bbbb", "Bearer made-up-vultr-key"),
+    ]
+
+
+def test_the_command_names_the_vultr_key_when_it_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("HALTER_CLOUD", "vultr")
+    monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
+    monkeypatch.delenv("VULTR_API_KEY", raising=False)
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 1
+    assert capsys.readouterr().err == "halter-end-batch: server kept: not set: VULTR_API_KEY\n"

@@ -5,7 +5,7 @@
 #
 # It installs Docker, tmux and uv, checks that the kernel can seal a sandbox's network, installs
 # the Python package, and saves what halter-end-batch needs to delete this server when a batch
-# ends. It asks for the Scaleway secret key without showing it. Then it signs in to Harbor Hub
+# ends. It asks for the cloud's key without showing it. Then it signs in to Harbor Hub
 # and, if given a user name, Docker Hub.
 
 set -euo pipefail
@@ -24,10 +24,13 @@ apt-get install -y -q docker.io docker-compose-v2 tmux curl
 systemctl enable --now docker
 
 # Harbor seals a DeepSWE sandbox with nftables rules that need this module, and refuses to run
-# a sealed task where it is missing.
+# a sealed task where it is missing. Some cloud images keep it in the extra modules package.
 if ! modprobe nft_fib_inet; then
-  echo "The kernel has no nft_fib_inet module, so Harbor can't seal a sandbox's network." >&2
-  exit 1
+  apt-get install -y -q "linux-modules-extra-$(uname -r)" || true
+  if ! modprobe nft_fib_inet; then
+    echo "The kernel has no nft_fib_inet module, so Harbor can't seal a sandbox's network." >&2
+    exit 1
+  fi
 fi
 
 if ! command -v uv >/dev/null; then
@@ -39,16 +42,31 @@ export PATH="/root/.local/bin:$PATH"
 if [ ! -s "$settings" ]; then
   mkdir -p "$settings_folder"
   chmod 700 "$settings_folder"
-  read -rp "Scaleway zone of this server, such as fr-par-2: " zone
-  read -rp "This server's name in the Scaleway console: " name
-  # Sandboxes run commands a model wrote on this machine, so the key kept here belongs to an
-  # application whose only rights are Elastic Metal in this project.
-  read -rsp "Secret key of the Elastic Metal-only Scaleway application (not shown): " secret_key
-  echo
+  read -rp "Cloud this server runs on, vultr or scaleway: " cloud
+  read -rp "This server's name (Vultr: its label) in the cloud's console: " name
+  # Sandboxes run commands a model wrote on this machine, so the key kept here may only
+  # list and delete servers.
+  case "$cloud" in
+    vultr)
+      read -rsp "API key of the Vultr user that may only list and delete instances (not shown): " key
+      echo
+      settings_lines="VULTR_API_KEY=$key"
+      ;;
+    scaleway)
+      read -rp "Scaleway zone of this server, such as fr-par-2: " zone
+      read -rsp "Secret key of the Elastic Metal-only Scaleway application (not shown): " key
+      echo
+      settings_lines="SCW_DEFAULT_ZONE=$zone
+SCW_SECRET_KEY=$key"
+      ;;
+    *)
+      echo "Unknown cloud: $cloud" >&2
+      exit 1
+      ;;
+  esac
   (
     umask 077
-    printf 'SCW_DEFAULT_ZONE=%s\nHALTER_SERVER_NAME=%s\nSCW_SECRET_KEY=%s\n' \
-      "$zone" "$name" "$secret_key" >"$settings"
+    printf 'HALTER_CLOUD=%s\nHALTER_SERVER_NAME=%s\n%s\n' "$cloud" "$name" "$settings_lines" >"$settings"
   )
 fi
 
