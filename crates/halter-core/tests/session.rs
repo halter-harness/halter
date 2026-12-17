@@ -18,7 +18,9 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
 };
+use halter_core::policy::Policy;
 use halter_core::profile::{ContextSettings, Profile};
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use nix::sys::signal::{Signal, killpg};
@@ -112,6 +114,8 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         session_id: SESSION.to_owned(),
         clock: clock.clone(),
         profile_defaults: None,
+        sandbox: SandboxSetting::Outside,
+        policy: Policy::default(),
     }
 }
 

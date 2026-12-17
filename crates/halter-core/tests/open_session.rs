@@ -16,8 +16,10 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
 };
+use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open, start};
 use serde_json::json;
@@ -121,6 +123,8 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         session_id: SESSION.to_owned(),
         clock: clock(),
         profile_defaults: None,
+        sandbox: SandboxSetting::Outside,
+        policy: Policy::default(),
     }
 }
 
@@ -620,6 +624,7 @@ async fn a_session_cut_after_any_line_with_a_message_mid_run_resumes_to_the_same
             limits: limits(),
             halter: build(),
             clock: clock(),
+            policy: Policy::default(),
         };
         let mut handle = resume(
             stopped,

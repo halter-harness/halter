@@ -7,7 +7,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use halter_core::boundary::Boundary;
 use halter_core::event::{EndReason, Entry, ToolStatus};
+use halter_core::sandbox_setting::SandboxSetting;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::stat::Mode;
 use nix::unistd::{Pid, mkfifo};
@@ -182,6 +184,65 @@ fn a_policy_file_broken_after_the_run_stops_the_resume_before_the_record_is_touc
     let line = last_error_line(&second);
     assert!(line.contains("rules.refuse"), "{line}");
     assert_eq!(fs::read(&record).unwrap(), before);
+}
+
+/// The boundary each `session_resumed` line of the only session records.
+fn resumed_boundaries(scratch: &Scratch) -> Vec<Option<Box<Boundary>>> {
+    scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| {
+            if let Entry::SessionResumed { boundary, .. } = line.entry {
+                Some(boundary)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_resume_under_the_same_policy_records_no_boundary() {
+    let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
+    let scratch = Scratch::new(&server.base_url);
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+
+    let second = output(scratch.resume(&[SECOND]));
+
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&second)
+    );
+    assert_eq!(resumed_boundaries(&scratch), vec![None]);
+}
+
+#[test]
+fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
+    let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
+    let scratch = Scratch::new(&server.base_url);
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "[network]\nallowed_hosts = [\"pypi.org\"]\n").unwrap();
+
+    let second = output(scratch.resume(&[SECOND]));
+
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&second)
+    );
+    let boundaries = resumed_boundaries(&scratch);
+    assert_eq!(boundaries.len(), 1);
+    let boundary = boundaries[0]
+        .as_ref()
+        .expect("the changed boundary is recorded");
+    assert_eq!(boundary.allowed_hosts, vec!["pypi.org".to_owned()]);
+    assert_eq!(boundary.sandbox, SandboxSetting::Outside);
+    assert_eq!(boundary.policy_files.len(), 1);
 }
 
 #[test]
