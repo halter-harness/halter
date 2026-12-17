@@ -45,7 +45,7 @@ mod tests {
 
     use super::*;
     use crate::policy::Policy;
-    use crate::sandbox::file_rules::SessionPaths;
+    use crate::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
     use crate::sandbox::session_sandbox::SandboxProgram;
     use crate::session::gate_environment;
 
@@ -76,7 +76,15 @@ mod tests {
                 "postgres://elsewhere.example/app".into(),
             ),
         ];
-        SessionSandbox::new(program, &paths, &policy, &[], current).unwrap()
+        SessionSandbox::new(
+            program,
+            &paths,
+            &policy,
+            &[],
+            current,
+            WorkspaceAccess::Writable,
+        )
+        .unwrap()
     }
 
     #[test]

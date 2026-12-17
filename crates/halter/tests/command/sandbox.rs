@@ -424,3 +424,97 @@ fn a_resume_may_not_grant_a_credential_the_session_did_not_start_with() {
     );
     assert_eq!(scratch.lines().len(), lines_before);
 }
+
+#[test]
+fn a_read_only_session_changes_nothing_in_the_workspace_and_writes_its_temporary_folder() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo changed > src/dates.py"}),
+        ),
+        tool_call(
+            "call_2",
+            "edit",
+            &json!({"path": "notes.txt", "old_text": "", "new_text": "kept\n"}),
+        ),
+        tool_call(
+            "call_3",
+            "shell",
+            &json!({"command": "echo scratch > \"$TMPDIR/n.txt\" && cat \"$TMPDIR/n.txt\""}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+    let before = fs::read_to_string(scratch.workspace().join("src/dates.py")).unwrap();
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os", "--read-only"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    assert_eq!(
+        fs::read_to_string(scratch.workspace().join("src/dates.py")).unwrap(),
+        before
+    );
+    assert!(!scratch.workspace().join("notes.txt").exists());
+    let results = outputs(&scratch);
+    assert!(!results[0].starts_with("exit code 0"), "{}", results[0]);
+    assert!(!results[1].starts_with("created"), "{}", results[1]);
+    assert_eq!(results[2], "exit code 0\nscratch\n");
+    let boundary = first_boundary(&scratch);
+    assert!(boundary.read_only);
+    let workspace = scratch.workspace().canonicalize().unwrap();
+    assert!(
+        !boundary
+            .writable
+            .contains(&workspace.to_string_lossy().into_owned()),
+        "{:?}",
+        boundary.writable
+    );
+    let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
+        panic!("line 0 is not the manifest");
+    };
+    assert!(manifest.prompt.text.contains("this session is read-only"));
+}
+
+#[test]
+fn a_resumed_read_only_session_stays_read_only() {
+    let server = ModelServer::start(vec![
+        text("Nothing yet."),
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo changed > notes.txt"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+    let run = output(scratch.run(TASK, &["--sandbox", "os", "--read-only"]));
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+
+    let resumed = output(scratch.resume(&["write the note"]));
+
+    assert_eq!(
+        resumed.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&resumed)
+    );
+    assert!(!scratch.workspace().join("notes.txt").exists());
+}
+
+#[test]
+fn a_read_only_session_outside_the_sandbox_does_not_start() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+
+    let run = output(scratch.run(TASK, &["--read-only"]));
+
+    assert_eq!(run.status.code(), Some(2));
+    assert!(
+        last_error_line(&run).contains("--read-only needs --sandbox os"),
+        "{}",
+        last_error_line(&run)
+    );
+    assert!(
+        !scratch.sessions().exists() || fs::read_dir(scratch.sessions()).unwrap().next().is_none()
+    );
+}

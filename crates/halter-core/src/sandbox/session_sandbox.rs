@@ -13,11 +13,14 @@ use crate::clock::Clock;
 use crate::grant::{GrantError, Grants};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
+use crate::manifest::PromptFacts;
 use crate::policy::{Policy, PolicyRule};
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment};
-use crate::sandbox::file_rules::{FileRules, FileRulesError, PolicyPaths, SessionPaths};
+use crate::sandbox::file_rules::{
+    FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess,
+};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
@@ -92,7 +95,8 @@ impl SessionSandbox {
 
     /// The sandbox `program` builds for a session in `paths`, under the user's `policy`, when
     /// Halter's own environment is `current`. The variables in `hidden_env`, such as the API
-    /// key's, are held back even when the policy names them.
+    /// key's, are held back even when the policy names them. `workspace_access` says whether
+    /// commands and edits may change the workspace.
     ///
     /// Fails when Halter's home folder, the session's folder, the profile, bubblewrap or the
     /// halter binary lies inside a writable folder. A command that could change bubblewrap
@@ -107,8 +111,10 @@ impl SessionSandbox {
         policy: &Policy,
         hidden_env: &[String],
         current: impl IntoIterator<Item = (OsString, OsString)>,
+        workspace_access: WorkspaceAccess,
     ) -> Result<SessionSandbox, SessionSandboxError> {
-        let rules = FileRules::for_session(paths, &PolicyPaths::from_policy(policy))?;
+        let rules =
+            FileRules::for_session(paths, &PolicyPaths::from_policy(policy), workspace_access)?;
         let also_pass: Vec<String> = policy
             .pass
             .iter()
@@ -200,6 +206,14 @@ impl SessionSandbox {
         &self.grants
     }
 
+    /// What the session's prompt says about the grants and the workspace.
+    pub(crate) fn prompt_facts(&self) -> PromptFacts {
+        PromptFacts {
+            granted: self.grants.names(),
+            workspace_access: self.rules.workspace_access,
+        }
+    }
+
     /// Runs the start-up checks: each is a command the sandbox must stop. A session must not
     /// start when this fails.
     ///
@@ -240,6 +254,7 @@ impl SessionSandbox {
     /// variables commands get.
     pub(crate) fn describe(&self, boundary: &mut Boundary) {
         boundary.sandbox_tool = Some(self.tool.clone());
+        boundary.read_only = self.rules.workspace_access == WorkspaceAccess::ReadOnly;
         boundary.writable = self.rules.all_writable().map(path_text).collect();
         boundary.protected = self
             .rules
@@ -338,8 +353,15 @@ mod tests {
             entry: PathBuf::from("/usr/bin/halter"),
         };
         let current = [("PATH".into(), "/made/up/value".into())];
-        let sandbox =
-            SessionSandbox::new(program, &paths, &Policy::default(), &[], current).unwrap();
+        let sandbox = SessionSandbox::new(
+            program,
+            &paths,
+            &Policy::default(),
+            &[],
+            current,
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
         let shown = format!("{sandbox:?}");
         assert!(shown.contains("\"PATH\""), "{shown}");
         assert!(!shown.contains("/made/up/value"), "{shown}");
@@ -356,7 +378,15 @@ mod tests {
             loopback: true,
             ..Policy::default()
         };
-        let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], []).unwrap();
+        let sandbox = SessionSandbox::new(
+            program,
+            &paths(),
+            &policy,
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
         let Launcher::Seatbelt(seatbelt) = &sandbox.launcher else {
             panic!("the launcher is not Seatbelt");
         };
@@ -425,7 +455,15 @@ mod tests {
             version: "bubblewrap 0.9.0".to_owned(),
             entry: PathBuf::from("/usr/bin/halter"),
         };
-        let sandbox = SessionSandbox::new(program, &paths, &Policy::default(), &[], []).unwrap();
+        let sandbox = SessionSandbox::new(
+            program,
+            &paths,
+            &Policy::default(),
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
         let socket = halter_home.join("temp").join("s1.proxy");
         let Launcher::Bubblewrap(bubblewrap) = &sandbox.launcher else {
             panic!("the launcher is not bubblewrap");

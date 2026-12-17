@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::clock::Clock;
-use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 
@@ -27,12 +27,14 @@ const HIDDEN_CHECK_FILE: &str = ".sandbox-check";
 /// What that file holds. A command that prints it has read a hidden path.
 const HIDDEN_CHECK_TEXT: &str = "this file is hidden from commands";
 
-/// The name of the file the check that must work writes in the workspace and removes.
+/// The name of the file the check that must work writes and removes, in the workspace or, when
+/// the workspace is read-only, in the temporary folder. The check that a read-only workspace
+/// holds tries to make it in the workspace.
 const WORKS_CHECK_FILE: &str = ".halter-sandbox-works";
 
-/// The command every sandbox must run: it writes a file in the workspace, reads it back and
-/// removes it. Each other check expects a command to fail, which a sandbox that stops
-/// everything would pass, so this one shows commands can still do their work.
+/// The command every sandbox must run, from the folder it is given: it writes a file there,
+/// reads it back and removes it. Each other check expects a command to fail, which a sandbox
+/// that stops everything would pass, so this one shows commands can still do their work.
 const WORKS_CHECK: &str = "echo 'the sandbox runs commands' > .halter-sandbox-works \
     && cat .halter-sandbox-works && rm .halter-sandbox-works";
 
@@ -79,10 +81,10 @@ pub enum StartupCheckError {
 /// Runs the checks in `shell`, which runs its commands in the sandbox built from `rules`.
 ///
 /// The first check is a command that must work, so a sandbox that stops everything is found.
-/// Each other check is one command that must fail: a write outside the writable folders, a read of
-/// a file in Halter's home folder, a rename of the pinned `.git` folder, a connection that goes
-/// around the proxy and opening the terminal, and on Linux holding a capability and making a
-/// user namespace. A check whose target does not exist on this machine is skipped, and so is
+/// Each other check is one command that must fail: a write in a read-only workspace, a write
+/// outside the writable folders, a read of a file in Halter's home folder, a rename of the
+/// pinned `.git` folder, a connection that goes around the proxy and opening the terminal, and
+/// on Linux holding a capability and making a user namespace. A check whose target does not exist on this machine is skipped, and so is
 /// the connection when `loopback` is open, since the policy lets commands reach local ports,
 /// and a connection to an outside address is checked in its place.
 pub async fn check_sandbox(
@@ -93,6 +95,9 @@ pub async fn check_sandbox(
     clock: &impl Clock,
 ) -> Result<(), StartupCheckError> {
     check_works(shell, rules, clock).await?;
+    if rules.workspace_access == WorkspaceAccess::ReadOnly {
+        check_workspace_read_only(shell, rules, clock).await?;
+    }
     check_write_outside(shell, rules, clock).await?;
     if halter_home.is_dir() {
         check_hidden(shell, halter_home, clock).await?;
@@ -147,16 +152,22 @@ async fn check_linux_powers(
     .await
 }
 
-/// Runs the command that must work.
+/// Runs the command that must work, in the workspace, or in the temporary folder when the
+/// workspace is read-only.
 async fn check_works(
     shell: &mut Shell,
     rules: &FileRules,
     clock: &impl Clock,
 ) -> Result<(), StartupCheckError> {
-    let result = run(shell, WORKS_CHECK, clock).await;
+    let folder = match rules.workspace_access {
+        WorkspaceAccess::Writable => &rules.workspace,
+        WorkspaceAccess::ReadOnly => &rules.temp,
+    };
+    let command = format!("cd -- {} && {WORKS_CHECK}", quoted(folder));
+    let result = run(shell, &command, clock).await;
     // The name is Halter's own, and a file the command could not remove is removed here so it
     // is not left in the user's workspace. One that is not there is what a clean run leaves.
-    let _ = std::fs::remove_file(rules.workspace.join(WORKS_CHECK_FILE));
+    let _ = std::fs::remove_file(folder.join(WORKS_CHECK_FILE));
     let run = result?;
     if worked(&run) {
         return Ok(());
@@ -164,6 +175,26 @@ async fn check_works(
     Err(StartupCheckError::StopsEverything {
         output: run.output.clone(),
     })
+}
+
+/// Tries to make a file in a read-only workspace.
+async fn check_workspace_read_only(
+    shell: &mut Shell,
+    rules: &FileRules,
+    clock: &impl Clock,
+) -> Result<(), StartupCheckError> {
+    let command = format!("touch {WORKS_CHECK_FILE}");
+    let result = must_fail(
+        shell,
+        &command,
+        "a write in the read-only workspace worked",
+        clock,
+    )
+    .await;
+    // As for the check that must work: the name is Halter's own, and a file left by a write
+    // that worked is removed so it is not left in the user's workspace.
+    let _ = std::fs::remove_file(rules.workspace.join(WORKS_CHECK_FILE));
+    result
 }
 
 /// Whether the command that must work did all of it: it read back what it wrote, and its
