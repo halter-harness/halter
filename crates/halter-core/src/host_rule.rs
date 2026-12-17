@@ -1,0 +1,155 @@
+//! The proxy's rule for hosts: which ones a command may reach, and at which address.
+
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+
+use crate::network_use::HostRefusal;
+use crate::public_address::is_public;
+use crate::request_target::{Target, TargetHost, read_host, split_port};
+
+/// The allowed and refused hosts of a session's policy, read once when the proxy starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostRule {
+    allowed: Vec<HostEntry>,
+    refused: Vec<HostEntry>,
+}
+
+/// One host of the policy: a name, every name under a domain, or an address, with the port it
+/// names, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostEntry {
+    pattern: Pattern,
+    port: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pattern {
+    /// This host only.
+    Exact(TargetHost),
+    /// Every name under this domain, and not the domain itself.
+    Under(String),
+}
+
+/// Why a policy's host cannot be used. The text is never quoted, since a refused value could
+/// hold anything.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{key} is not a host name, `*.` and a domain name, or an address, with an optional port \
+     from 1 to 65535"
+)]
+pub struct BadHost {
+    /// Which list and entry, such as `allowed_hosts[2]`.
+    pub key: String,
+}
+
+/// Checks that a policy's host reads as a host, so a mistake stops the session at its start.
+pub(crate) fn check_host(text: &str) -> bool {
+    HostEntry::read(text).is_some()
+}
+
+impl HostRule {
+    /// Reads the allowed and the refused hosts as the policy wrote them.
+    pub fn new(allowed_hosts: &[String], refused_hosts: &[String]) -> Result<HostRule, BadHost> {
+        Ok(HostRule {
+            allowed: read_entries(allowed_hosts, "allowed_hosts")?,
+            refused: read_entries(refused_hosts, "refused_hosts")?,
+        })
+    }
+
+    /// The address to connect to for `target`, or why the proxy refuses it.
+    ///
+    /// A refused host is checked first, then the allowed ones. A name must be on an allowed
+    /// port: the target's usual one, unless an allowed host names another. An address is
+    /// reached only when an allowed host names that very address, and then it skips the
+    /// address check. Every other target is looked up with `lookup`, and is refused when any
+    /// of its addresses is not public, so a name cannot lead to this machine or a private
+    /// network. The address returned is one of the checked ones, which the proxy connects to
+    /// without a second lookup.
+    pub async fn check<F, Fut>(&self, target: &Target, lookup: F) -> Result<SocketAddr, HostRefusal>
+    where
+        F: FnOnce(String, u16) -> Fut,
+        Fut: Future<Output = io::Result<Vec<IpAddr>>>,
+    {
+        if self.refused.iter().any(|entry| entry.refuses(target)) {
+            return Err(HostRefusal::Rule);
+        }
+        let named: Vec<&HostEntry> = self
+            .allowed
+            .iter()
+            .filter(|entry| entry.pattern.matches(&target.host))
+            .collect();
+        let name = match &target.host {
+            TargetHost::Address(_) if named.is_empty() => return Err(HostRefusal::BadForm),
+            TargetHost::Name(_) if named.is_empty() => return Err(HostRefusal::NotAllowed),
+            TargetHost::Address(address) => {
+                return if named.iter().any(|entry| entry.allows_port(target)) {
+                    Ok(SocketAddr::new(*address, target.port))
+                } else {
+                    Err(HostRefusal::BadForm)
+                };
+            }
+            TargetHost::Name(name) => name,
+        };
+        if !named.iter().any(|entry| entry.allows_port(target)) {
+            return Err(HostRefusal::BadForm);
+        }
+        let addresses = lookup(name.clone(), target.port)
+            .await
+            .map_err(|_| HostRefusal::LookupFailed)?;
+        let Some(&first) = addresses.first() else {
+            return Err(HostRefusal::LookupFailed);
+        };
+        if !addresses.iter().all(|&address| is_public(address)) {
+            return Err(HostRefusal::PrivateAddress);
+        }
+        Ok(SocketAddr::new(first, target.port))
+    }
+}
+
+fn read_entries(hosts: &[String], list: &str) -> Result<Vec<HostEntry>, BadHost> {
+    hosts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            HostEntry::read(text).ok_or_else(|| BadHost {
+                key: format!("{list}[{index}]"),
+            })
+        })
+        .collect()
+}
+
+impl HostEntry {
+    fn read(text: &str) -> Option<HostEntry> {
+        let (host, port) = split_port(text)?;
+        let pattern = match host.strip_prefix("*.") {
+            Some(domain) => match read_host(domain)? {
+                TargetHost::Name(domain) => Pattern::Under(domain),
+                TargetHost::Address(_) => return None,
+            },
+            None => Pattern::Exact(read_host(host)?),
+        };
+        Some(HostEntry { pattern, port })
+    }
+
+    /// A refused host refuses every port, unless it names one.
+    fn refuses(&self, target: &Target) -> bool {
+        self.pattern.matches(&target.host) && self.port.is_none_or(|port| port == target.port)
+    }
+
+    fn allows_port(&self, target: &Target) -> bool {
+        self.port.unwrap_or(target.usual_port) == target.port
+    }
+}
+
+impl Pattern {
+    fn matches(&self, host: &TargetHost) -> bool {
+        match (self, host) {
+            (Pattern::Exact(exact), host) => exact == host,
+            (Pattern::Under(domain), TargetHost::Name(name)) => name
+                .strip_suffix(domain.as_str())
+                .is_some_and(|start| start.len() > 1 && start.ends_with('.')),
+            (Pattern::Under(_), TargetHost::Address(_)) => false,
+        }
+    }
+}
