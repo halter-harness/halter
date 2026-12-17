@@ -43,7 +43,6 @@ pub(crate) const LEFT_OUT_PART_SAVED_LINE: &str =
 pub(crate) const LEFT_OUT_NOT_SAVED_LINE: &str =
     "[{bytes} bytes left out. The full output was not saved: {reason}]";
 
-/// The reason given when the session's files already hold its limit.
 /// The variable a command starts with that stops git from asking for a password it cannot be
 /// given.
 pub(crate) const GIT_PROMPT_VARIABLE: &str = "GIT_TERMINAL_PROMPT";
@@ -52,6 +51,7 @@ pub(crate) const GIT_PROMPT_VARIABLE: &str = "GIT_TERMINAL_PROMPT";
 /// file instead, so a non-interactive bash still runs it.
 pub(crate) const BASH_STARTUP_VARIABLE: &str = "BASH_ENV";
 
+/// The reason given when the session's files already hold its limit.
 pub(crate) const SESSION_LIMIT_REASON: &str = "the session's limit for saved output is reached";
 
 /// The reason given when the disk is nearly full.
