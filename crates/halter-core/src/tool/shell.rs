@@ -400,14 +400,10 @@ impl Shell {
             .env(GIT_PROMPT_VARIABLE, "0")
             .env(OUTPUTS_VARIABLE, self.outputs.path())
             .process_group(0);
-<<<<<<< HEAD
         // A sandboxed command starts from the clean environment, which holds no startup script.
         if let Launch::Plain = self.launch
             && let Some(startup) = std::env::var_os(BASH_STARTUP_VARIABLE)
         {
-=======
-        if let Some(startup) = std::env::var_os(BASH_STARTUP_VARIABLE) {
->>>>>>> origin/main
             bash.arg(startup);
         }
         let bash_process = bash.spawn().map_err(could_not_start)?;

@@ -14,16 +14,12 @@ use crate::model::{ModelClient, ModelFailure, StopReason};
 use crate::policy::Policy;
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
-<<<<<<< HEAD
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Parts, SessionError, SessionHandle, boundary_with_sandbox, end_after, os_sandbox, spawn,
     workspace_folder,
 };
-=======
-use crate::session::{Parts, SessionError, SessionHandle, end_after, spawn, workspace_folder};
->>>>>>> origin/main
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, EditPlan, plan_edit, temporary_path};
@@ -51,12 +47,9 @@ pub struct ResumeSetup<C> {
     pub policy: Policy,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
-<<<<<<< HEAD
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
-=======
->>>>>>> origin/main
 }
 
 impl StoppedSession {
@@ -147,11 +140,7 @@ where
         | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
     let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
-<<<<<<< HEAD
     let boundary = changed_boundary(&manifest, &setup, &hidden_env, sandbox.as_ref());
-=======
-    let boundary = changed_boundary(&manifest, &setup, &hidden_env);
->>>>>>> origin/main
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
@@ -165,10 +154,7 @@ where
         id: manifest.session_id,
         workspace,
         hidden_env,
-<<<<<<< HEAD
         sandbox,
-=======
->>>>>>> origin/main
         limits: setup.limits,
         prices: manifest.profile.price_usd_per_million_tokens,
         clock: setup.clock,
@@ -186,7 +172,6 @@ fn changed_boundary<C>(
     manifest: &Manifest,
     setup: &ResumeSetup<C>,
     hidden_env: &[String],
-<<<<<<< HEAD
     sandbox: Option<&SessionSandbox>,
 ) -> Option<Box<Boundary>> {
     let first = manifest.boundary.as_ref()?;
@@ -198,15 +183,6 @@ fn changed_boundary<C>(
             &setup.environment_names,
         ),
         sandbox,
-=======
-) -> Option<Box<Boundary>> {
-    let first = manifest.boundary.as_ref()?;
-    let now = session_boundary(
-        first.sandbox,
-        &setup.policy,
-        hidden_env,
-        &setup.environment_names,
->>>>>>> origin/main
     );
     (now != *first).then(|| Box::new(now))
 }

@@ -18,11 +18,8 @@ mod prompt_text;
 mod resume;
 mod run;
 mod sandbox_choice;
-<<<<<<< HEAD
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
-=======
->>>>>>> origin/main
 mod signals;
 mod text_log;
 mod ui;
