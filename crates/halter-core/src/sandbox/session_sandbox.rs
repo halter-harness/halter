@@ -199,7 +199,7 @@ mod tests {
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         };
-        let program = SandboxProgram {
+        let program = SandboxProgram::Bubblewrap {
             program: PathBuf::from("/usr/bin/bwrap"),
             version: "bubblewrap 0.9.0".to_owned(),
             entry: PathBuf::from("/usr/bin/halter"),
