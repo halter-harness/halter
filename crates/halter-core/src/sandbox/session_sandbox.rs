@@ -361,12 +361,7 @@ mod tests {
         // until the shell is gone.
         let outputs = OutputFolder::new(Path::new("/no-such-root/outputs"), OutputLimits::DEFAULT);
         let shell = sandbox.shell(PathBuf::from("/no-such-root/work"), outputs);
-        let proxy = Arc::downgrade(
-            sandbox
-                .proxy
-                .as_ref()
-                .expect("a Seatbelt session has a proxy"),
-        );
+        let proxy = Arc::downgrade(&sandbox.proxy);
         drop(sandbox);
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
         drop(shell);
