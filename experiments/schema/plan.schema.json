@@ -150,7 +150,12 @@
             "required": ["count", "over", "answers"],
             "properties": {
               "count": { "type": "string", "minLength": 1, "description": "What is counted, such as the commands with a finding." },
-              "over": { "type": "string", "minLength": 1, "description": "The inputs it is counted over, by their names." },
+              "over": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 },
+                "description": "The inputs it is counted over, each by its name in inputs."
+              },
               "answers": { "type": "string", "minLength": 1, "description": "The question the count answers." }
             }
           }

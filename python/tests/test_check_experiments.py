@@ -194,6 +194,16 @@ def test_measurement_plan_with_no_stop_rule_passes(experiments: Path):
         ("cost_cap_usd = 0\n", "", "cost_cap_usd"),
         ('answers = "How often the checker would stop ordinary work"\n', "", "answers"),
         ("cost_cap_usd = 0", "cost_cap_usd = 0\ntries_per_task = 3", "tries_per_task"),
+        ('title = "Count the example', 'title = "" # "', "title"),
+        ('hypothesis = "The example', 'hypothesis = "" # "', "hypothesis"),
+        ('stop_rule = "More', 'stop_rule = "" # "', "stop_rule"),
+        ('count = "Commands with a finding"', 'count = ""', "count"),
+        ('over = ["example commands"]', "over = []", "over"),
+        ('over = ["example commands"]', 'over = [""]', "over"),
+        ('source = "github.com/example/example-commands"', 'source = ""', "source"),
+        ('pin = "0123', 'pin = "" # "', "pin"),
+        ('name = "example commands"', 'name = "example commands"\nsize = 3', "size"),
+        ('answers = "How', 'unit = "commands"\nanswers = "How', "unit"),
     ],
 )
 def test_measurement_plan_missing_or_breaking_a_field_is_reported(
@@ -212,6 +222,35 @@ def test_measurement_plan_with_no_counts_or_inputs_is_reported(experiments: Path
     found = problems_of(experiments)
     assert "'counts' is a required property" in found
     assert "'inputs' is a required property" in found
+
+
+def test_measurement_plan_with_empty_counts_or_inputs_is_reported(experiments: Path):
+    use_plan_without_result(experiments, "measurement.toml")
+    path = experiments / NAME / "plan.toml"
+    text = path.read_text()
+    path.write_text(text[: text.index("[[counts]]")] + "counts = []\ninputs = []\n")
+    found = problems_of(experiments)
+    assert "counts: [] should be non-empty" in found
+    assert "inputs: [] should be non-empty" in found
+
+
+def test_a_count_over_an_input_the_plan_does_not_pin_is_reported(experiments: Path):
+    use_plan_without_result(experiments, "measurement.toml")
+    edit_plan(
+        experiments, 'over = ["example commands"]', 'over = ["example commands", "real ones"]'
+    )
+    assert (
+        "counts 'Commands with a finding' over 'real ones', which is not one of its inputs"
+        in problems_of(experiments)
+    )
+
+
+def test_an_input_named_twice_is_reported(experiments: Path):
+    use_plan_without_result(experiments, "measurement.toml")
+    path = experiments / NAME / "plan.toml"
+    text = path.read_text()
+    path.write_text(text + text[text.index("[[inputs]]") :])
+    assert "names the input 'example commands' more than once" in problems_of(experiments)
 
 
 def test_result_of_a_measurement_plan_is_reported(experiments: Path):

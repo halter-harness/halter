@@ -8,7 +8,7 @@ cost_cap_usd = 0
 
 [[counts]]
 count = "Commands with a finding"
-over = "example commands"
+over = ["example commands"]
 answers = "How often the checker would stop ordinary work"
 
 [[inputs]]
