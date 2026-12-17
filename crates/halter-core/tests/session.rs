@@ -116,6 +116,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         profile_defaults: None,
         sandbox: SandboxSetting::Outside,
         policy: Policy::default(),
+        environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
     }
 }
 

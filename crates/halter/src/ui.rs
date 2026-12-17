@@ -46,6 +46,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
+use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::policy_file::check_policy;
@@ -125,6 +126,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         profile_defaults,
         sandbox,
         policy,
+        environment_names: environment_names(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

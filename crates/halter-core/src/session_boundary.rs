@@ -1,6 +1,5 @@
 //! Works out the boundary a session's commands run under, for line 0 and for a resume.
 
-use std::ffi::OsString;
 use std::path::Path;
 
 use crate::boundary::{Boundary, BoundaryRule, EnvironmentNames, PolicyFile, Rule};
@@ -18,7 +17,7 @@ pub(crate) fn session_boundary(
     sandbox: SandboxSetting,
     policy: &Policy,
     hidden_env: &[String],
-    environment: impl IntoIterator<Item = OsString>,
+    environment: &[String],
 ) -> Boundary {
     Boundary {
         sandbox,
@@ -42,18 +41,14 @@ pub(crate) fn session_boundary(
 }
 
 /// The names commands start with and the names held back, each sorted with no repeats.
-fn environment_names(
-    hidden_env: &[String],
-    environment: impl IntoIterator<Item = OsString>,
-) -> EnvironmentNames {
+fn environment_names(hidden_env: &[String], environment: &[String]) -> EnvironmentNames {
     let mut passed = vec![GIT_PROMPT_VARIABLE.to_owned(), OUTPUTS_VARIABLE.to_owned()];
     let mut held_back = Vec::new();
     for name in environment {
-        let name = name.to_string_lossy().into_owned();
-        if name == BASH_STARTUP_VARIABLE || hidden_env.contains(&name) {
-            held_back.push(name);
+        if name == BASH_STARTUP_VARIABLE || hidden_env.contains(name) {
+            held_back.push(name.clone());
         } else {
-            passed.push(name);
+            passed.push(name.clone());
         }
     }
     passed.sort();
@@ -96,15 +91,15 @@ fn path_text(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    fn names(list: &[&str]) -> Vec<OsString> {
-        list.iter().map(OsString::from).collect()
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|&name| name.to_owned()).collect()
     }
 
     #[test]
     fn the_key_and_the_bash_start_up_file_are_held_back_and_the_rest_passed_in_order() {
         let environment = names(&["PATH", "EXAMPLE_API_KEY", "BASH_ENV", "HOME", "PATH"]);
 
-        let found = environment_names(&["EXAMPLE_API_KEY".to_owned()], environment);
+        let found = environment_names(&["EXAMPLE_API_KEY".to_owned()], &environment);
 
         assert_eq!(
             found,
@@ -120,14 +115,14 @@ mod tests {
 
     #[test]
     fn a_hidden_name_that_is_not_set_is_not_listed_as_held_back() {
-        let found = environment_names(&["EXAMPLE_API_KEY".to_owned()], names(&["PATH"]));
+        let found = environment_names(&["EXAMPLE_API_KEY".to_owned()], &names(&["PATH"]));
 
-        assert!(found.held_back.is_empty());
+        assert_eq!(found.held_back, Vec::<String>::new());
     }
 
     #[test]
     fn halters_own_variables_are_listed_once_when_its_environment_holds_them_too() {
-        let found = environment_names(&[], names(&["HALTER_OUTPUTS"]));
+        let found = environment_names(&[], &names(&["HALTER_OUTPUTS"]));
 
         assert_eq!(found.passed, ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS"]);
     }

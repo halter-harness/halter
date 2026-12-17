@@ -39,6 +39,8 @@ pub struct ResumeSetup<C> {
     /// The policy read again for the session's workspace. The `session_resumed` line records
     /// the boundary it makes when that differs from line 0's.
     pub policy: Policy,
+    /// The names of the variables in this process's environment, for the same comparison.
+    pub environment_names: Vec<String>,
 }
 
 impl StoppedSession {
@@ -123,12 +125,13 @@ where
         | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
     let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
+    let boundary = changed_boundary(&manifest, &setup, &hidden_env);
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt,
         limits: setup.limits,
-        boundary: changed_boundary(&manifest, &setup.policy, &hidden_env),
+        boundary,
     };
     let parts = Parts {
         record: reopened.record,
@@ -149,17 +152,17 @@ where
 /// The boundary this process runs the session under, when line 0 records one and this one
 /// differs from it. The sandbox setting stays line 0's, so only the policy and the environment
 /// can change.
-fn changed_boundary(
+fn changed_boundary<C>(
     manifest: &Manifest,
-    policy: &Policy,
+    setup: &ResumeSetup<C>,
     hidden_env: &[String],
 ) -> Option<Box<Boundary>> {
     let first = manifest.boundary.as_ref()?;
     let now = session_boundary(
         first.sandbox,
-        policy,
+        &setup.policy,
         hidden_env,
-        std::env::vars_os().map(|(name, _)| name),
+        &setup.environment_names,
     );
     (now != *first).then(|| Box::new(now))
 }

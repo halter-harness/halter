@@ -3,6 +3,7 @@
 
 mod adapter;
 mod drive;
+mod environment_names;
 mod exit;
 mod halter_home;
 mod meter;

@@ -298,9 +298,9 @@ fn a_run_with_no_policy_file_records_the_outside_sandbox_and_no_rules() {
     assert_eq!(output.status.code(), Some(0));
     let boundary = first_boundary(&scratch);
     assert_eq!(boundary.sandbox, SandboxSetting::Outside);
-    assert!(boundary.rules.is_empty());
-    assert!(boundary.policy_files.is_empty());
-    assert!(boundary.allowed_hosts.is_empty());
+    assert_eq!(boundary.rules, Vec::new());
+    assert_eq!(boundary.policy_files, Vec::new());
+    assert_eq!(boundary.allowed_hosts, Vec::<String>::new());
 }
 
 #[test]

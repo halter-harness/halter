@@ -10,6 +10,7 @@ use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session}
 
 use crate::adapter::Adapter;
 use crate::drive::run_session;
+use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
 use crate::policy_file::check_policy;
@@ -40,6 +41,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         halter: build_info(),
         clock: SystemClock,
         policy,
+        environment_names: environment_names(),
     };
     let earlier = stopped.lines().to_vec();
     Ok(run_session(

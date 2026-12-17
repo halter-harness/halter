@@ -70,6 +70,9 @@ pub struct SessionSetup<C> {
     pub sandbox: SandboxSetting,
     /// The policy read for the workspace, which line 0 records with the sandbox.
     pub policy: Policy,
+    /// The names of the variables in Halter's environment, which line 0 records as passed to
+    /// commands or held back.
+    pub environment_names: Vec<String>,
 }
 
 /// What a session tells its client.
@@ -366,7 +369,7 @@ fn create<C: Clock, M>(
         setup.sandbox,
         &setup.policy,
         &hidden_env,
-        std::env::vars_os().map(|(name, _)| name),
+        &setup.environment_names,
     ));
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {

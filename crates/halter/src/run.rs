@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::adapter::Adapter;
 use crate::drive::run_session;
+use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
@@ -52,6 +53,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         profile_defaults,
         sandbox,
         policy,
+        environment_names: environment_names(),
     };
     Ok(run_session(
         || start(setup, prompt, model),
