@@ -11,7 +11,7 @@ The same Halter build ran as both arms, one try each, on the first 6 development
 | Terminal-Bench 2.1 | 5 of 6 | 6 of 6 |
 | DeepSWE v1.1 | 5 of 6 | 5 of 6 |
 
-The arms split on two tasks: `terminal-bench/bn-fit-modify` (baseline 0, candidate 1) and `datacurve/quill-shared-toolbar-focus` (baseline 0, candidate 1). On DeepSWE the candidate's one fail is `datacurve/pwntools-tube-multiplexing`, below.
+The arms split on three tasks: `terminal-bench/bn-fit-modify` and `datacurve/quill-shared-toolbar-focus` went to the candidate, and `datacurve/pwntools-tube-multiplexing` went to the baseline, after the candidate's grader timed out (below). Three one-try flips in 12 tasks between two identical builds is the noise the larger runs are planned against.
 
 ## Cost and time
 
@@ -31,4 +31,5 @@ Halter's own cost meter and `result.json` both price tokens at DeepSeek's peak p
 
 - The batch command carries a comparison from plan to result on a fresh server, uploads every job and deletes the server.
 - Both arms of a task ran side by side under their own names, the sealed DeepSWE trials reached the model, and all 24 traces pass Harbor's trajectory check.
+- The relabelling check kept 12.95% of its random deals of the two arms, against about 5% for a sound keep rule. With 12 tasks and three flips, most relabelled differences are 0 and the paired-t interval swings with each deal, so this says little about the rule at full size. The baseline run of Halter against itself, at full size and three tries, is the check that counts: it passes when 3% to 7% of the deals are kept.
 - Terminal-Bench 2.1's development tasks are close to solved for this model: 11 of 12 here. The larger runs will find most of their signal on DeepSWE.
