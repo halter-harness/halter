@@ -8,9 +8,10 @@
 # the datasets of its split file, and starts Phoenix, which files every trial as it ends. The jobs
 # are planned here, so a plan that can't run is refused before anything starts. Phoenix listens
 # only on this machine: see it with `ssh -L 6006:localhost:6006 root@<server>`, then open
-# http://localhost:6006. Then the batch starts itself again as a
-# systemd unit, so it keeps going when the SSH session ends or Ctrl+C is pressed, and a deadline
-# timer ends the batch if it hangs. Each job runs, then gets its one resume, and then
+# http://localhost:6006. Harbor stops a job when Phoenix fails part way, and the job's resume runs
+# the trials it cancelled, without Phoenix if it still does not answer. Then the batch starts
+# itself again as a systemd unit, so it keeps going when the SSH session ends or Ctrl+C is
+# pressed, and a deadline timer ends the batch if it hangs. Each job runs, then gets its one resume, and then
 # halter-end-batch uploads every job to Harbor Hub and deletes the server.
 # Follow it with: journalctl -u halter-batch -f
 
@@ -30,26 +31,41 @@ deadline=40h
 
 export PATH="/root/.local/bin:/root/.cargo/bin:$PATH"
 
-# A static build of one commit, made in a copy of the repo at that commit.
+# A static build of one commit, made in a copy of the repo at that commit. The binary is moved
+# into place only when whole, so a build cut short is made again on the next run.
 build_halter() {
-  local commit="$1" machine tree
+  local commit="$1" machine target
   machine="$(uname -m)"
-  if [ -x "$builds/$commit/halter-linux-$machine" ]; then
+  target="$builds/$commit/halter-linux-$machine"
+  if [ -x "$target" ]; then
     return
   fi
-  tree="$(mktemp -d)"
-  git -C "$repo" worktree add --quiet --detach "$tree" "$commit"
   (
+    tree="$(mktemp -d)"
+    trap 'cd /; git -C "$repo" worktree remove --force "$tree"; rm -rf "$tree"' EXIT
+    git -C "$repo" worktree add --quiet --detach "$tree" "$commit"
     cd "$tree"
     # The copy's own rust-toolchain.toml picks the compiler, so the target goes on that one.
     rustup target add "$machine-unknown-linux-musl"
     # The TLS library compiles C code, which has to link against musl too.
     env "CC_${machine}_unknown_linux_musl=musl-gcc" \
       cargo build --release --locked -p halter-harness --target "$machine-unknown-linux-musl"
+    mkdir -p "$builds/$commit"
+    cp "target/$machine-unknown-linux-musl/release/halter" "$target.partial"
+    mv "$target.partial" "$target"
   )
-  mkdir -p "$builds/$commit"
-  cp "$tree/target/$machine-unknown-linux-musl/release/halter" "$builds/$commit/halter-linux-$machine"
-  git -C "$repo" worktree remove --force "$tree"
+}
+
+# One dataset's task folders, kept under its name and version and moved into place only when
+# Harbor has downloaded all of it.
+download_dataset() {
+  local name="$1" version="$2" folder="$datasets/$1@$2"
+  if [ -d "$folder" ]; then
+    return
+  fi
+  rm -rf "$folder.partial"
+  (cd "$repo/python" && uv run harbor download "$name@$version" -o "$folder.partial")
+  mv "$folder.partial" "$folder"
 }
 
 # The builds and task folders a comparison needs, as halter-plan-jobs options in fetched_options.
@@ -57,16 +73,19 @@ fetch_inputs() {
   local needs kind first second third
   fetched_options=()
   needs="$(cd "$repo/python" && uv run python -m halter_harness.batch_inputs "$1")"
+  # Only a comparison calls a model, and with no key every one of its trials would fail.
+  if [ -n "$needs" ] && [ ! -s "$model_settings" ]; then
+    echo "No model key in $model_settings: run scripts/server-setup.sh again" >&2
+    exit 1
+  fi
   while read -r kind first second third; do
     case "$kind" in
       build)
         build_halter "$first"
         ;;
       dataset)
-        if [ ! -d "$datasets/$first" ]; then
-          (cd "$repo/python" && uv run harbor download "$second@$third" -o "$datasets/$first")
-        fi
-        fetched_options+=(--tasks "$first" "$datasets/$first/${second#*/}")
+        download_dataset "$second" "$third"
+        fetched_options+=(--tasks "$first" "$datasets/$second@$third/${second#*/}")
         ;;
       "") ;;
       *)
@@ -101,13 +120,30 @@ plan_batch() {
   done
 }
 
+# Whether Phoenix answers within a minute, starting its container again if it stopped.
+phoenix_answers() {
+  docker start halter-phoenix >/dev/null 2>&1 || true
+  local second
+  for second in $(seq 60); do
+    if curl --silent --fail --output /dev/null http://127.0.0.1:6006/; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 start_phoenix() {
   if ! grep -q -- '--plugin arize-phoenix' "$commands_file"; then
     return
   fi
-  if [ -z "$(docker ps --quiet --filter name=^halter-phoenix$)" ]; then
+  if [ -z "$(docker ps --all --quiet --filter name=^halter-phoenix$)" ]; then
     docker run --detach --name halter-phoenix --restart unless-stopped \
       --publish 127.0.0.1:6006:6006 "$phoenix_image"
+  fi
+  if ! phoenix_answers; then
+    echo "Phoenix did not answer on 127.0.0.1:6006 within a minute" >&2
+    exit 1
   fi
 }
 
@@ -138,7 +174,12 @@ run_batch() {
       job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$command")"
       uv run python -m halter_harness.unstarted_trials "$job" </dev/null || true
     fi
-    echo "== $command"
+    if [[ " $command " == *" --plugin arize-phoenix "* ]] && ! phoenix_answers; then
+      # The plugin calls Phoenix when a job starts and fails the job if it can't.
+      read -ra words <<<"${command/ --plugin arize-phoenix/}"
+      echo "== Phoenix does not answer, so this job runs without it"
+    fi
+    echo "== ${words[*]}"
     # A job that fails as a whole is named and the batch goes on, since the jobs that did run
     # are still worth keeping and the server is billed by the hour.
     uv run --group phoenix "${words[@]}" </dev/null || echo "== failed with status $?: $command"
