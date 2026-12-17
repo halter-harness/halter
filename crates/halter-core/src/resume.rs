@@ -18,11 +18,12 @@ use crate::model::{ModelClient, ModelFailure, StopReason};
 use crate::policy::Policy;
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
+use crate::reviewer::Reviewer;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Asked, Parts, SessionError, SessionHandle, StartingCall, boundary_with_sandbox, end_after,
-    gate_environment, os_sandbox, spawn, workspace_folder,
+    Asked, Parts, Review, SessionError, SessionHandle, StartingCall, boundary_with_sandbox,
+    end_after, gate_environment, os_sandbox, review_setup, spawn, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -124,6 +125,7 @@ pub fn resume<C, M>(
     mut setup: ResumeSetup<C>,
     prompt: Option<String>,
     model: M,
+    reviewer: Option<Reviewer<M>>,
 ) -> Result<SessionHandle, SessionError>
 where
     C: Clock + 'static,
@@ -144,9 +146,10 @@ where
             .as_ref()
             .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
         let sandbox = os_sandbox(setting, given_sandbox)?;
-        Ok((step, workspace, setting, sandbox))
+        let review = review_setup(setup.when_asked, setting, &setup.policy, reviewer)?;
+        Ok((step, workspace, setting, sandbox, review))
     });
-    let (step, workspace, setting, sandbox) = match checked {
+    let (step, workspace, setting, sandbox, review) = match checked {
         Ok(checked) => checked,
         Err(refused) => {
             keep_cut_count(&mut reopened, &setup)?;
@@ -164,7 +167,13 @@ where
         | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
     let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
-    let boundary = changed_boundary(&manifest, &setup, &hidden_env, sandbox.as_ref());
+    let boundary = changed_boundary(
+        &manifest,
+        &setup,
+        &hidden_env,
+        sandbox.as_ref(),
+        review.as_ref(),
+    );
     let gate = CallGate {
         sandbox: setting,
         when_asked: setup.when_asked,
@@ -193,6 +202,7 @@ where
         prices: manifest.profile.price_usd_per_million_tokens,
         clock: setup.clock,
         model,
+        review,
     };
     Ok(spawn(parts, move |mut session| async move {
         session.resume(resumed, step).await
@@ -200,9 +210,9 @@ where
 }
 
 /// Answers the question the record waits on with `given`, or else with the `refuse` or
-/// `allow` setting. Fails with `WaitingForDecision` when a question is open and nothing
-/// answers it, and with `DecisionDoesNotFit` when `given` names another call or no question is
-/// open.
+/// `allow` setting. Under `review` the question stays open for the reviewer. Fails with
+/// `WaitingForDecision` when a question is open and nothing answers it, and with
+/// `DecisionDoesNotFit` when `given` names another call or no question is open.
 fn answer_open_question(
     step: &mut Step,
     given: Option<ResumeDecision>,
@@ -215,9 +225,9 @@ fn answer_open_question(
     let open = not_started
         .iter_mut()
         .find_map(|StartingCall { call, asked }| match asked {
-            Asked::Open { findings, asked_at } => {
-                Some((call.id.clone(), findings.clone(), *asked_at, asked))
-            }
+            Asked::Open {
+                findings, asked_at, ..
+            } => Some((call.id.clone(), findings.clone(), *asked_at, asked)),
             Asked::Nothing
             | Asked::Allowed
             | Asked::Refused { .. }
@@ -235,7 +245,9 @@ fn answer_open_question(
             let decided = match when_asked {
                 WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
                 WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
-                WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => {
+                // The call is put to the reviewer when it runs, unless it already answered.
+                WhenAsked::Review => return Ok(()),
+                WhenAsked::Ask | WhenAsked::Wait => {
                     return Err(SessionError::WaitingForDecision {
                         call_id,
                         finding: findings_text(&findings),
@@ -271,11 +283,12 @@ fn answer_open_question(
 /// The boundary this process runs the session under, when line 0 records one and this one
 /// differs from it. The sandbox setting stays line 0's, so only the policy and the environment
 /// can change.
-fn changed_boundary<C>(
+fn changed_boundary<C, M>(
     manifest: &Manifest,
     setup: &ResumeSetup<C>,
     hidden_env: &[String],
     sandbox: Option<&SessionSandbox>,
+    review: Option<&Review<M>>,
 ) -> Option<Box<Boundary>> {
     let first = manifest.boundary.as_ref()?;
     let mut now = boundary_with_sandbox(
@@ -290,6 +303,7 @@ fn changed_boundary<C>(
     );
     // The search runs when a session starts, so a resume keeps what it found.
     now.credential_files.clone_from(&first.credential_files);
+    now.reviewer = review.map(|review| review.reviewer.described(&manifest.profile.model.id));
     (now != *first).then(|| Box::new(now))
 }
 
@@ -591,8 +605,8 @@ fn take_approval<'a>(
         _ => return Ok(Asked::Nothing),
     };
     rest.next();
-    if matches!(rest.peek().map(|line| &line.entry), Some(Entry::ApprovalReviewed { call_id, .. }) if ours(call_id))
-    {
+    let reviewed = matches!(rest.peek().map(|line| &line.entry), Some(Entry::ApprovalReviewed { call_id, .. }) if ours(call_id));
+    if reviewed {
         rest.next();
     }
     let asked = match rest.peek().map(|line| &line.entry) {
@@ -608,7 +622,13 @@ fn take_approval<'a>(
                 decided_by: *decided_by,
             },
         },
-        None => return Ok(Asked::Open { findings, asked_at }),
+        None => {
+            return Ok(Asked::Open {
+                findings,
+                asked_at,
+                reviewed,
+            });
+        }
         Some(_) => return Err("a question is followed by a line that does not answer it"),
     };
     rest.next();
@@ -1379,6 +1399,7 @@ mod tests {
                 Asked::Open {
                     findings: call_3_findings(),
                     asked_at: record[12].ts,
+                    reviewed: last_seq == 13,
                 },
                 "after line {last_seq}"
             );

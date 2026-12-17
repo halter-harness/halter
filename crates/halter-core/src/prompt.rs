@@ -53,13 +53,14 @@ fn sandbox_prompt(platform_line: &str) -> String {
 mod tests {
     use super::*;
     use crate::call_gate::{
-        FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_USER,
-        REFUSED_WITH_NOBODY_TO_ASK,
+        FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
+        REFUSED_BY_THE_USER, REFUSED_WITH_NOBODY_TO_ASK,
     };
     use crate::model::CLEARED_LINE;
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
+    use crate::reviewer::REVIEWER_INSTRUCTIONS;
     use crate::tool::shell::{
         DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
         LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, SESSION_LIMIT_REASON,
@@ -135,12 +136,20 @@ mod tests {
                 REFUSED_BY_THE_USER.as_bytes().to_vec(),
             ),
             (
+                "Refusal by the reviewer",
+                REFUSED_BY_THE_REVIEWER.as_bytes().to_vec(),
+            ),
+            (
                 "Refusal after a stop",
                 REFUSED_BY_A_STOP.as_bytes().to_vec(),
             ),
             (
                 "Gate finding phrases, one per line",
                 FINDING_PHRASES.join("\n").into_bytes(),
+            ),
+            (
+                "Reviewer instructions",
+                REVIEWER_INSTRUCTIONS.as_bytes().to_vec(),
             ),
         ]
     }

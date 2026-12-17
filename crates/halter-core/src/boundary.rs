@@ -43,6 +43,23 @@ pub struct Boundary {
     /// the session started. Empty in a record written before the search existed.
     #[serde(default)]
     pub credential_files: CredentialFiles,
+    /// The reviewer that answers under the `review` setting, or none when no reviewer was set
+    /// up for the session.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "BoundaryReviewer")]
+    pub reviewer: Option<BoundaryReviewer>,
+}
+
+/// The reviewer a session was set up with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoundaryReviewer {
+    /// The reviewer's profile file, as the policy names it.
+    pub profile: String,
+    /// The model the profile names.
+    pub model: String,
+    /// Whether it is the session's own model, which reviews its own commands less well.
+    pub session_model: bool,
 }
 
 /// The program that builds the sandbox.

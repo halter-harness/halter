@@ -186,6 +186,7 @@ impl Running {
             setup(scratch, limits, clock),
             "make the failing test in tests/test_dates.py pass".to_owned(),
             model,
+            None,
         )
         .expect("the session starts");
         Running {
@@ -211,6 +212,7 @@ impl Running {
             setup,
             "make the failing test in tests/test_dates.py pass".to_owned(),
             model,
+            None,
         )
         .expect("the session starts");
         Running {
@@ -595,6 +597,7 @@ async fn the_values_filled_into_the_profile_are_named_in_line_0() {
         setup,
         "say hello".to_owned(),
         ScriptedModel::new(vec![done("hello")]),
+        None,
     )
     .expect("the session starts");
     let ended = Running {
@@ -1519,7 +1522,7 @@ async fn a_workspace_that_is_not_a_folder_is_refused_before_anything_is_made() {
     let mut setup = setup(&scratch, limits(), &clock());
     setup.workspace = scratch.workspace().join("src/dates.py");
 
-    let refused = start(setup, "hello".to_owned(), ScriptedModel::new(vec![]));
+    let refused = start(setup, "hello".to_owned(), ScriptedModel::new(vec![]), None);
 
     assert!(matches!(refused, Err(SessionError::Workspace { .. })));
     assert!(!scratch.sessions().exists());

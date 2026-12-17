@@ -83,9 +83,11 @@ pub(crate) fn status_page_lines(
     lines.push(table_row(&("turn".to_owned(), faint), &headings, shown));
     lines.push(Line::default());
     for (index, (row, number)) in rows.iter().zip(&numbers).enumerate() {
-        let cache_read_before = rows[..index]
-            .iter()
-            .any(|earlier| earlier.cache_read_share.is_some_and(|share| share > 0.0));
+        // The reviewer's cache is its own, so its reads say nothing about the session's.
+        let cache_read_before = rows[..index].iter().any(|earlier| {
+            earlier.outcome != CallOutcome::Review
+                && earlier.cache_read_share.is_some_and(|share| share > 0.0)
+        });
         let cells = cells(row, cache_read_before, theme);
         lines.push(table_row(
             &(number.to_string(), Style::new().fg(theme.quiet)),
@@ -154,12 +156,17 @@ pub(crate) fn status_page_lines(
 }
 
 /// Each row's turn, counted from 1 across the whole session. A call retried after a failed
-/// or stopped one shares its turn's number, and a call after a reply always starts a turn.
+/// or stopped one shares its turn's number, and a call after a reply always starts a turn. A
+/// review shares the number of the turn whose call it answered about.
 fn turn_numbers(rows: &[MeterRow]) -> Vec<usize> {
     let mut numbers = Vec::with_capacity(rows.len());
     let mut last: Option<&MeterRow> = None;
     let mut number = 0;
     for row in rows {
+        if row.outcome == CallOutcome::Review {
+            numbers.push(number);
+            continue;
+        }
         let retry = last.is_some_and(|last| {
             last.outcome != CallOutcome::Reply && (last.prompt, last.turn) == (row.prompt, row.turn)
         });
@@ -181,6 +188,7 @@ fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String,
     let from_cache = match (row.outcome, row.cache_read_share) {
         (CallOutcome::Failed, _) => ("failed".to_owned(), Style::new().fg(theme.red)),
         (CallOutcome::Stopped, _) => ("stopped".to_owned(), quiet),
+        (CallOutcome::Review, _) => ("review".to_owned(), quiet),
         (CallOutcome::Reply, None) => empty(),
         (CallOutcome::Reply, Some(share)) => match row.cold {
             Some(_) => (

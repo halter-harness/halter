@@ -20,9 +20,13 @@ use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
+use crate::price_list;
 use crate::prompt_text::read_prompt;
+use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_of_same_model};
+use crate::run::utc_day;
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{ResumeArgs, build_info};
+use halter_core::clock::Clock;
 
 /// Resumes a session with the model its record names, and says how the prompt ended.
 pub(crate) fn resume(args: ResumeArgs) -> Outcome {
@@ -50,6 +54,15 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     warn_of_allow(when_asked, sandbox);
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
+    let now = SystemClock.now();
+    let reviewer = reviewer(
+        when_asked,
+        &policy,
+        fallback(args.when_asked, Answering::Later),
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
+    warn_of_same_model(reviewer.as_ref(), &stopped.manifest().profile.model.id);
     let setup = ResumeSetup {
         limits,
         halter: build_info(),
@@ -64,7 +77,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let earlier = stopped.lines().to_vec();
     let session_id = args.session_id;
     let outcome = run_session(
-        || resume_session(stopped, setup, prompt, model),
+        || resume_session(stopped, setup, prompt, model, reviewer),
         args.common.output,
         earlier,
     );
@@ -101,7 +114,7 @@ fn prepare(
         session_id: &manifest.session_id,
         profile: &profile,
     };
-    let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env)?;
     Ok((policy, sandbox))
 }

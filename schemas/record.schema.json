@@ -925,6 +925,10 @@
             "type": "string"
           }
         },
+        "reviewer": {
+          "description": "The reviewer that answers under the `review` setting, or none when no reviewer was set\nup for the session.",
+          "$ref": "#/$defs/BoundaryReviewer"
+        },
         "rules": {
           "description": "The user's and the project's rules, each with the file it came from.",
           "type": "array",
@@ -969,6 +973,29 @@
         "rules",
         "policy_files",
         "environment"
+      ]
+    },
+    "BoundaryReviewer": {
+      "description": "The reviewer a session was set up with.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "The model the profile names.",
+          "type": "string"
+        },
+        "profile": {
+          "description": "The reviewer's profile file, as the policy names it.",
+          "type": "string"
+        },
+        "session_model": {
+          "description": "Whether it is the session's own model, which reviews its own commands less well.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "profile",
+        "model",
+        "session_model"
       ]
     },
     "BoundaryRule": {

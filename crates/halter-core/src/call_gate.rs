@@ -23,6 +23,11 @@ pub(crate) const REFUSED_BY_THE_USER: &str = "Halter did not run this command. I
 and the user refused it. Do not try another way to do the same thing; ask the user how to go \
 on.";
 
+/// The result of a call the reviewer model refused. `{finding}` is filled in.
+pub(crate) const REFUSED_BY_THE_REVIEWER: &str = "Halter did not run this command. It \
+{finding}, and the reviewer the user chose refused it. Do not try another way to do the same \
+thing; tell the user what you wanted to do.";
+
 /// The result of a call whose question was open when the prompt was stopped.
 pub(crate) const REFUSED_BY_A_STOP: &str = "Halter did not run this command: the prompt was stopped while it waited for the user's answer.";
 
