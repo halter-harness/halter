@@ -24,6 +24,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       # Installs the Rust version rust-toolchain.toml names, with rustfmt and clippy.
       - run: rustup toolchain install
+      # The sandbox tests run commands in bubblewrap. Ubuntu 24.04 and later stop it from making
+      # its namespaces unless this AppArmor setting is off; the README gives users the same fix.
+      - run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Keeps the compiled dependencies between runs, so a run compiles only Halter's own crates.
       # A new toolchain or a changed Cargo.lock starts a new entry from the closest older one.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
