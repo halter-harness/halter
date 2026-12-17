@@ -359,6 +359,9 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::ToolCallFinished { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalReviewed { .. }
+        | Entry::ApprovalDecided { .. }
         | Entry::PromptEnded { .. } => None,
     });
     match last_attempt {

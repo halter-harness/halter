@@ -70,6 +70,9 @@ pub(crate) fn prompt_and_session_totals(
             | Entry::ToolCallFinished { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalReviewed { .. }
+            | Entry::ApprovalDecided { .. }
             | Entry::PromptEnded { .. } => {}
         }
     }

@@ -1,5 +1,6 @@
 //! The plain log a person reads along with: one or a few lines of text for each recorded line.
 
+use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
 use halter_core::event::{EndReason, Entry, Line, Totals};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -33,6 +34,19 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             format!("model call stopped on attempt {attempt}\n")
         }
         Entry::AssistantMessage { blocks, .. } => assistant_text(blocks)?,
+        Entry::ApprovalRequested { question, .. } => approval_requested(question),
+        Entry::ApprovalReviewed {
+            model,
+            answer,
+            took_ms,
+            ..
+        } => approval_reviewed(model, *answer, *took_ms),
+        Entry::ApprovalDecided {
+            decision,
+            decided_by,
+            waited_ms,
+            ..
+        } => approval_decided(*decision, *decided_by, *waited_ms),
         Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
         Entry::ToolCallFinished {
             status,
@@ -105,6 +119,73 @@ fn tool_call(name: &str, input: &Value) -> String {
         ("edit", _, Some(path)) => format!("edit {}\n", shown(path)),
         _ => format!("{name} {input}\n"),
     }
+}
+
+/// The line that says a call waits for a decision, and why.
+fn approval_requested(question: &Question) -> String {
+    match question {
+        Question::Command {
+            findings,
+            script_files,
+        } => {
+            let found: Vec<String> = findings.iter().map(finding_words).collect();
+            let mut text = format!("  needs a decision: {}\n", found.join("; "));
+            for file in script_files {
+                let changed = if file.changed_in_session {
+                    ", changed in this session"
+                } else {
+                    ""
+                };
+                text.push_str(&format!(
+                    "  runs {} ({} bytes{changed})\n",
+                    shown(&file.path),
+                    file.size
+                ));
+            }
+            text
+        }
+        Question::Hosts { hosts } => {
+            let hosts: Vec<String> = hosts.iter().map(|host| shown(host)).collect();
+            format!(
+                "  needs a decision on refused hosts: {}\n",
+                hosts.join(", ")
+            )
+        }
+    }
+}
+
+/// A finding in a few words, such as `infrastructure_teardown (terraform destroy)`.
+fn finding_words(finding: &Finding) -> String {
+    match finding {
+        Finding::Grant { name } => format!("asks for {}", shown(name)),
+        Finding::AskRule { words, .. } => format!("ask rule ({})", shown(&words.join(" "))),
+        Finding::Listed { effect, words } => {
+            format!("{} ({})", wire_name(effect), shown(&words.join(" ")))
+        }
+        Finding::Unreadable { reason } => format!("unreadable, {}", wire_name(reason)),
+    }
+}
+
+fn approval_reviewed(model: &str, answer: ReviewAnswer, took_ms: u64) -> String {
+    let said = match answer {
+        ReviewAnswer::Allow => "allow".to_owned(),
+        ReviewAnswer::Deny => "deny".to_owned(),
+        ReviewAnswer::None { reason } => format!("no answer, {}", wire_name(&reason)),
+    };
+    format!(
+        "  reviewer {} said {said} after {:.1} s\n",
+        shown(model),
+        seconds(took_ms)
+    )
+}
+
+fn approval_decided(decision: Decision, decided_by: DecidedBy, waited_ms: u64) -> String {
+    format!(
+        "  {} by {} after {:.1} s\n",
+        wire_name(&decision),
+        wire_name(&decided_by).replace('_', " "),
+        seconds(waited_ms)
+    )
 }
 
 fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
@@ -180,6 +261,7 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
     use halter_core::model::ModelFailure;
 
     use super::*;
@@ -202,6 +284,97 @@ mod tests {
     #[test]
     fn control_characters_are_escaped_and_newlines_and_tabs_kept() {
         assert_eq!(shown("a\tb\n\u{1b}[2J\u{7}"), "a\tb\n\\u{1b}[2J\\u{7}");
+    }
+
+    #[test]
+    fn a_command_question_names_each_finding_and_script_file_escaped() {
+        let question = Question::Command {
+            findings: vec![
+                Finding::Grant {
+                    name: "DEPLOY_TOKEN".to_owned(),
+                },
+                Finding::AskRule {
+                    words: vec!["npm".to_owned(), "publish".to_owned()],
+                    from: "/home/dev/.halter/policy.toml".to_owned(),
+                },
+                Finding::Listed {
+                    effect: Effect::InfrastructureTeardown,
+                    words: vec!["terraform".to_owned(), "destroy\u{1b}[2J".to_owned()],
+                },
+                Finding::Unreadable {
+                    reason: UnreadableReason::RunsBuiltText,
+                },
+            ],
+            script_files: vec![
+                ScriptFile {
+                    path: "scripts/clean.sh".to_owned(),
+                    size: 120,
+                    sha256: "ab".repeat(32),
+                    changed_in_session: true,
+                },
+                ScriptFile {
+                    path: "Makefile\u{7}".to_owned(),
+                    size: 4_096,
+                    sha256: "cd".repeat(32),
+                    changed_in_session: false,
+                },
+            ],
+        };
+        assert_eq!(
+            approval_requested(&question),
+            "  needs a decision: asks for DEPLOY_TOKEN; ask rule (npm publish); \
+             infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text\n\
+             \x20 runs scripts/clean.sh (120 bytes, changed in this session)\n\
+             \x20 runs Makefile\\u{7} (4096 bytes)\n"
+        );
+    }
+
+    #[test]
+    fn a_host_question_lists_the_hosts() {
+        let question = Question::Hosts {
+            hosts: vec![
+                "metrics.example.net".to_owned(),
+                "cdn.example.org".to_owned(),
+            ],
+        };
+        assert_eq!(
+            approval_requested(&question),
+            "  needs a decision on refused hosts: metrics.example.net, cdn.example.org\n"
+        );
+    }
+
+    #[test]
+    fn a_review_says_the_model_its_answer_and_how_long_it_took() {
+        assert_eq!(
+            approval_reviewed("review-model", ReviewAnswer::Deny, 1_500),
+            "  reviewer review-model said deny after 1.5 s\n"
+        );
+        assert_eq!(
+            approval_reviewed(
+                "review-model",
+                ReviewAnswer::None {
+                    reason: NoAnswerReason::TimedOut
+                },
+                30_000
+            ),
+            "  reviewer review-model said no answer, timed_out after 30.0 s\n"
+        );
+        assert_eq!(
+            approval_reviewed("review-model", ReviewAnswer::Allow, 0),
+            "  reviewer review-model said allow after 0.0 s\n"
+        );
+    }
+
+    #[test]
+    fn a_decision_says_who_made_it_and_how_long_it_took() {
+        assert_eq!(
+            approval_decided(Decision::Refused, DecidedBy::RefuseSetting, 0),
+            "  refused by refuse setting after 0.0 s\n"
+        );
+        assert_eq!(
+            approval_decided(Decision::Allowed, DecidedBy::Person, 3_250),
+            "  allowed by person after 3.2 s\n"
+        );
     }
 
     #[test]
