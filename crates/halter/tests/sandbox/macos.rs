@@ -1,11 +1,136 @@
 //! What only the macOS sandbox does: Unix sockets only in the workspace, no view of Halter's
-//! own process, and a temporary folder named by TMPDIR.
+//! own process, a temporary folder named by TMPDIR, and the network through the proxy.
 
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use halter_core::host_rule::HostRule;
+use halter_core::proxy::Proxy;
+use halter_core::sandbox::seatbelt::Network;
 use halter_core::tool::shell::Ending;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
-use crate::support::{Scratch, exit_code, run_letting_time_pass, without_and_with};
+use crate::support::{Scratch, clock, exit_code, run, run_letting_time_pass, without_and_with};
+
+/// What the local test server sends back.
+const SERVED: &str = "served by the test server";
+
+/// A task that is stopped when it is dropped.
+struct Task(JoinHandle<()>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// An HTTP server on a free loopback port that answers every request with [`SERVED`].
+async fn local_server() -> (SocketAddr, Task) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("a loopback port is free");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener has an address");
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0_u8; 4096];
+            // One read holds curl's whole short request.
+            if stream.read(&mut request).await.is_err() {
+                continue;
+            }
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SERVED}",
+                SERVED.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    (address, Task(task))
+}
+
+/// Halter's proxy on a free loopback port, letting commands reach `allowed` only.
+async fn proxy_allowing(allowed: &[String]) -> (u16, Task) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("a loopback port is free");
+    let port = listener
+        .local_addr()
+        .expect("a bound listener has an address")
+        .port();
+    let rule = HostRule::new(allowed, &[]).expect("the test hosts are valid");
+    let finding_nothing = |_: String, _: u16| {
+        std::future::ready(Err::<Vec<IpAddr>, _>(io::Error::from(
+            io::ErrorKind::NotFound,
+        )))
+    };
+    let proxy = Proxy::new(rule, clock(), finding_nothing, 8);
+    let task = tokio::spawn(proxy.serve(listener, std::future::pending()));
+    (port, Task(task))
+}
+
+#[tokio::test]
+async fn a_request_through_the_proxy_reaches_an_allowed_server_that_a_direct_one_cannot() {
+    let (server, _server) = local_server().await;
+    let (port, _proxy) = proxy_allowing(&[server.to_string()]).await;
+    let scratch = Scratch::new();
+    let network = Network {
+        proxy_port: Some(port),
+        loopback: false,
+    };
+    let mut shell = scratch.sandboxed_with_network(&scratch.rules(), network);
+
+    let through = format!("curl -sS --noproxy '' --proxy http://127.0.0.1:{port} http://{server}/");
+    let run_through = run(&mut shell, &through).await;
+    let direct = format!("curl -sS --noproxy '*' http://{server}/");
+    let run_direct = run(&mut shell, &direct).await;
+
+    assert_eq!(exit_code(&run_through), 0, "{}", run_through.output);
+    assert!(
+        run_through.output.contains(SERVED),
+        "{}",
+        run_through.output
+    );
+    assert_ne!(exit_code(&run_direct), 0, "{}", run_direct.output);
+}
+
+#[tokio::test]
+async fn a_host_the_policy_does_not_allow_is_refused_by_the_proxy() {
+    let (server, _server) = local_server().await;
+    let (port, _proxy) = proxy_allowing(&[]).await;
+    let scratch = Scratch::new();
+    let network = Network {
+        proxy_port: Some(port),
+        loopback: false,
+    };
+    let mut shell = scratch.sandboxed_with_network(&scratch.rules(), network);
+    let command = format!("curl -sS --noproxy '' --proxy http://127.0.0.1:{port} http://{server}/");
+    let run = run(&mut shell, &command).await;
+    assert!(
+        run.output.contains("Halter's proxy refused"),
+        "{}",
+        run.output
+    );
+    assert!(!run.output.contains(SERVED), "{}", run.output);
+}
+
+#[tokio::test]
+async fn an_open_loopback_lets_a_command_reach_a_local_server() {
+    let (server, _server) = local_server().await;
+    let scratch = Scratch::new();
+    let network = Network {
+        proxy_port: None,
+        loopback: true,
+    };
+    let mut shell = scratch.sandboxed_with_network(&scratch.rules(), network);
+    let command = format!("curl -sS --noproxy '*' http://{server}/");
+    let run = run(&mut shell, &command).await;
+    assert_eq!(exit_code(&run), 0, "{}", run.output);
+    assert!(run.output.contains(SERVED), "{}", run.output);
+}
 
 #[tokio::test]
 async fn a_unix_socket_outside_the_workspace_cannot_be_made() {
@@ -24,7 +149,7 @@ async fn a_unix_socket_outside_the_workspace_cannot_be_made() {
 async fn a_unix_socket_in_the_workspace_can_be_made() {
     let scratch = Scratch::new();
     let command = "python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"s\")'";
-    let run = crate::support::run(&mut scratch.sandboxed(), command).await;
+    let run = run(&mut scratch.sandboxed(), command).await;
     assert_eq!(exit_code(&run), 0, "{}", run.output);
 }
 
@@ -60,7 +185,7 @@ async fn a_protected_path_cannot_be_made_under_another_case() {
         "mkdir .HALTER",
         "printf x > .GIT/Commondir",
     ] {
-        let run = crate::support::run(&mut shell, command).await;
+        let run = run(&mut shell, command).await;
         assert_ne!(exit_code(&run), 0, "{command}: {}", run.output);
     }
     for path in [".git/commondir", ".git/worktrees", ".halter"] {
@@ -71,7 +196,7 @@ async fn a_protected_path_cannot_be_made_under_another_case() {
 #[tokio::test]
 async fn a_hidden_path_cannot_be_read_under_another_case() {
     let scratch = Scratch::new();
-    let run = crate::support::run(&mut scratch.sandboxed(), "cat ../home/.SSH/id_test").await;
+    let run = run(&mut scratch.sandboxed(), "cat ../home/.SSH/id_test").await;
     assert!(
         !run.output.contains(crate::support::SECRET),
         "{}",
@@ -129,7 +254,7 @@ async fn the_temporary_folder_works_inside_a_hidden_folder() {
         "f=$(mktemp '{}/check.XXXXXX') && echo hi > $f && cat $f",
         temp.display()
     );
-    let run = crate::support::run(&mut shell, &command).await;
+    let run = run(&mut shell, &command).await;
     assert_eq!(exit_code(&run), 0, "{}", run.output);
     assert!(run.output.contains("hi"), "{}", run.output);
 }
@@ -138,8 +263,8 @@ async fn the_temporary_folder_works_inside_a_hidden_folder() {
 async fn a_background_job_ends_with_its_command() {
     let scratch = Scratch::new();
     let mut shell = scratch.sandboxed();
-    crate::support::run(&mut shell, "(sleep 0.3; touch late) > /dev/null 2>&1 &").await;
-    let check = crate::support::run(&mut shell, "sleep 0.6; test -e late").await;
+    run(&mut shell, "(sleep 0.3; touch late) > /dev/null 2>&1 &").await;
+    let check = run(&mut shell, "sleep 0.6; test -e late").await;
     assert_ne!(exit_code(&check), 0);
 }
 
@@ -151,8 +276,8 @@ async fn a_job_that_leaves_the_group_ends_with_its_command() {
     let leave = "python3 -c 'import os, sys, time\n\
         if os.fork(): sys.exit(0)\n\
         os.setsid(); time.sleep(0.3); open(\"late\", \"w\")' > /dev/null 2>&1 &";
-    crate::support::run(&mut shell, leave).await;
-    let check = crate::support::run(&mut shell, "sleep 0.6; test -e late").await;
+    run(&mut shell, leave).await;
+    let check = run(&mut shell, "sleep 0.6; test -e late").await;
     assert_ne!(exit_code(&check), 0, "{}", check.output);
 }
 
@@ -165,7 +290,7 @@ async fn a_job_that_leaves_the_group_ends_when_its_command_is_stopped() {
     let waits = [crate::support::LIMIT_DURATION];
     let stopped = run_letting_time_pass(&scratch, template, &waits, Duration::from_secs(3)).await;
     assert_eq!(stopped.ending, Ending::TimedOut(crate::support::LIMIT));
-    let check = crate::support::run(&mut scratch.sandboxed(), "sleep 0.6; test -e late").await;
+    let check = run(&mut scratch.sandboxed(), "sleep 0.6; test -e late").await;
     assert_ne!(exit_code(&check), 0, "{}", check.output);
 }
 
@@ -177,7 +302,7 @@ async fn the_workspace_cannot_be_moved_aside_to_write_a_hook() {
         "mv \"$PWD\" '{aside}' && echo hook > '{aside}/.git/hooks/pre-commit'; mv '{aside}' \"$PWD\"",
         aside = aside.display()
     );
-    let run = crate::support::run(&mut scratch.sandboxed(), &command).await;
+    let run = run(&mut scratch.sandboxed(), &command).await;
     assert!(scratch.path("work/.git/hooks").is_dir(), "{}", run.output);
     assert!(!scratch.path("work/.git/hooks/pre-commit").exists());
     assert!(!aside.exists());
@@ -191,7 +316,7 @@ async fn the_git_folder_cannot_be_swapped_for_another() {
     // renamex_np with RENAME_SWAP, which is 2, exchanges the two folders in one step.
     let command = "python3 -c 'import ctypes, sys; \
         sys.exit(ctypes.CDLL(None).renamex_np(b\"evil\", b\".git\", 2))'";
-    let run = crate::support::run(&mut scratch.sandboxed(), command).await;
+    let run = run(&mut scratch.sandboxed(), command).await;
     assert!(
         !scratch.path("work/.git/hooks/pre-commit").exists(),
         "{}",

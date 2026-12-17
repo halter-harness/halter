@@ -47,6 +47,27 @@ const CACHES: [(&str, &str); 8] = [
     ("CARGO_HOME", "cargo"),
 ];
 
+/// The variables that send a command's requests to the proxy. Both cases are set, since curl
+/// reads only the lower-case `http_proxy`.
+const PROXY_NAMES: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
+/// The variables that name the hosts reached without the proxy: the loopback addresses, so a
+/// test still reaches a server the same command started.
+const NO_PROXY_NAMES: [&str; 2] = ["NO_PROXY", "no_proxy"];
+
+/// The hosts reached without the proxy.
+const NO_PROXY: &str = "localhost,127.0.0.1,::1";
+
+/// Tells Node to use the proxy variables, which it ignores otherwise.
+const NODE_PROXY: &str = "NODE_USE_ENV_PROXY";
+
 /// A command's environment, and the names Halter held back from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanEnvironment {
@@ -88,6 +109,30 @@ pub fn clean_environment(
     passed.sort();
     held_back.sort();
     CleanEnvironment { passed, held_back }
+}
+
+impl CleanEnvironment {
+    /// This environment with commands sent to the proxy at `port` on the loopback address.
+    /// Halter's own proxy variables are replaced, so they are neither passed nor held back.
+    #[must_use]
+    pub fn through_proxy(mut self, port: u16) -> CleanEnvironment {
+        let is_proxy_name = |name: &str| {
+            PROXY_NAMES.contains(&name) || NO_PROXY_NAMES.contains(&name) || name == NODE_PROXY
+        };
+        self.passed
+            .retain(|(name, _)| !name.to_str().is_some_and(is_proxy_name));
+        self.held_back.retain(|name| !is_proxy_name(name));
+        let proxy = format!("http://127.0.0.1:{port}");
+        for name in PROXY_NAMES {
+            self.passed.push((name.into(), proxy.clone().into()));
+        }
+        for name in NO_PROXY_NAMES {
+            self.passed.push((name.into(), NO_PROXY.into()));
+        }
+        self.passed.push((NODE_PROXY.into(), "1".into()));
+        self.passed.sort();
+        self
+    }
 }
 
 fn passes(name: &OsStr, also_pass: &[String]) -> bool {
@@ -158,6 +203,47 @@ mod tests {
             &["EXAMPLE_TOKEN".to_owned()],
         );
         assert!(names(&environment).contains(&"EXAMPLE_TOKEN".to_owned()));
+        assert_eq!(environment.held_back, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_proxy_variables_point_at_the_proxy_in_place_of_halter_s_own() {
+        let environment = build(
+            &[
+                ("HTTPS_PROXY", "http://user:made-up@corporate.example:3128"),
+                ("no_proxy", "internal.example"),
+            ],
+            &["HTTPS_PROXY".to_owned()],
+        )
+        .through_proxy(4321);
+        let values: Vec<(String, String)> = environment
+            .passed
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .filter(|(name, _)| name.to_ascii_lowercase().contains("proxy"))
+            .collect();
+        let proxy = "http://127.0.0.1:4321";
+        let no_proxy = "localhost,127.0.0.1,::1";
+        let expected: Vec<(String, String)> = [
+            ("ALL_PROXY", proxy),
+            ("HTTPS_PROXY", proxy),
+            ("HTTP_PROXY", proxy),
+            ("NODE_USE_ENV_PROXY", "1"),
+            ("NO_PROXY", no_proxy),
+            ("all_proxy", proxy),
+            ("http_proxy", proxy),
+            ("https_proxy", proxy),
+            ("no_proxy", no_proxy),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+        assert_eq!(values, expected);
         assert_eq!(environment.held_back, Vec::<String>::new());
     }
 

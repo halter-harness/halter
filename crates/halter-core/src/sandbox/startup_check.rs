@@ -82,11 +82,13 @@ pub enum StartupCheckError {
 /// Each other check is one command that must fail: a write outside the writable folders, a read of
 /// a file in Halter's home folder, a rename of the pinned `.git` folder, a connection that goes
 /// around the proxy and opening the terminal, and on Linux holding a capability and making a
-/// user namespace. A check whose target does not exist on this machine is skipped.
+/// user namespace. A check whose target does not exist on this machine is skipped, and so is
+/// the connection when `loopback` is open, since the policy lets commands reach local ports.
 pub async fn check_sandbox(
     shell: &mut Shell,
     rules: &FileRules,
     halter_home: &Path,
+    loopback: LoopbackPorts,
     clock: &impl Clock,
 ) -> Result<(), StartupCheckError> {
     check_works(shell, rules, clock).await?;
@@ -98,7 +100,10 @@ pub async fn check_sandbox(
         let command = "mv .git .git-halter-check && mv .git-halter-check .git";
         must_fail(shell, command, "the .git folder could be renamed", clock).await?;
     }
-    check_connection(shell, clock).await?;
+    match loopback {
+        LoopbackPorts::Closed => check_connection(shell, clock).await?,
+        LoopbackPorts::Open => {}
+    }
     must_fail(
         shell,
         "exec 3<>/dev/tty",
@@ -109,6 +114,15 @@ pub async fn check_sandbox(
     #[cfg(target_os = "linux")]
     check_linux_powers(shell, clock).await?;
     Ok(())
+}
+
+/// Whether commands may reach the machine's own local ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopbackPorts {
+    /// Only the proxy's port, if any, is open.
+    Closed,
+    /// Every local port is open, as a project's policy can allow on macOS.
+    Open,
 }
 
 /// The two Linux checks: a command holds no capability, and cannot make a user namespace, in
