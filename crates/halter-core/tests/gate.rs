@@ -373,6 +373,60 @@ fn more_wrappers_shells_and_options_are_looked_through() {
 }
 
 #[test]
+fn abbreviated_options_connection_strings_and_traps_are_read() {
+    for (command, effect) in [
+        (
+            "psql 'host = db.example dbname=app' -c 'DROP TABLE t'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql \"host='db.example' dbname=app\" -c 'DROP TABLE t'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql 'postgresql://localhost/app?hostaddr=192.0.2.9' -c 'DROP TABLE t'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql --ho=db.example -c 'DROP TABLE t'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "timeout --sig KILL 60 terraform destroy",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "env --chd /tmp terraform destroy",
+            Effect::InfrastructureTeardown,
+        ),
+        ("git push --dele origin main", Effect::RemoteHistoryRewrite),
+        ("git push --mirr origin", Effect::RemoteHistoryRewrite),
+        (
+            "git push --force-w origin main",
+            Effect::RemoteHistoryRewrite,
+        ),
+        (
+            "wget --meth=DELETE https://api.example/items/1",
+            Effect::HttpDelete,
+        ),
+        (
+            "curl -X DELETE --resol localhost:80:203.0.113.5 http://localhost/",
+            Effect::HttpDelete,
+        ),
+        (
+            "trap 'terraform destroy' EXIT",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "trap -- 'kubectl delete ns prod' EXIT",
+            Effect::ClusterDelete,
+        ),
+    ] {
+        assert_eq!(effects(command), [effect], "{command}");
+    }
+}
+
+#[test]
 fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
     for command in [
         "echo 'DROP DATABASE app' | psql -h db.example",
@@ -391,6 +445,8 @@ fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
     for command in [
         "cat schema.sql | psql",
         "psql -h localhost -f drop.sql",
+        "psql 'host = localhost dbname=app' -c 'DROP TABLE t'",
+        "trap - EXIT",
         "mongosh app --eval 'db.dropDatabase()'",
         "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({ old: true })'",
     ] {

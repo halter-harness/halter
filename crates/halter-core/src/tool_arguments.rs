@@ -84,6 +84,20 @@ fn positional_indexes(
     found
 }
 
+/// Whether a long option as written names `name`: in full, or by any start of it, which
+/// `getopt_long` and git both accept when no other option starts the same way.
+pub(crate) fn abbreviates(written: &str, name: &str) -> bool {
+    !written.is_empty() && name.starts_with(written)
+}
+
+/// The name in `names` a long option as written stands for, if any.
+pub(crate) fn long_name<'name>(written: &str, names: &[&'name str]) -> Option<&'name str> {
+    names
+        .iter()
+        .copied()
+        .find(|name| abbreviates(written, name))
+}
+
 /// The tool's other words in each reading of the options the table does not name.
 pub(crate) fn readings(arguments: &[Word], options: &ValueOptions) -> [Vec<Word>; 2] {
     BOTH_READINGS.map(|unknown| positionals(arguments, options, unknown))
@@ -108,13 +122,15 @@ pub(crate) fn option_values(
         if let Some(long) = text.strip_prefix("--") {
             match long.split_once('=') {
                 Some((name, value)) => {
-                    if names.contains(&name) {
+                    if long_name(name, names).is_some() {
                         values.push(Some(value.to_owned()));
                     }
                 }
-                None if names.contains(&long) => values.push(words.next().cloned().flatten()),
+                None if long_name(long, names).is_some() => {
+                    values.push(words.next().cloned().flatten());
+                }
                 None => {
-                    if options.long.contains(&long) {
+                    if long_name(long, options.long).is_some() {
                         words.next();
                     }
                 }
@@ -160,7 +176,7 @@ fn option_value(text: &str, options: &ValueOptions) -> Option<Taken> {
     let long = text
         .strip_prefix("--")
         .or_else(|| text.strip_prefix('-').filter(|_| options.single_dash_long));
-    if long.is_some_and(|name| options.long.contains(&name)) {
+    if long.is_some_and(|name| long_name(name, options.long).is_some()) {
         return Some(Taken::Next);
     }
     if text.starts_with("--") {
@@ -205,6 +221,7 @@ mod tests {
         assert_eq!(read("-nprod delete pod", flag), ["delete", "pod"]);
         assert_eq!(read("--namespace prod delete", flag), ["delete"]);
         assert_eq!(read("--namespace=prod delete", flag), ["delete"]);
+        assert_eq!(read("--names prod delete", flag), ["delete"]);
         assert_eq!(read("-v delete", flag), ["delete"]);
         assert_eq!(
             read("-v delete", UnknownOption::TakesValue),
@@ -232,6 +249,14 @@ mod tests {
                 Some("b".to_owned()),
                 Some("d".to_owned())
             ]
+        );
+        let short: Vec<Word> = "--cont a --con=b"
+            .split(' ')
+            .map(|word| Some(word.to_owned()))
+            .collect();
+        assert_eq!(
+            option_values(&short, &table, &["context"]),
+            [Some("a".to_owned()), Some("b".to_owned())]
         );
         assert_eq!(
             option_values(&words, &table, &["n", "namespace"]),

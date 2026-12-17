@@ -4,7 +4,7 @@
 use crate::approval::Effect;
 use crate::database_wipe::{CallText, DatabaseCall, database_call};
 use crate::http_delete::http_delete;
-use crate::tool_arguments::{BOTH_READINGS, ValueOptions, first_positional, readings};
+use crate::tool_arguments::{BOTH_READINGS, ValueOptions, first_positional, long_name, readings};
 use crate::wrapper_command::{Word, program_name};
 
 /// The programs the list names. A call to one of these is read word by word.
@@ -329,7 +329,8 @@ fn git_force_push(arguments: &[Word]) -> bool {
             }
             if let Some(long) = word.strip_prefix("--") {
                 let name = long.split('=').next().unwrap_or(long);
-                return matches!(name, "force" | "force-with-lease" | "mirror" | "delete");
+                return long_name(name, &["force", "force-with-lease", "mirror", "delete"])
+                    .is_some();
             }
             // A cluster of short flags, up to `-o`, which takes the rest as its value.
             word[1..]

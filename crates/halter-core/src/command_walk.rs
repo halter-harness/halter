@@ -269,6 +269,9 @@ impl Walk {
         if matches!(program, Some("eval" | "source" | ".")) {
             self.mark(UnreadableReason::RunsBuiltText);
         }
+        if program == Some("trap") {
+            self.walk_trap(&words, level);
+        }
         match shell_script(&words, &input) {
             Some(ShellScript::Written(script)) => self.walk_text(&script, level + 1),
             Some(ShellScript::Built) => self.mark(UnreadableReason::RunsBuiltText),
@@ -280,6 +283,22 @@ impl Walk {
             assignments,
             input,
         });
+    }
+
+    /// `trap 'TEXT' SIGNAL...` runs TEXT later, as a command of its own.
+    fn walk_trap(&mut self, words: &[Word], level: usize) {
+        let mut arguments = &words[1..];
+        if arguments.first().and_then(Option::as_deref) == Some("--") {
+            arguments = &arguments[1..];
+        }
+        let [action, _signal, ..] = arguments else {
+            return;
+        };
+        match action.as_deref() {
+            Some(text) if text == "-" || text.starts_with('-') => {}
+            Some(text) => self.walk_text(text, level + 1),
+            None => self.mark(UnreadableReason::RunsBuiltText),
+        }
     }
 
     fn walk_item(&mut self, item: &CommandPrefixOrSuffixItem, input: &mut CallInput, level: usize) {

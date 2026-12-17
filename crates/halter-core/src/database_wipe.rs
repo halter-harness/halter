@@ -293,14 +293,44 @@ fn hosts_in_value(value: &str) -> Vec<Word> {
         .collect()
 }
 
-/// The hosts in a PostgreSQL connection string such as `host=db dbname=app`.
+/// The hosts in a PostgreSQL connection string, such as `host=db dbname=app` or
+/// `host = 'db'`, and in the query of a PostgreSQL URL, such as `postgres:///app?host=db`.
 fn conninfo_hosts(word: &str) -> Vec<String> {
-    word.split_whitespace()
-        .filter_map(|pair| {
-            pair.strip_prefix("host=")
-                .or_else(|| pair.strip_prefix("hostaddr="))
-        })
-        .flat_map(|hosts| hosts.split(','))
-        .map(str::to_owned)
+    let pairs: Vec<(String, String)> =
+        if word.starts_with("postgres://") || word.starts_with("postgresql://") {
+            let query = word.split_once('?').map_or("", |(_, query)| query);
+            query
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect()
+        } else {
+            conninfo_pairs(word)
+        };
+    pairs
+        .into_iter()
+        .filter(|(key, _)| key == "host" || key == "hostaddr")
+        .flat_map(|(_, hosts)| hosts.split(',').map(str::to_owned).collect::<Vec<_>>())
         .collect()
+}
+
+/// The `key=value` pairs of a connection string. libpq allows spaces around `=` and single
+/// quotes around a value.
+fn conninfo_pairs(text: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some((key, after)) = rest.split_once('=') {
+        let key = key.trim();
+        // A key is the last word before the `=`.
+        let key = key.rsplit(char::is_whitespace).next().unwrap_or(key);
+        let after = after.trim_start();
+        let (value, remaining) = if let Some(quoted) = after.strip_prefix('\'') {
+            quoted.split_once('\'').unwrap_or((quoted, ""))
+        } else {
+            after.split_once(char::is_whitespace).unwrap_or((after, ""))
+        };
+        pairs.push((key.to_owned(), value.to_owned()));
+        rest = remaining;
+    }
+    pairs
 }

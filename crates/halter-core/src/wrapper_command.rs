@@ -2,6 +2,7 @@
 //! gate finds that command.
 
 use crate::approval::UnreadableReason;
+use crate::tool_arguments::long_name;
 
 /// A word of a command: its text, or `None` when bash builds it at run time.
 pub(crate) type Word = Option<String>;
@@ -280,10 +281,10 @@ fn skip_options(options: &Options, arguments: &[Word], values: &mut Vec<(String,
                 Some((name, value)) => (name, Some(value.to_owned())),
                 None => (long, None),
             };
-            if options.long_without_command.contains(&name) {
+            if long_name(name, options.long_without_command).is_some() {
                 return Seen::NoCommand;
             }
-            if options.long_with_value.contains(&name) {
+            if let Some(name) = long_name(name, options.long_with_value) {
                 if let Some(value) = inline {
                     values.push((name.to_owned(), Some(value)));
                 } else {
@@ -500,6 +501,10 @@ mod tests {
             "doas -u root terraform destroy",
             "runuser -u someone -- terraform destroy",
             "busybox nohup terraform destroy",
+            "timeout --sig KILL 60 terraform destroy",
+            "env --chd /tmp terraform destroy",
+            "nice --adj 5 terraform destroy",
+            "sudo --us root terraform destroy",
         ] {
             let found = command_of(text);
             assert_eq!(found, ["terraform", "destroy"], "{text}");
