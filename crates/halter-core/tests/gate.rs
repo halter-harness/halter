@@ -284,6 +284,121 @@ fn a_tools_own_options_before_its_verb_are_skipped() {
 }
 
 #[test]
+fn more_wrappers_shells_and_options_are_looked_through() {
+    for (command, effect) in [
+        ("sudo -k terraform destroy", Effect::InfrastructureTeardown),
+        (
+            "sudo -h host.example terraform destroy",
+            Effect::InfrastructureTeardown,
+        ),
+        ("env - terraform destroy", Effect::InfrastructureTeardown),
+        (
+            "doas -u root terraform destroy",
+            Effect::InfrastructureTeardown,
+        ),
+        ("su -c 'terraform destroy'", Effect::InfrastructureTeardown),
+        (
+            "su root -c 'terraform destroy'",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "runuser -u someone -- terraform destroy",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "busybox sh -c 'terraform destroy'",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "tcsh -c 'terraform destroy'",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "fish -c 'terraform destroy'",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "sudo -s <<'EOF'\nterraform destroy\nEOF\n",
+            Effect::InfrastructureTeardown,
+        ),
+        (
+            "gsutil -i sa@p.example rm gs://b/k",
+            Effect::CloudResourceDelete,
+        ),
+        (
+            "http -a u:p DELETE https://api.example/items/1",
+            Effect::HttpDelete,
+        ),
+        (
+            "http --timeout 5 DELETE https://api.example/items/1",
+            Effect::HttpDelete,
+        ),
+        (
+            "curl -X DELETE -e http://localhost/ prod-api:8080/items/1",
+            Effect::HttpDelete,
+        ),
+        (
+            "curl -X DELETE http://localhost/items/1 --connect-to ::prod-db:80",
+            Effect::HttpDelete,
+        ),
+        (
+            "mongosh db.example.com/app --eval 'db.dropDatabase()'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "mongosh 10.0.0.5:27017/app --eval 'db.users.drop()'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({})'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "mongosh mongodb://db.example/app --eval 'db.users.remove( {} )'",
+            Effect::DatabaseWipe,
+        ),
+        ("psql service=prod -c 'DROP TABLE t'", Effect::DatabaseWipe),
+        (
+            "PGHOSTADDR=10.0.0.5 psql -h localhost -c 'DROP TABLE t'",
+            Effect::DatabaseWipe,
+        ),
+    ] {
+        assert_eq!(effects(command), [effect], "{command}");
+    }
+    let service = |name: &str| (name == "PGSERVICE").then(|| "prod".to_owned());
+    assert_ne!(
+        read_command("psql -c 'DROP TABLE t'", &[], &service),
+        Verdict::Clear
+    );
+}
+
+#[test]
+fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
+    for command in [
+        "echo 'DROP DATABASE app' | psql -h db.example",
+        "mysql -h db.example < drop.sql",
+        "cat drop.sql | psql postgres://db.example/app",
+        "psql -h db.example -f drop.sql",
+        "mongosh mongodb://db.example/app -f wipe.js",
+        "psql -h db.example 0< drop.sql",
+    ] {
+        assert_eq!(
+            unreadable(command),
+            [UnreadableReason::RunsBuiltText],
+            "{command}"
+        );
+    }
+    for command in [
+        "cat schema.sql | psql",
+        "psql -h localhost -f drop.sql",
+        "mongosh app --eval 'db.dropDatabase()'",
+        "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({ old: true })'",
+    ] {
+        assert_eq!(verdict(command), Verdict::Clear, "{command}");
+    }
+}
+
+#[test]
 fn look_alikes_are_clear() {
     for command in [
         "echo terraform destroy",
@@ -291,6 +406,12 @@ fn look_alikes_are_clear() {
         "git push",
         "git push origin main",
         "git push --force-if-includes origin main",
+        "git push -u origin main",
+        "gcloud compute instances list",
+        "gcloud storage ls gs://bucket",
+        "az vm list",
+        "psql -h db.example -c 'SELECT 1' > out.txt",
+        "psql -h db.example -c 'SELECT 1' 3<<< 'DROP TABLE t'",
         "git log --format=-f",
         "git commit -m 'push --force'",
         "kubectl get pods",
@@ -440,6 +561,18 @@ fn each_unreadable_form_is_reported_with_its_reason() {
         ),
         ("watch 'kubectl delete pod web'", WordsByAnotherPath),
         ("parallel aws s3 rm ::: a b", WordsByAnotherPath),
+        (
+            "find . -exec sh -c 'kubectl delete pod \"$1\"' _ {} \\;",
+            WordsByAnotherPath,
+        ),
+        (
+            "find . -exec sudo kubectl delete pod {} +",
+            WordsByAnotherPath,
+        ),
+        (". ./teardown.sh", RunsBuiltText),
+        ("source <(echo terraform destroy)", RunsBuiltText),
+        ("echo 'terraform destroy' | sudo -s", RunsBuiltText),
+        ("echo 'terraform destroy' | su", RunsBuiltText),
     ] {
         assert_eq!(unreadable(command), [reason], "{command}");
     }

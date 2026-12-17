@@ -1,0 +1,306 @@
+//! The list's database row: a client that drops, truncates, flushes or deletes every row on a
+//! server that is not this machine.
+
+use crate::loopback_target::{all_loopback, is_loopback_host, url_hosts};
+use crate::tool_arguments::{ValueOptions, option_values, readings};
+use crate::wrapper_command::Word;
+
+/// Where a call's statement text comes from besides its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallText<'call> {
+    /// Nothing beyond its words: the input the whole command was given.
+    None,
+    /// A here-document or here-string written into the command.
+    Written(&'call str),
+    /// A pipe, a file or text bash builds, which the gate can't see.
+    Unseen,
+}
+
+/// What the gate makes of a database client's call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DatabaseCall {
+    /// It talks to this machine, or sends nothing that wipes data.
+    Clear,
+    /// It wipes data on a server that is not this machine.
+    Wipe,
+    /// It sends a server that is not this machine statements the gate can't see.
+    StatementUnseen,
+}
+
+/// Reads one call of a database client. `variable` gives the values a variable may hold when
+/// the call starts, empty when it is unset.
+pub(crate) fn database_call(
+    program: &str,
+    arguments: &[Word],
+    text: CallText<'_>,
+    variable: &dyn Fn(&str) -> Vec<Word>,
+) -> DatabaseCall {
+    let client = database_client(program);
+    if is_local(&client, arguments, variable) {
+        return DatabaseCall::Clear;
+    }
+    let statements = statements(&client, arguments, text);
+    if program == "dropdb" || wipes_data(&statements) {
+        return DatabaseCall::Wipe;
+    }
+    let from_file = !option_values(arguments, &client.options, client.file_options).is_empty();
+    if from_file || text == CallText::Unseen {
+        return DatabaseCall::StatementUnseen;
+    }
+    DatabaseCall::Clear
+}
+
+/// How a database client is pointed at its server and given its statements.
+struct DatabaseClient {
+    options: ValueOptions,
+    host_options: &'static [&'static str],
+    statement_options: &'static [&'static str],
+    file_options: &'static [&'static str],
+    /// Whether its other words are a statement, as `redis-cli FLUSHALL` takes it.
+    statement_in_words: bool,
+    /// Whether its first other word may name a server, as in `mongosh db.example/app`.
+    address_in_words: bool,
+    /// Variables that name the server when the call names none.
+    host_variables: &'static [&'static str],
+    /// Variables that name the server whatever the call names, as libpq's `PGHOSTADDR`.
+    address_variables: &'static [&'static str],
+    /// Variables that pick the server from a file the gate does not read.
+    service_variables: &'static [&'static str],
+}
+
+fn database_client(program: &str) -> DatabaseClient {
+    match program {
+        "psql" | "dropdb" => DatabaseClient {
+            options: ValueOptions {
+                short: "hpUdfovPTFRLc",
+                long: &[
+                    "host",
+                    "port",
+                    "username",
+                    "dbname",
+                    "file",
+                    "output",
+                    "set",
+                    "variable",
+                    "pset",
+                    "log-file",
+                    "field-separator",
+                    "record-separator",
+                    "table-attr",
+                    "command",
+                    "maintenance-db",
+                ],
+                single_dash_long: false,
+            },
+            host_options: &["h", "host"],
+            statement_options: &["c", "command"],
+            file_options: &["f", "file"],
+            statement_in_words: false,
+            address_in_words: false,
+            host_variables: &["PGHOST", "DATABASE_URL"],
+            address_variables: &["PGHOSTADDR"],
+            service_variables: &["PGSERVICE", "PGSERVICEFILE"],
+        },
+        "mysql" | "mariadb" => DatabaseClient {
+            options: ValueOptions {
+                short: "hPuDSe",
+                long: &["host", "port", "user", "database", "socket", "execute"],
+                single_dash_long: false,
+            },
+            host_options: &["h", "host"],
+            statement_options: &["e", "execute"],
+            file_options: &[],
+            statement_in_words: false,
+            address_in_words: false,
+            host_variables: &["MYSQL_HOST", "DATABASE_URL"],
+            address_variables: &[],
+            service_variables: &[],
+        },
+        "mongosh" => DatabaseClient {
+            options: ValueOptions {
+                short: "upf",
+                long: &[
+                    "host",
+                    "port",
+                    "username",
+                    "password",
+                    "authenticationDatabase",
+                    "file",
+                    "eval",
+                ],
+                single_dash_long: false,
+            },
+            host_options: &["host"],
+            statement_options: &["eval"],
+            file_options: &["f", "file"],
+            statement_in_words: false,
+            address_in_words: true,
+            host_variables: &["DATABASE_URL"],
+            address_variables: &[],
+            service_variables: &[],
+        },
+        _ => DatabaseClient {
+            options: ValueOptions {
+                short: "hpsaunri",
+                long: &["user", "pass", "uri"],
+                single_dash_long: false,
+            },
+            host_options: &["h", "u", "uri"],
+            statement_options: &[],
+            file_options: &[],
+            statement_in_words: true,
+            address_in_words: false,
+            host_variables: &["DATABASE_URL"],
+            address_variables: &[],
+            service_variables: &[],
+        },
+    }
+}
+
+fn statements(client: &DatabaseClient, arguments: &[Word], text: CallText<'_>) -> Vec<String> {
+    let mut texts: Vec<String> =
+        option_values(arguments, &client.options, client.statement_options)
+            .into_iter()
+            .flatten()
+            .collect();
+    if client.statement_in_words {
+        for words in readings(arguments, &client.options) {
+            texts.push(words.into_iter().flatten().collect::<Vec<_>>().join(" "));
+        }
+    }
+    if let CallText::Written(text) = text {
+        texts.push(text.to_owned());
+    }
+    texts
+}
+
+fn wipes_data(texts: &[String]) -> bool {
+    texts.iter().any(|text| {
+        wipes_documents(text)
+            || text.split(';').any(|statement| {
+                let words: Vec<String> = statement
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_ascii_uppercase)
+                    .collect();
+                let has = |keyword: &str| words.iter().any(|word| word == keyword);
+                has("DROP")
+                    || has("DROPDATABASE")
+                    || has("TRUNCATE")
+                    || has("FLUSHALL")
+                    || has("FLUSHDB")
+                    || (has("DELETE") && !has("WHERE"))
+            })
+    })
+}
+
+/// MongoDB's `deleteMany({})` and `remove({})`, which empty a collection.
+fn wipes_documents(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    ["deleteMany(", "remove("].iter().any(|call| {
+        compact.match_indices(call).any(|(at, _)| {
+            let rest = &compact[at + call.len()..];
+            rest.starts_with(')') || rest.starts_with("{})") || rest.starts_with("{},")
+        })
+    })
+}
+
+/// Whether the client talks to this machine: the hosts it names, and, when it names none, the
+/// variables that point it somewhere. A server picked from a service file is not this machine.
+fn is_local(
+    client: &DatabaseClient,
+    arguments: &[Word],
+    variable: &dyn Fn(&str) -> Vec<Word>,
+) -> bool {
+    let words = arguments.iter().flatten();
+    let names_service = words.clone().any(|word| {
+        word.split_whitespace()
+            .any(|pair| pair.starts_with("service="))
+    });
+    let service_set = client
+        .service_variables
+        .iter()
+        .any(|name| !variable(name).is_empty());
+    if names_service || service_set {
+        return false;
+    }
+    let mut hosts = named_hosts(client, arguments);
+    for name in client.address_variables {
+        hosts.extend(variable(name));
+    }
+    if !hosts.is_empty() {
+        return all_loopback(&hosts);
+    }
+    client.host_variables.iter().all(|name| {
+        variable(name).iter().all(|value| match value.as_deref() {
+            None => false,
+            Some("") => true,
+            Some(value) => url_hosts(value).map_or_else(
+                || is_loopback_host(value),
+                |hosts| hosts.iter().all(|host| is_loopback_host(host)),
+            ),
+        })
+    })
+}
+
+/// The hosts the call's words name: host options, URLs, connection strings, and for MongoDB an
+/// address such as `db.example/app`.
+fn named_hosts(client: &DatabaseClient, arguments: &[Word]) -> Vec<Word> {
+    let mut hosts = Vec::new();
+    for value in option_values(arguments, &client.options, client.host_options) {
+        match value.as_deref() {
+            None => hosts.push(None),
+            Some(value) => hosts.extend(hosts_in_value(value)),
+        }
+    }
+    for word in arguments.iter().flatten() {
+        hosts.extend(url_hosts(word).into_iter().flatten().map(Some));
+        hosts.extend(conninfo_hosts(word).into_iter().map(Some));
+    }
+    if client.address_in_words {
+        for words in readings(arguments, &client.options) {
+            match words.first() {
+                Some(Some(first)) if url_hosts(first).is_none() => {
+                    // A bare name is a database on this machine; a `/` or `:` makes it an address.
+                    if let Some((host, _)) = first.split_once('/') {
+                        hosts.push(Some(host.to_owned()));
+                    } else if first.contains(':') {
+                        hosts.push(Some(first.clone()));
+                    }
+                }
+                Some(None) => hosts.push(None),
+                Some(Some(_)) | None => {}
+            }
+        }
+    }
+    hosts
+}
+
+fn hosts_in_value(value: &str) -> Vec<Word> {
+    if let Some(hosts) = url_hosts(value) {
+        return hosts.into_iter().map(Some).collect();
+    }
+    if value.starts_with('/') {
+        return vec![Some(value.to_owned())];
+    }
+    // MongoDB writes a replica set as `set/host1,host2`.
+    value
+        .rsplit('/')
+        .next()
+        .unwrap_or(value)
+        .split(',')
+        .map(|host| Some(host.to_owned()))
+        .collect()
+}
+
+/// The hosts in a PostgreSQL connection string such as `host=db dbname=app`.
+fn conninfo_hosts(word: &str) -> Vec<String> {
+    word.split_whitespace()
+        .filter_map(|pair| {
+            pair.strip_prefix("host=")
+                .or_else(|| pair.strip_prefix("hostaddr="))
+        })
+        .flat_map(|hosts| hosts.split(','))
+        .map(str::to_owned)
+        .collect()
+}

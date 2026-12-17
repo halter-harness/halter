@@ -26,8 +26,8 @@ pub(crate) enum ShellScript {
     None,
 }
 
-const SHELLS: [&str; 9] = [
-    "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "yash", "posh",
+const SHELLS: [&str; 12] = [
+    "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "yash", "posh", "csh", "tcsh", "fish",
 ];
 
 /// The script a call runs when its program is a shell, or `None` when it is not a shell.
@@ -49,6 +49,13 @@ pub(crate) fn shell_script(words: &[Word], input: &CallInput) -> Option<ShellScr
                 break;
             }
             "--version" | "--help" => return Some(ShellScript::None),
+            // fish's long form of `-c`.
+            "--command" => {
+                command_string = true;
+            }
+            _ if word.starts_with("--command=") => {
+                return Some(ShellScript::Written(word["--command=".len()..].to_owned()));
+            }
             "--rcfile" | "--init-file" => index += 1,
             _ if word.starts_with("--") => {}
             _ if word.starts_with(['-', '+']) && word.len() > 1 => {
@@ -104,6 +111,9 @@ mod tests {
         assert_eq!(script("bash -o pipefail -c x", &input), Some(written("x")));
         assert_eq!(script("zsh --norc -c x", &input), Some(written("x")));
         assert_eq!(script("bash -c", &input), Some(ShellScript::Built));
+        assert_eq!(script("tcsh -c x", &input), Some(written("x")));
+        assert_eq!(script("fish --command x", &input), Some(written("x")));
+        assert_eq!(script("fish --command=x", &input), Some(written("x")));
         assert_eq!(script("echo -c x", &input), None);
     }
 

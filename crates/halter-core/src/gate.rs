@@ -5,7 +5,8 @@ use serde::Serialize;
 
 use crate::approval::{Finding, UnreadableReason};
 use crate::command_walk::{Call, walk_command};
-use crate::destructive_list::{LISTED_PROGRAMS, ListedCall, listed_effect};
+use crate::database_wipe::CallText;
+use crate::destructive_list::{LISTED_PROGRAMS, ListMatch, ListedCall, match_list};
 use crate::policy::{PolicyRule, SourcedRule};
 use crate::shell_invocation::CallInput;
 use crate::wrapper_command::{Word, program_name};
@@ -65,54 +66,21 @@ pub fn read_command(
         .iter()
         .map(|&reason| Finding::Unreadable { reason })
         .collect();
+    let refused = walk
+        .calls
+        .iter()
+        .find_map(|call| matching_rule(call, rules, Rule::Refuse));
+    if let Some(refused) = refused {
+        return Verdict::Refused {
+            words: refused.words,
+            from: refused.from,
+        };
+    }
     let watched = watched_programs(rules);
     for call in &walk.calls {
-        let Some(name) = call.words.first().and_then(Option::as_deref) else {
-            continue;
-        };
-        if let Some(refused) = matching_rule(&call.words, rules, Rule::Refuse) {
-            return Verdict::Refused {
-                words: refused.words.clone(),
-                from: refused.from.clone(),
-            };
-        }
         let variable =
             |variable: &str| variable_values(call, &walk.set_variables, environment, variable);
-        let mut found = Vec::new();
-        if let Some(rule) = matching_rule(&call.words, rules, Rule::Ask) {
-            found.push(Finding::AskRule {
-                words: rule.words.clone(),
-                from: rule.from.clone(),
-            });
-        }
-        if watched.contains(&program_name(name)) && call.words[1..].iter().any(Option::is_none) {
-            found.push(Finding::Unreadable {
-                reason: UnreadableReason::WordNotLiteral,
-            });
-        }
-        if passes_words_on(&call.words, &watched) {
-            found.push(Finding::Unreadable {
-                reason: UnreadableReason::WordsByAnotherPath,
-            });
-        }
-        let input = match &call.input {
-            CallInput::Text(Some(text)) => Some(text.as_str()),
-            CallInput::Text(None) | CallInput::Inherited | CallInput::Pipe | CallInput::File => {
-                None
-            }
-        };
-        let listed = ListedCall {
-            arguments: &call.words[1..],
-            input,
-            variable: &variable,
-        };
-        if let Some(effect) = listed_effect(name, &listed) {
-            found.push(Finding::Listed {
-                effect,
-                words: shown_words(&call.words),
-            });
-        }
-        for finding in found {
+        for finding in call_findings(call, rules, &watched, &variable) {
             if !findings.contains(&finding) {
                 findings.push(finding);
             }
@@ -123,6 +91,57 @@ pub fn read_command(
     } else {
         Verdict::Findings { findings }
     }
+}
+
+/// What one call raises: an ask rule it matches, a word the gate can't read in a watched
+/// program, words handed on to a watched program, and a row of the list.
+fn call_findings(
+    call: &Call,
+    rules: &[SourcedRule],
+    watched: &[&str],
+    variable: &dyn Fn(&str) -> Vec<Word>,
+) -> Vec<Finding> {
+    let mut found = Vec::new();
+    if let Some(rule) = matching_rule(call, rules, Rule::Ask) {
+        found.push(Finding::AskRule {
+            words: rule.words,
+            from: rule.from,
+        });
+    }
+    let Some(name) = call.words.first().and_then(Option::as_deref) else {
+        return found;
+    };
+    if watched.contains(&program_name(name)) && call.words[1..].iter().any(Option::is_none) {
+        found.push(Finding::Unreadable {
+            reason: UnreadableReason::WordNotLiteral,
+        });
+    }
+    if passes_words_on(&call.words, watched) {
+        found.push(Finding::Unreadable {
+            reason: UnreadableReason::WordsByAnotherPath,
+        });
+    }
+    let text = match &call.input {
+        CallInput::Text(Some(text)) => CallText::Written(text),
+        CallInput::Inherited => CallText::None,
+        CallInput::Text(None) | CallInput::Pipe | CallInput::File => CallText::Unseen,
+    };
+    let listed = ListedCall {
+        arguments: &call.words[1..],
+        text,
+        variable,
+    };
+    match match_list(name, &listed) {
+        ListMatch::Listed(effect) => found.push(Finding::Listed {
+            effect,
+            words: shown_words(&call.words),
+        }),
+        ListMatch::StatementUnseen => found.push(Finding::Unreadable {
+            reason: UnreadableReason::RunsBuiltText,
+        }),
+        ListMatch::NotListed => {}
+    }
+    found
 }
 
 /// Which kind of rule to match.
@@ -138,9 +157,15 @@ struct MatchedRule {
     from: String,
 }
 
-/// The first rule of the kind whose words the call starts with. The program is compared by its
-/// name, so `/usr/bin/npm publish` matches `["npm", "publish"]`.
-fn matching_rule(words: &[Word], rules: &[SourcedRule], kind: Rule) -> Option<MatchedRule> {
+/// The first rule of the kind whose words the call starts with, as written or behind any of
+/// its wrappers. The program is compared by its name, so `/usr/bin/npm publish` matches
+/// `["npm", "publish"]`.
+fn matching_rule(call: &Call, rules: &[SourcedRule], kind: Rule) -> Option<MatchedRule> {
+    let mut stages = call.wrapped.iter().chain([&call.words]);
+    stages.find_map(|words| rule_for(words, rules, kind))
+}
+
+fn rule_for(words: &[Word], rules: &[SourcedRule], kind: Rule) -> Option<MatchedRule> {
     rules.iter().find_map(|sourced| {
         let rule_words = match (&sourced.rule, kind) {
             (PolicyRule::Ask(words), Rule::Ask) | (PolicyRule::Refuse(words), Rule::Refuse) => {
@@ -197,7 +222,8 @@ fn watched_programs(rules: &[SourcedRule]) -> Vec<&str> {
 }
 
 /// Whether `xargs`, `find -exec`, `watch` or `parallel` hands its words to a watched program,
-/// which the gate then can't read.
+/// which the gate then can't read. Any word that starts with a watched program counts, so a
+/// shell or a wrapper in between does not hide it.
 fn passes_words_on(words: &[Word], watched: &[&str]) -> bool {
     let Some(name) = words.first().and_then(Option::as_deref) else {
         return false;
@@ -210,12 +236,21 @@ fn passes_words_on(words: &[Word], watched: &[&str]) -> bool {
         "xargs" | "watch" | "parallel" => {
             words[1..].iter().flatten().any(|word| names_watched(&word))
         }
-        "find" => words.windows(2).any(|pair| {
-            matches!(
-                pair[0].as_deref(),
-                Some("-exec" | "-execdir" | "-ok" | "-okdir")
-            ) && pair[1].as_ref().is_some_and(|word| names_watched(&word))
-        }),
+        "find" => {
+            // The words from `-exec` to its closing `;` or `+` are one command.
+            let mut running = false;
+            words[1..].iter().flatten().any(|word| match word.as_str() {
+                "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                    running = true;
+                    false
+                }
+                ";" | "+" => {
+                    running = false;
+                    false
+                }
+                _ => running && names_watched(&word),
+            })
+        }
         _ => false,
     }
 }

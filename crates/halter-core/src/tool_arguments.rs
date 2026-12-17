@@ -15,8 +15,8 @@ pub(crate) struct ValueOptions {
     pub(crate) single_dash_long: bool,
 }
 
-/// How to read an option the tool's table does not name. Every tool gains options over time,
-/// so the gate reads a command both ways and a match in either counts.
+/// How to read an option the tool's table does not name, long or short. Every tool gains
+/// options over time, so the gate reads a command both ways and a match in either counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnknownOption {
     /// It stands alone.
@@ -84,6 +84,62 @@ fn positional_indexes(
     found
 }
 
+/// The tool's other words in each reading of the options the table does not name.
+pub(crate) fn readings(arguments: &[Word], options: &ValueOptions) -> [Vec<Word>; 2] {
+    BOTH_READINGS.map(|unknown| positionals(arguments, options, unknown))
+}
+
+/// The values given to the named options, as `-h db`, `-hdb`, `--host db` or `--host=db`. A
+/// short option may end a cluster of flags, as in `-qc 'DROP TABLE t'`.
+pub(crate) fn option_values(
+    arguments: &[Word],
+    options: &ValueOptions,
+    names: &[&str],
+) -> Vec<Word> {
+    let mut values = Vec::new();
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        let Some(text) = word.as_deref() else {
+            continue;
+        };
+        if text == "--" {
+            break;
+        }
+        if let Some(long) = text.strip_prefix("--") {
+            match long.split_once('=') {
+                Some((name, value)) => {
+                    if names.contains(&name) {
+                        values.push(Some(value.to_owned()));
+                    }
+                }
+                None if names.contains(&long) => values.push(words.next().cloned().flatten()),
+                None => {
+                    if options.long.contains(&long) {
+                        words.next();
+                    }
+                }
+            }
+        } else if let Some(cluster) = text.strip_prefix('-') {
+            for (at, letter) in cluster.char_indices() {
+                let wanted = names.contains(&letter.to_string().as_str());
+                if wanted || options.short.contains(letter) {
+                    let rest = &cluster[at + letter.len_utf8()..];
+                    let value = if rest.is_empty() {
+                        words.next().cloned().flatten()
+                    } else {
+                        Some(rest.to_owned())
+                    };
+                    if wanted {
+                        values.push(value);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    values
+}
+
 /// What an option word does with the word after it.
 enum Taken {
     /// It holds its value, or takes none.
@@ -121,10 +177,7 @@ fn option_value(text: &str, options: &ValueOptions) -> Option<Taken> {
             });
         }
     }
-    if options.single_dash_long && cluster.chars().count() > 1 {
-        return Some(Taken::Unknown);
-    }
-    Some(Taken::Inline)
+    Some(Taken::Unknown)
 }
 
 #[cfg(test)]
@@ -153,7 +206,37 @@ mod tests {
         assert_eq!(read("--namespace prod delete", flag), ["delete"]);
         assert_eq!(read("--namespace=prod delete", flag), ["delete"]);
         assert_eq!(read("-v delete", flag), ["delete"]);
+        assert_eq!(
+            read("-v delete", UnknownOption::TakesValue),
+            Vec::<String>::new()
+        );
         assert_eq!(read("delete -- -n x", flag), ["delete", "-n", "x"]);
+    }
+
+    #[test]
+    fn the_values_of_named_options_are_found_in_every_form() {
+        let words: Vec<Word> = "-x -nprod --context=a -c b --namespace c -qc d -- -c e"
+            .split(' ')
+            .map(|word| Some(word.to_owned()))
+            .collect();
+        let table = ValueOptions {
+            short: "n",
+            long: &["namespace"],
+            single_dash_long: false,
+        };
+        let found = option_values(&words, &table, &["c", "context"]);
+        assert_eq!(
+            found,
+            [
+                Some("a".to_owned()),
+                Some("b".to_owned()),
+                Some("d".to_owned())
+            ]
+        );
+        assert_eq!(
+            option_values(&words, &table, &["n", "namespace"]),
+            [Some("prod".to_owned()), Some("c".to_owned())]
+        );
     }
 
     #[test]

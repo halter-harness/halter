@@ -6,9 +6,19 @@ use crate::approval::UnreadableReason;
 /// A word of a command: its text, or `None` when bash builds it at run time.
 pub(crate) type Word = Option<String>;
 
-/// What a wrapper hands over.
+/// A call's command once the wrappers in front of it are looked through.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LookThrough {
+pub(crate) struct LookThrough {
+    /// The words as each wrapper in front stood, outermost first, so a rule on `sudo` or
+    /// `nohup terraform` still matches.
+    pub(crate) wrapped: Vec<Vec<Word>>,
+    /// What the last wrapper hands over.
+    pub(crate) runs: Runs,
+}
+
+/// What really runs behind the wrappers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Runs {
     /// The words of the command that really runs, with the variables the wrappers set for it.
     Command {
         /// The command's words, its name first.
@@ -31,27 +41,49 @@ pub(crate) fn program_name(word: &str) -> &str {
 pub(crate) fn look_through(words: Vec<Word>) -> LookThrough {
     let mut words = words;
     let mut assignments = Vec::new();
+    let mut stages = Vec::new();
     loop {
         let Some(first) = words.first() else {
-            return LookThrough::Nothing;
+            return LookThrough {
+                wrapped: stages,
+                runs: Runs::Nothing,
+            };
         };
         let Some(name) = first.as_deref() else {
-            return LookThrough::Unreadable(UnreadableReason::WordNotLiteral);
+            return LookThrough {
+                wrapped: stages,
+                runs: Runs::Unreadable(UnreadableReason::WordNotLiteral),
+            };
         };
         let Some(wrapper) = wrapper(program_name(name)) else {
-            return LookThrough::Command { words, assignments };
+            return LookThrough {
+                wrapped: stages,
+                runs: Runs::Command { words, assignments },
+            };
         };
-        match hand_over(wrapper, &words[1..]) {
+        let handed = hand_over(wrapper, &words[1..]);
+        stages.push(words.clone());
+        let runs = match handed {
             HandOver::Command { start, set } => {
                 assignments.extend(set);
                 words.drain(..=start);
+                continue;
             }
             HandOver::Script(script) => {
                 words = vec![Some("sh".to_owned()), Some("-c".to_owned()), Some(script)];
+                continue;
             }
-            HandOver::Nothing => return LookThrough::Nothing,
-            HandOver::Unreadable(reason) => return LookThrough::Unreadable(reason),
-        }
+            HandOver::Shell => {
+                words = vec![Some("sh".to_owned())];
+                continue;
+            }
+            HandOver::Nothing => Runs::Nothing,
+            HandOver::Unreadable(reason) => Runs::Unreadable(reason),
+        };
+        return LookThrough {
+            wrapped: stages,
+            runs,
+        };
     }
 }
 
@@ -59,6 +91,10 @@ pub(crate) fn look_through(words: Vec<Word>) -> LookThrough {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wrapper {
     Sudo,
+    Doas,
+    Su,
+    Runuser,
+    Busybox,
     Env,
     Command,
     Builtin,
@@ -77,6 +113,10 @@ enum Wrapper {
 fn wrapper(name: &str) -> Option<Wrapper> {
     Some(match name {
         "sudo" => Wrapper::Sudo,
+        "doas" => Wrapper::Doas,
+        "su" => Wrapper::Su,
+        "runuser" => Wrapper::Runuser,
+        "busybox" => Wrapper::Busybox,
         "env" => Wrapper::Env,
         "command" => Wrapper::Command,
         "builtin" => Wrapper::Builtin,
@@ -103,6 +143,8 @@ enum HandOver {
     },
     /// A script string run by `sh -c`, as `flock -c` takes.
     Script(String),
+    /// A shell that reads its script from the call's input, as `sudo -s` with no command.
+    Shell,
     Nothing,
     Unreadable(UnreadableReason),
 }
@@ -139,8 +181,26 @@ fn options(wrapper: Wrapper) -> Options {
                 "type",
                 "user",
             ],
-            short_without_command: "KVehklv",
+            short_without_command: "KVelv",
             long_without_command: &["edit", "help", "list", "remove-timestamp", "validate"],
+        },
+        Wrapper::Doas => Options {
+            short_with_value: "u",
+            short_without_command: "CL",
+            ..NO_OPTIONS
+        },
+        Wrapper::Su | Wrapper::Runuser => Options {
+            short_with_value: "cgGsuw",
+            long_with_value: &[
+                "command",
+                "group",
+                "supp-group",
+                "shell",
+                "session-command",
+                "user",
+                "whitelist-environment",
+            ],
+            ..NO_OPTIONS
         },
         Wrapper::Env => Options {
             short_with_value: "CPSu",
@@ -186,7 +246,11 @@ fn options(wrapper: Wrapper) -> Options {
             long_with_value: &["command", "conflict-exit-code", "timeout", "wait"],
             ..NO_OPTIONS
         },
-        Wrapper::Builtin | Wrapper::Nohup | Wrapper::Setsid | Wrapper::Noglob => NO_OPTIONS,
+        Wrapper::Builtin
+        | Wrapper::Nohup
+        | Wrapper::Setsid
+        | Wrapper::Noglob
+        | Wrapper::Busybox => NO_OPTIONS,
     }
 }
 
@@ -248,7 +312,7 @@ fn skip_options(options: &Options, arguments: &[Word], values: &mut Vec<(String,
         }
         index += 1;
     }
-    Seen::End(index)
+    Seen::End(index.min(arguments.len()))
 }
 
 /// Variables written as `NAME=value` in front of the command, as `env` and `sudo` take them.
@@ -283,13 +347,27 @@ fn hand_over(wrapper: Wrapper, arguments: &[Word]) -> HandOver {
             {
                 return HandOver::Unreadable(UnreadableReason::RunsBuiltText);
             }
+            // GNU env reads a lone `-` as `-i`.
+            let start = start
+                + arguments[start..]
+                    .iter()
+                    .take_while(|word| word.as_deref() == Some("-"))
+                    .count();
             take_assignments(arguments, start)
         }
-        Wrapper::Sudo => take_assignments(arguments, start),
+        Wrapper::Sudo | Wrapper::Doas => {
+            let (start, set) = take_assignments(arguments, start);
+            if start >= arguments.len() && starts_a_shell(&arguments[..start]) {
+                return HandOver::Shell;
+            }
+            (start, set)
+        }
+        Wrapper::Su | Wrapper::Runuser => return user_switch_command(arguments, start, &values),
         // The duration comes before the command.
         Wrapper::Timeout => (start + 1, Vec::new()),
         Wrapper::Flock => return flock_command(arguments, start, &values),
         Wrapper::Command
+        | Wrapper::Busybox
         | Wrapper::Builtin
         | Wrapper::Exec
         | Wrapper::Nohup
@@ -303,8 +381,52 @@ fn hand_over(wrapper: Wrapper, arguments: &[Word]) -> HandOver {
     if start >= arguments.len() {
         return HandOver::Nothing;
     }
-    // `start` counts from the wrapper's first argument; the caller counts from its name.
     HandOver::Command { start, set }
+}
+
+/// Whether `sudo` or `doas` was asked for a shell, which with no command reads its script
+/// from the call's input.
+fn starts_a_shell(options: &[Word]) -> bool {
+    options
+        .iter()
+        .flatten()
+        .any(|word| matches!(word.as_str(), "-s" | "-i" | "--shell" | "--login"))
+}
+
+/// `su` and `runuser`: a `-c` script anywhere, `runuser -u USER COMMAND...`, or else a shell
+/// that reads the call's input.
+fn user_switch_command(arguments: &[Word], start: usize, values: &[(String, Word)]) -> HandOver {
+    let script = values
+        .iter()
+        .find(|(name, _)| name == "c" || name == "command" || name == "session-command")
+        .map(|(_, script)| script.clone())
+        .or_else(|| {
+            // util-linux reads options after the user name too, as in `su root -c CMD`.
+            arguments[start..]
+                .iter()
+                .enumerate()
+                .find_map(|(at, word)| {
+                    let word = word.as_deref()?;
+                    if word == "-c" || word == "--command" {
+                        return Some(arguments.get(start + at + 1).cloned().flatten());
+                    }
+                    word.strip_prefix("--command=")
+                        .map(|script| Some(script.to_owned()))
+                })
+        });
+    match script {
+        Some(Some(script)) => HandOver::Script(script),
+        Some(None) => HandOver::Unreadable(UnreadableReason::RunsBuiltText),
+        None if values.iter().any(|(name, _)| name == "u" || name == "user")
+            && start < arguments.len() =>
+        {
+            HandOver::Command {
+                start,
+                set: Vec::new(),
+            }
+        }
+        None => HandOver::Shell,
+    }
 }
 
 /// `flock FILE COMMAND...`, or `flock FILE -c SCRIPT`, or `flock -c SCRIPT FILE`.
@@ -340,10 +462,14 @@ mod tests {
     }
 
     fn command_of(text: &str) -> Vec<String> {
-        match look_through(words(text)) {
-            LookThrough::Command { words, .. } => words.into_iter().map(Option::unwrap).collect(),
+        match look_through(words(text)).runs {
+            Runs::Command { words, .. } => words.into_iter().map(Option::unwrap).collect(),
             other => panic!("{text}: {other:?}"),
         }
+    }
+
+    fn runs(words: Vec<Word>) -> Runs {
+        look_through(words).runs
     }
 
     #[test]
@@ -367,6 +493,13 @@ mod tests {
             "flock -w 3 /tmp/lock terraform destroy",
             "noglob terraform destroy",
             "/usr/bin/sudo /usr/bin/env nice timeout 5 terraform destroy",
+            "sudo -k terraform destroy",
+            "sudo -h host.example terraform destroy",
+            "env - terraform destroy",
+            "env -i - A=1 terraform destroy",
+            "doas -u root terraform destroy",
+            "runuser -u someone -- terraform destroy",
+            "busybox nohup terraform destroy",
         ] {
             let found = command_of(text);
             assert_eq!(found, ["terraform", "destroy"], "{text}");
@@ -375,8 +508,8 @@ mod tests {
 
     #[test]
     fn variables_set_by_a_wrapper_go_with_the_command() {
-        let LookThrough::Command { assignments, .. } =
-            look_through(words("env PGHOST=db.example sudo PGPORT=5 psql"))
+        let Runs::Command { assignments, .. } =
+            runs(words("env PGHOST=db.example sudo PGPORT=5 psql"))
         else {
             panic!()
         };
@@ -405,8 +538,10 @@ mod tests {
             "env A=1",
             "ionice -p 42",
             "timeout 5",
+            "sudo -h",
+            "doas -C /etc/doas.conf terraform destroy",
         ] {
-            assert_eq!(look_through(words(text)), LookThrough::Nothing, "{text}");
+            assert_eq!(runs(words(text)), Runs::Nothing, "{text}");
         }
     }
 
@@ -415,7 +550,7 @@ mod tests {
         let mut built = words("sudo -u");
         built.push(None);
         built.extend(words("terraform destroy"));
-        let LookThrough::Command { words: found, .. } = look_through(built) else {
+        let Runs::Command { words: found, .. } = runs(built) else {
             panic!("a built option value still leaves the command readable")
         };
         assert_eq!(found, words("terraform destroy"));
@@ -423,18 +558,24 @@ mod tests {
         built.push(None);
         built.push(Some("x".to_owned()));
         assert_eq!(
-            look_through(built),
-            LookThrough::Unreadable(UnreadableReason::WordNotLiteral)
+            runs(built),
+            Runs::Unreadable(UnreadableReason::WordNotLiteral)
         );
         let mut built = words("sudo");
         built.push(None);
         assert_eq!(
-            look_through(built),
-            LookThrough::Unreadable(UnreadableReason::WordNotLiteral)
+            runs(built),
+            Runs::Unreadable(UnreadableReason::WordNotLiteral)
         );
         assert_eq!(
-            look_through(words("env -S x")),
-            LookThrough::Unreadable(UnreadableReason::RunsBuiltText)
+            runs(words("env -S x")),
+            Runs::Unreadable(UnreadableReason::RunsBuiltText)
+        );
+        let mut built = words("su -c");
+        built.push(None);
+        assert_eq!(
+            runs(built),
+            Runs::Unreadable(UnreadableReason::RunsBuiltText)
         );
     }
 }

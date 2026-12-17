@@ -11,11 +11,13 @@ mod command_walk;
 pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
+mod database_wipe;
 mod destructive_list;
 pub mod event;
 pub mod gate;
 pub mod grant_use;
 pub mod host_rule;
+mod http_delete;
 pub mod limits;
 mod loopback_target;
 pub mod manifest;

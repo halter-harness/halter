@@ -11,7 +11,7 @@ use brush_parser::{Parser, ParserOptions, Token};
 use crate::approval::UnreadableReason;
 use crate::shell_invocation::{CallInput, ShellScript, shell_script};
 use crate::shell_word::{read_expanding_text, read_word};
-use crate::wrapper_command::{LookThrough, Word, look_through, program_name};
+use crate::wrapper_command::{Runs, Word, look_through, program_name};
 
 /// The longest command the gate parses, in bytes.
 pub(crate) const LONGEST_COMMAND: usize = 64 * 1024;
@@ -24,11 +24,14 @@ pub(crate) const DEEPEST_LEVEL: usize = 8;
 /// recurses once per block, so this bounds its stack, whatever the quoting.
 const MOST_OPENING_TOKENS: usize = 200;
 
-/// One program a command starts, after the wrappers in front of it.
+/// One simple command: the program it really starts, after the wrappers in front of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Call {
-    /// Its words, the program first.
+    /// The words of the program that really starts, the program first. Empty when the wrappers
+    /// start nothing, or when what they start can't be read.
     pub(crate) words: Vec<Word>,
+    /// The words as each wrapper in front stood, outermost first.
+    pub(crate) wrapped: Vec<Vec<Word>>,
     /// Variables set for it alone, as in `PGHOST=db psql`.
     pub(crate) assignments: Vec<(String, Word)>,
     /// Where its standard input comes from.
@@ -243,22 +246,27 @@ impl Walk {
         input: CallInput,
         level: usize,
     ) {
-        let words = match look_through(words) {
-            LookThrough::Command {
+        let found = look_through(words);
+        let words = match found.runs {
+            Runs::Command {
                 words,
                 assignments: set,
             } => {
                 assignments.extend(set);
                 words
             }
-            LookThrough::Nothing => return,
-            LookThrough::Unreadable(reason) => return self.mark(reason),
+            Runs::Nothing => Vec::new(),
+            Runs::Unreadable(reason) => {
+                self.mark(reason);
+                Vec::new()
+            }
         };
-        if words
+        let program = words
             .first()
             .and_then(|name| name.as_deref())
-            .is_some_and(|name| program_name(name) == "eval")
-        {
+            .map(program_name);
+        // `eval` runs text it builds, and `source` and `.` run a file's text.
+        if matches!(program, Some("eval" | "source" | ".")) {
             self.mark(UnreadableReason::RunsBuiltText);
         }
         match shell_script(&words, &input) {
@@ -268,6 +276,7 @@ impl Walk {
         }
         self.calls.push(Call {
             words,
+            wrapped: found.wrapped,
             assignments,
             input,
         });
@@ -503,6 +512,36 @@ mod tests {
         assert_eq!(walk.calls[2].input, CallInput::Text(Some("x\n".to_owned())));
     }
 
+    #[test]
+    fn only_a_redirect_of_descriptor_0_changes_the_input() {
+        let inputs = |command: &str| -> Vec<CallInput> {
+            walk_command(command)
+                .calls
+                .into_iter()
+                .map(|call| call.input)
+                .collect()
+        };
+        assert_eq!(
+            inputs("a 0< f; b <> f; c > f; d 3< f; e 2> f"),
+            [
+                CallInput::File,
+                CallInput::File,
+                CallInput::Inherited,
+                CallInput::Inherited,
+                CallInput::Inherited
+            ]
+        );
+        assert_eq!(
+            inputs("a 0<<< x; b 3<<< x; c 0<<EOF\nx\nEOF\nd 3<<EOF\nx\nEOF\n"),
+            [
+                CallInput::Text(Some("x\n".to_owned())),
+                CallInput::Inherited,
+                CallInput::Text(Some("x\n".to_owned())),
+                CallInput::Inherited
+            ]
+        );
+    }
+
     fn reasons(command: &str) -> Vec<UnreadableReason> {
         walk_command(command).unreadable
     }
@@ -511,7 +550,9 @@ mod tests {
     fn each_form_the_gate_cant_read_says_why() {
         assert_eq!(reasons("echo 'x"), [UnreadableReason::DoesNotParse]);
         assert_eq!(reasons("if x; then"), [UnreadableReason::DoesNotParse]);
-        let long = format!("echo {}", "a".repeat(LONGEST_COMMAND));
+        let longest = format!("echo {}", "a".repeat(LONGEST_COMMAND - 5));
+        assert_eq!(reasons(&longest), []);
+        let long = format!("{longest}a");
         assert_eq!(reasons(&long), [UnreadableReason::TooLong]);
         assert_eq!(reasons("$cmd destroy"), [UnreadableReason::WordNotLiteral]);
         assert_eq!(reasons("sudo $cmd"), [UnreadableReason::WordNotLiteral]);
@@ -520,6 +561,14 @@ mod tests {
         assert_eq!(reasons("bash < x.sh"), [UnreadableReason::RunsBuiltText]);
         assert_eq!(reasons("bash -c \"$x\""), [UnreadableReason::RunsBuiltText]);
         assert_eq!(reasons("bash run.sh"), [UnreadableReason::RunsBuiltText]);
+        assert_eq!(
+            reasons(". ./teardown.sh"),
+            [UnreadableReason::RunsBuiltText]
+        );
+        assert_eq!(
+            reasons("source <(echo terraform destroy)"),
+            [UnreadableReason::RunsBuiltText]
+        );
     }
 
     #[test]
@@ -531,6 +580,15 @@ mod tests {
         assert_eq!(reasons(&command), []);
         let deeper = format!("echo $({command})");
         assert_eq!(reasons(&deeper), [UnreadableReason::TooDeep]);
+        // A substitution in a here-document is a level too.
+        let mut inner = "terraform destroy".to_owned();
+        for _ in 1..DEEPEST_LEVEL {
+            inner = format!("echo $({inner})");
+        }
+        let in_document = format!("cat <<EOF\n$({inner})\nEOF\n");
+        assert_eq!(reasons(&in_document), []);
+        let deeper_in_document = format!("cat <<EOF\n$(echo $({inner}))\nEOF\n");
+        assert_eq!(reasons(&deeper_in_document), [UnreadableReason::TooDeep]);
         let mut command = "terraform destroy".to_owned();
         for _ in 0..=DEEPEST_LEVEL {
             command = format!("bash -c {}", shell_quote(&command));
