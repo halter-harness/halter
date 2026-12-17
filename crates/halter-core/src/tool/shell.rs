@@ -48,6 +48,14 @@ pub(crate) const LEFT_OUT_PART_SAVED_LINE: &str =
 pub(crate) const LEFT_OUT_NOT_SAVED_LINE: &str =
     "[{bytes} bytes left out. The full output was not saved: {reason}]";
 
+/// The variable a command starts with that stops git from asking for a password it cannot be
+/// given.
+pub(crate) const GIT_PROMPT_VARIABLE: &str = "GIT_TERMINAL_PROMPT";
+
+/// The variable Halter takes out of a command's environment and hands to bash as its start-up
+/// file instead, so a non-interactive bash still runs it.
+pub(crate) const BASH_STARTUP_VARIABLE: &str = "BASH_ENV";
+
 /// The reason given when the session's files already hold its limit.
 pub(crate) const SESSION_LIMIT_REASON: &str = "the session's limit for saved output is reached";
 
@@ -384,17 +392,17 @@ impl Shell {
             .arg(GATE_SCRIPT)
             .arg("bash")
             .arg(command)
-            .env_remove("BASH_ENV")
+            .env_remove(BASH_STARTUP_VARIABLE)
             .current_dir(&self.workspace)
             .stdin(gate)
             .stdout(writer_too)
             .stderr(writer)
-            .env("GIT_TERMINAL_PROMPT", "0")
+            .env(GIT_PROMPT_VARIABLE, "0")
             .env(OUTPUTS_VARIABLE, self.outputs.path())
             .process_group(0);
         // A sandboxed command starts from the clean environment, which holds no startup script.
         if let Launch::Plain = self.launch
-            && let Some(startup) = std::env::var_os("BASH_ENV")
+            && let Some(startup) = std::env::var_os(BASH_STARTUP_VARIABLE)
         {
             bash.arg(startup);
         }

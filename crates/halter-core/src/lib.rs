@@ -26,6 +26,7 @@ pub mod sandbox;
 pub mod sandbox_setting;
 pub mod scripted_model;
 pub mod session;
+mod session_boundary;
 pub mod sha256;
 pub mod tool;
 mod tool_call;

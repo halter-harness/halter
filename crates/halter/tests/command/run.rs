@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use crate::model_server::{ModelServer, Reply, said_then_tool_call, text, tool_call};
 use crate::scratch::{KEY, RUN_TEST, Scratch, end_of, finish, last_error_line, output, statuses};
+use halter_core::boundary::{Boundary, EnvironmentNames, PolicyFile};
 use halter_core::event::{EndReason, Entry, ToolStatus};
+use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::sha256::sha256_hex;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use serde_json::json;
@@ -202,6 +205,150 @@ fn a_project_rule_file_that_allows_a_host_stops_the_run() {
         )
     );
     assert!(!scratch.sessions().exists());
+}
+
+/// Line 0's boundary of the only session.
+fn first_boundary(scratch: &Scratch) -> Boundary {
+    let lines = scratch.lines();
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is not the manifest: {:?}", lines[0].entry);
+    };
+    manifest
+        .boundary
+        .clone()
+        .expect("line 0 records the boundary")
+}
+
+#[test]
+fn a_policy_that_sets_the_os_sandbox_stops_the_run_on_a_system_without_one() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    std::fs::write(&policy, "sandbox = \"os\"\n").unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&output),
+        "halter: the policy file sets sandbox = \"os\", and this system has no sandbox Halter \
+         can use; set sandbox = \"outside\" when a container or a virtual machine holds Halter, \
+         or pass --sandbox outside"
+    );
+    assert!(!scratch.sessions().exists());
+}
+
+#[test]
+fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unapplied() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let policy_text = "sandbox = \"os\"\n[network]\nallowed_hosts = [\"pypi.org\"]\n\
+                       [rules]\nrefuse = [[\"terraform\", \"destroy\"]]\n";
+    std::fs::write(&policy, policy_text).unwrap();
+
+    let output = output(scratch.run(TASK, &["--sandbox", "outside"]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "halter: the sandbox is outside, so Halter does not apply the policy's \
+             network.allowed_hosts, rules\n"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        first_boundary(&scratch),
+        Boundary {
+            sandbox: SandboxSetting::Outside,
+            sandbox_tool: None,
+            writable: Vec::new(),
+            protected: Vec::new(),
+            hidden: Vec::new(),
+            allowed_hosts: Vec::new(),
+            loopback: false,
+            rules: Vec::new(),
+            policy_files: vec![PolicyFile {
+                path: policy.to_str().unwrap().to_owned(),
+                sha256: sha256_hex(policy_text.as_bytes()),
+            }],
+            environment: EnvironmentNames {
+                passed: ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS", "HOME", "PATH"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                held_back: vec!["EXAMPLE_API_KEY".to_owned()],
+                granted: Vec::new(),
+            },
+        }
+    );
+}
+
+#[test]
+fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let workspace = scratch.workspace().canonicalize().unwrap();
+    let policy_text = format!(
+        "[environment]\npass = [\"LANG\"]\n[files]\nhidden = [\"~/notes\"]\n\
+         [[project]]\npath = {:?}\nwritable = [\"~/cache\"]\nloopback = true\n",
+        workspace.to_str().unwrap()
+    );
+    std::fs::write(&policy, policy_text).unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "halter: the sandbox is outside, so Halter does not apply the policy's \
+             environment.pass, files.hidden, project.writable, project.loopback\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_run_with_no_policy_file_records_the_outside_sandbox_and_no_rules() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(output.status.code(), Some(0));
+    let boundary = first_boundary(&scratch);
+    assert_eq!(boundary.sandbox, SandboxSetting::Outside);
+    assert_eq!(boundary.rules, Vec::new());
+    assert_eq!(boundary.policy_files, Vec::new());
+    assert_eq!(boundary.allowed_hosts, Vec::<String>::new());
+}
+
+#[test]
+fn a_policy_that_sets_the_outside_sandbox_lets_the_run_go_on_without_the_flag() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    std::fs::write(&policy, "sandbox = \"outside\"\n").unwrap();
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(first_boundary(&scratch).sandbox, SandboxSetting::Outside);
 }
 
 #[test]
