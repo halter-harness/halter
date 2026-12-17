@@ -93,3 +93,24 @@ fn a_run_with_no_flag_waits_for_the_person() {
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Wait));
 }
+
+#[test]
+fn the_gate_reads_a_database_host_from_halters_environment() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "psql -c 'DROP TABLE orders'"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut command = scratch.run(TASK, &["--when-asked", "refuse"]);
+    command.env("PGHOST", "db.example.com");
+
+    let run = output(command);
+
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    assert_eq!(deciders(&scratch), [DecidedBy::RefuseSetting]);
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}
