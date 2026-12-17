@@ -33,7 +33,7 @@ use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
 use crate::record::{Record, RecordError};
-use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
+use crate::resume::{InDoubt, Step};
 use crate::retry::{retry_wait, spread_permille};
 use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, answer_in, no_answer, review_request,
@@ -43,7 +43,8 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
-use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
+use crate::tool::edit::EditInput;
+use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
 use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
@@ -845,19 +846,34 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     .to_owned(),
             ),
             Checked::Edit { edit, .. } => {
-                let landing = edit_landing(
-                    &edit,
-                    &self.workspace,
-                    &self.id,
-                    &call_id,
-                    in_doubt.before_sha256.as_deref(),
-                    in_doubt.after_sha256.as_deref(),
-                );
-                match landing {
-                    EditLanding::NotLanded(plan) => {
-                        return self.apply_planned(call_id, &plan).await;
+                let step = EditStep::Landing {
+                    before_sha256: in_doubt.before_sha256.clone(),
+                    after_sha256: in_doubt.after_sha256.clone(),
+                };
+                match self
+                    .shell
+                    .edit(&self.edit_request(&edit, &call_id, step))
+                    .await
+                {
+                    EditReply::NotLanded => {
+                        // Not landed means the file still plans to the intent line's hashes,
+                        // and an intent line without the after hash never plans that way.
+                        let Some(after_sha256) = in_doubt.after_sha256 else {
+                            return self
+                                .write(finished(
+                                    call_id,
+                                    ToolStatus::Unknown,
+                                    "the harness stopped during this edit, and its intent line \
+                                     has no hash to check, so it may or may not have been made"
+                                        .to_owned(),
+                                ))
+                                .await;
+                        };
+                        return self
+                            .apply_planned(call_id, &edit, in_doubt.before_sha256, after_sha256)
+                            .await;
                     }
-                    EditLanding::Landed => finished(
+                    EditReply::Landed => finished(
                         call_id,
                         ToolStatus::Completed,
                         format!(
@@ -865,7 +881,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                             edit.path
                         ),
                     ),
-                    EditLanding::Unknown(why) => finished(
+                    EditReply::Unknown { why } => finished(
                         call_id,
                         ToolStatus::Unknown,
                         format!(
@@ -873,6 +889,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                              have been made"
                         ),
                     ),
+                    other => finished(call_id, ToolStatus::Unknown, unexpected_reply(&other)),
                 }
             }
             // A rejected call writes no intent line, so it is never in doubt.
@@ -1470,36 +1487,75 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         input: serde_json::Value,
         edit: &EditInput,
     ) -> Result<(), SessionError> {
-        let plan = match plan_edit(edit, &self.workspace, &self.id, &call_id) {
-            Ok(plan) => plan,
-            Err(error) => {
-                let line = finished(call_id, ToolStatus::Failed, error.to_string());
-                return self.write(line).await;
+        let (before_sha256, after_sha256) = match self
+            .shell
+            .edit(&self.edit_request(edit, &call_id, EditStep::Plan))
+            .await
+        {
+            EditReply::Planned {
+                before_sha256,
+                after_sha256,
+            } => (before_sha256, after_sha256),
+            EditReply::Refused { text } => {
+                return self
+                    .write(finished(call_id, ToolStatus::Failed, text))
+                    .await;
+            }
+            other => {
+                let text = unexpected_reply(&other);
+                return self
+                    .write(finished(call_id, ToolStatus::Failed, text))
+                    .await;
             }
         };
         let intent = started(
             &call_id,
             name,
             input,
-            plan.before_sha256.clone(),
-            Some(plan.after_sha256.clone()),
+            before_sha256.clone(),
+            Some(after_sha256.clone()),
         );
         self.write(intent).await?;
-        self.apply_planned(call_id, &plan).await
+        self.apply_planned(call_id, edit, before_sha256, after_sha256)
+            .await
+    }
+
+    /// The request for one step of `edit`, for the call `call_id`.
+    fn edit_request(&self, edit: &EditInput, call_id: &str, step: EditStep) -> EditRequest {
+        EditRequest {
+            step,
+            input: edit.clone(),
+            workspace: self.workspace.clone(),
+            session_id: self.id.clone(),
+            call_id: call_id.to_owned(),
+        }
     }
 
     /// Makes a planned edit whose intent line is on disk, and writes its result line.
     async fn apply_planned(
         &mut self,
         call_id: String,
-        plan: &EditPlan,
+        edit: &EditInput,
+        before_sha256: Option<String>,
+        after_sha256: String,
     ) -> Result<(), SessionError> {
         let began = self.clock.now();
-        let (status, output) = match apply_edit(plan) {
-            Ok(summary) => (ToolStatus::Completed, summary),
-            // The file was changed, so the edit did its job; the text says it may not last.
-            Err(error @ EditError::NotFlushed { .. }) => (ToolStatus::Completed, error.to_string()),
-            Err(error) => (ToolStatus::Failed, error.to_string()),
+        let step = EditStep::Apply {
+            before_sha256,
+            after_sha256,
+        };
+        let (status, output) = match self
+            .shell
+            .edit(&self.edit_request(edit, &call_id, step))
+            .await
+        {
+            EditReply::Made { text } => (ToolStatus::Completed, text),
+            EditReply::Refused { text } => (ToolStatus::Failed, text),
+            EditReply::Unknown { why } => (
+                ToolStatus::Unknown,
+                format!("{why}, so the edit may or may not have been made"),
+            ),
+            other => (ToolStatus::Unknown, unexpected_reply(&other)),
         };
         self.write(Entry::ToolCallFinished {
             call_id,
@@ -1958,6 +2014,12 @@ fn end_name(end: &EndReason) -> String {
     let value = serde_json::to_value(end)
         .expect("an end reason holds no map, so it always converts to JSON");
     value["reason"].as_str().unwrap_or("unknown").to_owned()
+}
+
+/// The result text for a reply that does not fit the step asked for, which only a broken edit
+/// mode gives.
+fn unexpected_reply(reply: &EditReply) -> String {
+    format!("the sandbox gave an answer that does not fit the edit: {reply:?}")
 }
 
 #[cfg(test)]
