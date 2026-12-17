@@ -4,7 +4,9 @@ title = "Pilot: the same Halter build as both arms on 12 development tasks"
 hypothesis = """
 The three commands and the batch server carry a comparison from plan to result. The same build
 runs as both arms, one try each, on the first 6 development tasks of each benchmark in the split
-file's order, so the answer must be not-proven. The pilot passes when both arms of a task run
+file's order, so not-proven is the expected answer. With one try on 12 tasks a few one-way flips
+can still give keep or vetoed by chance, and such an answer is written down, not acted on. The
+pilot passes when both arms of a task run
 next to each other under their own names, a sealed DeepSWE trial reaches the model and its work
 reaches the grader, every trace passes Harbor's validator and opens in Phoenix, and halter-result
 writes a result the checker works out again. It also measures the cost and minutes of a trial on

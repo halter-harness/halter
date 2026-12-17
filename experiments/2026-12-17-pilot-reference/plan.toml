@@ -6,7 +6,8 @@ The reference harness runs in the same job as Halter, on the first 2 development
 benchmark in the split file's order, one try each. The pilot passes when mini-swe-agent installs
 and reaches the model from a sealed DeepSWE sandbox, its trials are graded and its trace opens in
 Phoenix, and halter-result writes a result from Harbor's token counts for the reference arm. Four
-tasks decide nothing about which harness is better. Both arms call the same model alias on
+tasks decide nothing about which harness is better: halter-result still writes a decision, and it
+is written down, not acted on. Both arms call the same model alias on
 DeepSeek's own API, with each task's own limits.
 """
 change = "The harness: mini-swe-agent as the baseline, Halter as the candidate."

@@ -233,7 +233,7 @@ def _read_trial(job_name: str, folder: Path) -> Trial | str:
         task_digest=task_lock.digest,
         agent_name=result.agent_info.name,
         agent_version=result.agent_info.version,
-        model_name=result.agent_info.model_info.name if result.agent_info.model_info else None,
+        model_name=_model_name(result),
         reward=outcome.reward,
         lost_class=outcome.lost_class,
         exception_class=_exception_class(result),
@@ -245,6 +245,14 @@ def _read_trial(job_name: str, folder: Path) -> Trial | str:
         result_sha256=_sha256_of(folder / RESULT_FILENAME),
         agent_dir=folder / "agent",
     )
+
+
+def _model_name(result: TrialResult) -> str | None:
+    """The model as Harbor's -m was given it. Harbor keeps a `provider/` prefix apart."""
+    info = result.agent_info.model_info
+    if info is None:
+        return None
+    return f"{info.provider}/{info.name}" if info.provider else info.name
 
 
 def _exception_class(result: TrialResult) -> str | None:
