@@ -16,7 +16,7 @@ use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
+use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -69,6 +69,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         sessions_dir: &sessions_dir,
         session_id: &session_id,
         profile: &args.profile,
+        workspace_access: workspace_access(args.read_only),
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;

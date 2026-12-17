@@ -27,7 +27,7 @@ use crate::gate_environment::GateEnvironment;
 use crate::grant::Grants;
 use crate::grant_use::GrantUse;
 use crate::limits::{Limits, Used};
-use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults};
+use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
@@ -431,7 +431,7 @@ fn create<C: Clock, M>(
         &setup
             .os_sandbox
             .as_ref()
-            .map_or_else(Vec::new, |sandbox| sandbox.grants().names()),
+            .map_or_else(PromptFacts::default, SessionSandbox::prompt_facts),
     )?;
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);

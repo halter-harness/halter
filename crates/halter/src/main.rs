@@ -95,6 +95,10 @@ struct OpenArgs {
     /// `os` setting. Give it once per credential
     #[arg(long = "grant", value_name = "NAME")]
     grant: Vec<String>,
+    /// Keep commands and edits from changing anything in the workspace, in the `os` setting.
+    /// They can still write the session's temporary folder
+    #[arg(long)]
+    read_only: bool,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -232,6 +236,10 @@ struct RunArgs {
     /// `os` setting. Give it once per credential
     #[arg(long = "grant", value_name = "NAME")]
     grant: Vec<String>,
+    /// Keep commands and edits from changing anything in the workspace, in the `os` setting.
+    /// They can still write the session's temporary folder
+    #[arg(long)]
+    read_only: bool,
     #[command(flatten)]
     common: CommonArgs,
 }

@@ -19,7 +19,7 @@ use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
+use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -132,6 +132,12 @@ fn prepare(
         sessions_dir,
         session_id: &manifest.session_id,
         profile: &profile,
+        workspace_access: workspace_access(
+            manifest
+                .boundary
+                .as_ref()
+                .is_some_and(|boundary| boundary.read_only),
+        ),
     };
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;

@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::bare_repository::refuse_bare_repository;
-use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE};
+use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::tool::edit_step::EDIT_MODE;
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
@@ -363,7 +363,10 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
             Err(_) => {}
         }
     }
-    mounts.push(Mount::Writable(rules.workspace.clone()));
+    mounts.push(match rules.workspace_access {
+        WorkspaceAccess::Writable => Mount::Writable(rules.workspace.clone()),
+        WorkspaceAccess::ReadOnly => Mount::Readable(rules.workspace.clone()),
+    });
     mounts.push(Mount::Writable(rules.temp.clone()));
     mounts.extend(rules.writable.iter().cloned().map(Mount::Writable));
     mounts.extend(rules.readable.iter().cloned().map(Mount::Readable));
@@ -456,12 +459,26 @@ mod tests {
     fn rules(workspace: &Path) -> FileRules {
         FileRules {
             workspace: workspace.to_owned(),
+            workspace_access: WorkspaceAccess::Writable,
             temp: workspace.join("tmp"),
             writable: Vec::new(),
             readable: Vec::new(),
             protected: Vec::new(),
             hidden: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_read_only_workspace_is_bound_read_only() {
+        let scratch = Scratch::new("read-only");
+        let mut rules = rules(&scratch.0);
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+
+        let mounts = mounts(&rules);
+
+        assert!(mounts.contains(&Mount::Readable(scratch.0.clone())));
+        assert!(!mounts.contains(&Mount::Writable(scratch.0.clone())));
+        assert!(mounts.contains(&Mount::Writable(scratch.0.join("tmp"))));
     }
 
     #[test]
