@@ -1407,6 +1407,12 @@ impl State {
         );
     }
 
+    /// Shows each of `notices`, such as a warning found before the session started.
+    pub(crate) fn add_notices(&mut self, notices: Vec<String>) {
+        self.items
+            .extend(notices.into_iter().map(|text| Item::Notice { text }));
+    }
+
     /// The meter's row for every model call so far.
     pub(crate) fn meter_rows(&self) -> Vec<MeterRow> {
         meter_rows(&self.lines)
@@ -1794,6 +1800,30 @@ mod tests {
                 text: "I'll run the tests first.".to_owned()
             }]
         );
+    }
+
+    #[test]
+    fn notices_from_before_the_start_stay_ahead_of_the_session() {
+        let mut state = State::new();
+        state.add_notices(vec![
+            "first warning".to_owned(),
+            "second warning".to_owned(),
+        ]);
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "fix the failing date test"));
+
+        assert_eq!(
+            state.items[..2],
+            [
+                Item::Notice {
+                    text: "first warning".to_owned()
+                },
+                Item::Notice {
+                    text: "second warning".to_owned()
+                }
+            ]
+        );
+        assert_eq!(state.prompt_count(), 1);
     }
 
     #[test]

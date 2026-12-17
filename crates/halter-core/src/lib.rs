@@ -12,6 +12,7 @@ mod command_walk;
 pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
+pub mod credential_files;
 mod database_wipe;
 mod destructive_list;
 pub mod event;

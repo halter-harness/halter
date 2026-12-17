@@ -6,6 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::credential_files::CredentialFiles;
 use crate::sandbox_setting::SandboxSetting;
 use crate::when_asked::WhenAsked;
 
@@ -38,6 +39,10 @@ pub struct Boundary {
     pub policy_files: Vec<PolicyFile>,
     /// The names of the environment variables a command starts with, held back and granted.
     pub environment: EnvironmentNames,
+    /// The files in the workspace whose names usually mean they hold credentials, found when
+    /// the session started. Empty in a record written before the search existed.
+    #[serde(default)]
+    pub credential_files: CredentialFiles,
 }
 
 /// The program that builds the sandbox.

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, UnreadableReason};
 use halter_core::clock::ManualClock;
+use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::gate_environment::GateEnvironment;
 use halter_core::limits::Limits;
@@ -112,6 +113,7 @@ fn setup(
         environment_names: Vec::new(),
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
+        credential_files: CredentialFiles::default(),
     }
 }
 

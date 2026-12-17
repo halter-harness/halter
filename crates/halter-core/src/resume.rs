@@ -278,7 +278,7 @@ fn changed_boundary<C>(
     sandbox: Option<&SessionSandbox>,
 ) -> Option<Box<Boundary>> {
     let first = manifest.boundary.as_ref()?;
-    let now = boundary_with_sandbox(
+    let mut now = boundary_with_sandbox(
         session_boundary(
             first.sandbox,
             setup.when_asked,
@@ -288,6 +288,8 @@ fn changed_boundary<C>(
         ),
         sandbox,
     );
+    // The search runs when a session starts, so a resume keeps what it found.
+    now.credential_files.clone_from(&first.credential_files);
     (now != *first).then(|| Box::new(now))
 }
 
