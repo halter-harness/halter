@@ -196,7 +196,9 @@ enum Launch {
     /// As Halter's own child, with Halter's environment less the hidden variables.
     Plain,
     /// Through `sandbox-exec` with a Seatbelt profile, with only the variables given. It
-    /// replaces itself with bash, so everything else is as for a plain command.
+    /// replaces itself with bash, so everything else is as for a plain command, but that the
+    /// jobs left in the command's group are killed when bash exits. A job that leaves the
+    /// group with `setsid` is not, and stays held by the profile.
     Seatbelt {
         seatbelt: Seatbelt,
         environment: Vec<(OsString, OsString)>,
@@ -438,12 +440,28 @@ impl Shell {
             .write_all(b"\n")
             .map_err(|error| Ending::CouldNotStart(format!("bash went away: {error}")))?;
         drop(let_go);
+        // In the sandbox a command's jobs end with it, as they do inside bubblewrap. A plain
+        // command may leave a server running for the next one.
+        let jobs = match self.launch {
+            Launch::Seatbelt { .. } => Jobs::EndWithCommand,
+            Launch::Plain | Launch::Bubblewrap { .. } => Jobs::Outlive,
+        };
         Ok(Running {
             bash: bash_process,
             output,
             group,
+            jobs,
         })
     }
+}
+
+/// What happens to the jobs a command leaves in its group when bash exits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Jobs {
+    /// They keep running.
+    Outlive,
+    /// They are killed with the group.
+    EndWithCommand,
 }
 
 /// A command that has started, with its watchdog.
@@ -451,6 +469,7 @@ struct Running {
     bash: Child,
     output: Receiver,
     group: Group,
+    jobs: Jobs,
 }
 
 impl Running {
@@ -483,7 +502,7 @@ impl Running {
             };
             match stop {
                 Stop::Exited(status) => {
-                    if status.is_err() {
+                    if status.is_err() || self.jobs == Jobs::EndWithCommand {
                         self.group.kill();
                     }
                     self.group.stop_watchdog().await;

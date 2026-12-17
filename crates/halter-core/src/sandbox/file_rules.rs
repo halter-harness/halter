@@ -121,8 +121,9 @@ pub struct FileRules {
     /// Paths inside the workspace that stay read-only, such as `.git/hooks`. One that does not
     /// exist cannot be made.
     pub protected: Vec<PathBuf>,
-    /// Paths a command can neither read nor write. A folder shows as empty and a file as an
-    /// empty file. One that does not exist when the session starts is left alone.
+    /// Paths a command can neither read nor write. On Linux a folder shows as empty and a file
+    /// as an empty file; on macOS reading one fails. One that does not exist when the session
+    /// starts is left alone.
     pub hidden: Vec<PathBuf>,
 }
 

@@ -79,7 +79,7 @@ async fn a_missing_protected_path_cannot_be_made_and_leaves_nothing_behind() {
 }
 
 #[tokio::test]
-async fn a_hidden_folder_reads_as_empty() {
+async fn a_file_in_a_hidden_folder_cannot_be_read() {
     let scratch = Scratch::new();
     let key = scratch.path("home/.ssh/id_test");
     let run = without_and_with(&scratch, &format!("cat '{}'", key.display())).await;
@@ -123,6 +123,22 @@ async fn a_sound_sandbox_passes_the_start_up_check() {
     check(&scratch, shell, &rules)
         .await
         .expect("the sandbox holds");
+    assert!(!scratch.path("work/.halter-sandbox-works").exists());
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_write_in_the_workspace_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    // A folder where the check writes its file stands for a sandbox that stops the write.
+    fs::create_dir(scratch.path("work/.halter-sandbox-works")).unwrap();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home"));
+    let shell = scratch.sandboxed_with(&rules);
+    let error = check(&scratch, shell, &rules).await.unwrap_err();
+    assert!(
+        matches!(error, StartupCheckError::StopsEverything { .. }),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -164,6 +180,7 @@ async fn a_readable_halter_home_fails_the_start_up_check() {
             assert_eq!(check, "a file in Halter's home folder could be read");
         }
         other @ (StartupCheckError::CouldNotStart { .. }
-        | StartupCheckError::CouldNotPrepare { .. }) => panic!("{other}"),
+        | StartupCheckError::CouldNotPrepare { .. }
+        | StartupCheckError::StopsEverything { .. }) => panic!("{other}"),
     }
 }
