@@ -54,9 +54,9 @@ pub enum StartupCheckError {
 /// Runs the checks in `shell`, which runs its commands in the sandbox built from `rules`.
 ///
 /// Each check is one command that must fail: a write outside the writable folders, a read of
-/// a file in Halter's home folder, a rename of the pinned `.git` folder, a connection that goes around
-/// the proxy, opening the terminal, holding a capability and making a user namespace. A check
-/// whose target does not exist on this machine is skipped.
+/// a file in Halter's home folder, a rename of the pinned `.git` folder, a connection that goes
+/// around the proxy and opening the terminal, and on Linux holding a capability and making a
+/// user namespace. A check whose target does not exist on this machine is skipped.
 pub async fn check_sandbox(
     shell: &mut Shell,
     rules: &FileRules,
@@ -79,6 +79,18 @@ pub async fn check_sandbox(
         clock,
     )
     .await?;
+    #[cfg(target_os = "linux")]
+    check_linux_powers(shell, clock).await?;
+    Ok(())
+}
+
+/// The two Linux checks: a command holds no capability, and cannot make a user namespace, in
+/// which it would hold every capability again.
+#[cfg(target_os = "linux")]
+async fn check_linux_powers(
+    shell: &mut Shell,
+    clock: &impl Clock,
+) -> Result<(), StartupCheckError> {
     let run = run(shell, "grep '^CapEff:' /proc/self/status", clock).await?;
     if !run.output.contains("CapEff:\t0000000000000000") {
         return Err(did_not_hold("a command held a capability", &run));

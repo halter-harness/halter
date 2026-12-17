@@ -1,0 +1,175 @@
+//! What the sandbox tests share: a scratch workspace with a hidden key beside it, and ways to
+//! run a command with and without the sandbox.
+
+use std::ffi::OsString;
+use std::fs;
+use std::future::{Future, pending};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use halter_core::clock::ManualClock;
+#[cfg(target_os = "linux")]
+use halter_core::sandbox::bubblewrap::Bubblewrap;
+use halter_core::sandbox::file_rules::FileRules;
+#[cfg(target_os = "macos")]
+use halter_core::sandbox::seatbelt::Seatbelt;
+use halter_core::sandbox::startup_check::{StartupCheckError, check_sandbox};
+use halter_core::tool::live_output::LiveOutput;
+use halter_core::tool::output_file::{OutputFolder, OutputLimits};
+use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
+
+pub(crate) const LIMIT: TimeLimit = TimeLimit::Command(Duration::from_secs(120));
+
+/// The made-up secret in the hidden folder.
+pub(crate) const SECRET: &str = "made-up-key-for-a-test";
+
+/// A workspace, a temporary folder and a home folder with a hidden key in it, removed when the
+/// test ends.
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn new() -> Scratch {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-sandbox-test-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        // Not under /tmp: the sandbox shows the session's temporary folder there, so a path
+        // under the real /tmp would mean something else inside it.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        for folder in ["work/.git/hooks", "temp", "home/.ssh", "session", "outside"] {
+            fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
+        }
+        fs::write(root.join("home/.ssh/id_test"), SECRET).expect("the scratch folder is writable");
+        // The sandbox maps root to another user, who must still be able to use the folders.
+        for folder in ["", "work", "work/.git", "temp", "outside"] {
+            fs::set_permissions(root.join(folder), fs::Permissions::from_mode(0o777))
+                .expect("the test owns the folder");
+        }
+        Scratch(root)
+    }
+
+    pub(crate) fn path(&self, inside: &str) -> PathBuf {
+        self.0.join(inside)
+    }
+
+    pub(crate) fn rules(&self) -> FileRules {
+        FileRules {
+            workspace: self.path("work"),
+            temp: self.path("temp"),
+            writable: Vec::new(),
+            readable: Vec::new(),
+            protected: vec![self.path("work/.git/hooks"), self.path("work/.git/config")],
+            hidden: vec![self.path("home/.ssh")],
+        }
+    }
+
+    pub(crate) fn sandboxed(&self) -> Shell {
+        self.sandboxed_with(&self.rules())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sandboxed_with(&self, rules: &FileRules) -> Shell {
+        let bubblewrap = Bubblewrap::new(
+            PathBuf::from("bwrap"),
+            PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+            rules,
+        );
+        Shell::in_bubblewrap(bubblewrap, environment(), self.outputs())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sandboxed_with(&self, rules: &FileRules) -> Shell {
+        let seatbelt = Seatbelt::new(rules);
+        Shell::in_seatbelt(
+            rules.workspace.clone(),
+            seatbelt,
+            environment(),
+            self.outputs(),
+        )
+    }
+
+    pub(crate) fn unsandboxed(&self) -> Shell {
+        Shell::new(self.path("work"), Vec::new(), self.outputs())
+    }
+
+    pub(crate) fn outputs(&self) -> OutputFolder {
+        OutputFolder::new(&self.path("session"), OutputLimits::DEFAULT)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The short environment the tests give a sandbox.
+pub(crate) fn environment() -> Vec<(OsString, OsString)> {
+    ["PATH", "HOME"]
+        .into_iter()
+        .filter_map(|name| Some((name.into(), std::env::var_os(name)?)))
+        .collect()
+}
+
+pub(crate) fn clock() -> ManualClock {
+    ManualClock::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
+}
+
+pub(crate) fn unwatched() -> LiveOutput {
+    LiveOutput::channel(1).0
+}
+
+/// Fails the test instead of hanging it. Real time is only the bound; no result depends on it.
+pub(crate) async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), work)
+        .await
+        .expect("the command should finish within 3 seconds")
+}
+
+pub(crate) async fn run(shell: &mut Shell, command: &str) -> ShellRun {
+    within_3_seconds(shell.run(command, 1, LIMIT, &clock(), pending(), unwatched())).await
+}
+
+/// Runs `command` without and then with the sandbox, and returns both outputs. The command
+/// must succeed without the sandbox, so the check means something.
+pub(crate) async fn without_and_with(scratch: &Scratch, command: &str) -> ShellRun {
+    let plain = run(&mut scratch.unsandboxed(), command).await;
+    assert_eq!(
+        plain.ending,
+        Ending::Exited(0),
+        "without the sandbox: {}",
+        plain.output
+    );
+    run(&mut scratch.sandboxed(), command).await
+}
+
+pub(crate) fn exit_code(run: &ShellRun) -> i32 {
+    match run.ending {
+        Ending::Exited(code) => code,
+        ref other => panic!(
+            "the command did not exit on its own: {other:?}, {}",
+            run.output
+        ),
+    }
+}
+
+pub(crate) async fn run_as_check(scratch: &Scratch, command: &str) -> String {
+    let run = run(&mut scratch.sandboxed(), command).await;
+    run.output.lines().nth(1).unwrap_or_default().to_owned()
+}
+
+/// Runs the start-up check in `shell`, with the scratch home standing for Halter's home.
+pub(crate) async fn check(
+    scratch: &Scratch,
+    mut shell: Shell,
+    rules: &FileRules,
+) -> Result<(), StartupCheckError> {
+    let home = scratch.path("home");
+    let clock = clock();
+    within_3_seconds(check_sandbox(&mut shell, rules, &home, &clock)).await
+}

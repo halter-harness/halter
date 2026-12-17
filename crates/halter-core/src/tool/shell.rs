@@ -22,6 +22,7 @@ use tokio::task::JoinSet;
 use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
@@ -186,6 +187,12 @@ pub struct Shell {
 enum Launch {
     /// As Halter's own child, with Halter's environment less the hidden variables.
     Plain,
+    /// Through `sandbox-exec` with a Seatbelt profile, with only the variables given. It
+    /// replaces itself with bash, so everything else is as for a plain command.
+    Seatbelt {
+        seatbelt: Seatbelt,
+        environment: Vec<(OsString, OsString)>,
+    },
     /// In a fresh bubblewrap sandbox, with only the variables given.
     Bubblewrap {
         bubblewrap: Bubblewrap,
@@ -204,6 +211,27 @@ impl Shell {
             outputs,
             leftover_output: JoinSet::new(),
             launch: Launch::Plain,
+        }
+    }
+
+    /// Makes a shell whose commands start in `workspace` under the Seatbelt profile
+    /// `seatbelt`, with only the variables in `environment`, and whose long outputs are saved
+    /// in `outputs`.
+    pub fn in_seatbelt(
+        workspace: PathBuf,
+        seatbelt: Seatbelt,
+        environment: Vec<(OsString, OsString)>,
+        outputs: OutputFolder,
+    ) -> Shell {
+        Shell {
+            workspace,
+            hidden_env: Vec::new(),
+            outputs,
+            leftover_output: JoinSet::new(),
+            launch: Launch::Seatbelt {
+                seatbelt,
+                environment,
+            },
         }
     }
 
@@ -271,7 +299,7 @@ impl Shell {
         let started = clock.now();
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
         let (ending, capped) = match &self.launch {
-            Launch::Plain => match self.start(command) {
+            Launch::Plain | Launch::Seatbelt { .. } => match self.start(command) {
                 Ok(running) => {
                     let (ending, capped, still_open) =
                         running.finish(limit, clock, cancel, saver, &mut live).await;
@@ -317,6 +345,31 @@ impl Shell {
         }
     }
 
+    /// The command that starts bash: bash itself with Halter's environment less the hidden
+    /// variables, or `sandbox-exec` with the profile and only the clean environment.
+    fn bash(&self) -> Command {
+        match &self.launch {
+            Launch::Seatbelt {
+                seatbelt,
+                environment,
+            } => {
+                let mut bash = Command::new(SANDBOX_EXEC);
+                bash.args(seatbelt.arguments())
+                    .arg("bash")
+                    .env_clear()
+                    .envs(environment.iter().map(|(name, value)| (name, value)));
+                bash
+            }
+            Launch::Plain | Launch::Bubblewrap { .. } => {
+                let mut bash = Command::new("bash");
+                for name in &self.hidden_env {
+                    bash.env_remove(name);
+                }
+                bash
+            }
+        }
+    }
+
     /// Starts bash and its watchdog, or says how the command ended without running.
     fn start(&self, command: &str) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
@@ -326,7 +379,7 @@ impl Shell {
         let writer_too = writer.try_clone().map_err(could_not_start)?;
         let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
         let (gate, mut let_go) = io::pipe().map_err(could_not_start)?;
-        let mut bash = Command::new("bash");
+        let mut bash = self.bash();
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")
@@ -339,11 +392,11 @@ impl Shell {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env(OUTPUTS_VARIABLE, self.outputs.path())
             .process_group(0);
-        if let Some(startup) = std::env::var_os("BASH_ENV") {
+        // A sandboxed command starts from the clean environment, which holds no startup script.
+        if let Launch::Plain = self.launch
+            && let Some(startup) = std::env::var_os("BASH_ENV")
+        {
             bash.arg(startup);
-        }
-        for name in &self.hidden_env {
-            bash.env_remove(name);
         }
         let bash_process = bash.spawn().map_err(could_not_start)?;
         // The parent's ends of the pipe go with `bash`, so the output ends when the command's

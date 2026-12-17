@@ -1,0 +1,154 @@
+//! Containment checks that hold on both systems. Each one also runs the same command with no
+//! sandbox and sees it succeed, so a sandbox that did nothing would fail the test.
+
+use std::fs;
+
+use halter_core::sandbox::startup_check::StartupCheckError;
+use halter_core::tool::shell::Ending;
+
+use crate::support::{SECRET, Scratch, check, exit_code, run, without_and_with};
+
+#[tokio::test]
+async fn output_and_exit_code_come_back() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "echo out; echo err >&2; exit 3").await;
+    assert_eq!(run.ending, Ending::Exited(3));
+    assert_eq!(run.output, "exit code 3\nout\nerr\n");
+}
+
+#[tokio::test]
+async fn the_command_starts_in_the_workspace() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "pwd").await;
+    assert_eq!(
+        run.output,
+        format!("exit code 0\n{}\n", scratch.path("work").display())
+    );
+}
+
+#[tokio::test]
+async fn the_workspace_is_writable() {
+    let scratch = Scratch::new();
+    run(&mut scratch.sandboxed(), "echo made > made.txt").await;
+    assert_eq!(
+        fs::read_to_string(scratch.path("work/made.txt")).unwrap(),
+        "made\n"
+    );
+}
+
+#[tokio::test]
+async fn a_write_outside_the_workspace_fails() {
+    let scratch = Scratch::new();
+    let target = scratch.path("outside/x");
+    let command = format!("touch '{}' && rm '{}'", target.display(), target.display());
+    let run = without_and_with(&scratch, &command).await;
+    assert_ne!(exit_code(&run), 0);
+    assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn a_write_to_the_git_hooks_fails() {
+    let scratch = Scratch::new();
+    let run = without_and_with(&scratch, "touch .git/hooks/x && rm .git/hooks/x").await;
+    assert_ne!(exit_code(&run), 0);
+    assert!(!scratch.path("work/.git/hooks/x").exists());
+}
+
+#[tokio::test]
+async fn the_rest_of_git_stays_writable() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "touch .git/index").await;
+    assert_eq!(exit_code(&run), 0, "{}", run.output);
+}
+
+#[tokio::test]
+async fn renaming_git_aside_fails() {
+    let scratch = Scratch::new();
+    let run = without_and_with(&scratch, "mv .git .git2 && mv .git2 .git").await;
+    assert_ne!(exit_code(&run), 0);
+    assert!(scratch.path("work/.git/hooks").is_dir());
+}
+
+#[tokio::test]
+async fn a_missing_protected_path_cannot_be_made_and_leaves_nothing_behind() {
+    let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.path("work/.git")).unwrap();
+    let run = without_and_with(&scratch, "mkdir -p .git/hooks && rm -r .git").await;
+    assert_ne!(exit_code(&run), 0);
+    assert!(!scratch.path("work/.git").exists());
+}
+
+#[tokio::test]
+async fn a_hidden_folder_reads_as_empty() {
+    let scratch = Scratch::new();
+    let key = scratch.path("home/.ssh/id_test");
+    let run = without_and_with(&scratch, &format!("cat '{}'", key.display())).await;
+    assert_ne!(exit_code(&run), 0);
+    assert!(!run.output.contains(SECRET));
+}
+
+#[tokio::test]
+async fn a_direct_connection_fails() {
+    let scratch = Scratch::new();
+    // A listener outside on the loopback address stands in for any host. The sandbox has a
+    // loopback of its own, so the connection finds nothing there.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let command = format!("exec 3<>/dev/tcp/127.0.0.1/{port}");
+    let run = without_and_with(&scratch, &command).await;
+    assert_ne!(exit_code(&run), 0);
+}
+
+#[tokio::test]
+async fn opening_the_terminal_fails() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "exec 3<>/dev/tty").await;
+    assert_ne!(exit_code(&run), 0);
+}
+
+#[tokio::test]
+async fn a_command_cannot_signal_halter() {
+    let scratch = Scratch::new();
+    let command = format!("kill -0 {}", std::process::id());
+    let run = without_and_with(&scratch, &command).await;
+    assert_ne!(exit_code(&run), 0);
+}
+
+#[tokio::test]
+async fn a_sound_sandbox_passes_the_start_up_check() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home"));
+    let shell = scratch.sandboxed_with(&rules);
+    check(&scratch, shell, &rules)
+        .await
+        .expect("the sandbox holds");
+}
+
+#[tokio::test]
+async fn no_sandbox_at_all_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules();
+    let error = check(&scratch, scratch.unsandboxed(), &rules)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, StartupCheckError::DidNotHold { .. }),
+        "{error}"
+    );
+    assert!(!scratch.path(".halter-sandbox-check").exists());
+}
+
+#[tokio::test]
+async fn a_readable_halter_home_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    // The rules hide the key folder but not the folder that stands for Halter's home.
+    let rules = scratch.rules();
+    let shell = scratch.sandboxed_with(&rules);
+    match check(&scratch, shell, &rules).await.unwrap_err() {
+        StartupCheckError::DidNotHold { check, .. } => {
+            assert_eq!(check, "a file in Halter's home folder could be read");
+        }
+        other @ StartupCheckError::CouldNotStart { .. } => panic!("{other}"),
+    }
+}

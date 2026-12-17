@@ -1,0 +1,250 @@
+//! What only the Linux sandbox does: a fresh bubblewrap sandbox per command, stopped from
+//! inside, with its own processes, terminal session and capabilities.
+
+use std::fs;
+use std::future::pending;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use halter_core::sandbox::bubblewrap::Bubblewrap;
+use halter_core::tool::shell::{Ending, Shell, ShellRun};
+
+use crate::support::{
+    LIMIT, Scratch, check, clock, environment, exit_code, run, run_as_check, unwatched,
+};
+
+#[tokio::test]
+async fn an_exit_code_over_128_is_not_taken_for_a_signal() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "exit 143").await;
+    assert_eq!(run.ending, Ending::Exited(143));
+}
+
+#[tokio::test]
+async fn a_death_by_signal_is_recorded_as_that_signal() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "kill -TERM $$").await;
+    assert_eq!(run.ending, Ending::Signalled(15));
+}
+
+#[tokio::test]
+async fn a_background_job_ends_with_its_command() {
+    let scratch = Scratch::new();
+    let mut shell = scratch.sandboxed();
+    // The job writes a file a moment after its command returns, which it never gets to do.
+    run(&mut shell, "(sleep 0.3; touch late) > /dev/null 2>&1 &").await;
+    let check = run(&mut shell, "sleep 0.6; test -e late").await;
+    assert_ne!(exit_code(&check), 0);
+}
+
+#[tokio::test]
+async fn a_server_and_its_client_work_in_one_command() {
+    let scratch = Scratch::new();
+    let command = "python3 -m http.server 8123 --bind 127.0.0.1 > /dev/null 2>&1 & \
+        for _ in $(seq 50); do python3 -c 'import urllib.request; \
+        print(urllib.request.urlopen(\"http://127.0.0.1:8123/\").status)' 2>/dev/null && break; \
+        sleep 0.05; done";
+    let run = run(&mut scratch.sandboxed(), command).await;
+    assert!(run.output.contains("200"), "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_file_in_the_temporary_folder_is_there_for_the_next_command() {
+    let scratch = Scratch::new();
+    let mut shell = scratch.sandboxed();
+    run(&mut shell, "echo kept > /tmp/note").await;
+    let run = run(&mut shell, "cat /tmp/note").await;
+    assert_eq!(run.output, "exit code 0\nkept\n");
+    assert!(scratch.path("temp/note").exists());
+}
+
+#[tokio::test]
+async fn the_first_process_holds_only_the_clean_environment() {
+    let scratch = Scratch::new();
+    let run = run(
+        &mut scratch.sandboxed(),
+        "tr '\\0' '\\n' < /proc/1/environ | cut -d= -f1 | sort",
+    )
+    .await;
+    let names: Vec<&str> = run.output.lines().skip(1).collect();
+    let allowed = ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS", "HOME", "PATH"];
+    assert!(names.iter().all(|name| allowed.contains(name)), "{names:?}");
+}
+
+#[tokio::test]
+async fn the_folder_of_the_machines_sockets_is_empty() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "ls -A /run").await;
+    // The halter binary is the one thing bound there.
+    assert_eq!(run.output, "exit code 0\nhalter\n");
+}
+
+#[tokio::test]
+async fn the_command_holds_no_capability() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "grep CapEff /proc/self/status").await;
+    assert!(run.output.contains("0000000000000000"), "{}", run.output);
+    let run = run_as_check(&scratch, "id -u").await;
+    assert_ne!(run.trim(), "0");
+}
+
+#[tokio::test]
+async fn a_new_user_namespace_cannot_be_made() {
+    let scratch = Scratch::new();
+    let run = run(&mut scratch.sandboxed(), "unshare --user true").await;
+    assert_ne!(exit_code(&run), 0);
+}
+
+/// Runs a command that writes to a named pipe once ready, then lets the test clock run.
+async fn run_letting_time_pass(
+    scratch: &Scratch,
+    template: &str,
+    waits: &[Duration],
+    bound: Duration,
+) -> ShellRun {
+    let ready = scratch.path("work/ready");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&ready)
+        .status()
+        .expect("mkfifo is installed");
+    assert!(made.success());
+    let command = template.replace("READY", "echo > ready");
+    let clock = clock();
+    let mut shell = scratch.sandboxed();
+    let run = shell.run(&command, 1, LIMIT, &clock, pending(), unwatched());
+    let pass_time = async {
+        let (opened, wait) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            fs::read(ready).expect("the named pipe can be read");
+            // The test may have ended already, and then nobody is waiting.
+            let _ = opened.send(());
+        });
+        wait.await
+            .expect("the thread reading the pipe sends once it is closed");
+        for &wait in waits {
+            clock.advance_through_sleep(wait).await;
+        }
+    };
+    tokio::time::timeout(bound, async { tokio::join!(run, pass_time).0 })
+        .await
+        .expect("the command should have been stopped")
+}
+
+#[tokio::test]
+async fn the_time_limit_stops_the_command_and_it_handles_the_polite_stop() {
+    let scratch = Scratch::new();
+    let template = "trap 'echo stopping; exit 9' TERM; READY; sleep 30 & wait";
+    let waits = [LIMIT_DURATION];
+    let run = run_letting_time_pass(&scratch, template, &waits, Duration::from_secs(3)).await;
+    assert_eq!(run.ending, Ending::TimedOut(LIMIT));
+    assert!(run.output.contains("stopping"), "{}", run.output);
+}
+
+const LIMIT_DURATION: Duration = Duration::from_secs(120);
+
+#[tokio::test]
+async fn a_command_that_ignores_the_polite_stop_is_killed_after_the_grace() {
+    let scratch = Scratch::new();
+    let template = "trap '' TERM; READY; exec sleep 30";
+    let waits = [LIMIT_DURATION, Duration::from_secs(2)];
+    // The program inside also kills after 2 seconds of real time, for when Halter has died.
+    // Halter's own kill follows the test's clock, so the stop must come well before that.
+    let run = run_letting_time_pass(&scratch, template, &waits, Duration::from_secs(1)).await;
+    assert_eq!(run.ending, Ending::TimedOut(LIMIT));
+}
+
+#[tokio::test]
+async fn a_sandbox_that_cannot_start_says_why() {
+    let scratch = Scratch::new();
+    let bubblewrap = Bubblewrap::new(
+        PathBuf::from("/nonexistent/bwrap"),
+        PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+        &scratch.rules(),
+    );
+    let mut shell = Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs());
+    let run = run(&mut shell, "true").await;
+    assert!(
+        matches!(run.ending, Ending::CouldNotStart(_)),
+        "{:?}",
+        run.ending
+    );
+}
+
+#[tokio::test]
+async fn a_message_from_bubblewrap_is_the_reason_nothing_ran() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.temp = Path::new("/nonexistent/temp").to_owned();
+    let run = run(&mut scratch.sandboxed_with(&rules), "true").await;
+    match run.ending {
+        Ending::CouldNotStart(message) => assert!(message.contains("bwrap"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_command_runs_in_a_terminal_session_of_its_own() {
+    let scratch = Scratch::new();
+    // The sixth field of the stat file is the session's id. Seen from inside the sandbox, a
+    // session started outside it has the id 0.
+    let session = run_as_check(&scratch, "read -r -a stat < /proc/$$/stat; echo ${stat[5]}").await;
+    assert_ne!(session, "0");
+}
+
+#[test]
+fn the_sandbox_ends_when_the_thread_that_started_it_ends() {
+    let scratch = Scratch::new();
+    let hold = scratch.path("work/hold");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&hold)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let shell = scratch.sandboxed();
+    // The command holds the named pipe open until it dies. The thread starts it and ends
+    // without dropping the run, which would kill bubblewrap by itself.
+    let starter = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut shell = shell;
+        let clock = clock();
+        let run = shell.run(
+            "exec 3> hold; exec sleep 30",
+            1,
+            LIMIT,
+            &clock,
+            pending(),
+            unwatched(),
+        );
+        let mut run = Box::pin(run);
+        runtime.block_on(async {
+            // Long enough for the command to start; the run itself never finishes here.
+            let _ = tokio::time::timeout(Duration::from_millis(300), &mut run).await;
+        });
+        std::mem::forget(run);
+    });
+    starter.join().unwrap();
+    let (closed, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        fs::read(hold).unwrap();
+        let _ = closed.send(());
+    });
+    wait.recv_timeout(Duration::from_secs(3))
+        .expect("the command should end once the thread that started it has ended");
+}
+
+#[tokio::test]
+async fn a_sandbox_that_cannot_start_fails_the_start_up_check_with_the_fixes() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules();
+    let bubblewrap = Bubblewrap::new(
+        PathBuf::from("/nonexistent/bwrap"),
+        PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+        &rules,
+    );
+    let shell = Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs());
+    let error = check(&scratch, shell, &rules).await.unwrap_err();
+    assert!(error.to_string().contains("--sandbox outside"), "{error}");
+}
