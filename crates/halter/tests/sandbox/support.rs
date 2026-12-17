@@ -14,8 +14,8 @@ use halter_core::clock::ManualClock;
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::FileRules;
 #[cfg(target_os = "macos")]
-use halter_core::sandbox::seatbelt::Seatbelt;
-use halter_core::sandbox::startup_check::{StartupCheckError, check_sandbox};
+use halter_core::sandbox::seatbelt::{Network, Seatbelt};
+use halter_core::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
@@ -94,7 +94,13 @@ impl Scratch {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn sandboxed_with(&self, rules: &FileRules) -> Shell {
-        let seatbelt = Seatbelt::new(rules, Path::new(env!("CARGO_BIN_EXE_halter")));
+        self.sandboxed_with_network(rules, Network::NONE)
+    }
+
+    /// A shell whose commands may reach what `network` opens.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sandboxed_with_network(&self, rules: &FileRules, network: Network) -> Shell {
+        let seatbelt = Seatbelt::new(rules, Path::new(env!("CARGO_BIN_EXE_halter")), network);
         Shell::in_seatbelt(
             rules.workspace.clone(),
             seatbelt,
@@ -172,12 +178,22 @@ pub(crate) fn exit_code(run: &ShellRun) -> i32 {
 /// Runs the start-up check in `shell`, with the scratch home standing for Halter's home.
 pub(crate) async fn check(
     scratch: &Scratch,
+    shell: Shell,
+    rules: &FileRules,
+) -> Result<(), StartupCheckError> {
+    check_with_loopback(scratch, shell, rules, LoopbackPorts::Closed).await
+}
+
+/// Runs the start-up check for a shell whose local ports are as `loopback` says.
+pub(crate) async fn check_with_loopback(
+    scratch: &Scratch,
     mut shell: Shell,
     rules: &FileRules,
+    loopback: LoopbackPorts,
 ) -> Result<(), StartupCheckError> {
     let home = scratch.path("home");
     let clock = clock();
-    within_3_seconds(check_sandbox(&mut shell, rules, &home, &clock)).await
+    within_3_seconds(check_sandbox(&mut shell, rules, &home, loopback, &clock)).await
 }
 
 /// Runs a command that writes to a named pipe once ready, then lets the test clock run.

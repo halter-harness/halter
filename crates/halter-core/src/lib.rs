@@ -31,6 +31,7 @@ pub mod policy;
 pub mod profile;
 pub mod project_instructions;
 mod prompt;
+pub mod proxy;
 pub mod public_address;
 pub mod record;
 pub mod request_target;

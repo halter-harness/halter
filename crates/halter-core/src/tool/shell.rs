@@ -10,7 +10,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use command_fds::{CommandFdExt, FdMapping};
@@ -23,6 +23,7 @@ use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::event::ToolStatus;
+use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
@@ -192,6 +193,9 @@ pub struct Shell {
     outputs: OutputFolder,
     leftover_output: JoinSet<()>,
     launch: Launch,
+    /// The session's proxy, kept running for as long as this shell can start commands that
+    /// use it.
+    proxy: Option<Arc<RunningProxy>>,
 }
 
 /// How a command is started.
@@ -226,6 +230,7 @@ impl Shell {
             outputs,
             leftover_output: JoinSet::new(),
             launch: Launch::Plain,
+            proxy: None,
         }
     }
 
@@ -247,7 +252,16 @@ impl Shell {
                 seatbelt,
                 environment,
             },
+            proxy: None,
         }
+    }
+
+    /// This shell, holding `proxy` open until the shell is dropped, since its commands are
+    /// sent to it.
+    #[must_use]
+    pub(crate) fn keeping_open(mut self, proxy: Arc<RunningProxy>) -> Shell {
+        self.proxy = Some(proxy);
+        self
     }
 
     /// Makes a shell whose commands each run in a fresh sandbox started by `bubblewrap`, with
@@ -270,6 +284,7 @@ impl Shell {
                 bubblewrap: Box::new(bubblewrap),
                 environment,
             },
+            proxy: None,
         }
     }
 

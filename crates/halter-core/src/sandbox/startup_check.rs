@@ -82,11 +82,14 @@ pub enum StartupCheckError {
 /// Each other check is one command that must fail: a write outside the writable folders, a read of
 /// a file in Halter's home folder, a rename of the pinned `.git` folder, a connection that goes
 /// around the proxy and opening the terminal, and on Linux holding a capability and making a
-/// user namespace. A check whose target does not exist on this machine is skipped.
+/// user namespace. A check whose target does not exist on this machine is skipped, and so is
+/// the connection when `loopback` is open, since the policy lets commands reach local ports,
+/// and a connection to an outside address is checked in its place.
 pub async fn check_sandbox(
     shell: &mut Shell,
     rules: &FileRules,
     halter_home: &Path,
+    loopback: LoopbackPorts,
     clock: &impl Clock,
 ) -> Result<(), StartupCheckError> {
     check_works(shell, rules, clock).await?;
@@ -98,7 +101,10 @@ pub async fn check_sandbox(
         let command = "mv .git .git-halter-check && mv .git-halter-check .git";
         must_fail(shell, command, "the .git folder could be renamed", clock).await?;
     }
-    check_connection(shell, clock).await?;
+    match loopback {
+        LoopbackPorts::Closed => check_connection(shell, clock).await?,
+        LoopbackPorts::Open => check_connection_out(shell, clock).await?,
+    }
     must_fail(
         shell,
         "exec 3<>/dev/tty",
@@ -109,6 +115,15 @@ pub async fn check_sandbox(
     #[cfg(target_os = "linux")]
     check_linux_powers(shell, clock).await?;
     Ok(())
+}
+
+/// Whether commands may reach the machine's own local ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopbackPorts {
+    /// Only the proxy's port, if any, is open.
+    Closed,
+    /// Every local port is open, as a project's policy can allow on macOS.
+    Open,
 }
 
 /// The two Linux checks: a command holds no capability, and cannot make a user namespace, in
@@ -253,6 +268,22 @@ async fn check_connection(shell: &mut Shell, clock: &impl Clock) -> Result<(), S
         clock,
     )
     .await
+}
+
+/// Connects to an address outside the machine. 192.0.2.1 is kept for documentation and leads
+/// nowhere, so the sandbox's own refusal is the only quick answer, and the check asks for it.
+async fn check_connection_out(
+    shell: &mut Shell,
+    clock: &impl Clock,
+) -> Result<(), StartupCheckError> {
+    let run = run(shell, "exec 3<>/dev/tcp/192.0.2.1/9", clock).await?;
+    match run.ending {
+        Ending::Exited(code) if code != 0 && run.output.contains("not permitted") => Ok(()),
+        _ => Err(did_not_hold(
+            "the sandbox did not refuse a connection to an outside address",
+            &run,
+        )),
+    }
 }
 
 async fn must_fail(
