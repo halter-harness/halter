@@ -169,7 +169,8 @@ struct Running {
 
 impl Running {
     fn start(setup: SessionSetup<ManualClock>, model: ScriptedModel) -> Running {
-        let handle = start(setup, "deploy the site".to_owned(), model).expect("the session starts");
+        let handle =
+            start(setup, "deploy the site".to_owned(), model, None).expect("the session starts");
         Running {
             handle,
             lines: Vec::new(),
@@ -627,8 +628,14 @@ async fn resume_with(
             text: "done".to_owned(),
         }],
     )]);
-    let mut handle = resume(stopped, resume_setup(clock, policy, decision), None, model)
-        .expect("the session resumes");
+    let mut handle = resume(
+        stopped,
+        resume_setup(clock, policy, decision),
+        None,
+        model,
+        None,
+    )
+    .expect("the session resumes");
     let end = within(async {
         while handle.events.recv().await.is_some() {}
         handle.finish().await
@@ -746,7 +753,13 @@ async fn a_resume_with_no_decision_waits_again_and_writes_nothing() {
     let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION)
         .expect("the stopped session opens");
     let model = ScriptedModel::new(Vec::new());
-    let waited = resume(stopped, resume_setup(&clock, policy(), None), None, model);
+    let waited = resume(
+        stopped,
+        resume_setup(&clock, policy(), None),
+        None,
+        model,
+        None,
+    );
     assert!(
         matches!(&waited, Err(SessionError::WaitingForDecision { call_id, .. }) if call_id == "call_1"),
         "{waited:?}"
@@ -878,8 +891,8 @@ async fn a_resume_whose_prompt_ends_at_once_still_records_the_persons_answer() {
     );
     // No time left, so the prompt ends before the call's turn comes.
     setup.limits.max_seconds = 0;
-    let mut handle =
-        resume(stopped, setup, None, ScriptedModel::new(Vec::new())).expect("the session resumes");
+    let mut handle = resume(stopped, setup, None, ScriptedModel::new(Vec::new()), None)
+        .expect("the session resumes");
     let end = within(async {
         while handle.events.recv().await.is_some() {}
         handle.finish().await

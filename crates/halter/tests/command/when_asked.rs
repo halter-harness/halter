@@ -208,3 +208,33 @@ fn a_resume_cannot_both_allow_and_refuse() {
     ]));
     assert_eq!(run.status.code(), Some(2), "{run:?}");
 }
+
+#[test]
+fn a_run_set_to_review_asks_the_reviewer_the_policy_names_and_warns_of_the_same_model() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "terraform destroy"})),
+        text("deny"),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let reviewer = scratch.path().join("profile.toml");
+    fs::write(
+        &policy,
+        format!("[review]\nprofile = \"{}\"\n", reviewer.display()),
+    )
+    .unwrap();
+
+    let run = output(scratch.run(TASK, &["--when-asked", "review"]));
+
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("the reviewer is the model the session runs on"),
+        "{stderr}"
+    );
+    assert_eq!(when_asked_in_line_0(&scratch), Some(WhenAsked::Review));
+    assert_eq!(deciders(&scratch), [DecidedBy::Reviewer]);
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+}

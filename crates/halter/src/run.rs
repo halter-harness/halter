@@ -23,6 +23,7 @@ use crate::prompt_text::read_prompt;
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 
 use crate::credential_warning::warn_of_credential_files;
+use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_of_same_model};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
@@ -50,6 +51,14 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     warn_of_unapplied_settings(sandbox, &policy);
     let when_asked = when_asked_setting(args.when_asked, &policy, Answering::Later)?;
     warn_of_allow(when_asked, sandbox);
+    let reviewer = reviewer(
+        when_asked,
+        &policy,
+        fallback(args.when_asked, Answering::Later),
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
+    warn_of_same_model(reviewer.as_ref(), &profile.model.id);
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
@@ -60,7 +69,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         session_id: &session_id,
         profile: &args.profile,
     };
-    let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
@@ -82,7 +91,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         credential_files,
     };
     let outcome = run_session(
-        || start(setup, prompt, model),
+        || start(setup, prompt, model, reviewer),
         args.common.output,
         Vec::new(),
     );

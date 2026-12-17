@@ -258,6 +258,7 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
         Boundary {
             sandbox: SandboxSetting::Outside,
             when_asked: Some(WhenAsked::Wait),
+            reviewer: None,
             sandbox_tool: None,
             writable: Vec::new(),
             protected: Vec::new(),
