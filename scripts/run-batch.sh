@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Run every job of one experiment on a rented server, then keep the jobs and delete the server.
+# Run every job of one or more experiments on a rented server, then keep the jobs and delete the
+# server.
 #
 # Usage, as root on a server that scripts/server-setup.sh got ready:
-#   scripts/run-batch.sh experiments/<experiment folder> [more halter-plan-jobs options]
+#   scripts/run-batch.sh experiments/<experiment folder> [more experiment folders]
 #
-# For a comparison it first builds each Halter commit the plan names as a static binary, downloads
+# The experiments run one after another, in the order given. For a comparison it first builds each Halter commit the plan names as a static binary, downloads
 # the datasets of its split file, and starts Phoenix, which files every trial as it ends. The jobs
 # are planned here, so a plan that can't run is refused before anything starts. Phoenix listens
 # only on this machine: see it with `ssh -L 6006:localhost:6006 root@<server>`, then open
@@ -99,13 +100,17 @@ fetch_inputs() {
   fi
 }
 
-# Each job's run line, then its resume line, as halter-plan-jobs prints them.
+# Each job's run line, then its resume line, as halter-plan-jobs prints them, for every
+# experiment in turn.
 plan_batch() {
-  local planned
-  fetch_inputs "$1"
-  planned="$(cd "$repo/python" && uv run halter-plan-jobs "$@" "${fetched_options[@]}")"
+  local experiment planned
   mkdir -p "$(dirname "$commands_file")"
-  sed -n 's/^  \(run\|resume\): *//p' <<<"$planned" >"$commands_file"
+  : >"$commands_file"
+  for experiment in "$@"; do
+    fetch_inputs "$experiment"
+    planned="$(cd "$repo/python" && uv run halter-plan-jobs "$experiment" "${fetched_options[@]}")"
+    sed -n 's/^  \(run\|resume\): *//p' <<<"$planned" >>"$commands_file"
+  done
   if [ ! -s "$commands_file" ]; then
     echo "halter-plan-jobs printed no job" >&2
     exit 1
@@ -195,10 +200,18 @@ if [ "${HALTER_BATCH_UNIT:-}" = 1 ]; then
   run_batch
   exit
 fi
-if [ "$#" -lt 1 ] || [ ! -d "$1" ]; then
-  echo "Usage: $0 experiments/<experiment folder> [more halter-plan-jobs options]" >&2
+experiments=()
+for folder in "$@"; do
+  if [ ! -d "$folder" ]; then
+    echo "Usage: $0 experiments/<experiment folder> [more experiment folders]" >&2
+    exit 1
+  fi
+  experiments+=("$(realpath "$folder")")
+done
+if [ "${#experiments[@]}" -eq 0 ]; then
+  echo "Usage: $0 experiments/<experiment folder> [more experiment folders]" >&2
   exit 1
 fi
-plan_batch "$(realpath "$1")" "${@:2}"
+plan_batch "${experiments[@]}"
 start_phoenix
 start_batch
