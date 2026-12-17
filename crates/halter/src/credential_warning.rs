@@ -97,7 +97,10 @@ mod tests {
 
     #[test]
     fn nothing_found_everywhere_needs_no_warning() {
-        assert!(warning(&found(&[], false), &[], SandboxSetting::Os).is_empty());
+        assert_eq!(
+            warning(&found(&[], false), &[], SandboxSetting::Os),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -126,7 +129,7 @@ mod tests {
             &["/made-up/project/.env", "/made-up/project/deploy"],
             SandboxSetting::Os,
         );
-        assert!(all_hidden.is_empty(), "{all_hidden:?}");
+        assert_eq!(all_hidden, Vec::<String>::new());
     }
 
     #[test]
