@@ -188,7 +188,9 @@ impl Bubblewrap {
         arguments.push("--info-fd".into());
         arguments.push(INFO_PIPE.to_string().into());
         if let Some(socket) = &self.proxy_socket {
-            arguments.push("--bind".into());
+            // A read-only socket can still be connected to, and a command cannot change its
+            // mode, which keeps other users out.
+            arguments.push("--ro-bind".into());
             arguments.push(socket.clone().into_os_string());
             arguments.push(PROXY_SOCKET_INSIDE.into());
         }

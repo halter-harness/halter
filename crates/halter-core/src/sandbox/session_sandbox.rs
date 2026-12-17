@@ -275,7 +275,6 @@ fn path_text(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 
     fn paths() -> SessionPaths {
         SessionPaths {
@@ -359,8 +358,10 @@ mod tests {
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_bubblewrap_session_listens_on_a_socket_beside_its_temporary_folder() {
+        use crate::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
         use std::io::{Read, Write};
         use std::os::unix::net::UnixStream;
 
@@ -387,7 +388,7 @@ mod tests {
         let arguments = bubblewrap.start(0).unwrap().arguments().to_vec();
         assert!(arguments.windows(3).any(|three| three
             == [
-                "--bind".into(),
+                "--ro-bind".into(),
                 socket.clone().into_os_string(),
                 PROXY_SOCKET_INSIDE.into()
             ]));

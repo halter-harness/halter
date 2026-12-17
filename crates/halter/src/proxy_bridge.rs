@@ -9,6 +9,10 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::Duration;
+
+/// How long the bridge waits before taking connections again after it could not take one.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Listens on `port` of the sandbox's loopback address and passes each connection on to the
 /// Unix socket at `socket`, on threads that end with this process.
@@ -29,8 +33,13 @@ pub(crate) fn start_bridge(port: u16, socket: PathBuf) -> io::Result<()> {
 
 fn accept_clients(listener: &TcpListener, socket: &Path) {
     for client in listener.incoming() {
-        // A client that went away before it was taken leaves nothing to pass on.
-        let Ok(client) = client else { continue };
+        // A failure is a client that left before it was taken, or, worse, no open file to
+        // spare, which frees up as connections end. Trying again at once would spin in the
+        // second case, and this process has no clock passed in to wait on.
+        let Ok(client) = client else {
+            thread::sleep(ACCEPT_PAUSE);
+            continue;
+        };
         let socket = socket.to_path_buf();
         // With no thread to spare, dropping the client closes it, which it sees as a refusal.
         let _ = thread::Builder::new()

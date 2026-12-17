@@ -4,7 +4,7 @@
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -25,7 +25,7 @@ const SHUTDOWN_TIME_LIMIT: Duration = Duration::from_millis(100);
 /// thread to end.
 #[derive(Debug)]
 pub struct RunningProxy {
-    socket: Option<PathBuf>,
+    socket: Option<MadeSocket>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -57,17 +57,30 @@ impl RunningProxy {
 
     /// Starts a proxy that lets commands through to the hosts `rule` allows, listening on a
     /// Unix socket made at `socket`, which only this user can connect to. A socket left there
-    /// by a proxy that was killed is replaced. The socket is removed when the proxy is dropped.
+    /// by a proxy that was killed is replaced. The socket is removed when the proxy is dropped,
+    /// unless something else has taken its place by then.
     ///
     /// # Errors
     ///
-    /// Fails when the socket cannot be made or the thread or its runtime cannot start.
+    /// Fails when a proxy still answers at `socket`, as when another Halter process runs the
+    /// same session, when something other than a socket is there, or when the socket cannot be
+    /// made or the thread or its runtime cannot start.
     pub fn at_socket(rule: HostRule, socket: &Path) -> io::Result<RunningProxy> {
+        let folder = socket.parent().unwrap_or(Path::new("/"));
+        let folder = fs::File::open(folder)?;
+        let short = short_path(socket, &folder)?;
         if fs::symlink_metadata(socket).is_ok_and(|found| found.file_type().is_socket()) {
+            if std::os::unix::net::UnixStream::connect(&short).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("a proxy is already running at {}", socket.display()),
+                ));
+            }
             fs::remove_file(socket)?;
         }
-        let listener = std::os::unix::net::UnixListener::bind(socket)?;
+        let listener = std::os::unix::net::UnixListener::bind(&short)?;
         fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+        let made = fs::symlink_metadata(socket)?;
         listener.set_nonblocking(true)?;
         let runtime = runtime()?;
         let listener = {
@@ -76,11 +89,56 @@ impl RunningProxy {
         };
         let (stop, thread) = serve_on_thread(runtime, rule, listener)?;
         Ok(RunningProxy {
-            socket: Some(socket.to_owned()),
+            socket: Some(MadeSocket {
+                path: socket.to_owned(),
+                device: made.dev(),
+                inode: made.ino(),
+            }),
             stop: Some(stop),
             thread: Some(thread),
         })
     }
+}
+
+/// The socket a proxy made, and which file it is, so that only that file is removed.
+#[derive(Debug)]
+struct MadeSocket {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl MadeSocket {
+    /// Removes the socket if it is still the one this proxy made.
+    fn remove(&self) {
+        let still_ours = fs::symlink_metadata(&self.path)
+            .is_ok_and(|found| found.dev() == self.device && found.ino() == self.inode);
+        if still_ours {
+            // A socket left behind is replaced when the next proxy starts at the same path.
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// A short path to `socket` through `folder`, the open folder that holds it. A socket's path
+/// must fit in about 100 bytes, and Halter's home may lie deeper than that; the path through
+/// this process's open file for the folder is short wherever the folder is.
+#[cfg(target_os = "linux")]
+fn short_path(socket: &Path, folder: &fs::File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    let name = socket.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} does not name a file", socket.display()),
+        )
+    })?;
+    Ok(PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name))
+}
+
+/// `socket` itself: only Linux gives an open folder a path of its own.
+#[cfg(not(target_os = "linux"))]
+fn short_path(socket: &Path, _folder: &fs::File) -> io::Result<PathBuf> {
+    Ok(socket.to_owned())
 }
 
 fn runtime() -> io::Result<Runtime> {
@@ -126,8 +184,107 @@ impl Drop for RunningProxy {
             let _ = thread.join();
         }
         if let Some(socket) = self.socket.take() {
-            // A socket left behind is replaced when the next proxy starts at the same path.
-            let _ = fs::remove_file(socket);
+            socket.remove();
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Scratch {
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "halter-running-proxy-{}-{}",
+                std::process::id(),
+                COUNT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).expect("the temporary folder is writable");
+            Scratch(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn rule() -> HostRule {
+        HostRule::new(&[], &[]).expect("an empty rule is valid")
+    }
+
+    #[test]
+    fn a_socket_left_by_a_killed_proxy_is_replaced() {
+        let scratch = Scratch::new();
+        let socket = scratch.0.join("s1.proxy");
+        drop(UnixListener::bind(&socket).unwrap());
+        let _proxy = RunningProxy::at_socket(rule(), &socket).unwrap();
+        assert!(UnixStream::connect(&socket).is_ok());
+    }
+
+    #[test]
+    fn a_proxy_that_still_answers_is_left_running() {
+        let scratch = Scratch::new();
+        let socket = scratch.0.join("s1.proxy");
+        let _first = RunningProxy::at_socket(rule(), &socket).unwrap();
+        let second = RunningProxy::at_socket(rule(), &socket);
+        assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        assert!(UnixStream::connect(&socket).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_socket_is_kept() {
+        let scratch = Scratch::new();
+        let socket = scratch.0.join("s1.proxy");
+        fs::write(&socket, "made-up notes").unwrap();
+        assert!(RunningProxy::at_socket(rule(), &socket).is_err());
+        assert_eq!(fs::read_to_string(&socket).unwrap(), "made-up notes");
+    }
+
+    #[test]
+    fn only_this_user_can_connect() {
+        let scratch = Scratch::new();
+        let socket = scratch.0.join("s1.proxy");
+        let _proxy = RunningProxy::at_socket(rule(), &socket).unwrap();
+        let mode = fs::metadata(&socket).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_socket_deeper_than_a_socket_path_allows_still_listens() {
+        let scratch = Scratch::new();
+        let folder = scratch.0.join("a-folder-name-long-enough".repeat(5));
+        fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("s1.proxy");
+        assert!(socket.as_os_str().len() > 108);
+        let _proxy = RunningProxy::at_socket(rule(), &socket).unwrap();
+        let open = fs::File::open(&folder).unwrap();
+        assert!(UnixStream::connect(short_path(&socket, &open).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_dropped_proxy_leaves_a_socket_that_took_its_place() {
+        let scratch = Scratch::new();
+        let socket = scratch.0.join("s1.proxy");
+        let proxy = RunningProxy::at_socket(rule(), &socket).unwrap();
+        fs::remove_file(&socket).unwrap();
+        let _other = UnixListener::bind(&socket).unwrap();
+        drop(proxy);
+        assert!(UnixStream::connect(&socket).is_ok());
+    }
+
+    #[test]
+    fn a_dropped_proxy_removes_its_socket() {
+        let scratch = Scratch::new();
+        let socket = scratch.0.join("s1.proxy");
+        drop(RunningProxy::at_socket(rule(), &socket).unwrap());
+        assert!(fs::symlink_metadata(&socket).is_err());
     }
 }

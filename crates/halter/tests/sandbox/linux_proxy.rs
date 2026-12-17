@@ -53,6 +53,49 @@ async fn local_server() -> (SocketAddr, Task) {
     (address, Task(task))
 }
 
+/// A server on a free loopback port that reads one connection to its end, then answers with
+/// how many bytes it read and closes.
+async fn counting_server() -> (SocketAddr, Task) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("a loopback port is free");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener has an address");
+    let task = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut read = Vec::new();
+        if stream.read_to_end(&mut read).await.is_err() {
+            return;
+        }
+        // A client that left early has nothing to read the answer.
+        let _ = stream
+            .write_all(format!("read {} bytes", read.len()).as_bytes())
+            .await;
+    });
+    (address, Task(task))
+}
+
+/// A server on a free loopback port that greets one connection and closes it without reading.
+async fn greeting_server() -> (SocketAddr, Task) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("a loopback port is free");
+    let address = listener
+        .local_addr()
+        .expect("a bound listener has an address");
+    let task = tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        // A client that left early has nothing to read the greeting.
+        let _ = stream.write_all(b"made-up greeting").await;
+    });
+    (address, Task(task))
+}
+
 /// A shell whose sandboxes bridge to Halter's proxy on a socket in `scratch`, which lets
 /// commands reach `allowed` only.
 fn shell_through_proxy(scratch: &Scratch, allowed: &[String]) -> (Shell, Task) {
@@ -133,4 +176,62 @@ async fn without_a_proxy_nothing_listens_on_the_bridge_port() {
     let command = format!("exec 3<>/dev/tcp/127.0.0.1/{BRIDGE_PORT}");
     let run = run(&mut shell, &command).await;
     assert_ne!(exit_code(&run), 0, "{}", run.output);
+}
+
+#[tokio::test]
+async fn the_end_of_what_a_command_sends_reaches_the_server_and_the_end_of_the_answer_comes_back() {
+    let (server, _server) = counting_server().await;
+    let scratch = Scratch::new();
+    let (mut shell, _proxy) = shell_through_proxy(&scratch, &[server.to_string()]);
+    // The server answers only once it has read to the end, and the client prints only once
+    // the answer has ended, so each end must cross the bridge for the command to finish.
+    let client = format!(
+        "import socket
+s = socket.create_connection(('127.0.0.1', {BRIDGE_PORT}))
+s.sendall(b'CONNECT {server} HTTP/1.1\\r\\n\\r\\n')
+head = b''
+while not head.endswith(b'\\r\\n\\r\\n'):
+    head += s.recv(1)
+s.sendall(b'hello')
+s.shutdown(socket.SHUT_WR)
+answer = b''
+while True:
+    part = s.recv(4096)
+    if not part:
+        break
+    answer += part
+print(answer.decode())
+"
+    );
+    std::fs::write(scratch.path("work/client.py"), client).expect("the workspace is writable");
+    let command = "python3 client.py";
+    let run = run(&mut shell, command).await;
+    assert_eq!(exit_code(&run), 0, "{}", run.output);
+    assert!(run.output.contains("read 5 bytes"), "{}", run.output);
+}
+
+#[tokio::test]
+async fn the_end_of_an_answer_reaches_a_command_that_has_not_finished_sending() {
+    let (server, _server) = greeting_server().await;
+    let scratch = Scratch::new();
+    let (mut shell, _proxy) = shell_through_proxy(&scratch, &[server.to_string()]);
+    // The client keeps its side open and reads until the answer ends, which it sees only if
+    // the server's close crosses the bridge.
+    let client = format!(
+        "import socket
+s = socket.create_connection(('127.0.0.1', {BRIDGE_PORT}))
+s.sendall(b'CONNECT {server} HTTP/1.1\\r\\n\\r\\n')
+answer = b''
+while True:
+    part = s.recv(4096)
+    if not part:
+        break
+    answer += part
+print(answer.decode())
+"
+    );
+    std::fs::write(scratch.path("work/client.py"), client).expect("the workspace is writable");
+    let run = run(&mut shell, "python3 client.py").await;
+    assert_eq!(exit_code(&run), 0, "{}", run.output);
+    assert!(run.output.contains("made-up greeting"), "{}", run.output);
 }
