@@ -6,6 +6,7 @@
 //! one, so that Git run there outside the sandbox uses settings and hooks the command wrote.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 /// The names Git looks for. A folder is a bare repository to Git only when it holds `HEAD`
@@ -17,8 +18,14 @@ const COMMON_FOLDER_FILE: &str = "commondir";
 /// Fails, saying why, when `workspace` holds `HEAD` and also `objects` or `commondir`, as a
 /// bare Git repository does. Each name counts whatever it is, a file, a folder or a link, since
 /// a link is enough for Git.
-pub fn refuse_bare_repository(workspace: &Path) -> Result<(), String> {
-    let holds = |name: &str| fs::symlink_metadata(workspace.join(name)).is_ok();
+///
+/// A name that cannot be looked up counts as there, so a lookup that fails refuses the command
+/// rather than letting it run.
+pub(crate) fn refuse_bare_repository(workspace: &Path) -> Result<(), String> {
+    let holds = |name: &str| match fs::symlink_metadata(workspace.join(name)) {
+        Ok(_) => true,
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    };
     if !holds(HEAD) {
         return Ok(());
     }
@@ -89,6 +96,13 @@ mod tests {
         symlink("nowhere", folder.0.join("HEAD")).unwrap();
         symlink("nowhere", folder.0.join("objects")).unwrap();
         assert!(refuse_bare_repository(&folder.0).is_err());
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_looked_up_counts_as_there() {
+        let folder = Folder::new("too-long");
+        let too_long = folder.0.join("x".repeat(300));
+        assert!(refuse_bare_repository(&too_long).is_err());
     }
 
     #[test]

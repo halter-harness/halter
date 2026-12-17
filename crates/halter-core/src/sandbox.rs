@@ -1,6 +1,6 @@
 //! Runs the model's commands inside the operating system's sandbox.
 
-pub mod bare_repository;
+pub(crate) mod bare_repository;
 pub mod bubblewrap;
 pub mod clean_environment;
 pub mod entry_status;
