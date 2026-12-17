@@ -33,6 +33,12 @@ pub(crate) fn prices_dir() -> Result<PathBuf, String> {
     Ok(halter_home()?.join("prices"))
 }
 
+/// The user's policy file: `policy.toml` in Halter's home folder, or none when Halter has no
+/// home folder, which leaves no place for one.
+pub(crate) fn policy_path() -> Option<PathBuf> {
+    halter_home().ok().map(|home| home.join("policy.toml"))
+}
+
 /// Halter's home folder, from the environment.
 fn halter_home() -> Result<PathBuf, String> {
     choose(std::env::var_os("HALTER_HOME"), std::env::var_os("HOME"))

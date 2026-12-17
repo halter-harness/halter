@@ -156,6 +156,25 @@ fn resume_with_no_prompt_after_an_ended_prompt_says_how_it_ended() {
 }
 
 #[test]
+fn a_policy_file_broken_after_the_run_stops_the_resume_and_writes_nothing() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let first = output(scratch.run(TASK, &[]));
+    assert_eq!(first.status.code(), Some(0));
+    let lines_before = scratch.lines().len();
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "[rules]\nrefuse = [[]]\n").unwrap();
+
+    let second = output(scratch.resume(&[SECOND]));
+
+    assert_eq!(second.status.code(), Some(2));
+    let line = last_error_line(&second);
+    assert!(line.contains("rules.refuse"), "{line}");
+    assert_eq!(scratch.lines().len(), lines_before);
+}
+
+#[test]
 fn a_refused_resume_that_cut_a_torn_line_still_records_how_much_it_cut() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
     let scratch = Scratch::new(&server.base_url);

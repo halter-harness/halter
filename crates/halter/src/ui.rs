@@ -48,6 +48,7 @@ use uuid::Uuid;
 use crate::adapter::Adapter;
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
+use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::run::{profile, utc_day};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
@@ -91,6 +92,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
+    check_policy(&workspace)?;
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let session_dir = args.session_dir;

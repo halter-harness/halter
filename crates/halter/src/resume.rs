@@ -1,5 +1,7 @@
 //! `halter resume`: carries on a stopped session, or gives it its next prompt.
 
+use std::path::Path;
+
 use halter_core::clock::SystemClock;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session};
 
@@ -7,6 +9,7 @@ use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
+use crate::policy_file::check_policy;
 use crate::prompt_text::read_prompt;
 use crate::{ResumeArgs, build_info};
 
@@ -24,6 +27,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
+    check_policy(Path::new(&stopped.manifest().workspace))?;
     let setup = ResumeSetup {
         limits,
         halter: build_info(),
