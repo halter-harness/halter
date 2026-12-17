@@ -146,7 +146,7 @@ fn sandbox_program() -> Result<SandboxProgram, String> {
     let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
     let entry = std::env::current_exe()
         .map_err(|error| format!("cannot find the halter binary: {error}"))?;
-    Ok(SandboxProgram {
+    Ok(SandboxProgram::Bubblewrap {
         program,
         version: if version.is_empty() {
             "unknown".to_owned()
@@ -157,7 +157,16 @@ fn sandbox_program() -> Result<SandboxProgram, String> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Linux version can fail, and both share one signature"
+)]
+fn sandbox_program() -> Result<SandboxProgram, String> {
+    Ok(SandboxProgram::Seatbelt)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn sandbox_program() -> Result<SandboxProgram, String> {
     Err("this system has no sandbox Halter can use".to_owned())
 }
