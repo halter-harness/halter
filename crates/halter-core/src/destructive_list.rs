@@ -66,7 +66,7 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
         "aws" => aws_delete(arguments),
         "gcloud" => any_verb_deletes(arguments, &GCLOUD, "storage"),
         "az" => any_verb_deletes(arguments, &AZ, ""),
-        "gsutil" => first_verb_is(arguments, &GSUTIL, &["rm"]),
+        "gsutil" => first_verb_is(arguments, &GSUTIL, &GSUTIL_RM),
         "gh" => gh_delete(arguments),
         "git" => git_force_push(arguments),
         "curl" | "wget" | "http" => http_delete(program, arguments),
@@ -96,18 +96,32 @@ pub(crate) fn match_list(program: &str, call: &ListedCall<'_>) -> ListMatch {
 /// Whether the call's literal words already keep every row of the list for `program` from
 /// matching, whatever the words the gate can't read turn out to be. That holds for a program
 /// whose rows all turn on its first verb, when every word up to that verb is literal and the
-/// verb is none the rows name: `git show $commit` can never become a push. For any other
-/// program it is false, so a word the gate can't read stays unreadable.
+/// verb is none the rows name: `git show $commit` can never become a push. A verb that runs a
+/// command it is handed, or sets what a later verb runs, never rules a call out:
+/// `git rebase -x "$cmd"` may run a push. For any other program it is false, so a word the gate
+/// can't read stays unreadable.
 pub(crate) fn verb_rules_out(program: &str, arguments: &[Word]) -> bool {
     let (options, verbs): (&ValueOptions, &[&str]) = match program_name(program) {
         "terraform" | "tofu" => (&TERRAFORM, &["destroy", "apply"]),
         "pulumi" => (&PULUMI, &["destroy", "down", "apply"]),
         "cdk" => (&CDK, &["destroy", "apply"]),
-        "kubectl" => (&KUBECTL, &["delete"]),
-        "helm" => (&HELM, &HELM_VERBS),
-        "gsutil" => (&GSUTIL, &["rm"]),
-        "gh" => (&GH, &["repo", "release"]),
-        "git" => (&GIT, &["push"]),
+        "kubectl" => (&KUBECTL, &["delete", "exec", "run", "debug", "plugin"]),
+        "helm" => (&HELM, &["uninstall", "delete", "del", "un", "plugin"]),
+        "gsutil" => (&GSUTIL, &GSUTIL_RM),
+        "gh" => (&GH, &["repo", "release", "alias", "extension", "ext"]),
+        "git" => (
+            &GIT,
+            &[
+                "push",
+                "submodule",
+                "rebase",
+                "bisect",
+                "config",
+                "filter-branch",
+                "difftool",
+                "mergetool",
+            ],
+        ),
         _ => return false,
     };
     BOTH_READINGS.iter().all(|unknown| {
@@ -123,6 +137,9 @@ pub(crate) fn verb_rules_out(program: &str, arguments: &[Word]) -> bool {
 const PULUMI_VERBS: [&str; 2] = ["destroy", "down"];
 
 const HELM_VERBS: [&str; 4] = ["uninstall", "delete", "del", "un"];
+
+/// `gsutil rm` and the names gsutil also takes for it.
+const GSUTIL_RM: [&str; 4] = ["rm", "del", "delete", "remove"];
 
 const TERRAFORM: ValueOptions = ValueOptions {
     short: "",

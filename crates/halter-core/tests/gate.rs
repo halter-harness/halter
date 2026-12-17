@@ -41,7 +41,7 @@ fn effects(command: &str) -> Vec<Effect> {
 }
 
 /// One plain form of each row of the list, with what it does.
-const ROWS: [(&str, Effect); 27] = [
+const ROWS: [(&str, Effect); 29] = [
     ("terraform destroy", Effect::InfrastructureTeardown),
     (
         "terraform apply -destroy -auto-approve",
@@ -70,6 +70,8 @@ const ROWS: [(&str, Effect); 27] = [
     ),
     ("az group delete -n rg", Effect::CloudResourceDelete),
     ("gsutil -m rm gs://bucket/key", Effect::CloudResourceDelete),
+    ("gsutil del gs://bucket/key", Effect::CloudResourceDelete),
+    ("gsutil remove gs://bucket/key", Effect::CloudResourceDelete),
     (
         "gh repo delete owner/name --yes",
         Effect::CloudResourceDelete,
@@ -833,6 +835,14 @@ fn a_word_built_at_run_time_stays_unreadable_where_it_could_decide_a_row() {
         "gsutil rm gs://$bucket/x",
         "gh repo $action org/name",
         "gh release delete $tag",
+        "git submodule foreach \"$cmd\"",
+        "git rebase -x \"$cmd\" HEAD~3",
+        "git bisect run $script",
+        "git config alias.p \"$value\"",
+        "git filter-branch --tree-filter \"$cmd\" HEAD",
+        "kubectl exec web -- $cmd",
+        "gh alias set p \"$value\"",
+        "gsutil del gs://$bucket/x",
         "aws s3 ls $bucket",
         "gcloud compute instances list $filter",
         "curl $url",
