@@ -197,7 +197,7 @@ def test_trials_without_a_result_are_named_as_lost(
 ):
     _, api = cloud_api
     jobs = make_jobs(tmp_path, "checks-a")
-    for trial in ("task-1__done", "task-2__running"):
+    for trial in ("task-1__done", "task-2__running", ".harbor-upload"):
         (jobs / "checks-a" / trial).mkdir()
     (jobs / "checks-a" / "task-1__done" / "result.json").write_text("{}")
 

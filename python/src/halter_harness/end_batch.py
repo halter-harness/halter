@@ -103,11 +103,12 @@ def job_folders(jobs: Path) -> list[Path]:
 
 def unfinished_trials(jobs: Sequence[Path]) -> list[str]:
     """Return each trial folder, as job/trial, that has no result yet."""
+    # Harbor keeps its own state in dot folders, such as .harbor-upload, and never names a trial so.
     return [
         f"{job.name}/{trial.name}"
         for job in jobs
         for trial in sorted(job.iterdir())
-        if trial.is_dir() and not (trial / RESULT_FILE).is_file()
+        if trial.is_dir() and not trial.name.startswith(".") and not (trial / RESULT_FILE).is_file()
     ]
 
 
