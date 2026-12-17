@@ -4,6 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::sandbox_setting::SandboxSetting;
+
 pub mod edit;
 pub mod live_output;
 pub mod output_file;
@@ -20,20 +22,35 @@ pub struct ToolSpec {
     pub input_schema: serde_json::Value,
 }
 
-/// The tools every session offers, in the order the model sees them.
-pub(crate) fn tool_specs() -> Vec<ToolSpec> {
-    vec![shell_spec(), edit_spec()]
+/// The start of the shell tool's description, the same in every setting.
+const SHELL_START: &str = "Run a command with bash in the project's root folder and return its \
+    exit code and output. Each call is a new shell: `cd` and exported variables do not carry \
+    over. Commands get no keyboard input.";
+
+/// What the shell tool's description says of background jobs in the `outside` setting.
+const JOBS_OUTSIDE: &str = "A job started with & keeps running after the call returns.";
+
+/// What it says in the `os` setting, where the sandbox stops every job its command leaves.
+const JOBS_IN_SANDBOX: &str = "A job started with & is stopped when the call returns, so start a \
+    server and use it in the same command.";
+
+/// The end of the shell tool's description, the same in every setting.
+const SHELL_END: &str = "The time limit is 120 seconds unless timeout_seconds sets another, up \
+    to 3600. Long output is shortened in the middle.";
+
+/// The tools a session in `sandbox` offers, in the order the model sees them.
+pub(crate) fn tool_specs(sandbox: SandboxSetting) -> Vec<ToolSpec> {
+    vec![shell_spec(sandbox), edit_spec()]
 }
 
-fn shell_spec() -> ToolSpec {
+fn shell_spec(sandbox: SandboxSetting) -> ToolSpec {
+    let jobs = match sandbox {
+        SandboxSetting::Os => JOBS_IN_SANDBOX,
+        SandboxSetting::Outside => JOBS_OUTSIDE,
+    };
     ToolSpec {
         name: "shell".to_owned(),
-        description: "Run a command with bash in the project's root folder and return its exit \
-            code and output. Each call is a new shell: `cd` and exported variables do not carry \
-            over. Commands get no keyboard input. A job started with & keeps running after the \
-            call returns. The time limit is 120 seconds unless timeout_seconds sets another, up to 3600. \
-            Long output is shortened in the middle."
-            .to_owned(),
+        description: format!("{SHELL_START} {jobs} {SHELL_END}"),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -76,10 +93,19 @@ mod tests {
     // deliberate one: put the new hash here when the specs change.
     #[test]
     fn the_tool_specs_are_pinned() {
-        let json = serde_json::to_vec(&tool_specs()).unwrap();
+        let json = serde_json::to_vec(&tool_specs(SandboxSetting::Outside)).unwrap();
         assert_eq!(
             sha256_hex(&json),
             "a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c"
+        );
+    }
+
+    #[test]
+    fn the_tool_specs_in_the_sandbox_are_pinned() {
+        let json = serde_json::to_vec(&tool_specs(SandboxSetting::Os)).unwrap();
+        assert_eq!(
+            sha256_hex(&json),
+            "4f8c53ea4cf75a125f788dd1f2e4e54b8c17847a357d6c570df8f6ddca195f77"
         );
     }
 }
