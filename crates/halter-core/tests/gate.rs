@@ -437,6 +437,26 @@ fn abbreviated_options_connection_strings_and_traps_are_read() {
             r#"psql "dbname='app" -c 'DROP TABLE t'"#,
             Effect::DatabaseWipe,
         ),
+        (
+            "psql \"application_name=a\u{a0}b=' host=db.example application_name=z'\" -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql 'postgresql://localhost/postgres?ho%73t=db.example' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql 'postgresql://localhost/postgres?host%61ddr=192.0.2.9' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql 'postgresql://localhost/postgres?ho%7st=db.example' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
+        (
+            "psql 'service = prod' -c 'DROP DATABASE app'",
+            Effect::DatabaseWipe,
+        ),
     ] {
         assert_eq!(effects(command), [effect], "{command}");
     }
@@ -467,6 +487,7 @@ fn a_remote_database_given_statements_the_gate_cant_see_is_unreadable() {
         "trap '' INT",
         r#"psql "dbname='a\' host=db.example'" -c 'DROP TABLE t'"#,
         r"psql 'dbname=a\ host=db.example' -c 'DROP TABLE t'",
+        "psql 'postgresql://localhost/app?application_name=a%20b' -c 'DROP TABLE t'",
         "mongosh app --eval 'db.dropDatabase()'",
         "mongosh mongodb://db.example/app --eval 'db.users.deleteMany({ old: true })'",
     ] {

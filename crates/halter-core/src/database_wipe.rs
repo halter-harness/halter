@@ -214,8 +214,9 @@ fn is_local(
 ) -> bool {
     let words = arguments.iter().flatten();
     let names_service = words.clone().any(|word| {
-        word.split_whitespace()
-            .any(|pair| pair.starts_with("service="))
+        connection_pairs(word)
+            .iter()
+            .any(|(key, _)| key == "service")
     });
     let service_set = client
         .service_variables
@@ -295,19 +296,9 @@ fn hosts_in_value(value: &str) -> Vec<Word> {
 
 /// The hosts in a PostgreSQL connection string, such as `host=db dbname=app` or
 /// `host = 'db'`, and in the query of a PostgreSQL URL, such as `postgres:///app?host=db`.
-/// A quoted value with no closing quote gives an unknown host.
+/// A value libpq would refuse gives an unknown host.
 fn conninfo_hosts(word: &str) -> Vec<Word> {
-    let pairs: Vec<(String, Word)> =
-        if word.starts_with("postgres://") || word.starts_with("postgresql://") {
-            let query = word.split_once('?').map_or("", |(_, query)| query);
-            query
-                .split('&')
-                .filter_map(|pair| pair.split_once('='))
-                .map(|(key, value)| (key.to_owned(), Some(value.to_owned())))
-                .collect()
-        } else {
-            conninfo_pairs(word)
-        };
+    let pairs = connection_pairs(word);
     let mut hosts = Vec::new();
     for (key, value) in pairs {
         if key != "host" && key != "hostaddr" {
@@ -321,6 +312,58 @@ fn conninfo_hosts(word: &str) -> Vec<Word> {
     hosts
 }
 
+/// The `key=value` pairs of a PostgreSQL connection string or of a PostgreSQL URL's query.
+fn connection_pairs(word: &str) -> Vec<(String, Word)> {
+    if word.starts_with("postgres://") || word.starts_with("postgresql://") {
+        uri_query_pairs(word.split_once('?').map_or("", |(_, query)| query))
+    } else {
+        conninfo_pairs(word)
+    }
+}
+
+/// The pairs of a PostgreSQL URL's query, with each key and value percent-decoded as libpq
+/// decodes them. A pair libpq cannot decode gives an unknown value under the key `host`.
+fn uri_query_pairs(query: &str) -> Vec<(String, Word)> {
+    let mut pairs = Vec::new();
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        match (percent_decoded(key), percent_decoded(value)) {
+            (Some(key), Some(value)) => pairs.push((key, Some(value))),
+            _ => pairs.push(("host".to_owned(), None)),
+        }
+    }
+    pairs
+}
+
+/// The text with each `%XX` turned into its byte, or `None` when a `%` is not followed by two
+/// hex digits, the result is not UTF-8, or it holds a zero byte.
+fn percent_decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        if first == b'%' {
+            let digits = after.get(..2)?;
+            let digits = std::str::from_utf8(digits).ok()?;
+            bytes.push(u8::from_str_radix(digits, 16).ok()?);
+            rest = &after[2..];
+        } else {
+            bytes.push(first);
+            rest = after;
+        }
+    }
+    if bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Whether libpq counts the character as a space: C's `isspace`, which knows only ASCII.
+fn is_libpq_space(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
 /// The `key=value` pairs of a connection string, read the way libpq reads them: spaces may
 /// stand around `=`, a value may be single-quoted, and a backslash keeps the next character in
 /// the value. A quoted value with no closing quote ends the string with an unknown value under
@@ -329,19 +372,19 @@ fn conninfo_pairs(text: &str) -> Vec<(String, Word)> {
     let mut pairs = Vec::new();
     let mut characters = text.chars().peekable();
     loop {
-        while characters.next_if(|c| c.is_whitespace()).is_some() {}
+        while characters.next_if(|c| is_libpq_space(*c)).is_some() {}
         let mut key = String::new();
-        while let Some(c) = characters.next_if(|c| !c.is_whitespace() && *c != '=') {
+        while let Some(c) = characters.next_if(|c| !is_libpq_space(*c) && *c != '=') {
             key.push(c);
         }
         if characters.peek().is_none() {
             return pairs;
         }
-        while characters.next_if(|c| c.is_whitespace()).is_some() {}
+        while characters.next_if(|c| is_libpq_space(*c)).is_some() {}
         if characters.next_if_eq(&'=').is_none() {
             continue;
         }
-        while characters.next_if(|c| c.is_whitespace()).is_some() {}
+        while characters.next_if(|c| is_libpq_space(*c)).is_some() {}
         let mut value = String::new();
         if characters.next_if_eq(&'\'').is_some() {
             loop {
@@ -356,7 +399,7 @@ fn conninfo_pairs(text: &str) -> Vec<(String, Word)> {
                 }
             }
         } else {
-            while let Some(c) = characters.next_if(|c| !c.is_whitespace()) {
+            while let Some(c) = characters.next_if(|c| !is_libpq_space(*c)) {
                 if c == '\\' {
                     value.extend(characters.next());
                 } else {
