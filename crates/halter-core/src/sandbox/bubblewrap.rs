@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE};
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
@@ -142,7 +143,8 @@ impl Bubblewrap {
     ///
     /// Fails, saying why, when the workspace's `.git` folder holds a `commondir` file. Git
     /// never makes one there, and it would point Git outside the sandbox at another folder's
-    /// settings and hooks, so it is left for the user to look at and remove.
+    /// settings and hooks, so it is left for the user to look at and remove. Fails in the same
+    /// way while the workspace looks like a bare Git repository.
     pub fn start(&self, grace_ms: u128) -> Result<BubblewrapStart, String> {
         let pointer = self.rules.workspace.join(GIT_COMMON_FOLDER_FILE);
         if fs::symlink_metadata(&pointer).is_ok() {
@@ -152,6 +154,7 @@ impl Bubblewrap {
                 pointer.display()
             ));
         }
+        refuse_bare_repository(&self.rules.workspace)?;
         let mounts = mounts(&self.rules);
         let leftovers = mounts
             .iter()
