@@ -2,8 +2,8 @@
 //!
 //! The user's file lives in Halter's home folder, outside every workspace, and can allow hosts,
 //! pass variables, hide paths, widen the writable folders of a project and say who answers a
-//! call that needs a decision. The project's file
-//! lives inside the workspace, where the agent works, so it may only add rules.
+//! call that needs a decision. The project's file lives inside the workspace, where the agent
+//! works, so it may only add rules.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -400,7 +400,8 @@ fn apply_user_file(
     if file.when_asked == Some(WhenAsked::Allow) {
         return Err(bad(
             "when_asked",
-            "allow runs every questioned call with no answer, so only the command line may set              it; use ask, wait, refuse or review"
+            "allow runs every questioned call with no answer, so only the command line may set \
+             it; use ask, wait, refuse or review"
                 .to_owned(),
         ));
     }
