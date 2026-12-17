@@ -220,6 +220,24 @@ fn a_resume_under_the_same_policy_records_no_boundary() {
 }
 
 #[test]
+fn credential_files_found_at_the_start_do_not_make_a_resume_record_a_boundary() {
+    let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
+    let scratch = Scratch::new(&server.base_url);
+    fs::write(scratch.workspace().join(".env"), "made-up").unwrap();
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+
+    let second = output(scratch.resume(&[SECOND]));
+
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&second)
+    );
+    assert_eq!(resumed_boundaries(&scratch), vec![None]);
+}
+
+#[test]
 fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
     let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
     let scratch = Scratch::new(&server.base_url);

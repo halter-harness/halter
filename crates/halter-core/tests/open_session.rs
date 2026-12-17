@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::context::build_request;
+use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, Mode};
@@ -129,6 +130,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         policy: Policy::default(),
         environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
         os_sandbox: None,
+        credential_files: CredentialFiles::default(),
     }
 }
 
