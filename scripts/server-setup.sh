@@ -44,11 +44,12 @@ if [ ! -s "$settings" ]; then
   chmod 700 "$settings_folder"
   read -rp "Cloud this server runs on, vultr or scaleway: " cloud
   read -rp "This server's name (Vultr: its label) in the cloud's console: " name
-  # Sandboxes run commands a model wrote on this machine, so the key kept here may only
-  # list and delete servers.
+  # Sandboxes run commands a model wrote on this machine, so the key kept here gets the fewest
+  # rights each cloud allows: on Vultr a user whose only policy lists, reads and deletes
+  # instances, and on Scaleway an application with only Elastic Metal rights.
   case "$cloud" in
     vultr)
-      read -rsp "API key of the Vultr user that may only list and delete instances (not shown): " key
+      read -rsp "API key of the Vultr user that only lists, reads and deletes instances (not shown): " key
       echo
       settings_lines="VULTR_API_KEY=$key"
       ;;
