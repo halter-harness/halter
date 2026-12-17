@@ -397,6 +397,22 @@ mod tests {
     }
 
     #[test]
+    fn a_value_written_twice_with_nothing_between_gets_two_names() {
+        let mut mask = mask_for(TOKEN);
+        let mut out = mask.push(format!("{TOKEN}{TOKEN}").as_bytes());
+        out.extend(mask.end());
+        assert_eq!(out, b"[CI_TOKEN][CI_TOKEN]");
+    }
+
+    #[test]
+    fn a_whole_value_at_the_end_of_a_read_is_passed_on_at_once() {
+        let mut mask = mask_for(TOKEN);
+        let out = mask.push(format!("token={TOKEN}").as_bytes());
+        assert_eq!(out, b"token=[CI_TOKEN]");
+        assert_eq!(mask.end(), Vec::<u8>::new());
+    }
+
+    #[test]
     fn a_value_split_across_reads_is_replaced() {
         let whole = format!("before {TOKEN} after");
         for split in 0..=whole.len() {
