@@ -142,7 +142,7 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn sandbox_program() -> Result<SandboxProgram, String> {
-    let program = bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE))?;
+    let program = bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE), SYSTEM_FOLDERS)?;
     let version = std::process::Command::new(&program)
         .arg("--version")
         .output()
@@ -203,9 +203,12 @@ const SYSTEM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/run/current-system/sw/bi
 const BUBBLEWRAP_VARIABLE: &str = "HALTER_BWRAP";
 
 /// The bubblewrap to use: the absolute path `named` by the variable when it is set, or the
-/// first one in the system folders.
+/// first one in `folders`.
 #[cfg(target_os = "linux")]
-fn bubblewrap_program(named: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+fn bubblewrap_program(
+    named: Option<std::ffi::OsString>,
+    folders: &[&str],
+) -> Result<PathBuf, String> {
     if let Some(named) = named {
         let path = PathBuf::from(named);
         if !path.is_absolute() || !path.is_file() {
@@ -217,12 +220,12 @@ fn bubblewrap_program(named: Option<std::ffi::OsString>) -> Result<PathBuf, Stri
         }
         return Ok(path);
     }
-    first_in(SYSTEM_FOLDERS, "bwrap").ok_or_else(|| {
+    first_in(folders, "bwrap").ok_or_else(|| {
         format!(
             "bubblewrap is not installed in {}: install the bubblewrap package, set \
              {BUBBLEWRAP_VARIABLE} to where it is, or run with --sandbox outside inside a \
              container",
-            SYSTEM_FOLDERS.join(", ")
+            folders.join(", ")
         )
     })
 }
@@ -278,13 +281,26 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_named_bubblewrap_must_be_a_file_named_by_its_absolute_path() {
-        let error = bubblewrap_program(Some("bwrap".into())).unwrap_err();
+        let error = bubblewrap_program(Some("bwrap".into()), SYSTEM_FOLDERS).unwrap_err();
         assert!(error.contains("HALTER_BWRAP must name"), "{error}");
-        assert!(bubblewrap_program(Some("/nonexistent/bwrap".into())).is_err());
-        assert!(bubblewrap_program(Some("/".into())).is_err());
+        assert!(bubblewrap_program(Some("/nonexistent/bwrap".into()), SYSTEM_FOLDERS).is_err());
+        assert!(bubblewrap_program(Some("/".into()), SYSTEM_FOLDERS).is_err());
         assert_eq!(
-            bubblewrap_program(Some("/bin/sh".into())),
+            bubblewrap_program(Some("/bin/sh".into()), &[]),
             Ok(PathBuf::from("/bin/sh"))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_bubblewrap_names_where_it_was_looked_for() {
+        let error =
+            bubblewrap_program(None, &["/nonexistent/one", "/nonexistent/two"]).unwrap_err();
+        assert_eq!(
+            error,
+            "bubblewrap is not installed in /nonexistent/one, /nonexistent/two: install the \
+             bubblewrap package, set HALTER_BWRAP to where it is, or run with --sandbox outside \
+             inside a container"
         );
     }
 

@@ -126,7 +126,7 @@ fn a_resumed_os_session_runs_its_commands_in_the_sandbox_again() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_policy_that_sets_the_os_sandbox_stops_the_run_when_bubblewrap_is_missing() {
+fn a_policy_that_sets_the_os_sandbox_stops_the_run_when_the_named_bubblewrap_is_missing() {
     let scratch = Scratch::new("http://127.0.0.1:9/v1");
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
@@ -147,6 +147,27 @@ fn a_policy_that_sets_the_os_sandbox_stops_the_run_when_bubblewrap_is_missing() 
         )
     );
     assert!(!scratch.sessions().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bubblewrap_that_commands_could_change_is_refused() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    let bwrap = scratch.workspace().join("bwrap");
+    fs::write(&bwrap, "#!/bin/sh\necho bubblewrap 0.9.0\n").unwrap();
+    fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut run = scratch.run(TASK, &["--sandbox", "os"]);
+    run.env("HALTER_BWRAP", &bwrap);
+
+    let output = output(run);
+
+    assert_eq!(output.status.code(), Some(2));
+    let error = last_error_line(&output);
+    assert!(
+        error.contains(&format!("bubblewrap {} lies inside", bwrap.display())),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(scratch.sessions()).unwrap().count(), 0);
 }
 
 #[cfg(target_os = "linux")]
