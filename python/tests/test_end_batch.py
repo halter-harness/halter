@@ -102,12 +102,25 @@ def test_a_failed_upload_keeps_the_server_and_names_the_job(
     assert fake.requests == []
 
 
+@pytest.mark.parametrize("status", [1, -9])
+def test_an_upload_that_fails_or_is_killed_keeps_the_server(
+    tmp_path: Path, scaleway: tuple[FakeScaleway, str], status: int
+):
+    fake, api = scaleway
+
+    with pytest.raises(Refused, match="upload failed for checks-a$"):
+        end_batch(make_jobs(tmp_path, "checks-a"), server(api), lambda job: status)
+
+    assert fake.requests == []
+
+
 @pytest.mark.parametrize(
     "listed",
     [
         [],
         [{"id": "1", "name": NAME}, {"id": "2", "name": NAME}],
         [{"id": "3", "name": NAME + "-2"}],
+        [{"id": "4", "name": "a-server-whose-name-sorts-first"}],
     ],
 )
 def test_no_server_is_deleted_unless_exactly_one_has_the_name(
@@ -194,18 +207,15 @@ def test_the_command_keeps_the_server_when_a_setting_is_missing(
     )
 
 
-def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_server(
-    tmp_path: Path,
-    scaleway: tuple[FakeScaleway, str],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-):
-    fake, api = scaleway
+def fake_harbor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str, exit_status: int
+) -> Path:
+    """Put a stand-in harbor beside a stand-in Python, and point the command at the fake API."""
     bin_folder = tmp_path / "bin"
     bin_folder.mkdir()
     calls = tmp_path / "calls.txt"
     harbor = bin_folder / "harbor"
-    harbor.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    harbor.write_text(f'#!/bin/sh\necho "$@" >> {calls}\nexit {exit_status}\n')
     harbor.chmod(0o755)
     monkeypatch.setattr("sys.executable", str(bin_folder / "python"))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
@@ -213,6 +223,35 @@ def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_serve
     monkeypatch.setenv("SCW_SECRET_KEY", SECRET)
     monkeypatch.setenv("SCW_DEFAULT_ZONE", ZONE)
     monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
+    return calls
+
+
+def test_the_command_keeps_the_server_when_harbor_fails_an_upload(
+    tmp_path: Path,
+    scaleway: tuple[FakeScaleway, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = scaleway
+    fake_harbor(tmp_path, monkeypatch, api, exit_status=1)
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 1
+    assert capsys.readouterr().err == (
+        "halter-end-batch: server kept: upload failed for checks-a\n"
+    )
+    assert fake.requests == []
+
+
+def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_server(
+    tmp_path: Path,
+    scaleway: tuple[FakeScaleway, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = scaleway
+    calls = fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
     jobs = make_jobs(tmp_path, "checks-a")
     (jobs / "checks-a" / "task-1__running").mkdir()
 
