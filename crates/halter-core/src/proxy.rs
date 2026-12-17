@@ -269,3 +269,14 @@ fn host_text(target: &Target) -> String {
         TargetHost::Address(address) => SocketAddr::new(*address, target.port).to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_system_lookup_finds_this_machine_by_name() {
+        let found = system_lookup("localhost".to_owned(), 80).await.unwrap();
+        assert!(found.iter().any(IpAddr::is_loopback), "{found:?}");
+    }
+}

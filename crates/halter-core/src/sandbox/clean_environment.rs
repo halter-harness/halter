@@ -212,8 +212,9 @@ mod tests {
             &[
                 ("HTTPS_PROXY", "http://user:made-up@corporate.example:3128"),
                 ("no_proxy", "internal.example"),
+                ("NODE_USE_ENV_PROXY", "0"),
             ],
-            &["HTTPS_PROXY".to_owned()],
+            &["HTTPS_PROXY".to_owned(), "NODE_USE_ENV_PROXY".to_owned()],
         )
         .through_proxy(4321);
         let values: Vec<(String, String)> = environment
