@@ -55,8 +55,9 @@ struct Sandbox {
 
 /// Starts bubblewrap with `start`'s arguments for `command`, or says why it could not start.
 ///
-/// bubblewrap starts with only the clean environment and with no open files but its pipes,
-/// since the halter binary inside starts with bubblewrap's environment. It is killed when the
+/// bubblewrap starts with only the clean environment, since the halter binary inside starts
+/// with bubblewrap's environment. Any file Halter itself inherited open reaches bubblewrap
+/// too, and the halter binary inside closes it before bash starts. It is killed when the
 /// returned value is dropped, and when the thread that called this ends.
 pub(super) fn start(
     sandboxed: &Sandboxed<'_>,

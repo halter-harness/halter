@@ -98,6 +98,24 @@ async fn a_command_cannot_write_a_status_line_of_its_own() {
 }
 
 #[tokio::test]
+async fn a_file_halter_inherited_open_does_not_reach_the_command() {
+    let scratch = Scratch::new();
+    let file = fs::File::open(scratch.path("work")).unwrap();
+    // Not marked to close when a program starts, as a careless parent of Halter might leave
+    // one.
+    nix::fcntl::fcntl(
+        &file,
+        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+    )
+    .unwrap();
+    // The second command keeps bash from running `ls` in its own place.
+    let run = run(&mut scratch.sandboxed(), "ls /proc/$$/fd; true").await;
+    drop(file);
+    let listed: Vec<&str> = run.output.lines().skip(1).collect();
+    assert_eq!(listed, ["0", "1", "2"], "{}", run.output);
+}
+
+#[tokio::test]
 async fn a_command_that_fills_bubblewraps_error_pipe_still_reports_its_end() {
     let scratch = Scratch::new();
     // A pipe holds 64 KiB, so the writer blocks until it is killed.
