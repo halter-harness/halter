@@ -20,7 +20,8 @@ settings_folder=/root/.config/halter
 settings="$settings_folder/server.env"
 
 apt-get update -q
-apt-get install -y -q docker.io docker-compose-v2 tmux curl
+# Harbor builds its network-sealing helper image with buildx, which docker.io leaves out.
+apt-get install -y -q docker.io docker-compose-v2 docker-buildx tmux curl
 systemctl enable --now docker
 
 # Harbor seals a DeepSWE sandbox with nftables rules that need this module, and refuses to run
