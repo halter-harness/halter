@@ -5,6 +5,7 @@ mod adapter;
 mod drive;
 mod environment_names;
 mod exit;
+mod gate_verdicts;
 mod halter_home;
 mod meter;
 mod meter_line;
@@ -89,6 +90,10 @@ enum Command {
     Resume(ResumeArgs),
     /// Show what each model call of a session used and cost, and whether the cache held.
     Meter(MeterArgs),
+    /// Print the gate's verdict on each command read from standard input, one JSON string per
+    /// line. For measuring the gate.
+    #[command(hide = true)]
+    GateVerdicts,
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -204,6 +209,7 @@ fn main() -> ExitCode {
             Some(Command::Run(args)) => run::run(args),
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
+            Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
                 Outcome::Bug("the sandbox mode is handled before this".to_owned())

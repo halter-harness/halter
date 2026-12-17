@@ -8,6 +8,7 @@
 
 #[cfg(feature = "crash-points")]
 mod crash;
+mod gate_verdicts;
 mod instructions;
 mod meter;
 mod model_server;
