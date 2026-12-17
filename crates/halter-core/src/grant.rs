@@ -409,7 +409,7 @@ mod tests {
         let mut mask = mask_for(TOKEN);
         let out = mask.push(format!("token={TOKEN}").as_bytes());
         assert_eq!(out, b"token=[CI_TOKEN]");
-        assert!(mask.end().is_empty());
+        assert_eq!(mask.end(), Vec::<u8>::new());
     }
 
     #[test]
