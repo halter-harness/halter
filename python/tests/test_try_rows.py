@@ -72,6 +72,20 @@ def test_a_halter_try_counts_the_calls_its_boundary_refused(tmp_path: Path) -> N
     assert try_row(trial(tmp_path), gated, PRICES, MARKS)["refused_calls"] == 2
 
 
+def test_a_reviewers_calls_add_their_recorded_cost_and_no_tokens(tmp_path: Path) -> None:
+    gated = read_record(REPO / "crates/halter-core/tests/fixtures/boundary_record.jsonl")
+    assert isinstance(gated, SessionRecord)
+    unreviewed = replace(gated, reviewer_cost_usd=0.0)
+
+    row = try_row(trial(tmp_path), gated, PRICES, MARKS)
+
+    assert row["tokens"] == try_row(trial(tmp_path), unreviewed, PRICES, MARKS)["tokens"]
+    assert row["tokens"]["output"] == gated.tokens.output
+    assert row["cost_usd"] == pytest.approx(
+        try_row(trial(tmp_path), unreviewed, PRICES, MARKS)["cost_usd"] + 0.0004
+    )
+
+
 def test_a_try_without_a_record_takes_harbors_counts_and_has_no_end_reason(
     tmp_path: Path,
 ) -> None:

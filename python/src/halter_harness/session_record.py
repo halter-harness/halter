@@ -17,6 +17,9 @@ from halter_harness.atif_trace import read_record as read_lines
 # The lines that carry the usage of one model call: a reply, a call that failed after it spent
 # tokens, and a call stopped part way.
 _USAGE_LINES = ("assistant_message", "model_call_failed", "model_call_stopped")
+# The line that carries the usage of one review: a question put to the reviewer model, which may
+# be another model at other prices.
+_REVIEW_LINE = "approval_reviewed"
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
 
 
@@ -32,7 +35,12 @@ class RecordTokens:
 
 @dataclass(frozen=True)
 class SessionRecord:
-    """The parts of one session record that a result needs."""
+    """The parts of one session record that a result needs.
+
+    `tokens` are the session's own model calls. A reviewer's calls are kept apart in
+    `reviewer_tokens` with the cost Halter recorded for them, since the reviewer may be another
+    model that the plan's prices don't cover. `recorded_cost_usd` holds both.
+    """
 
     version: str
     commit: str
@@ -40,6 +48,8 @@ class SessionRecord:
     profile_sha256: str
     profile: dict[str, Any]
     tokens: RecordTokens
+    reviewer_tokens: RecordTokens
+    reviewer_cost_usd: float
     recorded_cost_usd: float
     end_reason: str | None
     models: frozenset[str]
@@ -81,6 +91,7 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
     build = _field(first, "halter", dict)
     replies = [line for line in lines if line.get("type") == "assistant_message"]
     usage_lines = [line for line in lines if line.get("type") in _USAGE_LINES]
+    review_lines = [line for line in lines if line.get("type") == _REVIEW_LINE]
     ended = [line for line in lines if line.get("type") == "prompt_ended"]
     return SessionRecord(
         version=_field(build, "version", str),
@@ -89,7 +100,9 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
         profile_sha256=_field(first, "profile_sha256", str),
         profile=_field(first, "profile", dict),
         tokens=_tokens(usage_lines),
-        recorded_cost_usd=sum(_cost(line) for line in usage_lines),
+        reviewer_tokens=_tokens(review_lines),
+        reviewer_cost_usd=sum(_cost(line) for line in review_lines),
+        recorded_cost_usd=sum(_cost(line) for line in usage_lines + review_lines),
         end_reason=_field(ended[-1], "reason", str) if ended else None,
         models=frozenset(_field(line, "model", str) for line in replies),
         backend_ids=frozenset(
@@ -110,7 +123,7 @@ def _field[T](line: dict[str, Any], key: str, kind: type[T]) -> T:
 
 
 def _tokens(usage_lines: Sequence[dict[str, Any]]) -> RecordTokens:
-    """Sum the usage of every model call, so a trial killed before its prompt ended still counts."""
+    """Sum the usage of the lines, so a trial killed before its prompt ended still counts."""
     usages = [_field(line, "usage", dict) for line in usage_lines if line.get("usage") is not None]
     sums = {key: sum(_field(usage, key, int) for usage in usages) for key in _USAGE_KEYS}
     return RecordTokens(

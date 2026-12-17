@@ -47,6 +47,22 @@ def test_a_gated_record_counts_each_call_its_boundary_refused() -> None:
     assert record.refused_calls == 2
 
 
+def test_a_reviewers_calls_are_counted_apart_and_the_whole_matches_halters_totals() -> None:
+    lines = read_lines_of(FIXTURE.with_name("boundary_record.jsonl"))
+    record = read_ok(FIXTURE.with_name("boundary_record.jsonl"))
+    assert record.reviewer_tokens == RecordTokens(
+        uncached_input=1800, cached_input=0, cache_write=0, output=12
+    )
+    assert record.reviewer_cost_usd == pytest.approx(0.0004)
+    totals = lines[-1]["session_totals"]
+    assert isinstance(totals, dict)
+    usage = totals["usage"]
+    whole = record.tokens.uncached_input + record.reviewer_tokens.uncached_input
+    assert whole == usage["input_tokens"]
+    assert record.tokens.output + record.reviewer_tokens.output == usage["output_tokens"]
+    assert record.recorded_cost_usd == pytest.approx(totals["cost_usd"])
+
+
 def test_a_status_that_is_not_text_is_refused(tmp_path: Path) -> None:
     lines = read_lines_of(FIXTURE.with_name("boundary_record.jsonl"))
     finished = next(line for line in lines if line["type"] == "tool_call_finished")

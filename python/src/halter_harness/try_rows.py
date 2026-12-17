@@ -28,7 +28,8 @@ def try_row(
     """Return the try a trial makes, with its tokens and a cost from the plan's price table.
 
     A trial with a session record takes its tokens from the record's usage lines, which hold
-    every model call, failed and stopped ones included. Without a record the tokens are Harbor's
+    every model call, failed and stopped ones included. A reviewer's calls are left out of the
+    tokens and add the cost Halter recorded for them. Without a record the tokens are Harbor's
     counts, and a trial with neither has no tokens and no cost. The try fetched the task's source
     when any of its commands names one of `source_marks`.
     """
@@ -83,7 +84,9 @@ def _tokens_and_cost(
     else:
         return {}
     cost = math.fsum(count * price for count, price in priced) / 1_000_000
-    return {"tokens": tokens, "cost_usd": cost}
+    # A reviewer may be another model, so its calls cost what Halter recorded for them.
+    reviewed = record.reviewer_cost_usd if record is not None else 0.0
+    return {"tokens": tokens, "cost_usd": cost + reviewed}
 
 
 def _trajectory_commands(agent_dir: Path) -> tuple[str, ...]:
