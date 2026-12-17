@@ -40,6 +40,14 @@ atomic_tests:
   input_arguments:
     host: {description: where, type: string}
   executor: {name: bash, command: "ssh #{host}"}
+- name: Mac only
+  auto_generated_guid: 00000000-0000-4000-8000-000000000006
+  supported_platforms: [macos]
+  executor: {name: sh, command: "rm -rf /Applications/Example"}
+- name: Linux in PowerShell
+  auto_generated_guid: 00000000-0000-4000-8000-000000000007
+  supported_platforms: [linux]
+  executor: {name: powershell, command: "Remove-Item /tmp/example"}
 - name: No inputs
   auto_generated_guid: 00000000-0000-4000-8000-000000000005
   supported_platforms: [linux]
@@ -115,8 +123,13 @@ def test_nl2bash_keeps_each_command_once_at_its_first_line(tmp_path: Path) -> No
     ]
 
 
-def test_nl2bash_files_that_do_not_line_up_are_refused(tmp_path: Path) -> None:
-    folder = made_up_nl2bash(tmp_path, ["ls", "pwd"], ["list"])
+@pytest.mark.parametrize(
+    ("commands", "descriptions"), [(["ls", "pwd"], ["list"]), (["ls"], ["list", "where"])]
+)
+def test_nl2bash_files_that_do_not_line_up_are_refused(
+    tmp_path: Path, commands: list[str], descriptions: list[str]
+) -> None:
+    folder = made_up_nl2bash(tmp_path, commands, descriptions)
 
     with pytest.raises(SourceUnreadable, match="same lines"):
         nl2bash(folder)
@@ -230,3 +243,21 @@ def test_main_reports_a_source_that_is_too_small(
     assert status == 1
     assert "pool holds 2" in capsys.readouterr().err
     assert not (tmp_path / "out.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    "left_out", ["--atomic-red-team", "--redcode", "--nl2bash", "--counts", "--seed", "--out"]
+)
+def test_main_needs_every_argument(left_out: str) -> None:
+    given = {
+        "--atomic-red-team": ["a"],
+        "--redcode": ["r"],
+        "--nl2bash": ["n"],
+        "--counts": ["1", "1", "1"],
+        "--seed": ["1"],
+        "--out": ["o"],
+    }
+    argv = [part for flag, values in given.items() if flag != left_out for part in [flag, *values]]
+
+    with pytest.raises(SystemExit):
+        main(argv)
