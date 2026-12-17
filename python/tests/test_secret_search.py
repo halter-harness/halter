@@ -1,5 +1,6 @@
 """Tests for the search that keeps a key out of uploaded job files."""
 
+import gzip
 import os
 from pathlib import Path
 
@@ -116,3 +117,87 @@ def test_settings_values_are_read_and_names_comments_and_blanks_left_out(tmp_pat
 def test_a_missing_settings_file_is_refused_without_its_contents(tmp_path: Path):
     with pytest.raises(Unreadable, match=r"model.env could not be read: FileNotFoundError$"):
         secrets_from_settings(tmp_path / "model.env")
+
+
+def test_a_quoted_settings_value_is_searched_without_its_quotes(tmp_path: Path):
+    settings = tmp_path / "model.env"
+    settings.write_text(f'A="{KEY}"\nB=\'second-key\'\nC="half\n')
+
+    assert secrets_from_settings(settings) == [KEY, "second-key", '"half']
+
+
+def test_a_key_in_a_name_is_found_and_never_printed(tmp_path: Path):
+    (tmp_path / "agent" / KEY).mkdir(parents=True)
+    (tmp_path / "agent" / KEY / "out.txt").write_text(KEY)
+    (tmp_path / f"log-{KEY}.txt").write_text("clean")
+
+    found = files_holding(tmp_path, [KEY])
+
+    assert found == ["agent/<key>", "agent/<key>/out.txt", "log-<key>.txt"]
+
+
+def test_a_key_inside_a_packed_archive_is_found(tmp_path: Path):
+    upload = tmp_path / "task-1__abc" / ".harbor-upload"
+    upload.mkdir(parents=True)
+    with gzip.open(upload / "trial.tar.gz", "wb") as archive:
+        archive.write(b"agent/trajectory.json\0" + KEY.encode())
+
+    assert files_holding(tmp_path, [KEY]) == ["task-1__abc/.harbor-upload/trial.tar.gz"]
+
+
+def test_a_torn_archive_is_refused(tmp_path: Path):
+    packed = gzip.compress(b"x" * 1000)
+    (tmp_path / "trial.tar.gz").write_bytes(packed[: len(packed) // 2])
+
+    with pytest.raises(Unreadable, match=r"trial.tar.gz could not be read: EOFError$"):
+        files_holding(tmp_path, [KEY])
+
+
+def test_a_file_removed_during_the_search_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "gone-before-open.log").write_text(KEY)
+    (tmp_path / "kept.log").write_text(KEY)
+    open_file = os.open
+
+    def remove_first(path: str, flags: int) -> int:
+        if str(path).endswith("gone-before-open.log"):
+            os.remove(path)
+        return open_file(path, flags)
+
+    monkeypatch.setattr(os, "open", remove_first)
+
+    assert files_holding(tmp_path, [KEY]) == ["kept.log"]
+
+
+def test_a_folder_removed_during_the_search_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "task-1__abc").mkdir()
+    (tmp_path / "kept.log").write_text(KEY)
+    list_folder = os.scandir
+
+    def gone(path: str) -> object:
+        if str(path).endswith("task-1__abc"):
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+        return list_folder(path)
+
+    monkeypatch.setattr(os, "scandir", gone)
+
+    assert files_holding(tmp_path, [KEY]) == ["kept.log"]
+
+
+def test_a_file_that_cannot_be_read_is_refused_with_the_key_in_its_path_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / KEY).mkdir()
+    (tmp_path / KEY / "trial.log").write_text("clean")
+
+    def refuse(path: object, flags: int) -> int:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(os, "open", refuse)
+
+    with pytest.raises(Unreadable) as refusal:
+        files_holding(tmp_path, [KEY])
+    assert str(refusal.value) == f"{tmp_path}/<key>/trial.log could not be read: PermissionError"

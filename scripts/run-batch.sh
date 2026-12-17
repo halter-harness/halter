@@ -164,11 +164,17 @@ if [ -s "$model_settings" ]; then
   key_search=(--secret-settings "$model_settings")
 fi
 
+# At the deadline the batch may still be writing job files. It and every trial's sandbox are
+# stopped first, so nothing changes between halter-end-batch's key search and its uploads. The
+# single quotes leave $0 and $@ for the inner shell.
+stop_then_end='systemctl stop halter-batch; docker ps --quiet | xargs --no-run-if-empty docker kill >/dev/null; exec "$0" "$@"'
+
 start_batch() {
   if ! systemctl is-active --quiet halter-deadline.timer; then
     systemd-run --collect --unit halter-deadline --setenv=HOME=/root \
       --on-active="$((deadline_hours_per_experiment * $#))h" \
-      --property=EnvironmentFile="$settings" "$end_batch" "${key_search[@]}" "$jobs"
+      --property=EnvironmentFile="$settings" /bin/sh -c "$stop_then_end" \
+      "$end_batch" "${key_search[@]}" "$jobs"
   fi
   # The cloud key stays out of the batch's own environment: only halter-end-batch reads it. The
   # model key is the one the batch needs, for the agents it hands it to.
