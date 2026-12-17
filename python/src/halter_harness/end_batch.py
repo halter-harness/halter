@@ -1,11 +1,13 @@
 """End a batch of runs on a rented server: keep every job on Harbor Hub, then delete the server.
 
 The server is billed by the hour until it is deleted, and nobody may be watching when a batch
-ends. So the batch's last command, and a timer set as the batch starts, both run this. It
-uploads every job folder privately first, and deletes the server only when every upload worked,
-since deleting it also deletes the only other copy of the jobs. Harbor uploads a trial only once
-it has a result, so a trial still running when the timer fires is lost with the server. Its
-folder is named in the output, since a resume would run it again.
+ends. So the batch's last command, and a timer set as the batch starts, both run this. It first
+searches every job file for the keys it is given, and keeps the server when one is found, since
+an agent's log can echo the key it was handed. It then uploads every job folder privately, and
+deletes the server only when every upload worked, since deleting it also deletes the only other
+copy of the jobs. Harbor uploads a trial only once it has a result, so a trial still running when
+the timer fires is lost with the server. Its folder is named in the output, since a resume would
+run it again.
 """
 
 import argparse
@@ -19,6 +21,8 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from halter_harness.secret_search import Unreadable, files_holding, secrets_from_settings
 
 SCALEWAY_API = "https://api.scaleway.com"
 VULTR_API = "https://api.vultr.com"
@@ -160,9 +164,23 @@ class Ended:
     unfinished: list[str]
 
 
-def end_batch(jobs: Path, server: Server, upload: Uploader) -> Ended:
-    """Upload every job folder under `jobs`, then delete the server and say what was lost."""
+def refuse_secrets(jobs: Path, secrets: Sequence[str]) -> None:
+    """Refuse when any file under `jobs` holds a secret or can't be searched, naming the files."""
+    try:
+        holding = files_holding(jobs, secrets)
+    except Unreadable as error:
+        raise Refused(f"jobs not searched for keys: {error}") from None
+    if holding:
+        raise Refused(f"a key is written in {', '.join(holding)}")
+
+
+def end_batch(jobs: Path, server: Server, upload: Uploader, secrets: Sequence[str] = ()) -> Ended:
+    """Upload every job folder under `jobs`, then delete the server and say what was lost.
+
+    Nothing is uploaded and the server is kept while any job file holds one of `secrets`.
+    """
     folders = job_folders(jobs)
+    refuse_secrets(jobs, secrets)
     unfinished = unfinished_trials(folders)
     upload_all(folders, upload)
     return Ended(server_id=delete_server(server), unfinished=unfinished)
@@ -195,10 +213,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run `halter-end-batch JOBS`. Exit 0 once the server is deleted, 1 when it is kept."""
     parser = argparse.ArgumentParser(prog="halter-end-batch", description=__doc__)
     parser.add_argument("jobs", type=Path, help="the folder Harbor writes job folders into")
+    parser.add_argument(
+        "--secret-settings",
+        type=Path,
+        action="append",
+        default=[],
+        help="a NAME=value file whose values must not be uploaded; may be given again",
+    )
     arguments = parser.parse_args(argv)
     try:
-        ended = end_batch(arguments.jobs, _server_from_environment(), harbor_upload)
-    except Refused as refusal:
+        secrets = [
+            value
+            for settings in arguments.secret_settings
+            for value in secrets_from_settings(settings)
+        ]
+        ended = end_batch(arguments.jobs, _server_from_environment(), harbor_upload, secrets)
+    except (Unreadable, Refused) as refusal:
         print(f"halter-end-batch: server kept: {refusal}", file=sys.stderr)
         return 1
     print(f"halter-end-batch: jobs uploaded, server {ended.server_id} deleted")

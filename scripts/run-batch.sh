@@ -158,11 +158,17 @@ start_phoenix() {
   fi
 }
 
+# halter-end-batch keeps the server, and uploads nothing, while any job file holds the model key.
+key_search=()
+if [ -s "$model_settings" ]; then
+  key_search=(--secret-settings "$model_settings")
+fi
+
 start_batch() {
   if ! systemctl is-active --quiet halter-deadline.timer; then
     systemd-run --collect --unit halter-deadline --setenv=HOME=/root \
       --on-active="$((deadline_hours_per_experiment * $#))h" \
-      --property=EnvironmentFile="$settings" "$end_batch" "$jobs"
+      --property=EnvironmentFile="$settings" "$end_batch" "${key_search[@]}" "$jobs"
   fi
   # The cloud key stays out of the batch's own environment: only halter-end-batch reads it. The
   # model key is the one the batch needs, for the agents it hands it to.
@@ -199,7 +205,7 @@ run_batch() {
   (
     set -a
     . "$settings"
-    exec "$end_batch" "$jobs"
+    exec "$end_batch" "${key_search[@]}" "$jobs"
   )
 }
 
