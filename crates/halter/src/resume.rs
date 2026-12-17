@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
+use halter_core::approval::Decision;
 use halter_core::clock::SystemClock;
 use halter_core::event::Entry;
 use halter_core::manifest::Manifest;
 use halter_core::policy::Policy;
 use halter_core::record::read_lines;
-use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session};
+use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as resume_session};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 
@@ -58,6 +59,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         environment_names: environment_names(),
         gate_environment: gate_environment(),
         os_sandbox,
+        decision: resume_decision(args.allow, args.refuse),
     };
     let earlier = stopped.lines().to_vec();
     let session_id = args.session_id;
@@ -68,6 +70,14 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     );
     remove_session_temp(&session_id);
     Ok(outcome)
+}
+
+/// The decision `--allow` or `--refuse` gives, which clap lets only one of them give.
+fn resume_decision(allow: Option<String>, refuse: Option<String>) -> Option<ResumeDecision> {
+    let decide = |call_id, decision| ResumeDecision { call_id, decision };
+    allow
+        .map(|call_id| decide(call_id, Decision::Allowed))
+        .or_else(|| refuse.map(|call_id| decide(call_id, Decision::Refused)))
 }
 
 /// The policy for the session's workspace, and the checked sandbox when line 0 records the

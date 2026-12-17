@@ -141,6 +141,12 @@ struct ResumeArgs {
     /// [default: the policy file's `when_asked`, or wait]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
+    /// Run the command the session waits on, once. CALL is the id its last line names
+    #[arg(long, value_name = "CALL", conflicts_with = "refuse")]
+    allow: Option<String>,
+    /// Don't run the command the session waits on. CALL is the id its last line names
+    #[arg(long, value_name = "CALL")]
+    refuse: Option<String>,
     #[command(flatten)]
     common: CommonArgs,
 }

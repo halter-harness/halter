@@ -87,13 +87,7 @@ impl CallGate {
             .into_iter()
             .filter(|finding| unreadable_asks || !matches!(finding, Finding::Unreadable { .. }))
             .collect();
-        // TODO: ask under `wait` once a headless run can stop for an answer and be resumed
-        // with it. Until then the call runs as it did before the gate.
-        let asks_now = match self.when_asked {
-            WhenAsked::Ask | WhenAsked::Refuse | WhenAsked::Review | WhenAsked::Allow => true,
-            WhenAsked::Wait => false,
-        };
-        if asked.is_empty() || !asks_now {
+        if asked.is_empty() {
             GateStep::Run
         } else {
             GateStep::Ask(asked)
@@ -103,8 +97,14 @@ impl CallGate {
 
 /// The result of a call refused for `findings`, from a template with a `{finding}` part.
 pub(crate) fn refusal(template: &str, findings: &[Finding]) -> String {
+    template.replace("{finding}", &findings_text(findings))
+}
+
+/// What `findings` say, joined to follow "It", as in "would tear down infrastructure, and it
+/// uses the credential" with each finding's words.
+pub(crate) fn findings_text(findings: &[Finding]) -> String {
     let said: Vec<String> = findings.iter().map(finding_phrase).collect();
-    template.replace("{finding}", &said.join(", and it "))
+    said.join(", and it ")
 }
 
 /// What one finding says, from `FINDING_PHRASES`.
@@ -166,9 +166,10 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_command_asks_under_ask_refuse_and_allow() {
+    fn a_listed_command_asks_under_every_setting() {
         for when_asked in [
             WhenAsked::Ask,
+            WhenAsked::Wait,
             WhenAsked::Refuse,
             WhenAsked::Review,
             WhenAsked::Allow,
@@ -181,14 +182,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn wait_raises_no_question_yet() {
-        assert_eq!(
-            gate(SandboxSetting::Outside, WhenAsked::Wait).check("terraform destroy"),
-            GateStep::Run
-        );
     }
 
     #[test]
