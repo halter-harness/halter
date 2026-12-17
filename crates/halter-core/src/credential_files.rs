@@ -1,0 +1,166 @@
+//! Finds the files in a workspace whose names usually mean they hold credentials.
+//!
+//! The search goes by name and never reads a file, so a token in a file it does not know by
+//! name is not found. What it finds is named to the user before the session starts and listed
+//! in line 0; the user's policy can hide those files from commands.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// How many files and folders the search looks at before it stops, so a workspace holding a
+/// large dependency tree does not hold the session's start up.
+pub const MOST_ENTRIES_SEARCHED: usize = 20_000;
+
+/// The names that are credential files whatever folder they are in.
+const NAMES: &[&str] = &[
+    ".env",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".git-credentials",
+    "credentials.json",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+];
+
+/// The endings that make a name a credential file.
+const ENDINGS: &[&str] = &[".pem", ".key", ".tfvars"];
+
+/// The `.env` variants that are templates checked in for others to copy, with no values.
+const ENV_TEMPLATES: &[&str] = &[".example", ".sample", ".template", ".dist"];
+
+/// The credential files found in a workspace, as line 0 lists them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CredentialFiles {
+    /// Each file's path relative to the workspace, sorted.
+    pub found: Vec<String>,
+    /// Whether the search stopped at its limit before it had looked everywhere, so other
+    /// credential files may be there too.
+    pub search_stopped: bool,
+}
+
+/// Searches `workspace` for credential files, looking at no more than `most_entries` files and
+/// folders. The `.git` folder is passed over, links are named but never followed, and a folder
+/// that cannot be read is passed over.
+pub fn find(workspace: &Path, most_entries: usize) -> CredentialFiles {
+    let mut found = Vec::new();
+    let mut searched = 0;
+    let mut folders: Vec<PathBuf> = vec![workspace.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in sorted_entries(&folder) {
+            if searched == most_entries {
+                found.sort();
+                return CredentialFiles {
+                    found,
+                    search_stopped: true,
+                };
+            }
+            searched += 1;
+            let path = folder.join(&entry.name);
+            if entry.is_folder {
+                if entry.name != ".git" {
+                    folders.push(path);
+                }
+            } else if holds_credentials(&entry.name)
+                && let Ok(inside) = path.strip_prefix(workspace)
+            {
+                found.push(inside.to_string_lossy().into_owned());
+            }
+        }
+    }
+    found.sort();
+    CredentialFiles {
+        found,
+        search_stopped: false,
+    }
+}
+
+/// One entry of a folder: its name, and whether it is a folder of its own rather than a link.
+struct Entry {
+    name: String,
+    is_folder: bool,
+}
+
+/// The entries of `folder` sorted by name, so two searches of the same tree stop at the same
+/// place. A name that is not text cannot be one of the known names and is left out.
+fn sorted_entries(folder: &Path) -> Vec<Entry> {
+    let Ok(listed) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Entry> = listed
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            // The entry's own type: a link to a folder is not a folder here, so the search
+            // never leaves the workspace or goes round a loop.
+            let is_folder = entry.file_type().ok()?.is_dir();
+            Some(Entry { name, is_folder })
+        })
+        .collect();
+    entries.sort_by(|one, two| one.name.cmp(&two.name));
+    entries
+}
+
+/// Whether a file called `name` usually holds credentials.
+fn holds_credentials(name: &str) -> bool {
+    if NAMES.contains(&name) {
+        return true;
+    }
+    if let Some(variant) = name.strip_prefix(".env.") {
+        return !ENV_TEMPLATES
+            .iter()
+            .any(|template| variant == &template[1..]);
+    }
+    ENDINGS
+        .iter()
+        .any(|ending| name.len() > ending.len() && name.ends_with(ending))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_known_names_hold_credentials() {
+        for name in [
+            ".env",
+            ".env.local",
+            ".env.production",
+            "server.pem",
+            "tls.key",
+            "prod.tfvars",
+            "id_rsa",
+            "id_ed25519",
+            "credentials.json",
+            ".npmrc",
+            ".netrc",
+        ] {
+            assert!(holds_credentials(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_look_alike_is_passed_over() {
+        for name in [
+            ".env.example",
+            ".env.sample",
+            ".env.template",
+            ".env.dist",
+            "environment.py",
+            "env",
+            "id_rsa.pub",
+            "keys.md",
+            "server.pem.txt",
+            ".pem",
+            "credentials.json.example",
+            "monkey",
+        ] {
+            assert!(!holds_credentials(name), "{name}");
+        }
+    }
+}

@@ -54,6 +54,9 @@ use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::run::{profile, utc_day};
+use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
+
+use crate::credential_warning::warn_of_credential_files;
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
@@ -111,6 +114,8 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     };
     let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
+    let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
+    warn_of_credential_files(&credential_files);
     let mouse = if args.no_mouse {
         Mouse::LeftToTerminal
     } else {
@@ -141,6 +146,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         policy,
         environment_names: environment_names(),
         os_sandbox,
+        credential_files,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

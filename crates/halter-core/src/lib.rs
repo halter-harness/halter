@@ -10,6 +10,7 @@ pub mod clock;
 pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
+pub mod credential_files;
 pub mod event;
 pub mod grant_use;
 pub mod host_rule;
