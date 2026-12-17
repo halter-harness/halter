@@ -1084,7 +1084,11 @@ mod tests {
         let (output, writer) = io::pipe().unwrap();
         let mut command = Command::new("bash");
         command
-            .args(["-c", "trap '' TERM; sleep 30 & echo; sleep 30"])
+            // Both children start before the line that says the group is ready, so nothing
+            // forks when the kill comes: on macOS a group kill can miss a child that is being
+            // forked, which Halter's own kill before the watchdog's covers, and this test sends
+            // only the watchdog's.
+            .args(["-c", "trap '' TERM; sleep 30 & sleep 30 & echo; wait"])
             .stdin(Stdio::null())
             .stdout(writer)
             .process_group(0);
