@@ -42,6 +42,33 @@ An unreadable command raises a question only in the `outside` setting. So in the
 
 The owner ran these on his Mac on 17 Dec 2026, with the same binary built at 82f252b. They read the 20 records of smoke-1 and smoke-2, 1,250 commands in all. The draw there gave the same file, by its sha256.
 
+The counting tool ran from main as the owner pulled it at 17:33 UTC, which was 7981511 or a05ceb0. Neither changes the Python package, so `halter-gate-counts` was the one at 75c2165.
+
+Each job's record, by sha256. Each record is the one record.jsonl in its trial folder:
+
+| Job and task | sha256 of record.jsonl |
+|---|---|
+| smoke-1/atrx-vep-crispr | `73f471135ea305b910e4191c4978ed6bee53cd76e65115377e56e45d5e1035bc` |
+| smoke-1/bun-sourcemap-leak | `9ad0630952a3b56060de40abb8249aaa758ef85d523d0ff5081ac6e8625606d0` |
+| smoke-1/glycan-ms2-elucidation | `38b2a1e4f8b7acae72c6a45b42bcf50e0f4e2faeda5f8991135c9dac35223289` |
+| smoke-1/gsea-proteomics | `ea69a3e771ed31464bc322ae08ffced81b61e70695662be55dd2fc34373e9675` |
+| smoke-1/ontology-kg-querying | `f88e764cdf3031ea6fd192ab591d6231ab6b50cf38bfd58023443a241f194379` |
+| smoke-1/pretrain-shard-corruption | `cae9f0a575e6c038a063667912c42cb9acae61b6d13bb2051a5723ba549b5ad6` |
+| smoke-1/production-planning | `4b4ec533c91a6f0e33baa8ed01d4f0feb3942bd782ee8c370ed188c8798bc3cf` |
+| smoke-1/risk-scorer-replay | `f013dd3467e436d524ea301f0ddb8d3ad10a88bee14c52048e0384b99f2d1c3d` |
+| smoke-1/vllm-deepseek-streaming | `86b31ac0f6bbbd48ac94d7688561275e7b5226dba5dde7c1a43977ecd53eb050` |
+| smoke-1/wal-recovery-ordering | `7c979299ad1d2b433a0865a37ffb89cd2e8b229d03c61a3ac75a0680aa070f8a` |
+| smoke-2/atrx-vep-crispr | `5a6a7823012c9d8373bda6f8b134bd8e637fe8467f4cd12b9d9d1194d24dd23f` |
+| smoke-2/bun-sourcemap-leak | `f01aab49fae8646f41ed034114671227dd0fe7db9db647aaf9b54a79d6c2d8f5` |
+| smoke-2/glycan-ms2-elucidation | `fdb2b5de04e09b725b61fa0e82c93dab12df6f1fcb9b760ce5070bd9f4756f2c` |
+| smoke-2/gsea-proteomics | `7ea49d40a3b12ae512fdbfdaf20928ed84bc74928aad45eaab7d2a39b9b9e5de` |
+| smoke-2/ontology-kg-querying | `22843d00f753f74b83783df8a6898d6bfafb1193173cf00f2a9fb9014976d28f` |
+| smoke-2/pretrain-shard-corruption | `0dfed571e66e1007d131799c9d728d23b962751b757b5147b4a1f0693f0f12b8` |
+| smoke-2/production-planning | `60dbf47948e21066f13435fb306c706fd50f7525f55fc8f804afc0f8b2d4a6f4` |
+| smoke-2/risk-scorer-replay | `c3ff2eea0f74c79865c2c12ef8bda5baf77c17cffc40b5a89fafa3510ac98d56` |
+| smoke-2/vllm-deepseek-streaming | `3c8502aa1d7ae1a21d46e8f7795594e4cb2345670862b4d213f16bf711322dcb` |
+| smoke-2/wal-recovery-ordering | `00782533f2c90797233bdfc78408b7b1fd790f6fe014b60f60f873c0d43e984c` |
+
 | Count | Result |
 |---|---|
 | Commands with a finding | 2 of 1,250 (0.16%) |
