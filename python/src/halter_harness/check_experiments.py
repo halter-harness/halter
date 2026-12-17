@@ -82,8 +82,8 @@ def check_plan(plan: dict[str, Any], label: str, validators: Validators) -> list
 def split_file_of(plan: dict[str, Any]) -> str | None:
     """The split file a plan names, or None for a plan that names none.
 
-    Only a version 2 comparison has one: a task-check plan has no tasks table, and a version 1
-    plan's tasks table names a dataset instead.
+    Only a version 2 comparison has one: a task-check or measurement plan has no tasks table, and
+    a version 1 plan's tasks table names a dataset instead.
     """
     tasks = plan.get("tasks")
     split_file = tasks.get("split_file") if isinstance(tasks, dict) else None

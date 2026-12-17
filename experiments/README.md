@@ -16,7 +16,9 @@ The plan merges before the run, so GitHub's merge time shows it came first. `res
 
 ## Schemas
 
-`schema/plan.schema.json` and `schema/result.schema.json` describe the two machine-read files. Each file carries a `schema_version`. A plan is checked against the schema of its own version, so plans written at version 1 stay valid against `schema/plan-v1.schema.json`. A version 2 plan is either a comparison of two arms or a set of task checks, and only a comparison has a result.
+`schema/plan.schema.json` and `schema/result.schema.json` describe the two machine-read files. Each file carries a `schema_version`. A plan is checked against the schema of its own version, so plans written at version 1 stay valid against `schema/plan-v1.schema.json`. A version 2 plan is a comparison of two arms, a set of task checks or a measurement, and only a comparison has a result.
+
+A measurement compares no two versions of Halter. It counts something over inputs it pins, such as the gate's verdicts on a set of commands. Its plan names each count, what it is counted over and the question it answers, each input with what fixes it, any stop rule and the cost cap. Its outcome goes in `notes.md`, with the counts.
 
 `splits/` holds the split files, one per task pool, each described by `schema/split.schema.json`. A split file is written once and never edited: a comparison plan names one, its result stores the file's hash, and CI fails if the file changes after that. CI checks every experiment folder and split file:
 

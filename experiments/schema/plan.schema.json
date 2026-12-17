@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/halter-harness/halter/experiments/schema/plan.schema.json",
   "title": "Experiment plan, version 2",
-  "description": "plan.toml: written by a person and merged by pull request before the run. A plan is either a comparison of two arms or a set of task checks.",
+  "description": "plan.toml: written by a person and merged by pull request before the run. A plan is a comparison of two arms, a set of task checks or a measurement.",
   "type": "object",
   "required": ["schema_version", "kind"],
   "properties": {
     "schema_version": { "const": 2 },
-    "kind": { "enum": ["comparison", "task-checks"] }
+    "kind": { "enum": ["comparison", "task-checks", "measurement"] }
   },
   "allOf": [
     {
@@ -17,6 +17,10 @@
     {
       "if": { "properties": { "kind": { "const": "task-checks" } }, "required": ["kind"] },
       "then": { "$ref": "#/$defs/task_checks" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "measurement" } }, "required": ["kind"] },
+      "then": { "$ref": "#/$defs/measurement" }
     }
   ],
   "$defs": {
@@ -124,6 +128,50 @@
         },
         "tries_per_check": { "type": "integer", "minimum": 2, "description": "Each check runs at least twice, so a verdict that changes between runs shows." },
         "sandbox": { "enum": ["daytona", "docker", "modal"], "description": "Where Harbor starts the checks' sandboxes. docker means a rented server with 128 GB, which runs 12 trials at once." }
+      }
+    },
+    "measurement": {
+      "description": "Counts taken over pinned inputs, with no second version of Halter to compare against. Its outcome is written in notes.md, not a result.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "kind", "title", "hypothesis", "counts", "inputs", "cost_cap_usd"],
+      "properties": {
+        "schema_version": { "const": 2 },
+        "kind": { "const": "measurement" },
+        "title": { "type": "string", "minLength": 1 },
+        "hypothesis": { "type": "string", "minLength": 1, "description": "What the counts are expected to show, and why." },
+        "counts": {
+          "type": "array",
+          "minItems": 1,
+          "description": "What is counted, each over the inputs it is taken from.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["count", "over", "answers"],
+            "properties": {
+              "count": { "type": "string", "minLength": 1, "description": "What is counted, such as the commands with a finding." },
+              "over": { "type": "string", "minLength": 1, "description": "The inputs it is counted over, by their names." },
+              "answers": { "type": "string", "minLength": 1, "description": "The question the count answers." }
+            }
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Everything the counts are taken from, each pinned so it cannot change after the plan merges.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "source", "pin"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "source": { "type": "string", "minLength": 1, "description": "Where it comes from: a repository, a dataset, a Halter build and profile, or a model." },
+              "pin": { "type": "string", "minLength": 1, "description": "What fixes it: a full commit id, a sha256, a published version or a model snapshot." }
+            }
+          }
+        },
+        "stop_rule": { "type": "string", "minLength": 1, "description": "The count that stops the work that follows, when there is one." },
+        "cost_cap_usd": { "type": "number", "minimum": 0, "description": "Most the measurement may spend on models, in US dollars. 0 when it calls none." }
       }
     }
   }

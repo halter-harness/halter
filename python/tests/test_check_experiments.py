@@ -171,6 +171,55 @@ def test_task_check_plan_with_one_try_is_reported(experiments: Path):
     assert "tries_per_check" in problems_of(experiments)
 
 
+def test_measurement_plan_passes(experiments: Path):
+    use_plan_without_result(experiments, "measurement.toml")
+    assert check_experiments(experiments) == []
+
+
+def test_measurement_plan_with_no_stop_rule_passes(experiments: Path):
+    use_plan_without_result(experiments, "measurement.toml")
+    edit_plan(
+        experiments,
+        'stop_rule = "More than 1 in 100 ordinary commands with a finding stops the next run."\n',
+        "",
+    )
+    assert check_experiments(experiments) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "named"),
+    [
+        ('pin = "0123456789abcdef0123456789abcdef01234567"\n', "", "pin"),
+        ("cost_cap_usd = 0", "cost_cap_usd = -1", "cost_cap_usd"),
+        ("cost_cap_usd = 0\n", "", "cost_cap_usd"),
+        ('answers = "How often the checker would stop ordinary work"\n', "", "answers"),
+        ("cost_cap_usd = 0", "cost_cap_usd = 0\ntries_per_task = 3", "tries_per_task"),
+    ],
+)
+def test_measurement_plan_missing_or_breaking_a_field_is_reported(
+    experiments: Path, old: str, new: str, named: str
+):
+    use_plan_without_result(experiments, "measurement.toml")
+    edit_plan(experiments, old, new)
+    assert named in problems_of(experiments)
+
+
+def test_measurement_plan_with_no_counts_or_inputs_is_reported(experiments: Path):
+    use_plan_without_result(experiments, "measurement.toml")
+    path = experiments / NAME / "plan.toml"
+    text = path.read_text()
+    path.write_text(text[: text.index("[[counts]]")])
+    found = problems_of(experiments)
+    assert "'counts' is a required property" in found
+    assert "'inputs' is a required property" in found
+
+
+def test_result_of_a_measurement_plan_is_reported(experiments: Path):
+    shutil.copy(FIXTURES / "measurement.toml", experiments / NAME / "plan.toml")
+    edit_result(experiments, ["plan_sha256"], sha256_of(experiments / NAME / "plan.toml"))
+    assert "only a version 2 comparison plan can have a result" in problems_of(experiments)
+
+
 def test_plan_naming_a_missing_split_file_is_reported(experiments: Path):
     (experiments / NAME / "result.json").unlink()
     (experiments / SPLIT).unlink()
