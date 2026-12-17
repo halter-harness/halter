@@ -285,7 +285,7 @@ mod tests {
             grants.variables_for(&["CI_TOKEN".to_owned()]),
             [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))]
         );
-        assert!(grants.variables_for(&["OTHER".to_owned()]).is_empty());
+        assert_eq!(grants.variables_for(&["OTHER".to_owned()]), []);
     }
 
     #[test]
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn a_fresh_mask_holds_nothing_of_the_last_stream() {
         let mut mask = mask_for(TOKEN);
-        assert!(mask.push(b"made-up").is_empty());
+        assert_eq!(mask.push(b"made-up"), b"");
         let mut fresh = mask.fresh();
         assert_eq!(fresh.end(), b"");
     }

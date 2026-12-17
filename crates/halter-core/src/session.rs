@@ -431,8 +431,7 @@ fn create<C: Clock, M>(
         &setup
             .os_sandbox
             .as_ref()
-            .map(|sandbox| sandbox.grants().names())
-            .unwrap_or_default(),
+            .map_or_else(Vec::new, |sandbox| sandbox.grants().names()),
     )?;
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
@@ -514,16 +513,13 @@ pub(crate) fn review_setup<M>(
     }
 }
 
-/// The sandbox a session in `setting` runs its commands in: `given` in the `os` setting, where
-
 /// The use setting of each credential granted to the session, for the gate. None outside the
 /// sandbox.
 pub(crate) fn granted_uses(sandbox: Option<&SessionSandbox>) -> BTreeMap<String, GrantUse> {
-    sandbox
-        .map(|sandbox| sandbox.grants().uses())
-        .unwrap_or_default()
+    sandbox.map_or_else(BTreeMap::new, |sandbox| sandbox.grants().uses())
 }
 
+/// The sandbox a session in `setting` runs its commands in: `given` in the `os` setting, where
 /// a missing one is an error, and none in the `outside` setting.
 pub(crate) fn os_sandbox(
     setting: SandboxSetting,
@@ -626,8 +622,7 @@ where
         grants: parts
             .sandbox
             .as_ref()
-            .map(|sandbox| sandbox.grants().clone())
-            .unwrap_or_default(),
+            .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
         shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),

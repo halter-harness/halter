@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn no_grant_needs_no_warning() {
-        assert!(grant_warning(&Grants::default()).is_empty());
+        assert_eq!(grant_warning(&Grants::default()), Vec::<String>::new());
     }
 
     #[test]
