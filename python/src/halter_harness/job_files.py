@@ -50,24 +50,14 @@ RETRIED_CLASSES = tuple(
     )
 )
 
-# Harbor ends a trial with a bare RuntimeError when its sandbox fails to start, as when the image
-# registry answers a pull with a server error. Nothing has run yet, so the resume tries it again.
-# The eval tool's table leaves the class out, so one that comes back again still gets a person's
-# look before it is counted.
-SANDBOX_FAILED_TO_START = "RuntimeError"
-
 # The trials the one resume a job may get runs again: every lost class that Harbor itself names,
-# a sandbox that failed to start, and the cancelled trials of a job that was stopped. Harbor's
-# resume runs only cancelled trials again by default, and naming any class replaces that default,
-# so cancelled is named too.
+# and the cancelled trials of a job that was stopped. Harbor's resume runs only cancelled trials
+# again by default, and naming any class replaces that default, so cancelled is named too.
 RESUMED_CLASSES = tuple(
     sorted(
-        [
-            name
-            for name, counted in COUNTED_FOR_CLASS.items()
-            if counted in (Counted.LOST, Counted.UNFINISHED) and name in ERROR_POLICIES
-        ]
-        + [SANDBOX_FAILED_TO_START]
+        name
+        for name, counted in COUNTED_FOR_CLASS.items()
+        if counted in (Counted.LOST, Counted.UNFINISHED) and name in ERROR_POLICIES
     )
 )
 

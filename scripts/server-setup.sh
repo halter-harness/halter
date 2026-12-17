@@ -73,9 +73,16 @@ SCW_SECRET_KEY=$key"
 fi
 
 (cd "$repo/python" && uv run harbor auth login --no-browser)
-# Harbor Hub keeps uploads under the account's username, and refuses every upload until one is
-# claimed. Without uploads halter-end-batch keeps the server, so a batch would never end.
-until (cd "$repo/python" && uv run harbor auth org list -q | grep -q .); do
+# Harbor Hub refuses every upload until the account has claimed a username, and without uploads
+# halter-end-batch keeps the server. This asks Harbor the same question its upload does.
+until (cd "$repo/python" && uv run python -c '
+import asyncio
+from harbor.api.client import create_client
+from harbor.auth.organization_selection import resolve_owner_organization
+async def owner():
+    async with create_client(require_auth=True) as client:
+        await resolve_owner_organization(client, None)
+asyncio.run(owner())' >/dev/null 2>&1); do
   read -rp "Claim a Harbor username at https://hub.harborframework.com/onboarding/username, then press Enter: " _
 done
 # Signed-in pulls get twice the anonymous limit, and Terminal-Bench alone has 89 images.
