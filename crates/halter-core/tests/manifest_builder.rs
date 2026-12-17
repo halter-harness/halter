@@ -5,6 +5,7 @@ use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, Manifest, ManifestError, Mode};
 use halter_core::profile::{Profile, ProfileError};
 use halter_core::record::Record;
+use halter_core::sandbox_setting::SandboxSetting;
 use sha2::{Digest, Sha256};
 
 const PROFILE: &str = r#"
@@ -42,12 +43,21 @@ fn limits(max_cost_usd: Option<f64>) -> Limits {
 }
 
 fn build(profile: Profile, limits: Limits) -> Result<Manifest, ManifestError> {
+    build_in(profile, limits, SandboxSetting::Outside)
+}
+
+fn build_in(
+    profile: Profile,
+    limits: Limits,
+    sandbox: SandboxSetting,
+) -> Result<Manifest, ManifestError> {
     Manifest::new(
         "example-session".to_owned(),
         build_info(),
         profile,
         limits,
         "/made-up/workspace".to_owned(),
+        sandbox,
     )
 }
 
@@ -88,6 +98,27 @@ fn the_prompt_is_stored_with_its_version_and_the_hash_of_its_text() {
         prompt.text
     );
     assert_eq!(prompt.sha256, sha256_hex(&prompt.text));
+}
+
+fn shell_description(manifest: &Manifest) -> &str {
+    &manifest
+        .tools
+        .iter()
+        .find(|tool| tool.name == "shell")
+        .expect("the shell tool is offered")
+        .description
+}
+
+#[test]
+fn a_session_in_the_sandbox_is_told_about_it() {
+    let outside = build(profile(), limits(None)).unwrap();
+    let os = build_in(profile(), limits(None), SandboxSetting::Os).unwrap();
+    assert!(os.prompt.text.starts_with(&outside.prompt.text));
+    assert!(os.prompt.text.contains("Your commands run in a sandbox."));
+    assert!(!outside.prompt.text.contains("sandbox"));
+    assert_eq!(os.prompt.sha256, sha256_hex(&os.prompt.text));
+    assert!(shell_description(&os).contains("is stopped when the call returns"));
+    assert!(shell_description(&outside).contains("keeps running after the call returns"));
 }
 
 #[test]

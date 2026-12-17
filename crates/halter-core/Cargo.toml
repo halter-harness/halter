@@ -12,8 +12,9 @@ crash-points = []
 
 [dependencies]
 brush-parser.workspace = true
+command-fds.workspace = true
 jiff.workspace = true
-nix = { workspace = true, features = ["fs", "process", "signal"] }
+nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,6 +23,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 toml.workspace = true
 url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

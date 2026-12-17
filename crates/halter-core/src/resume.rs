@@ -15,7 +15,12 @@ use crate::model::{ModelClient, ModelFailure, StopReason};
 use crate::policy::Policy;
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
-use crate::session::{Parts, SessionError, SessionHandle, end_after, spawn, workspace_folder};
+use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::sandbox_setting::SandboxSetting;
+use crate::session::{
+    Parts, SessionError, SessionHandle, boundary_with_sandbox, end_after, os_sandbox, spawn,
+    workspace_folder,
+};
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, EditPlan, plan_edit, temporary_path};
@@ -47,6 +52,9 @@ pub struct ResumeSetup<C> {
     pub when_asked: WhenAsked,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
+    /// The sandbox that runs the commands when line 0 records the `os` setting, already
+    /// checked. The `outside` setting leaves it unused.
+    pub os_sandbox: Option<SessionSandbox>,
 }
 
 impl StoppedSession {
@@ -96,7 +104,7 @@ impl StoppedSession {
 /// When called outside a Tokio runtime, as `tokio::spawn` does.
 pub fn resume<C, M>(
     stopped: StoppedSession,
-    setup: ResumeSetup<C>,
+    mut setup: ResumeSetup<C>,
     prompt: Option<String>,
     model: M,
 ) -> Result<SessionHandle, SessionError>
@@ -108,12 +116,18 @@ where
         mut reopened,
         manifest,
     } = stopped;
+    let given_sandbox = setup.os_sandbox.take();
     let checked = next_step(&reopened.lines, prompt).and_then(|step| {
         check_cost_cap(&manifest.profile, &setup.limits)?;
         let workspace = workspace_folder(Path::new(&manifest.workspace))?;
-        Ok((step, workspace))
+        let setting = manifest
+            .boundary
+            .as_ref()
+            .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
+        let sandbox = os_sandbox(setting, given_sandbox)?;
+        Ok((step, workspace, sandbox))
     });
-    let (step, workspace) = match checked {
+    let (step, workspace, sandbox) = match checked {
         Ok(checked) => checked,
         Err(refused) => {
             keep_cut_count(&mut reopened, &setup)?;
@@ -131,7 +145,7 @@ where
         | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
     let hidden_env: Vec<String> = manifest.profile.model.api_key_env.iter().cloned().collect();
-    let boundary = changed_boundary(&manifest, &setup, &hidden_env);
+    let boundary = changed_boundary(&manifest, &setup, &hidden_env, sandbox.as_ref());
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
@@ -145,6 +159,7 @@ where
         id: manifest.session_id,
         workspace,
         hidden_env,
+        sandbox,
         limits: setup.limits,
         prices: manifest.profile.price_usd_per_million_tokens,
         clock: setup.clock,
@@ -162,14 +177,18 @@ fn changed_boundary<C>(
     manifest: &Manifest,
     setup: &ResumeSetup<C>,
     hidden_env: &[String],
+    sandbox: Option<&SessionSandbox>,
 ) -> Option<Box<Boundary>> {
     let first = manifest.boundary.as_ref()?;
-    let now = session_boundary(
-        first.sandbox,
-        setup.when_asked,
-        &setup.policy,
-        hidden_env,
-        &setup.environment_names,
+    let now = boundary_with_sandbox(
+        session_boundary(
+            first.sandbox,
+            setup.when_asked,
+            &setup.policy,
+            hidden_env,
+            &setup.environment_names,
+        ),
+        sandbox,
     );
     (now != *first).then(|| Box::new(now))
 }

@@ -1,0 +1,39 @@
+schema_version = 2
+kind = "comparison"
+title = "Pilot: mini-swe-agent against Halter on 4 development tasks"
+hypothesis = """
+The reference harness runs in the same job as Halter, on the first 2 development tasks of each
+benchmark in the split file's order, one try each. The pilot passes when mini-swe-agent installs
+and reaches the model from a sealed DeepSWE sandbox, its trials are graded and its trace opens in
+Phoenix, and halter-result writes a result from Harbor's token counts for the reference arm. Four
+tasks decide nothing about which harness is better: halter-result still writes a decision, and it
+is written down, not acted on. Both arms call the same model alias on
+DeepSeek's own API, with each task's own limits.
+"""
+change = "The harness: mini-swe-agent as the baseline, Halter as the candidate."
+claim = "score"
+tries_per_task = 1
+sandbox = "docker"
+cost_cap_usd = 10.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "reference"
+agent = "mini-swe-agent"
+version = "2.4.6"
+model = "deepseek/deepseek-flash"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
+tasks_per_benchmark = 2

@@ -16,6 +16,7 @@ use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
+use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -43,14 +44,25 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let policy = check_policy(&args.workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
+    let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
+    // A version 7 id starts with the time, so session folders list in the order they began.
+    let session_id = Uuid::now_v7().to_string();
+    let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
+    let places = SandboxPlaces {
+        workspace: &workspace,
+        sessions_dir: &sessions_dir,
+        session_id: &session_id,
+        profile: &args.profile,
+    };
+    let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
+    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
     let setup = SessionSetup {
         profile,
-        workspace: args.workspace,
+        workspace,
         limits: args.common.caps.limits(),
-        sessions_dir: sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?,
+        sessions_dir,
         halter: build_info(),
-        // A version 7 id starts with the time, so session folders list in the order they began.
-        session_id: Uuid::now_v7().to_string(),
+        session_id: session_id.clone(),
         clock: SystemClock,
         profile_defaults,
         sandbox,
@@ -58,12 +70,15 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         when_asked: policy.when_asked.unwrap_or(WhenAsked::Wait),
         policy,
         environment_names: environment_names(),
+        os_sandbox,
     };
-    Ok(run_session(
+    let outcome = run_session(
         || start(setup, prompt, model),
         args.common.output,
         Vec::new(),
-    ))
+    );
+    remove_session_temp(&session_id);
+    Ok(outcome)
 }
 
 /// Reads the profile, applies the flags that replace its values and fills the prices and the

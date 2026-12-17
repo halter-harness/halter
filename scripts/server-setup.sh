@@ -3,10 +3,10 @@
 #
 # Usage, as root, from a clone of this repo on the server: scripts/server-setup.sh
 #
-# It installs Docker, tmux and uv, checks that the kernel can seal a sandbox's network, installs
-# the Python package, and saves what halter-end-batch needs to delete this server when a batch
-# ends. It asks for the cloud's key without showing it. Then it signs in to Harbor Hub
-# and, if given a user name, Docker Hub.
+# It installs Docker, tmux, uv and Rust, checks that the kernel can seal a sandbox's network,
+# installs the Python package, and saves what halter-end-batch needs to delete this server when a
+# batch ends and the model key the runs use. It asks for both keys without showing them. Then it
+# signs in to Harbor Hub and, if given a user name, Docker Hub.
 
 set -euo pipefail
 
@@ -18,10 +18,12 @@ fi
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 settings_folder=/root/.config/halter
 settings="$settings_folder/server.env"
+model_settings="$settings_folder/model.env"
 
 apt-get update -q
 # Harbor builds its network-sealing helper image with buildx, which docker.io leaves out.
-apt-get install -y -q docker.io docker-compose-v2 docker-buildx tmux curl
+# musl-tools builds the static Halter that runs inside any task's image.
+apt-get install -y -q docker.io docker-compose-v2 docker-buildx tmux curl build-essential musl-tools
 systemctl enable --now docker
 
 # Harbor seals a DeepSWE sandbox with nftables rules that need this module, and refuses to run
@@ -37,7 +39,10 @@ fi
 if ! command -v uv >/dev/null; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
 fi
-export PATH="/root/.local/bin:$PATH"
+if ! command -v rustup >/dev/null && [ ! -x /root/.cargo/bin/rustup ]; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+fi
+export PATH="/root/.local/bin:/root/.cargo/bin:$PATH"
 (cd "$repo/python" && uv sync --locked)
 
 if [ ! -s "$settings" ]; then
@@ -72,6 +77,19 @@ SCW_SECRET_KEY=$key"
   )
 fi
 
+if [ ! -s "$model_settings" ]; then
+  mkdir -p "$settings_folder"
+  chmod 700 "$settings_folder"
+  # The batch hands this key to Halter and to the reference harness. Only halter-end-batch reads
+  # the cloud key, so the two live in separate files.
+  read -rsp "DeepSeek API key kept for these runs only (not shown): " model_key
+  echo
+  (
+    umask 077
+    printf 'DEEPSEEK_API_KEY=%s\n' "$model_key" >"$model_settings"
+  )
+fi
+
 (cd "$repo/python" && uv run harbor auth login --no-browser)
 # Harbor Hub refuses every upload until the account has claimed a username, and without uploads
 # halter-end-batch keeps the server. This asks Harbor the same question its upload does.
@@ -91,4 +109,4 @@ if [ -n "$docker_user" ]; then
   docker login --username "$docker_user"
 fi
 
-echo "Server ready. Settings for halter-end-batch are in $settings."
+echo "Server ready. Settings for halter-end-batch are in $settings, the model key in $model_settings."

@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::boundary::Boundary;
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
@@ -27,6 +28,7 @@ use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
+use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session_boundary::session_boundary;
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
@@ -76,6 +78,9 @@ pub struct SessionSetup<C> {
     /// The names of the variables in Halter's environment, which line 0 records as passed to
     /// commands or held back.
     pub environment_names: Vec<String>,
+    /// The sandbox that runs the commands in the `os` setting, already checked. The `outside`
+    /// setting leaves it unused.
+    pub os_sandbox: Option<SessionSandbox>,
 }
 
 /// What a session tells its client.
@@ -181,6 +186,10 @@ pub enum SessionError {
     /// runtime shuts down.
     #[error("the session stopped before its prompt ended")]
     Stopped,
+    /// The session runs its commands in the `os` setting and was given no sandbox to run them
+    /// in.
+    #[error("the os setting needs a sandbox, and none was set up")]
+    NoSandbox,
 }
 
 /// A running session.
@@ -364,16 +373,21 @@ fn create<C: Clock, M>(
         setup.profile,
         setup.limits,
         workspace_text,
+        setup.sandbox,
     )?;
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
-    manifest.boundary = Some(session_boundary(
-        setup.sandbox,
-        setup.when_asked,
-        &setup.policy,
-        &hidden_env,
-        &setup.environment_names,
+    let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
+    manifest.boundary = Some(boundary_with_sandbox(
+        session_boundary(
+            setup.sandbox,
+            setup.when_asked,
+            &setup.policy,
+            &hidden_env,
+            &setup.environment_names,
+        ),
+        sandbox.as_ref(),
     ));
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
@@ -382,12 +396,36 @@ fn create<C: Clock, M>(
         id: setup.session_id,
         workspace,
         hidden_env,
+        sandbox,
         limits: setup.limits,
         prices,
         clock: setup.clock,
         model,
     };
     Ok((parts, first_line))
+}
+
+/// The sandbox a session in `setting` runs its commands in: `given` in the `os` setting, where
+/// a missing one is an error, and none in the `outside` setting.
+pub(crate) fn os_sandbox(
+    setting: SandboxSetting,
+    given: Option<SessionSandbox>,
+) -> Result<Option<SessionSandbox>, SessionError> {
+    match setting {
+        SandboxSetting::Os => given.map(Some).ok_or(SessionError::NoSandbox),
+        SandboxSetting::Outside => Ok(None),
+    }
+}
+
+/// `boundary` with what `sandbox` does written into it, when there is one.
+pub(crate) fn boundary_with_sandbox(
+    mut boundary: Boundary,
+    sandbox: Option<&SessionSandbox>,
+) -> Boundary {
+    if let Some(sandbox) = sandbox {
+        sandbox.describe(&mut boundary);
+    }
+    boundary
 }
 
 /// What a session's task is made from, for a new session or a resumed one.
@@ -399,6 +437,8 @@ pub(crate) struct Parts<C, M> {
     pub(crate) workspace: PathBuf,
     /// Variables taken out of every command's environment.
     pub(crate) hidden_env: Vec<String>,
+    /// The sandbox every command runs in, or none in the `outside` setting.
+    pub(crate) sandbox: Option<SessionSandbox>,
     pub(crate) limits: Limits,
     pub(crate) prices: Option<Prices>,
     pub(crate) clock: C,
@@ -445,7 +485,10 @@ where
             unsent: VecDeque::new(),
         },
         id: parts.id,
-        shell: Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
+        shell: match &parts.sandbox {
+            Some(sandbox) => sandbox.shell(outputs),
+            None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
+        },
         workspace: parts.workspace,
         limits: parts.limits,
         prices: parts.prices,

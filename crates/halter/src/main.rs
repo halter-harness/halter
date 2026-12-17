@@ -10,6 +10,7 @@ mod halter_home;
 mod meter;
 mod meter_line;
 mod model_catalog;
+mod os_sandbox;
 mod output;
 mod policy_file;
 mod price_list;
@@ -18,6 +19,8 @@ mod prompt_text;
 mod resume;
 mod run;
 mod sandbox_choice;
+#[cfg(target_os = "linux")]
+mod sandbox_entry;
 mod signals;
 mod text_log;
 mod ui;
@@ -91,6 +94,21 @@ enum Command {
     /// line. For measuring the gate.
     #[command(hide = true)]
     GateVerdicts,
+    /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    SandboxEntry(SandboxEntryArgs),
+}
+
+/// What the hidden sandbox mode takes.
+#[cfg(target_os = "linux")]
+#[derive(Args)]
+struct SandboxEntryArgs {
+    /// How long, in milliseconds, the processes get between the polite stop and the kill.
+    #[arg(long, value_name = "MS")]
+    grace_ms: u64,
+    /// The command to run with bash.
+    command: String,
 }
 
 /// What `halter meter` takes.
@@ -178,6 +196,13 @@ fn version_line() -> String {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // This mode's standard error is bubblewrap's, which Halter reads only for why a sandbox
+    // never started, so it skips the last line every other command prints there.
+    #[cfg(target_os = "linux")]
+    if let Some(Command::SandboxEntry(args)) = &cli.command {
+        let grace = std::time::Duration::from_millis(args.grace_ms);
+        return sandbox_entry::sandbox_entry(&args.command, grace);
+    }
     let outcome = match private_process::make_private() {
         Err(problem) => Outcome::CannotRun(problem),
         Ok(()) => match cli.command {
@@ -185,6 +210,10 @@ fn main() -> ExitCode {
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
+            #[cfg(target_os = "linux")]
+            Some(Command::SandboxEntry(_)) => {
+                Outcome::Bug("the sandbox mode is handled before this".to_owned())
+            }
             None => ui::open(cli.open),
         },
     };
