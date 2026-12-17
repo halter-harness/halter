@@ -79,11 +79,30 @@ def check_plan(plan: dict[str, Any], label: str, validators: Validators) -> list
     return schema_errors(validator, plan, label)
 
 
+def measurement_problems(plan: dict[str, Any], label: str) -> list[str]:
+    """Check that a measurement names each input once and counts only over its inputs.
+
+    The plan must already fit its schema.
+    """
+    names = [entry["name"] for entry in plan["inputs"]]
+    problems = [
+        f"{label}: names the input {name!r} more than once"
+        for name in sorted({name for name in names if names.count(name) > 1})
+    ]
+    for count in plan["counts"]:
+        problems += [
+            f"{label}: counts {count['count']!r} over {name!r}, which is not one of its inputs"
+            for name in count["over"]
+            if name not in names
+        ]
+    return problems
+
+
 def split_file_of(plan: dict[str, Any]) -> str | None:
     """The split file a plan names, or None for a plan that names none.
 
-    Only a version 2 comparison has one: a task-check plan has no tasks table, and a version 1
-    plan's tasks table names a dataset instead.
+    Only a version 2 comparison has one: a task-check or measurement plan has no tasks table, and
+    a version 1 plan's tasks table names a dataset instead.
     """
     tasks = plan.get("tasks")
     split_file = tasks.get("split_file") if isinstance(tasks, dict) else None
@@ -196,6 +215,8 @@ def check_folder(folder: Path, experiments_dir: Path, validators: Validators) ->
     except tomllib.TOMLDecodeError as error:
         return [f"{plan_path}: not valid TOML: {error}"]
     problems = check_plan(plan, str(plan_path), validators)
+    if not problems and plan.get("kind") == "measurement":
+        problems = measurement_problems(plan, str(plan_path))
 
     split_file = split_file_of(plan)
     if split_file is not None and not (experiments_dir / split_file).is_file():
