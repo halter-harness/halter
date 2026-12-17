@@ -7,12 +7,14 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 REPO = Path(__file__).resolve().parents[2]
 SCHEMA = json.loads((REPO / "schemas" / "record.schema.json").read_text())
-RECORD = REPO / "crates" / "halter-core" / "tests" / "fixtures" / "record.jsonl"
+FIXTURES = REPO / "crates" / "halter-core" / "tests" / "fixtures"
+RECORD = FIXTURES / "record.jsonl"
+BOUNDARY_RECORD = FIXTURES / "boundary_record.jsonl"
 
 
-def record_lines() -> list[dict]:
-    """Return the fixture's lines as JSON objects."""
-    return [json.loads(text) for text in RECORD.read_text().splitlines()]
+def record_lines(path: Path = RECORD) -> list[dict]:
+    """Return a fixture's lines as JSON objects."""
+    return [json.loads(text) for text in path.read_text().splitlines()]
 
 
 def validator() -> Draft202012Validator:
@@ -24,11 +26,19 @@ def test_schema_is_valid_json_schema():
     Draft202012Validator.check_schema(SCHEMA)
 
 
-def test_every_line_of_the_record_fits_the_schema():
+def test_every_line_of_both_records_fits_the_schema():
     check = validator()
-    for line in record_lines():
+    for line in record_lines() + record_lines(BOUNDARY_RECORD):
         errors = [error.message for error in check.iter_errors(line)]
         assert errors == [], f"line {line['seq']}: {errors}"
+
+
+def test_a_result_with_an_unknown_call_status_is_refused():
+    refused = next(
+        line for line in record_lines(BOUNDARY_RECORD) if line.get("status") == "refused"
+    )
+    assert validator().is_valid(refused)
+    assert not validator().is_valid({**refused, "status": "denied"})
 
 
 def test_the_record_holds_every_kind_of_line():
