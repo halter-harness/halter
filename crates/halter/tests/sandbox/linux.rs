@@ -199,8 +199,19 @@ fn the_sandbox_ends_when_the_thread_that_started_it_ends() {
         .unwrap();
     assert!(made.success());
     let shell = scratch.sandboxed();
-    // The command holds the named pipe open until it dies. The thread starts it and ends
-    // without dropping the run, which would kill bubblewrap by itself.
+    // The reader learns when the command has the pipe open, and again when every writer has
+    // closed it, which happens only when the command dies.
+    let (opened, opened_here) = tokio::sync::oneshot::channel();
+    let (closed, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pipe = fs::File::open(hold).unwrap();
+        let _ = opened.send(());
+        let mut rest = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut pipe, &mut rest);
+        let _ = closed.send(());
+    });
+    // The thread starts the command and ends without dropping the run, which would kill
+    // bubblewrap by itself.
     let starter = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -218,17 +229,14 @@ fn the_sandbox_ends_when_the_thread_that_started_it_ends() {
         );
         let mut run = Box::pin(run);
         runtime.block_on(async {
-            // Long enough for the command to start; the run itself never finishes here.
-            let _ = tokio::time::timeout(Duration::from_millis(300), &mut run).await;
+            tokio::select! {
+                _ = &mut run => panic!("the command ended on its own"),
+                _ = opened_here => {}
+            }
         });
         std::mem::forget(run);
     });
     starter.join().unwrap();
-    let (closed, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        fs::read(hold).unwrap();
-        let _ = closed.send(());
-    });
     wait.recv_timeout(Duration::from_secs(3))
         .expect("the command should end once the thread that started it has ended");
 }
