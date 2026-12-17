@@ -381,7 +381,7 @@ def test_a_job_file_holding_a_key_keeps_the_server_and_uploads_nothing(
     with pytest.raises(Refused) as refusal:
         end_batch(jobs, server(api), lambda job: uploaded.append(job.name) or 0, [MODEL_KEY])
 
-    assert str(refusal.value) == "a key is written in checks-b/task-1__abc/trial.log"
+    assert str(refusal.value) == "a key or a link is in checks-b/task-1__abc/trial.log"
     assert MODEL_KEY not in str(refusal.value)
     assert uploaded == []
     assert fake.requests == []
@@ -416,7 +416,7 @@ def test_the_command_keeps_the_server_when_a_job_holds_the_model_key(
 
     assert status == 1
     assert capsys.readouterr().err == (
-        "halter-end-batch: server kept: a key is written in checks-a/job.log\n"
+        "halter-end-batch: server kept: a key or a link is in checks-a/job.log\n"
     )
     assert not calls.exists()
     assert fake.requests == []

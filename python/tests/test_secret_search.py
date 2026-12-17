@@ -52,16 +52,18 @@ def test_any_of_several_keys_is_found(tmp_path: Path):
     assert files_holding(tmp_path, [KEY, "second-made-up-key"]) == ["trial.log"]
 
 
-def test_a_link_is_not_followed_or_read(tmp_path: Path):
+def test_a_link_is_named_and_never_followed_or_read(tmp_path: Path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "model.env").write_text(f"DEEPSEEK_API_KEY={KEY}\n")
-    jobs = tmp_path / "jobs"
-    jobs.mkdir()
-    (jobs / "planted").symlink_to(outside / "model.env")
-    (jobs / "planted-folder").symlink_to(outside)
+    agent = tmp_path / "jobs" / "task-1__abc" / "agent"
+    agent.mkdir(parents=True)
+    (agent / "trajectory.json").symlink_to(outside / "model.env")
+    (agent / "planted-folder").symlink_to(outside)
 
-    assert files_holding(jobs, [KEY]) == []
+    found = files_holding(tmp_path / "jobs", [KEY])
+
+    assert found == ["task-1__abc/agent/planted-folder", "task-1__abc/agent/trajectory.json"]
 
 
 def test_a_named_pipe_is_skipped_without_blocking(tmp_path: Path):

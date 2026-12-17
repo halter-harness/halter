@@ -2,9 +2,10 @@
 
 An agent is handed the model key, and an agent's log, trace or command output can echo it back.
 The batch uploads every job folder before it deletes the server, so each name and each file is
-searched for each key first. Only regular files are read: Harbor stores a link in its archive as
-a link, without what it points to, and opening one could read a file outside the job. A gzip file
-is searched as it unpacks, since Harbor uploads an archive it packed earlier as it is.
+searched for each key first. A link is named too and never read: Harbor uploads a trial's
+trajectory by opening its path, so a link a sandbox planted there would send a host file, such as
+the key file, to Harbor Hub. A gzip file is searched as it unpacks, since Harbor uploads an
+archive it packed earlier as it is.
 """
 
 import gzip
@@ -94,10 +95,10 @@ def _holds(path: Path, secrets: Sequence[str]) -> bool:
 
 
 def files_holding(folder: Path, secrets: Sequence[str]) -> list[str]:
-    """Return each name under `folder` that holds, or whose file holds, any of `secrets`, sorted.
+    """Return each name under `folder` that is a link or holds, or whose file holds, a secret.
 
-    Names are relative to `folder`, with each secret in them replaced by `<key>`. Links are
-    neither followed nor read. A file or folder removed during the search is passed over, since
+    Names are relative to `folder`, sorted, with each secret in them replaced by `<key>`. Links
+    are named, since an upload may follow one, and are never followed or read here. A file or folder removed during the search is passed over, since
     nothing is left of it to upload. Raise `Unreadable` for one that can't be read, since a file
     that was not searched may hold a secret.
     """
@@ -122,6 +123,6 @@ def files_holding(folder: Path, secrets: Sequence[str]) -> list[str]:
             except OSError as error:
                 raise _unreadable(path, error, wanted) from None
             in_name = any(secret in name for secret in wanted)
-            if in_name or (stat.S_ISREG(mode) and _holds(path, wanted)):
+            if in_name or stat.S_ISLNK(mode) or (stat.S_ISREG(mode) and _holds(path, wanted)):
                 found.append(_masked(relative, wanted))
     return sorted(found)

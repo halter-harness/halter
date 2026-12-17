@@ -165,19 +165,20 @@ class Ended:
 
 
 def refuse_secrets(jobs: Path, secrets: Sequence[str]) -> None:
-    """Refuse when any file under `jobs` holds a secret or can't be searched, naming the files."""
+    """Refuse when a file under `jobs` holds a secret, is a link or can't be searched, by name."""
     try:
         holding = files_holding(jobs, secrets)
     except Unreadable as error:
         raise Refused(f"jobs not searched for keys: {error}") from None
     if holding:
-        raise Refused(f"a key is written in {', '.join(holding)}")
+        raise Refused(f"a key or a link is in {', '.join(holding)}")
 
 
 def end_batch(jobs: Path, server: Server, upload: Uploader, secrets: Sequence[str] = ()) -> Ended:
     """Upload every job folder under `jobs`, then delete the server and say what was lost.
 
-    Nothing is uploaded and the server is kept while any job file holds one of `secrets`.
+    Nothing is uploaded and the server is kept while any job file holds one of `secrets` or is a
+    link.
     """
     folders = job_folders(jobs)
     refuse_secrets(jobs, secrets)
