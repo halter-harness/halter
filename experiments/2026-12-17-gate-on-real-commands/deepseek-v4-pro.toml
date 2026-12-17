@@ -1,0 +1,15 @@
+# DeepSeek V4 Pro on DeepSeek's own API, the stronger of the two reviewers measured. The prices
+# are DeepSeek's peak ones, checked on 17 Dec 2026, so the cost cap never under-counts.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "deepseek-v4-pro"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[price_usd_per_million_tokens]
+input = 1.32
+output = 3.96
+cache_read = 0.044
+cache_write = 0.0
