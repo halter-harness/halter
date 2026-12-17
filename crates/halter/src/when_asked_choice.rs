@@ -52,9 +52,8 @@ pub(crate) fn when_asked_setting(
                     .to_owned(),
             ));
         }
-        Some(WhenAskedChoice::Ask | WhenAskedChoice::Wait) | None => {
-            policy.when_asked.unwrap_or(WhenAsked::Ask)
-        }
+        Some(WhenAskedChoice::Ask | WhenAskedChoice::Wait) => WhenAsked::Ask,
+        None => policy.when_asked.unwrap_or(WhenAsked::Ask),
         Some(WhenAskedChoice::Refuse) => WhenAsked::Refuse,
         Some(WhenAskedChoice::Allow) => WhenAsked::Allow,
     };
@@ -104,6 +103,28 @@ mod tests {
             when_asked,
             ..Policy::default()
         }
+    }
+
+    #[test]
+    fn a_flag_naming_the_person_wins_over_the_policy() {
+        assert_eq!(
+            when_asked_setting(
+                Some(WhenAskedChoice::Wait),
+                &policy(Some(WhenAsked::Refuse)),
+                Answering::Later
+            )
+            .ok(),
+            Some(WhenAsked::Wait)
+        );
+        assert_eq!(
+            when_asked_setting(
+                Some(WhenAskedChoice::Ask),
+                &policy(Some(WhenAsked::Review)),
+                Answering::AtTheTerminal
+            )
+            .ok(),
+            Some(WhenAsked::Ask)
+        );
     }
 
     #[test]

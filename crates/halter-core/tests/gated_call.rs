@@ -1,7 +1,6 @@
 //! Runs sessions whose calls meet the gate: a question, its answer by each setting, a refuse
 //! rule, and what a cancel or a message does while a question is open.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
@@ -11,11 +10,13 @@ use std::time::Duration;
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, UnreadableReason};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, Line};
+use halter_core::gate_environment::GateEnvironment;
 use halter_core::limits::Limits;
 use halter_core::manifest::BuildInfo;
 use halter_core::model::{Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason};
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
+use halter_core::resume::{ResumeSetup, StoppedSession, resume};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
@@ -109,7 +110,7 @@ fn setup(
         when_asked,
         policy: policy(),
         environment_names: Vec::new(),
-        gate_environment: BTreeMap::new(),
+        gate_environment: GateEnvironment::default(),
         os_sandbox: None,
     }
 }
@@ -542,4 +543,130 @@ async fn every_sender_going_away_refuses_an_open_question() {
             .collect::<Vec<_>>(),
         [DecidedBy::Cancel]
     );
+}
+
+/// The session's record, cut after the line that allowed `call_1`, so the call has not started.
+fn record_cut_after_the_allowance(scratch: &Scratch) {
+    let path = scratch
+        .0
+        .join("sessions")
+        .join(SESSION)
+        .join("record.jsonl");
+    let record = fs::read_to_string(&path).expect("the session wrote its record");
+    let kept: Vec<&str> = record
+        .lines()
+        .take_while(|line| !line.contains("\"type\":\"tool_call_started\""))
+        .collect();
+    assert!(
+        kept.last()
+            .is_some_and(|line| line.contains("\"type\":\"approval_decided\"")),
+        "the cut ends on the allowance"
+    );
+    fs::write(&path, kept.join("\n") + "\n").expect("the record is writable");
+}
+
+/// Resumes the cut session under `policy`, and returns every line of its record.
+async fn resume_under(scratch: &Scratch, clock: &ManualClock, policy: Policy) -> Vec<Entry> {
+    let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION)
+        .expect("the stopped session opens");
+    let setup = ResumeSetup {
+        limits: Limits {
+            max_turns: 20,
+            max_seconds: 600,
+            max_cost_usd: None,
+        },
+        halter: BuildInfo {
+            version: "0.0.1".to_owned(),
+            commit: "2222222222222222222222222222222222222222".to_owned(),
+            dirty: false,
+        },
+        clock: clock.clone(),
+        policy,
+        when_asked: WhenAsked::Ask,
+        environment_names: Vec::new(),
+        gate_environment: GateEnvironment::default(),
+        os_sandbox: None,
+    };
+    let model = ScriptedModel::new(vec![reply(
+        StopReason::EndTurn,
+        vec![Block::Text {
+            text: "done".to_owned(),
+        }],
+    )]);
+    let mut handle = resume(stopped, setup, None, model).expect("the session resumes");
+    let end = within(async {
+        while handle.events.recv().await.is_some() {}
+        handle.finish().await
+    })
+    .await
+    .expect("the resumed session ends without an error");
+    assert_eq!(end, EndReason::Completed);
+    let record = fs::read_to_string(
+        scratch
+            .0
+            .join("sessions")
+            .join(SESSION)
+            .join("record.jsonl"),
+    )
+    .expect("the record is readable");
+    record
+        .lines()
+        .map(|text| {
+            serde_json::from_str::<Line>(text)
+                .expect("each line is a record line")
+                .entry
+        })
+        .collect()
+}
+
+/// Runs `echo deploy` to the person's allowance, then cuts the record before the call starts.
+async fn allowed_and_cut(scratch: &Scratch, clock: &ManualClock) {
+    let mut running = Running::start(
+        setup(scratch, clock, WhenAsked::Ask, 600),
+        script(&["echo deploy"]),
+    );
+    running.line_where(is_question).await;
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    running.end().await;
+    record_cut_after_the_allowance(scratch);
+}
+
+#[tokio::test]
+async fn a_resume_runs_a_call_allowed_before_the_cut_without_asking_again() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    allowed_and_cut(&scratch, &clock).await;
+    let entries = resume_under(&scratch, &clock, policy()).await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "Allowed by Person",
+            "started",
+            "finished Completed"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refuse_rule_added_before_a_resume_wins_over_the_allowance() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    allowed_and_cut(&scratch, &clock).await;
+    let mut tightened = policy();
+    tightened.rules.push(SourcedRule {
+        rule: PolicyRule::Refuse(vec!["echo".to_owned(), "deploy".to_owned()]),
+        from: PathBuf::from("/home/example/.halter/policy.toml"),
+    });
+    let entries = resume_under(&scratch, &clock, tightened).await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by Person", "finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("refuse `echo deploy`"));
 }

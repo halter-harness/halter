@@ -1,6 +1,5 @@
 //! Resuming a session: reading its record to find where it stopped, and carrying it on.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +10,7 @@ use crate::call_gate::CallGate;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Line};
+use crate::gate_environment::GateEnvironment;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{ModelClient, ModelFailure, StopReason};
@@ -20,8 +20,8 @@ use crate::retry::retry_wait;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Parts, SessionError, SessionHandle, StartingCall, boundary_with_sandbox, end_after, os_sandbox,
-    spawn, workspace_folder,
+    Parts, SessionError, SessionHandle, StartingCall, boundary_with_sandbox, end_after,
+    gate_environment, os_sandbox, spawn, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -54,9 +54,9 @@ pub struct ResumeSetup<C> {
     pub when_asked: WhenAsked,
     /// The names of the variables in this process's environment, for the same comparison.
     pub environment_names: Vec<String>,
-    /// The values, where commands run, of the variables the gate reads
-    /// (`gate::ENVIRONMENT_READ`). A name left out has no value.
-    pub gate_environment: BTreeMap<String, String>,
+    /// The values in Halter's environment of the variables the gate reads. In the `os`
+    /// setting the gate reads only those the sandbox passes on to commands.
+    pub gate_environment: GateEnvironment,
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
@@ -155,7 +155,10 @@ where
         sandbox: setting,
         when_asked: setup.when_asked,
         rules: setup.policy.rules.clone(),
-        environment: std::mem::take(&mut setup.gate_environment),
+        environment: gate_environment(
+            std::mem::take(&mut setup.gate_environment),
+            sandbox.as_ref(),
+        ),
     };
     let resumed = Entry::SessionResumed {
         halter: setup.halter,

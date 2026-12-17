@@ -1,10 +1,9 @@
 //! What a session does with a shell call before it runs: the gate's verdict under the session's
 //! two settings, and the fixed texts a refused call's result gives the model.
 
-use std::collections::BTreeMap;
-
 use crate::approval::{Effect, Finding, UnreadableReason};
 use crate::gate::{Verdict, read_command};
+use crate::gate_environment::GateEnvironment;
 use crate::policy::SourcedRule;
 use crate::sandbox_setting::SandboxSetting;
 use crate::when_asked::WhenAsked;
@@ -50,8 +49,8 @@ pub(crate) struct CallGate {
     pub(crate) sandbox: SandboxSetting,
     pub(crate) when_asked: WhenAsked,
     pub(crate) rules: Vec<SourcedRule>,
-    /// The values the gate reads from where commands run, by name.
-    pub(crate) environment: BTreeMap<String, String>,
+    /// The values the gate reads from where commands run.
+    pub(crate) environment: GateEnvironment,
 }
 
 /// What happens to a shell call before it runs.
@@ -70,7 +69,7 @@ impl CallGate {
     /// setting without the refuse setting: in `os` the sandbox holds it, and the refuse setting
     /// would cost a benchmark task for a command nobody can judge.
     pub(crate) fn check(&self, command: &str) -> GateStep {
-        let environment = |name: &str| self.environment.get(name).cloned();
+        let environment = |name: &str| self.environment.get(name);
         let findings = match read_command(command, &self.rules, &environment) {
             Verdict::Clear => return GateStep::Run,
             Verdict::Refused { words, from } => {
@@ -89,11 +88,10 @@ impl CallGate {
             .filter(|finding| unreadable_asks || !matches!(finding, Finding::Unreadable { .. }))
             .collect();
         // TODO: ask under `wait` once a headless run can stop for an answer and be resumed
-        // with it, and under `review` once the reviewer model is built. Until then the call
-        // runs as it did before the gate.
+        // with it. Until then the call runs as it did before the gate.
         let asks_now = match self.when_asked {
-            WhenAsked::Ask | WhenAsked::Refuse | WhenAsked::Allow => true,
-            WhenAsked::Wait | WhenAsked::Review => false,
+            WhenAsked::Ask | WhenAsked::Refuse | WhenAsked::Review | WhenAsked::Allow => true,
+            WhenAsked::Wait => false,
         };
         if asked.is_empty() || !asks_now {
             GateStep::Run
@@ -145,6 +143,7 @@ fn unreadable_index(reason: UnreadableReason) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::*;
@@ -155,7 +154,7 @@ mod tests {
             sandbox,
             when_asked,
             rules: Vec::new(),
-            environment: BTreeMap::new(),
+            environment: GateEnvironment::default(),
         }
     }
 
@@ -168,7 +167,12 @@ mod tests {
 
     #[test]
     fn a_listed_command_asks_under_ask_refuse_and_allow() {
-        for when_asked in [WhenAsked::Ask, WhenAsked::Refuse, WhenAsked::Allow] {
+        for when_asked in [
+            WhenAsked::Ask,
+            WhenAsked::Refuse,
+            WhenAsked::Review,
+            WhenAsked::Allow,
+        ] {
             for sandbox in [SandboxSetting::Outside, SandboxSetting::Os] {
                 assert_eq!(
                     gate(sandbox, when_asked).check("terraform destroy"),
@@ -180,13 +184,11 @@ mod tests {
     }
 
     #[test]
-    fn wait_and_review_raise_no_question_yet() {
-        for when_asked in [WhenAsked::Wait, WhenAsked::Review] {
-            assert_eq!(
-                gate(SandboxSetting::Outside, when_asked).check("terraform destroy"),
-                GateStep::Run
-            );
-        }
+    fn wait_raises_no_question_yet() {
+        assert_eq!(
+            gate(SandboxSetting::Outside, WhenAsked::Wait).check("terraform destroy"),
+            GateStep::Run
+        );
     }
 
     #[test]
@@ -243,8 +245,10 @@ mod tests {
     fn the_environment_points_a_database_client_elsewhere() {
         let mut gate = gate(SandboxSetting::Outside, WhenAsked::Ask);
         assert_eq!(gate.check("psql -c 'DROP TABLE t'"), GateStep::Run);
-        gate.environment
-            .insert("PGHOST".to_owned(), "db.example".to_owned());
+        gate.environment = GateEnvironment::new(BTreeMap::from([(
+            "PGHOST".to_owned(),
+            "db.example".to_owned(),
+        )]));
         assert!(matches!(
             gate.check("psql -c 'DROP TABLE t'"),
             GateStep::Ask(_)

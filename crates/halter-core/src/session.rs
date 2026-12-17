@@ -1,7 +1,7 @@
 //! A session: the loop that sends the conversation to the model, runs the tools it asks for and
 //! writes every step to the record, until something ends the prompt.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::{Future, pending};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::event::{EndReason, Entry, Line, ToolStatus};
+use crate::gate_environment::GateEnvironment;
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults};
 use crate::model::{
@@ -83,9 +84,9 @@ pub struct SessionSetup<C> {
     /// The names of the variables in Halter's environment, which line 0 records as passed to
     /// commands or held back.
     pub environment_names: Vec<String>,
-    /// The values, where commands run, of the variables the gate reads
-    /// (`gate::ENVIRONMENT_READ`). A name left out has no value.
-    pub gate_environment: BTreeMap<String, String>,
+    /// The values in Halter's environment of the variables the gate reads. In the `os`
+    /// setting the gate reads only those the sandbox passes on to commands.
+    pub gate_environment: GateEnvironment,
     /// The sandbox that runs the commands in the `os` setting, already checked. The `outside`
     /// setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
@@ -400,7 +401,7 @@ fn create<C: Clock, M>(
         sandbox: setup.sandbox,
         when_asked: setup.when_asked,
         rules: setup.policy.rules.clone(),
-        environment: setup.gate_environment,
+        environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
     };
     manifest.boundary = Some(boundary_with_sandbox(
         session_boundary(
@@ -439,6 +440,14 @@ pub(crate) fn os_sandbox(
         SandboxSetting::Os => given.map(Some).ok_or(SessionError::NoSandbox),
         SandboxSetting::Outside => Ok(None),
     }
+}
+
+/// What the gate reads where commands run: `given`, or in a sandbox what it passes on.
+pub(crate) fn gate_environment(
+    given: GateEnvironment,
+    sandbox: Option<&SessionSandbox>,
+) -> GateEnvironment {
+    sandbox.map_or(given, GateEnvironment::in_sandbox)
 }
 
 /// `boundary` with what `sandbox` does written into it, when there is one.
