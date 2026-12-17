@@ -56,8 +56,8 @@ struct Sandbox {
 /// Starts bubblewrap with `start`'s arguments for `command`, or says why it could not start.
 ///
 /// bubblewrap starts with only the clean environment, since the halter binary inside starts
-/// with bubblewrap's environment. Any file Halter itself inherited open reaches bubblewrap
-/// too, and the halter binary inside closes it before bash starts. It is killed when the
+/// with bubblewrap's environment. The halter binary inside closes every file bubblewrap
+/// passed on but the status and stop pipes before bash starts. bubblewrap is killed when the
 /// returned value is dropped, and when the thread that called this ends.
 pub(super) fn start(
     sandboxed: &Sandboxed<'_>,
@@ -294,7 +294,8 @@ async fn until_ended(_pid: i32) -> bool {
 
 /// Everything written to a pipe whose writers have all exited. The read ends at once; `DRAIN`
 /// bounds it all the same.
-async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
+/// Reads `pipe` until every writer has closed it, for at most `DRAIN`.
+pub(super) async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
     let mut bytes = Vec::new();
     let read = pipe.read_to_end(&mut bytes);
     tokio::select! {

@@ -6,15 +6,22 @@
 //! writes a line before bash starts and one more when bash has ended. bubblewrap's
 //! own first process inside closes both, and this process cannot be looked into, so no
 //! command can read, write or hold either of them.
+//!
+//! When the session has a proxy, this mode also listens on a loopback port inside and passes
+//! each connection to the proxy's socket, before bash starts.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use crate::inherited_files::close_inherited;
+use crate::proxy_bridge::start_bridge;
+use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 use halter_core::sandbox::entry_status::{
     EntryReport, EntryStatus, STARTED_LINE, STATUS_PIPE, STOP_PIPE,
 };
@@ -28,8 +35,8 @@ const FIRST_IN_SANDBOX: i32 = 1;
 /// Runs `command` with bash and writes how it ended on the status pipe. A stop asked for
 /// through the stop pipe sends SIGTERM and SIGCONT to every other process in the sandbox, and
 /// SIGKILL `grace` later. A problem before bash starts goes to standard error, which is
-/// bubblewrap's.
-pub(crate) fn sandbox_entry(command: &str, grace: Duration) -> ExitCode {
+/// bubblewrap's. With a `bridge_port`, connections to that loopback port go on to the proxy.
+pub(crate) fn sandbox_entry(command: &str, grace: Duration, bridge_port: Option<u16>) -> ExitCode {
     let (mut status, stop) = match prepare() {
         Ok(pipes) => pipes,
         Err(problem) => {
@@ -38,7 +45,7 @@ pub(crate) fn sandbox_entry(command: &str, grace: Duration) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let line = match run(command, grace, &mut status, stop) {
+    let line = match run(command, grace, bridge_port, &mut status, stop) {
         Ok(ended) => ended.line(),
         Err(problem) => EntryReport::failed_line(&problem),
     };
@@ -60,29 +67,9 @@ fn prepare() -> Result<(File, File), String> {
         .map_err(|error| format!("cannot hide the pipes: {error}"))?;
     let status = open_pipe(STATUS_PIPE, OpenOptions::new().write(true))?;
     let stop = open_pipe(STOP_PIPE, OpenOptions::new().read(true))?;
+    // bubblewrap passes on every file it was given open, and bash must get none of them.
     close_inherited(&[status.as_raw_fd(), stop.as_raw_fd()])?;
     Ok((status, stop))
-}
-
-/// Closes every file this process inherited beyond the standard three, but `keep`, so bash
-/// and the command get none of them. Whatever started Halter may have left files open
-/// without marking them to close, and bubblewrap passes them all on.
-fn close_inherited(keep: &[RawFd]) -> Result<(), String> {
-    let listed = fs::read_dir("/proc/self/fd")
-        .map_err(|error| format!("cannot list the open files: {error}"))?;
-    let numbers: Vec<RawFd> = listed
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .collect();
-    for number in numbers {
-        if number > 2 && !keep.contains(&number) {
-            // The listing's own file is closed already, and EBADF says so.
-            match nix::unistd::close(number) {
-                Ok(()) | Err(Errno::EBADF) => {}
-                Err(error) => return Err(format!("cannot close file {number}: {error}")),
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Opens the pipe at file number `number` again, as a file that bash does not inherit, and
@@ -98,9 +85,14 @@ fn open_pipe(number: i32, options: &OpenOptions) -> Result<File, String> {
 fn run(
     command: &str,
     grace: Duration,
+    bridge_port: Option<u16>,
     status: &mut File,
     stop: File,
 ) -> Result<EntryStatus, String> {
+    if let Some(port) = bridge_port {
+        start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE))
+            .map_err(|error| format!("cannot listen on port {port} for the proxy: {error}"))?;
+    }
     // Written before bash starts, so a command that kills this process cannot make the
     // sandbox look as though it never ran.
     status

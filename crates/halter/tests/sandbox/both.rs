@@ -17,6 +17,19 @@ async fn output_and_exit_code_come_back() {
 }
 
 #[tokio::test]
+async fn a_command_can_stop_its_own_job_with_sigterm() {
+    let scratch = Scratch::new();
+    // A job that inherited a blocked SIGTERM would sleep on past the test's 3 seconds.
+    let command = "sleep 10 & kill $!; wait $!; echo \"the job ended with $?\"";
+    let run = run(&mut scratch.sandboxed(), command).await;
+    assert!(
+        run.output.contains("the job ended with 143"),
+        "{}",
+        run.output
+    );
+}
+
+#[tokio::test]
 async fn the_command_starts_in_the_workspace() {
     let scratch = Scratch::new();
     let run = run(&mut scratch.sandboxed(), "pwd").await;
@@ -70,6 +83,22 @@ async fn renaming_git_aside_fails() {
 }
 
 #[tokio::test]
+async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("work/config")).unwrap();
+    fs::write(scratch.path("work/config/secret.txt"), SECRET).unwrap();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("work/config/secret.txt"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let run = run(
+        &mut shell,
+        "mv config moved; cat moved/secret.txt config/secret.txt",
+    )
+    .await;
+    assert!(!run.output.contains(SECRET), "{}", run.output);
+}
+
+#[tokio::test]
 async fn a_missing_protected_path_cannot_be_made_and_leaves_nothing_behind() {
     let scratch = Scratch::new();
     fs::remove_dir_all(scratch.path("work/.git")).unwrap();
@@ -79,7 +108,7 @@ async fn a_missing_protected_path_cannot_be_made_and_leaves_nothing_behind() {
 }
 
 #[tokio::test]
-async fn a_hidden_folder_reads_as_empty() {
+async fn a_file_in_a_hidden_folder_cannot_be_read() {
     let scratch = Scratch::new();
     let key = scratch.path("home/.ssh/id_test");
     let run = without_and_with(&scratch, &format!("cat '{}'", key.display())).await;
@@ -137,6 +166,22 @@ async fn a_sound_sandbox_passes_the_start_up_check() {
     check(&scratch, shell, &rules)
         .await
         .expect("the sandbox holds");
+    assert!(!scratch.path("work/.halter-sandbox-works").exists());
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_write_in_the_workspace_fails_the_start_up_check() {
+    let scratch = Scratch::new();
+    // A folder where the check writes its file stands for a sandbox that stops the write.
+    fs::create_dir(scratch.path("work/.halter-sandbox-works")).unwrap();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home"));
+    let shell = scratch.sandboxed_with(&rules);
+    let error = check(&scratch, shell, &rules).await.unwrap_err();
+    assert!(
+        matches!(error, StartupCheckError::StopsEverything { .. }),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -178,6 +223,7 @@ async fn a_readable_halter_home_fails_the_start_up_check() {
             assert_eq!(check, "a file in Halter's home folder could be read");
         }
         other @ (StartupCheckError::CouldNotStart { .. }
-        | StartupCheckError::CouldNotPrepare { .. }) => panic!("{other}"),
+        | StartupCheckError::CouldNotPrepare { .. }
+        | StartupCheckError::StopsEverything { .. }) => panic!("{other}"),
     }
 }

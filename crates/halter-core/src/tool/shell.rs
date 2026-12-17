@@ -1,6 +1,7 @@
 //! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
 
 mod bubblewrap_run;
+mod sandboxed_edit;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -9,9 +10,10 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use command_fds::{CommandFdExt, FdMapping};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
@@ -21,7 +23,11 @@ use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::event::ToolStatus;
+use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE};
+use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
+use crate::tool::edit_step::{EditReply, EditRequest, answer};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
@@ -187,6 +193,9 @@ pub struct Shell {
     outputs: OutputFolder,
     leftover_output: JoinSet<()>,
     launch: Launch,
+    /// The session's proxy, kept running for as long as this shell can start commands that
+    /// use it.
+    proxy: Option<Arc<RunningProxy>>,
 }
 
 /// How a command is started.
@@ -194,6 +203,14 @@ pub struct Shell {
 enum Launch {
     /// As Halter's own child, with Halter's environment less the hidden variables.
     Plain,
+    /// Through `sandbox-exec` with a Seatbelt profile, with only the variables given. It
+    /// replaces itself with the halter binary's hidden mode, which starts bash in the same
+    /// group, so everything else is as for a plain command, but that every process the
+    /// command left in the sandbox, in the group or out of it, ends when bash exits.
+    Seatbelt {
+        seatbelt: Seatbelt,
+        environment: Vec<(OsString, OsString)>,
+    },
     /// In a fresh bubblewrap sandbox, with only the variables given.
     Bubblewrap {
         // Boxed: it holds the session's file rules, which a plain command never needs.
@@ -213,7 +230,38 @@ impl Shell {
             outputs,
             leftover_output: JoinSet::new(),
             launch: Launch::Plain,
+            proxy: None,
         }
+    }
+
+    /// Makes a shell whose commands start in `workspace` under the Seatbelt profile
+    /// `seatbelt`, with only the variables in `environment`, and whose long outputs are saved
+    /// in `outputs`.
+    pub fn in_seatbelt(
+        workspace: PathBuf,
+        seatbelt: Seatbelt,
+        environment: Vec<(OsString, OsString)>,
+        outputs: OutputFolder,
+    ) -> Shell {
+        Shell {
+            workspace,
+            hidden_env: Vec::new(),
+            outputs,
+            leftover_output: JoinSet::new(),
+            launch: Launch::Seatbelt {
+                seatbelt,
+                environment,
+            },
+            proxy: None,
+        }
+    }
+
+    /// This shell, holding `proxy` open until the shell is dropped, since its commands are
+    /// sent to it.
+    #[must_use]
+    pub(crate) fn keeping_open(mut self, proxy: Arc<RunningProxy>) -> Shell {
+        self.proxy = Some(proxy);
+        self
     }
 
     /// Makes a shell whose commands each run in a fresh sandbox started by `bubblewrap`, with
@@ -236,6 +284,7 @@ impl Shell {
                 bubblewrap: Box::new(bubblewrap),
                 environment,
             },
+            proxy: None,
         }
     }
 
@@ -280,7 +329,7 @@ impl Shell {
         let started = clock.now();
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
         let (ending, capped) = match &self.launch {
-            Launch::Plain => match self.start(command) {
+            Launch::Plain | Launch::Seatbelt { .. } => match self.start(command) {
                 Ok(running) => {
                     let (ending, capped, still_open) =
                         running.finish(limit, clock, cancel, saver, &mut live).await;
@@ -333,13 +382,68 @@ impl Shell {
         }
     }
 
-    /// The command that starts bash, with Halter's environment less the hidden variables.
-    fn bash(&self) -> Command {
-        let mut bash = Command::new("bash");
-        for name in &self.hidden_env {
-            bash.env_remove(name);
+    /// Takes one step of an edit where this shell's commands run: in this process for a plain
+    /// shell, and in the sandbox otherwise, so the sandbox's file rules hold for the edit as
+    /// they do for a command.
+    ///
+    /// A caller can rely on what `answer` promises. In the sandbox a step can also come back
+    /// `Refused` when the sandbox could not start, and `Unknown` when it ended a write or a
+    /// landing check without a reply.
+    pub async fn edit(&self, request: &EditRequest) -> EditReply {
+        match &self.launch {
+            Launch::Plain => answer(request),
+            Launch::Seatbelt { seatbelt, .. } => {
+                let mut program = Command::new(SANDBOX_EXEC);
+                program
+                    .args(seatbelt.edit_arguments())
+                    .current_dir(&self.workspace);
+                sandboxed_edit::take_step(program, request).await
+            }
+            Launch::Bubblewrap { bubblewrap, .. } => match bubblewrap.start_edit() {
+                Ok(start) => {
+                    let mut program = Command::new(bubblewrap.program());
+                    program.args(start.arguments());
+                    let reply = sandboxed_edit::take_step(program, request).await;
+                    let undone = start.restore_protected();
+                    match reply {
+                        // The only thing that ran in this sandbox was the edit, so it made what
+                        // was removed.
+                        EditReply::Made { .. } if undone => EditReply::Refused {
+                            text: format!(
+                                "{} is protected, so what the edit made there was removed",
+                                request.input.path
+                            ),
+                        },
+                        other => other,
+                    }
+                }
+                Err(problem) => sandboxed_edit::not_started(request, &problem),
+            },
         }
-        bash
+    }
+
+    /// The command that starts bash: bash itself with Halter's environment less the hidden
+    /// variables, or `sandbox-exec` with the profile and only the clean environment.
+    fn bash(&self) -> Command {
+        match &self.launch {
+            Launch::Seatbelt {
+                seatbelt,
+                environment,
+            } => {
+                let mut bash = Command::new(SANDBOX_EXEC);
+                bash.args(seatbelt.arguments(GRACE.as_millis()))
+                    .env_clear()
+                    .envs(environment.iter().map(|(name, value)| (name, value)));
+                bash
+            }
+            Launch::Plain | Launch::Bubblewrap { .. } => {
+                let mut bash = Command::new("bash");
+                for name in &self.hidden_env {
+                    bash.env_remove(name);
+                }
+                bash
+            }
+        }
     }
 
     /// Starts bash and its watchdog, or says how the command ended without running.
@@ -370,6 +474,10 @@ impl Shell {
         {
             bash.arg(startup);
         }
+        let status = match self.launch {
+            Launch::Seatbelt { .. } => Some(pass_status_pipe(&mut bash)?),
+            Launch::Plain | Launch::Bubblewrap { .. } => None,
+        };
         let bash_process = bash.spawn().map_err(could_not_start)?;
         // The parent's ends of the pipe go with `bash`, so the output ends when the command's
         // processes close it.
@@ -394,12 +502,44 @@ impl Shell {
             .write_all(b"\n")
             .map_err(|error| Ending::CouldNotStart(format!("bash went away: {error}")))?;
         drop(let_go);
+        // In the sandbox a command's jobs end with it, as they do inside bubblewrap. A plain
+        // command may leave a server running for the next one.
+        let jobs = match self.launch {
+            Launch::Seatbelt { .. } => Jobs::EndWithCommand,
+            Launch::Plain | Launch::Bubblewrap { .. } => Jobs::Outlive,
+        };
         Ok(Running {
             bash: bash_process,
             output,
             group,
+            jobs,
+            status,
         })
     }
+}
+
+/// Gives `bash`, which starts the halter binary's mode inside a Seatbelt sandbox, the write end
+/// of a pipe at [`STATUS_PIPE`], and returns the read end. The mode writes there how bash
+/// ended before it ends every process the command left, itself among them.
+fn pass_status_pipe(bash: &mut Command) -> Result<Receiver, Ending> {
+    let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
+    let (reader, writer) = io::pipe().map_err(could_not_start)?;
+    let reader = Receiver::from_owned_fd(reader.into()).map_err(could_not_start)?;
+    bash.fd_mappings(vec![FdMapping {
+        parent_fd: writer.into(),
+        child_fd: STATUS_PIPE,
+    }])
+    .map_err(|collision| Ending::CouldNotStart(collision.to_string()))?;
+    Ok(reader)
+}
+
+/// What happens to the jobs a command leaves in its group when bash exits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Jobs {
+    /// They keep running.
+    Outlive,
+    /// They are killed with the group.
+    EndWithCommand,
 }
 
 /// A command that has started, with its watchdog.
@@ -407,6 +547,10 @@ struct Running {
     bash: Child,
     output: Receiver,
     group: Group,
+    jobs: Jobs,
+    /// The status pipe of a command in a Seatbelt sandbox, which says how bash ended. The
+    /// process Halter waits for there may have ended itself with SIGKILL once it had written.
+    status: Option<Receiver>,
 }
 
 impl Running {
@@ -439,12 +583,15 @@ impl Running {
             };
             match stop {
                 Stop::Exited(status) => {
-                    if status.is_err() {
+                    if status.is_err() || self.jobs == Jobs::EndWithCommand {
                         self.group.kill();
                     }
                     self.group.stop_watchdog().await;
                     drain(&mut read, &mut reading, clock).await;
-                    exit_ending(status)
+                    match &mut self.status {
+                        Some(pipe) => seatbelt_ending(status, pipe, clock).await,
+                        None => exit_ending(status),
+                    }
                 }
                 Stop::Stopped(ending) => {
                     stop_group(
@@ -562,6 +709,22 @@ async fn discard(mut pipe: Receiver) {
 }
 
 /// How bash ended, from what waiting for it returned.
+/// How a command in a Seatbelt sandbox ended: as its status pipe says, or, when the pipe
+/// says nothing, as the sandbox's process exited, which is all there is to go on when a
+/// command killed it or `sandbox-exec` refused to start.
+async fn seatbelt_ending(
+    status: io::Result<ExitStatus>,
+    pipe: &mut Receiver,
+    clock: &impl Clock,
+) -> Ending {
+    match EntryReport::read(&bubblewrap_run::read_all(pipe, clock).await) {
+        EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
+        EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
+        EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
+        EntryReport::Started | EntryReport::NotStarted => exit_ending(status),
+    }
+}
+
 fn exit_ending(status: io::Result<ExitStatus>) -> Ending {
     match status {
         Ok(status) => match (status.code(), status.signal()) {

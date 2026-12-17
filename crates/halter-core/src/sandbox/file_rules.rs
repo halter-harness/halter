@@ -121,8 +121,9 @@ pub struct FileRules {
     /// Paths inside the workspace that stay read-only, such as `.git/hooks`. One that does not
     /// exist cannot be made.
     pub protected: Vec<PathBuf>,
-    /// Paths a command can neither read nor write. A folder shows as empty and a file as an
-    /// empty file. One that does not exist when the session starts is left alone.
+    /// Paths a command can neither read nor write. On Linux a folder shows as empty and a file
+    /// as an empty file; on macOS reading one fails. One that does not exist when the session
+    /// starts is left alone.
     pub hidden: Vec<PathBuf>,
 }
 
@@ -158,9 +159,9 @@ impl FileRules {
             protected: protected_paths(&paths.workspace, &policy.frozen),
             hidden,
         };
-        rules.check_outside_writable("Halter's home folder", &paths.halter_home)?;
-        rules.check_outside_writable("the sessions folder", &paths.sessions)?;
-        rules.check_outside_writable("the profile", &paths.profile)?;
+        rules.outside_writable("Halter's home folder", &paths.halter_home)?;
+        rules.outside_writable("the sessions folder", &paths.sessions)?;
+        rules.outside_writable("the profile", &paths.profile)?;
         rules.check_no_links_to_protected()?;
         Ok(rules)
     }
@@ -186,23 +187,26 @@ impl FileRules {
         Ok(())
     }
 
-    /// Fails when `path`, named by `what`, lies inside a folder commands can write: a command
-    /// could change it, and it is read or run outside the sandbox.
-    pub(crate) fn check_outside_writable(
+    /// `path` with its links followed, or an error when `path`, named by `what`, lies inside a
+    /// folder commands can write: a command could change it, and it is read or run outside the
+    /// sandbox. A link outside to a file inside counts as inside. Callers use the returned path,
+    /// so a command cannot later swap a link on the way for one that leads somewhere else.
+    pub(crate) fn outside_writable(
         &self,
         what: &'static str,
         path: &Path,
-    ) -> Result<(), FileRulesError> {
+    ) -> Result<PathBuf, FileRulesError> {
+        let real = resolved(path);
         match self
             .all_writable()
-            .find(|writable| path.starts_with(writable))
+            .find(|writable| path.starts_with(writable) || real.starts_with(writable))
         {
             Some(writable) => Err(FileRulesError::InsideWritable {
                 what,
                 path: path.to_owned(),
                 writable: writable.to_owned(),
             }),
-            None => Ok(()),
+            None => Ok(real),
         }
     }
 
@@ -287,6 +291,7 @@ fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn rules() -> FileRules {
         FileRules {
@@ -479,6 +484,67 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_link_outside_to_a_file_in_a_writable_folder_is_refused() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-file-rules-link-{}", std::process::id()));
+        let workspace = scratch.join("work");
+        fs::create_dir_all(workspace.join("target")).unwrap();
+        fs::write(workspace.join("target/halter"), "made-up binary").unwrap();
+        let link = scratch.join("halter");
+        std::os::unix::fs::symlink(workspace.join("target/halter"), &link).unwrap();
+        let rules = FileRules {
+            workspace: workspace.canonicalize().unwrap(),
+            temp: scratch.join("temp"),
+            writable: Vec::new(),
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: Vec::new(),
+        };
+
+        let checked = rules.outside_writable("the halter binary", &link);
+
+        fs::remove_dir_all(&scratch).unwrap();
+        assert!(
+            matches!(
+                checked,
+                Err(FileRulesError::InsideWritable {
+                    what: "the halter binary",
+                    ..
+                })
+            ),
+            "{checked:?}"
+        );
+    }
+
+    #[test]
+    fn a_link_through_a_writable_folder_gives_the_path_it_ends_at() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-file-rules-chain-{}", std::process::id()));
+        let workspace = scratch.join("work");
+        let release = scratch.join("release");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("halter"), "made-up binary").unwrap();
+        std::os::unix::fs::symlink(&release, workspace.join("current")).unwrap();
+        let link = scratch.join("halter");
+        std::os::unix::fs::symlink(workspace.join("current/halter"), &link).unwrap();
+        let rules = FileRules {
+            workspace: workspace.canonicalize().unwrap(),
+            temp: scratch.join("temp"),
+            writable: Vec::new(),
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: Vec::new(),
+        };
+
+        let checked = rules.outside_writable("the halter binary", &link);
+        let expected = release.join("halter").canonicalize().unwrap();
+
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(checked.unwrap(), expected);
     }
 
     #[test]

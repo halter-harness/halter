@@ -4,11 +4,13 @@
 mod adapter;
 mod credential_warning;
 mod drive;
+mod edit_entry;
 mod environment_names;
 mod exit;
 mod gate_environment;
 mod gate_verdicts;
 mod halter_home;
+mod inherited_files;
 mod meter;
 mod meter_line;
 mod model_catalog;
@@ -18,6 +20,8 @@ mod policy_file;
 mod price_list;
 mod private_process;
 mod prompt_text;
+#[cfg(target_os = "linux")]
+mod proxy_bridge;
 mod resume;
 mod review_verdicts;
 mod reviewer_choice;
@@ -25,6 +29,8 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+#[cfg(target_os = "macos")]
+mod seatbelt_entry;
 mod signals;
 mod text_log;
 mod ui;
@@ -104,14 +110,35 @@ enum Command {
     /// line. For measuring the gate.
     #[command(hide = true)]
     GateVerdicts,
-    /// Put each command read from standard input, one JSON string per line, to the reviewer a
-    /// profile names, and print its answer. For measuring reviewers; it calls the model.
+    /// Put each command read from standard input, one per line, to the reviewer a profile
+    /// names, and print its answer. For measuring reviewers; it calls the model.
     #[command(hide = true)]
     ReviewVerdicts(ReviewVerdictsArgs),
+    /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
+    /// never does.
+    #[command(hide = true)]
+    EditEntry,
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     SandboxEntry(SandboxEntryArgs),
+    /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
+    /// never does.
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    SeatbeltEntry(SeatbeltEntryArgs),
+}
+
+/// What the hidden macOS sandbox mode takes.
+#[cfg(target_os = "macos")]
+#[derive(Args)]
+struct SeatbeltEntryArgs {
+    /// How long, in milliseconds, the processes get between the polite stop and the kill.
+    #[arg(long, value_name = "MS")]
+    grace_ms: u64,
+    /// The arguments for bash, after `--`.
+    #[arg(last = true)]
+    bash_arguments: Vec<std::ffi::OsString>,
 }
 
 /// What the hidden reviewer measuring mode takes.
@@ -129,6 +156,9 @@ struct SandboxEntryArgs {
     /// How long, in milliseconds, the processes get between the polite stop and the kill.
     #[arg(long, value_name = "MS")]
     grace_ms: u64,
+    /// The loopback port inside the sandbox that leads to the proxy, when there is one.
+    #[arg(long, value_name = "PORT")]
+    bridge_port: Option<u16>,
     /// The command to run with bash.
     command: String,
 }
@@ -237,9 +267,21 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
         let grace = std::time::Duration::from_millis(args.grace_ms);
-        return sandbox_entry::sandbox_entry(&args.command, grace);
+        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port);
     }
-    let outcome = match private_process::make_private() {
+    // The edit mode's output is its reply, read by Halter, so it skips that last line too.
+    if let Some(Command::EditEntry) = &cli.command {
+        return edit_entry::edit_entry();
+    }
+    // This mode's standard error is the command's, so it skips that last line too.
+    #[cfg(target_os = "macos")]
+    if let Some(Command::SeatbeltEntry(args)) = &cli.command {
+        let grace = std::time::Duration::from_millis(args.grace_ms);
+        return seatbelt_entry::seatbelt_entry(&args.bash_arguments, grace);
+    }
+    let ready =
+        inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());
+    let outcome = match ready {
         Err(problem) => Outcome::CannotRun(problem),
         Ok(()) => match cli.command {
             Some(Command::Run(args)) => run::run(args),
@@ -247,8 +289,15 @@ fn main() -> ExitCode {
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(&args.profile),
+            Some(Command::EditEntry) => {
+                Outcome::Bug("the edit mode is handled before this".to_owned())
+            }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
+                Outcome::Bug("the sandbox mode is handled before this".to_owned())
+            }
+            #[cfg(target_os = "macos")]
+            Some(Command::SeatbeltEntry(_)) => {
                 Outcome::Bug("the sandbox mode is handled before this".to_owned())
             }
             None => ui::open(cli.open),

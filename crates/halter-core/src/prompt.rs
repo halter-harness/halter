@@ -238,20 +238,20 @@ mod tests {
     fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
         assert_eq!(
             sha256_hex(sandbox_prompt("").as_bytes()),
-            "917eb5aaa8dc71e92fcb9655c4322b9420f2207382ff6246e9a3dbf0c6cb8ffa"
+            "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
         );
         assert_eq!(
             sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT).as_bytes()),
-            "fc866154348fc7b6c005b1d1f169a1d0187a707d05344f61362557f86c34fb17"
+            "19828cb4a6bae03be3574f8e6642f027a170daff1bb978686f9c16cbafbd45ea"
         );
     }
 
     #[test]
     fn a_session_in_the_sandbox_gets_the_text_pinned_for_its_platform() {
         let expected = if cfg!(target_os = "macos") {
-            "fc866154348fc7b6c005b1d1f169a1d0187a707d05344f61362557f86c34fb17"
+            "19828cb4a6bae03be3574f8e6642f027a170daff1bb978686f9c16cbafbd45ea"
         } else {
-            "917eb5aaa8dc71e92fcb9655c4322b9420f2207382ff6246e9a3dbf0c6cb8ffa"
+            "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
         };
         let prompt = system_prompt(SandboxSetting::Os);
         assert_eq!(prompt.sha256, expected);
