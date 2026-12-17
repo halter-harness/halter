@@ -28,7 +28,10 @@ use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::resume::{EditLanding, InDoubt, Step, edit_landing};
 use crate::retry::{retry_wait, spread_permille};
+<<<<<<< HEAD
 use crate::sandbox::session_sandbox::SessionSandbox;
+=======
+>>>>>>> origin/main
 use crate::sandbox_setting::SandboxSetting;
 use crate::session_boundary::session_boundary;
 use crate::tool::edit::{EditError, EditInput, EditPlan, apply_edit, plan_edit};
@@ -75,9 +78,12 @@ pub struct SessionSetup<C> {
     /// The names of the variables in Halter's environment, which line 0 records as passed to
     /// commands or held back.
     pub environment_names: Vec<String>,
+<<<<<<< HEAD
     /// The sandbox that runs the commands in the `os` setting, already checked. The `outside`
     /// setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
+=======
+>>>>>>> origin/main
 }
 
 /// What a session tells its client.
@@ -374,6 +380,7 @@ fn create<C: Clock, M>(
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
+<<<<<<< HEAD
     let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
     manifest.boundary = Some(boundary_with_sandbox(
         session_boundary(
@@ -383,6 +390,13 @@ fn create<C: Clock, M>(
             &setup.environment_names,
         ),
         sandbox.as_ref(),
+=======
+    manifest.boundary = Some(session_boundary(
+        setup.sandbox,
+        &setup.policy,
+        &hidden_env,
+        &setup.environment_names,
+>>>>>>> origin/main
     ));
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {

@@ -4,7 +4,10 @@ use std::path::Path;
 
 use halter_core::clock::SystemClock;
 use halter_core::event::Entry;
+<<<<<<< HEAD
 use halter_core::manifest::Manifest;
+=======
+>>>>>>> origin/main
 use halter_core::policy::Policy;
 use halter_core::record::read_lines;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session};
@@ -32,11 +35,19 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let prompt = args.prompt.as_deref().map(read_prompt).transpose()?;
     let limits = args.common.caps.limits();
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
+<<<<<<< HEAD
     let prepared = prepare_before_opening(&sessions_dir, &args.session_id)?;
     let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), &sessions_dir)?,
+=======
+    let policy = policy_before_opening(&sessions_dir, &args.session_id)?;
+    let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
+    let policy = match policy {
+        Some(policy) => policy,
+        None => check_policy(Path::new(&stopped.manifest().workspace))?,
+>>>>>>> origin/main
     };
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
@@ -46,7 +57,10 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         clock: SystemClock,
         policy,
         environment_names: environment_names(),
+<<<<<<< HEAD
         os_sandbox,
+=======
+>>>>>>> origin/main
     };
     let earlier = stopped.lines().to_vec();
     let session_id = args.session_id;
@@ -59,6 +73,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     Ok(outcome)
 }
 
+<<<<<<< HEAD
 /// The policy for the session's workspace, and the checked sandbox when line 0 records the
 /// `os` setting. The setting is line 0's, whatever the policy now says, so a session never
 /// leaves its sandbox part way.
@@ -92,13 +107,23 @@ fn prepare_before_opening(
     sessions_dir: &Path,
     session_id: &str,
 ) -> Result<Option<(Policy, Option<SessionSandbox>)>, Outcome> {
+=======
+/// Reads the policy for the session's workspace before the record is opened, since opening it
+/// cuts a torn last line, and a resume refused after that would leave no line that says so.
+/// None when the record cannot be read yet.
+fn policy_before_opening(sessions_dir: &Path, session_id: &str) -> Result<Option<Policy>, Outcome> {
+>>>>>>> origin/main
     // Reading takes no lock and changes nothing. A record that cannot be read here cannot be
     // opened either, and the open that follows reports why.
     let Ok(lines) = read_lines(sessions_dir, session_id) else {
         return Ok(None);
     };
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
+<<<<<<< HEAD
         return prepare(manifest, sessions_dir).map(Some);
+=======
+        return check_policy(Path::new(&manifest.workspace)).map(Some);
+>>>>>>> origin/main
     }
     Ok(None)
 }

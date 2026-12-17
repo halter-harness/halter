@@ -138,7 +138,10 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         sandbox,
         policy,
         environment_names: environment_names(),
+<<<<<<< HEAD
         os_sandbox,
+=======
+>>>>>>> origin/main
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

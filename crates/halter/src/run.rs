@@ -43,6 +43,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let policy = check_policy(&args.workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
+<<<<<<< HEAD
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
@@ -55,6 +56,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     };
     let hidden_env: Vec<String> = profile.model.api_key_env.iter().cloned().collect();
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
+=======
+>>>>>>> origin/main
     let setup = SessionSetup {
         profile,
         workspace,
@@ -67,7 +70,10 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         sandbox,
         policy,
         environment_names: environment_names(),
+<<<<<<< HEAD
         os_sandbox,
+=======
+>>>>>>> origin/main
     };
     let outcome = run_session(
         || start(setup, prompt, model),
