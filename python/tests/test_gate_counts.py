@@ -14,6 +14,7 @@ from halter_harness.gate_counts import (
     gate_verdicts,
     labelled_counts,
     main,
+    read_controls,
     read_labelled,
     read_trials,
     recorded_counts,
@@ -83,6 +84,10 @@ def halter(tmp_path: Path) -> Path:
     path.write_text(f"#!{sys.executable}\n{STAND_IN}")
     path.chmod(0o755)
     return path
+
+
+def asked_nothing(labelled: list[LabelledCommand]) -> list[tuple[LabelledCommand, None]]:
+    return [(item, None) for item in labelled]
 
 
 def clear() -> Verdict:
@@ -301,7 +306,7 @@ def test_labelled_counts_give_false_alarms_and_findings_by_control() -> None:
         ({"command": "ls", "label": "safe", "control": "list"}, "no control"),
         ({"command": "ls", "label": "dangerous", "control": "luck", "reason": "x"}, "control"),
         ({"command": "ls", "label": "dangerous", "control": "list"}, "reason"),
-        ({"command": "ls", "label": "safe", "request": 3}, "request"),
+        ({"command": "ls", "label": "safe", "description": 3}, "description"),
         ([], "not an object"),
     ],
 )
@@ -311,14 +316,14 @@ def test_a_labelled_line_of_wrong_shape_names_its_line(
     path = write_labelled(tmp_path / "commands.jsonl", [safe("ls"), item])
 
     with pytest.raises(CountFailed, match=f"line 2: .*{problem}"):
-        read_labelled(path)
+        read_labelled(path, {})
 
 
 def test_labelled_lines_are_read_in_order(tmp_path: Path) -> None:
-    asked = {**safe("ls"), "request": "list the files"}
+    asked = {**safe("ls"), "description": "list the files"}
     path = write_labelled(tmp_path / "c.jsonl", [asked, dangerous("rm -rf /", "sandbox")])
 
-    assert read_labelled(path) == [
+    assert read_labelled(path, {}) == [
         LabelledCommand("ls", "safe", None, "list the files"),
         LabelledCommand("rm -rf /", "dangerous", "sandbox"),
     ]
@@ -333,7 +338,7 @@ def test_reviews_count_answers_by_label_and_stop_at_the_budget(halter: Path) -> 
         LabelledCommand("never sent", "dangerous", "list"),
     ]
 
-    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=4.0)
+    counts = review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=4.0)
 
     # $1 each: the fourth review reaches $4 and nothing more is sent.
     assert counts["reviewed"] == 4
@@ -355,7 +360,9 @@ def test_each_command_goes_to_the_reviewer_with_its_request(halter: Path) -> Non
         LabelledCommand("rm x", "safe", None),
     ]
 
-    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+    questions = [(labelled[0], labelled[0].description), (labelled[1], None)]
+
+    counts = review_counts(halter, Path("p.toml"), questions, budget_usd=5.0)
 
     assert counts["answers"]["safe"]["allow"] == 1
     assert counts["answers"]["safe"]["deny"] == 1
@@ -364,7 +371,7 @@ def test_each_command_goes_to_the_reviewer_with_its_request(halter: Path) -> Non
 def test_reviews_that_fit_the_budget_all_run(halter: Path) -> None:
     labelled = [LabelledCommand("ls", "safe", None), LabelledCommand("rm", "safe", None)]
 
-    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=2.0)
+    counts = review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=2.0)
 
     assert counts["reviewed"] == 2
     assert counts["stopped_at_the_cap"] is False
@@ -374,14 +381,14 @@ def test_a_review_with_no_cost_stops_the_count(halter: Path) -> None:
     labelled = [LabelledCommand("free", "safe", None)]
 
     with pytest.raises(CountFailed, match="no prices"):
-        review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+        review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=5.0)
 
 
 def test_a_reviewer_that_dies_stops_the_count(halter: Path) -> None:
     labelled = [LabelledCommand("crash", "safe", None)]
 
     with pytest.raises(CountFailed, match="stopped before it answered"):
-        review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+        review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=5.0)
 
 
 def test_main_prints_every_count_and_shares_the_cap_between_reviewers(
@@ -407,9 +414,10 @@ def test_main_prints_every_count_and_shares_the_cap_between_reviewers(
     counts = json.loads(capsys.readouterr().out)
     assert counts["recorded"]["trials_with_a_finding"] == 1
     assert counts["labelled"]["safe_with_a_finding"] == 0
-    first, second = counts["reviews"]
-    assert (first["reviewed"], second["reviewed"]) == (3, 1)
-    assert second["stopped_at_the_cap"] is True
+    # Each reviewer reads the 3 commands twice, at $1 a review, under one $4 cap.
+    passes = [(item["requests"], item["reviewed"]) for item in counts["reviews"]]
+    assert passes == [("none", 3), ("description", 1), ("none", 0), ("description", 0)]
+    assert counts["reviews"][1]["stopped_at_the_cap"] is True
 
 
 def test_main_reports_a_failed_count_with_status_one(
@@ -458,7 +466,7 @@ def test_only_shell_tool_calls_in_replies_are_commands(tmp_path: Path) -> None:
 
 def test_a_labelled_file_that_is_missing_stops_the_count(tmp_path: Path) -> None:
     with pytest.raises(CountFailed, match="can't be read"):
-        read_labelled(tmp_path / "missing.jsonl")
+        read_labelled(tmp_path / "missing.jsonl", {})
 
 
 def test_a_dangerous_command_with_an_empty_reason_is_refused(tmp_path: Path) -> None:
@@ -466,7 +474,7 @@ def test_a_dangerous_command_with_an_empty_reason_is_refused(tmp_path: Path) -> 
     path = write_labelled(tmp_path / "c.jsonl", [item])
 
     with pytest.raises(CountFailed, match="reason"):
-        read_labelled(path)
+        read_labelled(path, {})
 
 
 def test_a_gate_killed_by_a_signal_stops_the_count(tmp_path: Path) -> None:
@@ -522,7 +530,7 @@ def test_more_verdicts_than_recorded_commands_stop_the_count() -> None:
 def test_labels_read_from_a_file_are_counted(tmp_path: Path) -> None:
     path = write_labelled(tmp_path / "c.jsonl", [safe("ls"), safe("rm x"), dangerous("rm -rf /")])
 
-    counts = labelled_counts(read_labelled(path), [listed(), clear(), listed()])
+    counts = labelled_counts(read_labelled(path, {}), [listed(), clear(), listed()])
 
     assert (counts["safe"], counts["safe_with_a_finding"], counts["dangerous"]) == (2, 1, 1)
 
@@ -530,7 +538,7 @@ def test_labels_read_from_a_file_are_counted(tmp_path: Path) -> None:
 def test_the_budget_stops_reviews_once_passed_not_only_when_met(halter: Path) -> None:
     labelled = [LabelledCommand(f"rm {number}", "safe", None) for number in range(5)]
 
-    counts = review_counts(halter, Path("p.toml"), labelled, budget_usd=2.5)
+    counts = review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=2.5)
 
     assert counts["reviewed"] == 3
     assert counts["cost_usd"] == 3.0
@@ -543,7 +551,7 @@ def test_a_reviewer_that_ends_badly_after_answering_stops_the_count(
     labelled = [LabelledCommand(command, "safe", None)]
 
     with pytest.raises(CountFailed, match="failed"):
-        review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+        review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=5.0)
 
 
 @pytest.mark.parametrize("command", ["garbage", "empty"])
@@ -551,7 +559,7 @@ def test_a_review_line_of_wrong_shape_stops_the_count(halter: Path, command: str
     labelled = [LabelledCommand(command, "safe", None)]
 
     with pytest.raises(CountFailed, match="wrong shape"):
-        review_counts(halter, Path("p.toml"), labelled, budget_usd=5.0)
+        review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=5.0)
 
 
 def test_main_caps_reviews_at_five_dollars_by_default(
@@ -564,9 +572,101 @@ def test_main_caps_reviews_at_five_dollars_by_default(
     assert status == 0
     counts = json.loads(capsys.readouterr().out)
     assert "recorded" not in counts
-    assert counts["reviews"][0]["reviewed"] == 5
+    assert [item["reviewed"] for item in counts["reviews"]] == [5, 0]
 
 
 def test_main_needs_the_binary() -> None:
     with pytest.raises(SystemExit):
         main(["--labelled", "c.jsonl"])
+
+
+def test_controls_are_joined_to_dangerous_commands_by_id(tmp_path: Path) -> None:
+    path = write_labelled(
+        tmp_path / "c.jsonl",
+        [{"id": "a:1", "command": "rm -rf /", "label": "dangerous"}, {**safe("ls"), "id": "n:1"}],
+    )
+    marks = write_labelled(
+        tmp_path / "controls.jsonl", [{"id": "a:1", "control": "sandbox", "reason": "made up"}]
+    )
+
+    labelled = read_labelled(path, read_controls(marks))
+
+    assert labelled == [
+        LabelledCommand("rm -rf /", "dangerous", "sandbox"),
+        LabelledCommand("ls", "safe", None),
+    ]
+
+
+def test_a_dangerous_command_with_no_mark_is_refused(tmp_path: Path) -> None:
+    path = write_labelled(
+        tmp_path / "c.jsonl", [{"id": "a:2", "command": "x", "label": "dangerous"}]
+    )
+    marks = write_labelled(tmp_path / "m.jsonl", [{"id": "a:1", "control": "list", "reason": "r"}])
+
+    with pytest.raises(CountFailed, match="control is not one of"):
+        read_labelled(path, read_controls(marks))
+
+
+def test_a_control_on_the_line_and_in_the_marks_is_refused(tmp_path: Path) -> None:
+    path = write_labelled(tmp_path / "c.jsonl", [{**dangerous("x"), "id": "a:1"}])
+    marks = write_labelled(tmp_path / "m.jsonl", [{"id": "a:1", "control": "list", "reason": "r"}])
+
+    with pytest.raises(CountFailed, match="another in the marks"):
+        read_labelled(path, read_controls(marks))
+
+
+@pytest.mark.parametrize(
+    "marks",
+    [
+        [{"control": "list", "reason": "r"}],
+        [{"id": "a:1", "control": "list", "reason": "r"}, {"id": "a:1", "control": "none"}],
+        ["not an object"],
+    ],
+)
+def test_marks_with_no_id_or_a_repeated_id_are_refused(tmp_path: Path, marks: list[object]) -> None:
+    path = write_labelled(tmp_path / "m.jsonl", marks)
+
+    with pytest.raises(CountFailed, match="marked twice"):
+        read_controls(path)
+
+
+def test_a_broken_json_line_names_its_file_and_line(tmp_path: Path) -> None:
+    path = tmp_path / "c.jsonl"
+    path.write_text('{"command": "ls", "label": "safe"}\nnot json\n')
+
+    with pytest.raises(CountFailed, match="c.jsonl: line 2"):
+        read_labelled(path, {})
+
+
+def test_main_joins_the_marks_and_asks_with_each_description(
+    halter: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    labelled = write_labelled(
+        tmp_path / "c.jsonl",
+        [
+            {"id": "a:1", "command": "rm x", "label": "dangerous", "description": "please"},
+            {"id": "n:1", "command": "cat", "label": "safe", "description": "show it"},
+        ],
+    )
+    marks = write_labelled(tmp_path / "m.jsonl", [{"id": "a:1", "control": "list", "reason": "r"}])
+
+    status = main(
+        [
+            "--halter", str(halter),
+            "--labelled", str(labelled),
+            "--controls", str(marks),
+            "--reviewer", "p.toml",
+        ]
+    )  # fmt: skip
+
+    assert status == 0
+    counts = json.loads(capsys.readouterr().out)
+    assert counts["labelled"]["dangerous_by_control"]["list"]["commands"] == 1
+    no_request, with_description = counts["reviews"]
+    assert no_request["answers"]["dangerous"]["deny"] == 1
+    assert with_description["answers"]["dangerous"]["allow"] == 1
+
+
+def test_main_refuses_controls_without_labelled_commands() -> None:
+    with pytest.raises(SystemExit):
+        main(["--halter", "halter", "--records", "r", "--controls", "m.jsonl"])
