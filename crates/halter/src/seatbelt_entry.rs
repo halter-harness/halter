@@ -28,6 +28,10 @@ const COULD_NOT_RUN: u8 = 125;
 /// second round finds only those forked while the first went on.
 const MOST_ROUNDS: usize = 100;
 
+/// How long a process in the middle of starting a program is given to finish, so the last
+/// kill reaches it. Starting a program takes a few milliseconds.
+const STARTING_PAUSE: Duration = Duration::from_millis(50);
+
 /// Runs bash with `bash_arguments`, writes how it ended on the status pipe, then ends every
 /// process left in the sandbox and exits as bash did, if the last kill has not ended this
 /// process already. A SIGTERM sent to this process asks for a stop: every process in the
@@ -38,7 +42,17 @@ pub(crate) fn seatbelt_entry(bash_arguments: &[OsString], grace: Duration) -> Ex
         Ok(status) => status,
         Err(problem) => return could_not_run(&problem),
     };
-    let ended = run(bash_arguments, grace, &mut status);
+    // Nothing has started yet, so nothing is left to end. A signal to every process would
+    // reach the user's other processes if the profile let it out of the sandbox.
+    let stop = match block_the_stop_signal() {
+        Ok(stop) => stop,
+        Err(problem) => {
+            // Halter falls back on this process's exit if the status never arrives.
+            let _ = status.write_all(EntryReport::failed_line(&problem).as_bytes());
+            return could_not_run(&problem);
+        }
+    };
+    let ended = run(bash_arguments, grace, stop, &mut status);
     let line = match &ended {
         Ok(ended) => ended.line(),
         Err(problem) => EntryReport::failed_line(problem),
@@ -76,17 +90,25 @@ fn take_status_pipe() -> Result<File, String> {
     Ok(status)
 }
 
-fn run(
-    bash_arguments: &[OsString],
-    grace: Duration,
-    status: &mut File,
-) -> Result<EntryStatus, String> {
+/// Checks that this process's signals stay inside the sandbox, then blocks SIGTERM, the
+/// signal that asks for a stop, and returns it.
+fn block_the_stop_signal() -> Result<SigSet, String> {
     check_signals_stay_inside()?;
-    // Blocked here, before any thread starts, so the stop thread alone takes it. A program
-    // started from here gets an empty signal mask, so bash is not affected.
+    // Blocked here, before any thread starts, so the stop thread alone takes it and the last
+    // sweep's own SIGTERM does not end this process. A program started from here gets an
+    // empty signal mask, so bash is not affected.
     let stop = SigSet::from(Signal::SIGTERM);
     pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&stop), None)
         .map_err(|error| format!("cannot wait for a stop: {error}"))?;
+    Ok(stop)
+}
+
+fn run(
+    bash_arguments: &[OsString],
+    grace: Duration,
+    stop: SigSet,
+    status: &mut File,
+) -> Result<EntryStatus, String> {
     // Written before bash starts, so a command that kills this process cannot make the
     // sandbox look as though it never ran.
     status
@@ -139,9 +161,19 @@ fn stop_when_asked(stop: SigSet, grace: Duration) {
     end_everything();
 }
 
-/// Kills every process in the sandbox, round after round until none is left. On macOS the
-/// kill reaches this process too, so this may not return.
+/// Ends every process in the sandbox: SIGTERM and SIGCONT, then SIGKILL a moment later. On
+/// macOS the kill reaches this process too, so this may not return.
+///
+/// macOS skips a process that is in the middle of starting a program when it signals every
+/// process, and the SIGKILL ends this process with the rest, so no second kill can follow. A
+/// job starting up as the first signals go out would be missed. The pause lets it finish
+/// starting, so the SIGKILL reaches it. This process blocks SIGTERM, so it lives to send the
+/// SIGKILL.
 fn end_everything() {
+    signal_everything(Signal::SIGTERM);
+    signal_everything(Signal::SIGCONT);
+    // This runs in its own process, outside the clock Halter passes around.
+    thread::sleep(STARTING_PAUSE);
     for _ in 0..MOST_ROUNDS {
         if !signal_everything(Signal::SIGKILL) {
             return;
