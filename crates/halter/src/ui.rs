@@ -42,6 +42,7 @@ use std::thread;
 use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
+use halter_core::sandbox::file_rules::WorkspaceAccess;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -124,6 +125,11 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         sessions_dir: &sessions_folder,
         session_id: &session_id,
         profile: &profile_file,
+        workspace_access: if args.read_only {
+            WorkspaceAccess::ReadOnly
+        } else {
+            WorkspaceAccess::Writable
+        },
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;

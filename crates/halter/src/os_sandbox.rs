@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
 use halter_core::policy::Policy;
-use halter_core::sandbox::file_rules::SessionPaths;
+use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
@@ -25,14 +25,18 @@ pub(crate) struct SandboxPlaces<'a> {
     pub(crate) session_id: &'a str,
     /// The profile file.
     pub(crate) profile: &'a Path,
+    /// Whether commands and edits may change the workspace, which only the `os` setting can
+    /// keep them from.
+    pub(crate) workspace_access: WorkspaceAccess,
 }
 
 /// The checked sandbox for a session in `setting`, with the credentials named in `granted`,
 /// or none in the `outside` setting.
 ///
 /// Fails with a message that names the fix when the sandbox cannot be set up, cannot start or
-/// does not hold, when a name cannot be granted, or when anything is granted in the `outside`
-/// setting. The variables named in `hidden_env` never reach a command.
+/// does not hold, when a name cannot be granted, or when anything is granted or the workspace
+/// is read-only in the `outside` setting. The variables named in `hidden_env` never reach a
+/// command.
 pub(crate) fn checked_sandbox(
     setting: SandboxSetting,
     places: &SandboxPlaces<'_>,
@@ -41,6 +45,9 @@ pub(crate) fn checked_sandbox(
     granted: &[String],
 ) -> Result<Option<SessionSandbox>, Outcome> {
     match setting {
+        SandboxSetting::Outside if places.workspace_access == WorkspaceAccess::ReadOnly => {
+            Err(Outcome::CannotRun(READ_ONLY_OUTSIDE.to_owned()))
+        }
         SandboxSetting::Outside if granted.is_empty() => Ok(None),
         SandboxSetting::Outside => Err(Outcome::CannotRun(GRANT_OUTSIDE.to_owned())),
         SandboxSetting::Os => {
@@ -52,6 +59,10 @@ pub(crate) fn checked_sandbox(
         }
     }
 }
+
+/// Why `--read-only` is refused in the `outside` setting.
+const READ_ONLY_OUTSIDE: &str = "--read-only needs --sandbox os: only the sandbox can keep \
+    commands from changing the workspace";
 
 /// Why `--grant` is refused in the `outside` setting.
 const GRANT_OUTSIDE: &str = "--grant needs --sandbox os: with the sandbox outside, every command \
@@ -101,8 +112,15 @@ fn session_sandbox(
         sessions: places.sessions_dir.to_owned(),
         profile: places.profile.to_owned(),
     };
-    SessionSandbox::new(program, &paths, policy, hidden_env, std::env::vars_os())
-        .map_err(|error| cannot(error.to_string()))
+    SessionSandbox::new(
+        program,
+        &paths,
+        policy,
+        hidden_env,
+        std::env::vars_os(),
+        places.workspace_access,
+    )
+    .map_err(|error| cannot(error.to_string()))
 }
 
 /// Runs the start-up checks on a runtime of their own, on this thread, so every sandbox they

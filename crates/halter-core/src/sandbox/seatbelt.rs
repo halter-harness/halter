@@ -10,7 +10,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use crate::tool::edit_step::EDIT_MODE;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
@@ -213,6 +213,9 @@ impl Profile {
         let except = self.protected_exceptions(rules);
         let mut places: Vec<(&Path, Place)> = Vec::new();
         places.extend(rules.all_writable().map(|path| (path, Place::Writable)));
+        if rules.workspace_access == WorkspaceAccess::ReadOnly {
+            places.push((rules.workspace.as_path(), Place::Readable));
+        }
         places.extend(
             rules
                 .readable
@@ -232,9 +235,14 @@ impl Profile {
                 match place {
                     Place::Writable => {
                         self.add(&format!("(allow file-read* {filter})"));
-                        self.add(&format!(
-                            "(allow file-write* (require-all {filter} {except}))"
-                        ));
+                        // A read-only workspace has no protected paths, so nothing to leave out.
+                        if except.is_empty() {
+                            self.add(&format!("(allow file-write* {filter})"));
+                        } else {
+                            self.add(&format!(
+                                "(allow file-write* (require-all {filter} {except}))"
+                            ));
+                        }
                     }
                     Place::Readable => self.add(&format!("(allow file-read* {filter})")),
                     Place::Hidden => self.add(&format!("(deny file-read* file-write* {filter})")),
@@ -386,6 +394,7 @@ mod tests {
     fn rules() -> FileRules {
         FileRules {
             workspace: PathBuf::from("/nonexistent/work"),
+            workspace_access: WorkspaceAccess::Writable,
             temp: PathBuf::from("/nonexistent/temp"),
             writable: vec![PathBuf::from("/nonexistent/cache")],
             readable: Vec::new(),
@@ -460,6 +469,7 @@ mod tests {
         fn rules(&self) -> FileRules {
             FileRules {
                 workspace: self.0.clone(),
+                workspace_access: WorkspaceAccess::Writable,
                 protected: vec![self.0.join(".git/hooks"), self.0.join(".git/config")],
                 ..rules()
             }
@@ -513,6 +523,37 @@ mod tests {
         assert!(names.iter().any(|name| seatbelt.profile().contains(&format!(
             "(deny file-write-unlink file-write-create (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
         ))));
+    }
+
+    #[test]
+    fn a_read_only_workspace_is_readable_and_not_writable() {
+        let read_only = FileRules {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            protected: Vec::new(),
+            ..rules()
+        };
+
+        let seatbelt = Seatbelt::new(&read_only, Path::new(ENTRY), Network::NONE);
+
+        let names = parameter_for(&seatbelt, "/nonexistent/work");
+        assert!(
+            !names.iter().any(|name| name.starts_with("WRITABLE")),
+            "{names:?}"
+        );
+        let readable = names
+            .iter()
+            .find(|name| name.starts_with("READABLE"))
+            .expect("the workspace has a readable parameter");
+        assert!(seatbelt.profile().contains(&format!(
+            "(allow file-read* (subpath (param \"{readable}\")))"
+        )));
+        let temp = parameter_for(&seatbelt, "/nonexistent/temp");
+        let temp = temp.first().expect("the temporary folder has a parameter");
+        assert!(
+            seatbelt
+                .profile()
+                .contains(&format!("(allow file-write* (subpath (param \"{temp}\")))"))
+        );
     }
 
     #[test]

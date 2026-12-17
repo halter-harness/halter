@@ -925,6 +925,11 @@
             "type": "string"
           }
         },
+        "read_only": {
+          "description": "Whether nothing in the workspace could be changed, as `--read-only` asks. False in a\nrecord written before the setting existed.",
+          "type": "boolean",
+          "default": false
+        },
         "reviewer": {
           "description": "The reviewer that answers under the `review` setting, or none when no reviewer was set\nup for the session.",
           "$ref": "#/$defs/BoundaryReviewer"

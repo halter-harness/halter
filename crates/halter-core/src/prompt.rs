@@ -1,7 +1,8 @@
 //! The system prompt, compiled into the binary so every session a build starts in the same
 //! sandbox setting, on the same platform, gets the same text.
 
-use crate::manifest::PromptCopy;
+use crate::manifest::{PromptCopy, PromptFacts};
+use crate::sandbox::file_rules::WorkspaceAccess;
 use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
 
@@ -21,6 +22,9 @@ const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
 /// is filled in with their names, joined by ", ".
 pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
 
+/// The line the paragraph gains when nothing in the workspace can be changed.
+pub(crate) const READ_ONLY_TEXT: &str = include_str!("prompt/read-only.md");
+
 /// The line for the platform this build runs on.
 const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
     SANDBOX_MACOS_TEXT
@@ -34,12 +38,12 @@ const PLATFORM_LINE: &str = if cfg!(target_os = "macos") {
 /// platform line 0 records, and exactly by the hash.
 const VERSION: u32 = 1;
 
-/// The system prompt for a session in `sandbox` with the credentials named in `granted`, with
-/// its version and hash, as line 0 stores it. The version is the base text's: the hash tells
-/// the settings apart. Only the `os` setting has grants.
-pub(crate) fn system_prompt(sandbox: SandboxSetting, granted: &[String]) -> PromptCopy {
+/// The system prompt for a session in `sandbox`, which in the `os` setting also tells the model
+/// `facts`, with its version and hash, as line 0 stores it. The version is the base text's:
+/// the hash tells the settings apart.
+pub(crate) fn system_prompt(sandbox: SandboxSetting, facts: &PromptFacts) -> PromptCopy {
     let text = match sandbox {
-        SandboxSetting::Os => sandbox_prompt(PLATFORM_LINE, granted),
+        SandboxSetting::Os => sandbox_prompt(PLATFORM_LINE, facts),
         SandboxSetting::Outside => TEXT.to_owned(),
     };
     PromptCopy {
@@ -49,15 +53,20 @@ pub(crate) fn system_prompt(sandbox: SandboxSetting, granted: &[String]) -> Prom
     }
 }
 
-/// The prompt in the `os` setting, with the line for the platform it runs on and the line that
-/// names the grants, when there are any.
-fn sandbox_prompt(platform_line: &str, granted: &[String]) -> String {
-    let grants_line = if granted.is_empty() {
+/// The prompt in the `os` setting, with the line for the platform it runs on, the line that
+/// says the workspace is read-only, when it is, and the line that names the grants, when there
+/// are any.
+fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
+    let read_only_line = match facts.workspace_access {
+        WorkspaceAccess::Writable => "",
+        WorkspaceAccess::ReadOnly => READ_ONLY_TEXT,
+    };
+    let grants_line = if facts.granted.is_empty() {
         String::new()
     } else {
-        GRANTS_TEXT.replace("{names}", &granted.join(", "))
+        GRANTS_TEXT.replace("{names}", &facts.granted.join(", "))
     };
-    format!("{TEXT}{SANDBOX_TEXT}{platform_line}{grants_line}")
+    format!("{TEXT}{SANDBOX_TEXT}{platform_line}{read_only_line}{grants_line}")
 }
 
 #[cfg(test)]
@@ -133,6 +142,10 @@ mod tests {
                 SANDBOX_MACOS_TEXT.as_bytes().to_vec(),
             ),
             ("Line naming the grants", GRANTS_TEXT.as_bytes().to_vec()),
+            (
+                "Line for a read-only session",
+                READ_ONLY_TEXT.as_bytes().to_vec(),
+            ),
             (
                 "Tool specs in the sandbox",
                 serde_json::to_vec(&tool_specs(SandboxSetting::Os))
@@ -223,7 +236,11 @@ mod tests {
             "tool specs are {} bytes",
             texts[1].1.len()
         );
-        let longest = sandbox_prompt(SANDBOX_MACOS_TEXT, &[]);
+        let read_only = PromptFacts {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            ..PromptFacts::default()
+        };
+        let longest = sandbox_prompt(SANDBOX_MACOS_TEXT, &read_only);
         assert!(
             longest.len() <= 2 * 1024,
             "system prompt in the sandbox is {} bytes",
@@ -241,7 +258,7 @@ mod tests {
     // When the text changes, raise VERSION and put the new hash here.
     #[test]
     fn the_text_of_each_version_is_pinned() {
-        let prompt = system_prompt(SandboxSetting::Outside, &[]);
+        let prompt = system_prompt(SandboxSetting::Outside, &PromptFacts::default());
         assert_eq!(prompt.version, 1);
         assert_eq!(
             prompt.sha256,
@@ -253,11 +270,11 @@ mod tests {
     #[test]
     fn the_text_in_the_sandbox_is_pinned_on_each_platform() {
         assert_eq!(
-            sha256_hex(sandbox_prompt("", &[]).as_bytes()),
+            sha256_hex(sandbox_prompt("", &PromptFacts::default()).as_bytes()),
             "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
         );
         assert_eq!(
-            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT, &[]).as_bytes()),
+            sha256_hex(sandbox_prompt(SANDBOX_MACOS_TEXT, &PromptFacts::default()).as_bytes()),
             "19828cb4a6bae03be3574f8e6642f027a170daff1bb978686f9c16cbafbd45ea"
         );
     }
@@ -269,15 +286,18 @@ mod tests {
         } else {
             "ee75eccb561041c6e77ff56e886adb6c64532df562de13ac50b7434972d35e4f"
         };
-        let prompt = system_prompt(SandboxSetting::Os, &[]);
+        let prompt = system_prompt(SandboxSetting::Os, &PromptFacts::default());
         assert_eq!(prompt.sha256, expected);
         assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
     }
 
     #[test]
     fn the_prompt_in_the_sandbox_names_the_grants() {
-        let granted = ["CI_TOKEN".to_owned(), "READ_TOKEN".to_owned()];
-        let prompt = system_prompt(SandboxSetting::Os, &granted);
+        let facts = PromptFacts {
+            granted: vec!["CI_TOKEN".to_owned(), "READ_TOKEN".to_owned()],
+            ..PromptFacts::default()
+        };
+        let prompt = system_prompt(SandboxSetting::Os, &facts);
         assert!(
             prompt.text.ends_with(
                 "The user granted these credentials to this session: CI_TOKEN, READ_TOKEN. A \
@@ -287,7 +307,37 @@ mod tests {
             prompt.text
         );
         assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
-        let outside = system_prompt(SandboxSetting::Outside, &granted);
+        let outside = system_prompt(SandboxSetting::Outside, &facts);
         assert!(!outside.text.contains("CI_TOKEN"));
+    }
+
+    #[test]
+    fn the_prompt_of_a_read_only_session_says_so_before_the_grants() {
+        let facts = PromptFacts {
+            granted: vec!["CI_TOKEN".to_owned()],
+            workspace_access: WorkspaceAccess::ReadOnly,
+        };
+
+        let prompt = system_prompt(SandboxSetting::Os, &facts);
+
+        let read_only = prompt
+            .text
+            .find(READ_ONLY_TEXT)
+            .expect("the read-only line is there");
+        let grants = prompt
+            .text
+            .find("The user granted")
+            .expect("the grants line is there");
+        assert!(read_only < grants);
+        assert!(
+            !system_prompt(SandboxSetting::Os, &PromptFacts::default())
+                .text
+                .contains(READ_ONLY_TEXT)
+        );
+        assert!(
+            !system_prompt(SandboxSetting::Outside, &facts)
+                .text
+                .contains(READ_ONLY_TEXT)
+        );
     }
 }

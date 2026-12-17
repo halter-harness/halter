@@ -23,6 +23,17 @@ const ALWAYS_PROTECTED: [&str; 6] = [
 /// being made rather than putting an empty file there.
 pub const GIT_COMMON_FOLDER_FILE: &str = ".git/commondir";
 
+/// Whether commands and edits may change the workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorkspaceAccess {
+    /// Commands and edits may change the workspace, apart from its protected paths.
+    #[default]
+    Writable,
+    /// Nothing in the workspace can be changed. Commands can still write the session's
+    /// temporary folder and the project's cache folder.
+    ReadOnly,
+}
+
 /// The folders and files a session's rules are worked out from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPaths {
@@ -108,8 +119,11 @@ pub enum FileRulesError {
 /// Every path is absolute. The rules hold for every command of a session and for every edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRules {
-    /// Where the work happens. Writable, apart from the protected paths in it.
+    /// Where the work happens. Writable, apart from the protected paths in it, unless
+    /// `workspace_access` says it is read-only.
     pub workspace: PathBuf,
+    /// Whether commands and edits may change the workspace.
+    pub workspace_access: WorkspaceAccess,
     /// The session's temporary folder. Writable. On Linux it is also what commands see at
     /// `/tmp`.
     pub temp: PathBuf,
@@ -134,16 +148,27 @@ impl FileRules {
     /// Every path is made absolute and has its links followed first, so two names for one
     /// folder are never told apart.
     ///
+    /// A read-only workspace has no protected paths, since nothing in it can be written, and
+    /// the policy's writable folders inside it stay read-only.
+    ///
     /// Fails when Halter's home folder, the sessions folder or the profile lies inside a
     /// writable folder, since a command could then write a record line or a policy, and when a
     /// protected path goes through a link.
     pub fn for_session(
         given: &SessionPaths,
         policy: &PolicyPaths,
+        workspace_access: WorkspaceAccess,
     ) -> Result<FileRules, FileRulesError> {
         let paths = &resolved_paths(given);
         let mut writable = vec![paths.cache.clone()];
         writable.extend(policy.writable.iter().map(|path| resolved(path)));
+        let protected = match workspace_access {
+            WorkspaceAccess::Writable => protected_paths(&paths.workspace, &policy.frozen),
+            WorkspaceAccess::ReadOnly => {
+                writable.retain(|path| !path.starts_with(&paths.workspace));
+                Vec::new()
+            }
+        };
         let mut hidden = built_in_hidden(&paths.home);
         hidden.push(paths.halter_home.clone());
         // A sessions folder given on the command line can lie outside Halter's home.
@@ -153,10 +178,11 @@ impl FileRules {
         hidden.extend(policy.hidden.iter().map(|path| resolved(path)));
         let rules = FileRules {
             workspace: paths.workspace.clone(),
+            workspace_access,
             temp: paths.temp.clone(),
             writable,
             readable: vec![paths.outputs.clone()],
-            protected: protected_paths(&paths.workspace, &policy.frozen),
+            protected,
             hidden,
         };
         rules.outside_writable("Halter's home folder", &paths.halter_home)?;
@@ -166,10 +192,16 @@ impl FileRules {
         Ok(rules)
     }
 
-    /// Every writable folder: the workspace, the temporary folder and the others.
+    /// Every writable folder: the workspace unless it is read-only, the temporary folder and
+    /// the others.
     pub fn all_writable(&self) -> impl Iterator<Item = &Path> {
-        [self.workspace.as_path(), self.temp.as_path()]
+        let workspace = match self.workspace_access {
+            WorkspaceAccess::Writable => Some(self.workspace.as_path()),
+            WorkspaceAccess::ReadOnly => None,
+        };
+        workspace
             .into_iter()
+            .chain([self.temp.as_path()])
             .chain(self.writable.iter().map(PathBuf::as_path))
     }
 
@@ -296,6 +328,7 @@ mod tests {
     fn rules() -> FileRules {
         FileRules {
             workspace: PathBuf::from("/work/shop"),
+            workspace_access: WorkspaceAccess::Writable,
             temp: PathBuf::from("/tmp/session"),
             writable: Vec::new(),
             readable: Vec::new(),
@@ -318,6 +351,37 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_workspace_is_not_writable_and_keeps_extras_inside_it_read_only() {
+        let policy = PolicyPaths {
+            writable: vec![PathBuf::from("/work/shop/build"), PathBuf::from("/data")],
+            frozen: vec![PathBuf::from("vendor/lock.json")],
+            ..PolicyPaths::default()
+        };
+
+        let rules =
+            FileRules::for_session(&session_paths(), &policy, WorkspaceAccess::ReadOnly).unwrap();
+
+        assert_eq!(rules.workspace_access, WorkspaceAccess::ReadOnly);
+        let writable: Vec<&Path> = rules.all_writable().collect();
+        assert_eq!(
+            writable,
+            [
+                Path::new("/no-such-home/someone/.halter/temp/s1"),
+                Path::new("/no-such-home/someone/.halter/cache/shop"),
+                Path::new("/data"),
+            ]
+        );
+        assert!(rules.protected.is_empty(), "{:?}", rules.protected);
+        let writable_rules =
+            FileRules::for_session(&session_paths(), &policy, WorkspaceAccess::Writable).unwrap();
+        assert!(
+            writable_rules
+                .all_writable()
+                .any(|path| path == Path::new("/work/shop"))
+        );
+    }
+
+    #[test]
     fn a_relative_sessions_folder_inside_the_workspace_is_refused() {
         let workspace = std::env::current_dir().unwrap();
         let paths = SessionPaths {
@@ -325,7 +389,9 @@ mod tests {
             sessions: PathBuf::from("sessions-inside"),
             ..session_paths()
         };
-        let error = FileRules::for_session(&paths, &PolicyPaths::default()).unwrap_err();
+        let error =
+            FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable)
+                .unwrap_err();
         assert!(
             matches!(
                 error,
@@ -345,7 +411,9 @@ mod tests {
             outputs: PathBuf::from("/no-such-data/sessions/s1/outputs"),
             ..session_paths()
         };
-        let rules = FileRules::for_session(&paths, &PolicyPaths::default()).unwrap();
+        let rules =
+            FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable)
+                .unwrap();
         assert!(
             rules
                 .hidden
@@ -370,7 +438,7 @@ mod tests {
             frozen: vec![PathBuf::from("vendor/lock.json")],
             ..PolicyPaths::default()
         };
-        let result = FileRules::for_session(&paths, &policy);
+        let result = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable);
         std::fs::remove_dir_all(&scratch).unwrap();
         let workspace = workspace.canonicalize().unwrap_or(workspace);
         match result {
@@ -383,7 +451,12 @@ mod tests {
 
     #[test]
     fn a_session_hides_halter_s_home_and_reads_its_outputs() {
-        let rules = FileRules::for_session(&session_paths(), &PolicyPaths::default()).unwrap();
+        let rules = FileRules::for_session(
+            &session_paths(),
+            &PolicyPaths::default(),
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
         assert!(
             rules
                 .hidden
@@ -443,7 +516,8 @@ mod tests {
             ],
             ..PolicyPaths::default()
         };
-        let rules = FileRules::for_session(&session_paths(), &policy).unwrap();
+        let rules =
+            FileRules::for_session(&session_paths(), &policy, WorkspaceAccess::Writable).unwrap();
         for path in [".git/hooks", ".git/config", ".halter", "Makefile", "ci.yml"] {
             assert!(
                 rules
@@ -458,7 +532,9 @@ mod tests {
     fn halter_s_home_inside_a_writable_folder_is_refused() {
         let mut paths = session_paths();
         paths.workspace = PathBuf::from("/no-such-home/someone");
-        let error = FileRules::for_session(&paths, &PolicyPaths::default()).unwrap_err();
+        let error =
+            FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable)
+                .unwrap_err();
         assert!(matches!(
             error,
             FileRulesError::InsideWritable {
@@ -476,7 +552,7 @@ mod tests {
             writable: vec![PathBuf::from("/data")],
             ..PolicyPaths::default()
         };
-        let error = FileRules::for_session(&paths, &policy).unwrap_err();
+        let error = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable).unwrap_err();
         assert!(matches!(
             error,
             FileRulesError::InsideWritable {
@@ -497,6 +573,7 @@ mod tests {
         std::os::unix::fs::symlink(workspace.join("target/halter"), &link).unwrap();
         let rules = FileRules {
             workspace: workspace.canonicalize().unwrap(),
+            workspace_access: WorkspaceAccess::Writable,
             temp: scratch.join("temp"),
             writable: Vec::new(),
             readable: Vec::new(),
@@ -533,6 +610,7 @@ mod tests {
         std::os::unix::fs::symlink(workspace.join("current/halter"), &link).unwrap();
         let rules = FileRules {
             workspace: workspace.canonicalize().unwrap(),
+            workspace_access: WorkspaceAccess::Writable,
             temp: scratch.join("temp"),
             writable: Vec::new(),
             readable: Vec::new(),
