@@ -192,7 +192,8 @@ pub enum Entry {
         calls_in_doubt: Vec<String>,
         /// The caps for this process.
         limits: Limits,
-        /// The boundary this process read, or none when it is the same as line 0's.
+        /// The boundary this process runs under, when it differs from line 0's. None when it is
+        /// the same, and always for a session whose line 0 has no boundary.
         // Left out of the line when absent, so a resume without it writes the line as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Boundary")]

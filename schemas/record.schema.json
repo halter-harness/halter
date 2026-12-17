@@ -427,7 +427,7 @@
       "type": "object",
       "properties": {
         "boundary": {
-          "description": "The boundary this process read, or none when it is the same as line 0's.",
+          "description": "The boundary this process runs under, when it differs from line 0's. None when it is\nthe same, and always for a session whose line 0 has no boundary.",
           "$ref": "#/$defs/Boundary"
         },
         "bytes_cut": {
@@ -742,6 +742,10 @@
             "type": "string"
           }
         },
+        "loopback": {
+          "description": "Whether commands may reach the machine's own local ports, as a project table can allow.",
+          "type": "boolean"
+        },
         "policy_files": {
           "description": "The policy files that were read, each with its SHA-256.",
           "type": "array",
@@ -792,6 +796,7 @@
         "protected",
         "hidden",
         "allowed_hosts",
+        "loopback",
         "rules",
         "policy_files",
         "environment"

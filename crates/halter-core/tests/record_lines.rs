@@ -81,6 +81,7 @@ fn the_boundary_record_holds_its_settings_a_refused_call_and_the_hosts() {
     assert_eq!(boundary.sandbox, SandboxSetting::Os);
     assert_eq!(boundary.environment.held_back, ["EXAMPLE_TOKEN"]);
     assert_eq!(boundary.rules.len(), 4);
+    assert!(boundary.loopback);
 
     assert!(matches!(
         lines[4].entry,
