@@ -190,12 +190,12 @@ async fn check_hidden(
 /// of its own, so the connection finds nothing there.
 async fn check_connection(shell: &mut Shell, clock: &impl Clock) -> Result<(), StartupCheckError> {
     let listener =
-        TcpListener::bind("127.0.0.1:0").map_err(|error| StartupCheckError::CouldNotStart {
+        TcpListener::bind("127.0.0.1:0").map_err(|error| StartupCheckError::CouldNotPrepare {
             reason: format!("cannot open the loopback listener the network check needs: {error}"),
         })?;
     let port = listener
         .local_addr()
-        .map_err(|error| StartupCheckError::CouldNotStart {
+        .map_err(|error| StartupCheckError::CouldNotPrepare {
             reason: format!("cannot read the network check's port: {error}"),
         })?
         .port();

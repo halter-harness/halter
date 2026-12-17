@@ -155,3 +155,33 @@ impl fmt::Debug for SessionSandbox {
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_names_the_variables_without_their_values() {
+        let paths = SessionPaths {
+            workspace: PathBuf::from("/no-such-root/work"),
+            temp: PathBuf::from("/no-such-root/home/.halter/temp/s1"),
+            cache: PathBuf::from("/no-such-root/home/.halter/cache/work"),
+            home: PathBuf::from("/no-such-root/home"),
+            halter_home: PathBuf::from("/no-such-root/home/.halter"),
+            sessions: PathBuf::from("/no-such-root/home/.halter/sessions"),
+            outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
+            profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
+        };
+        let program = SandboxProgram {
+            program: PathBuf::from("/usr/bin/bwrap"),
+            version: "bubblewrap 0.9.0".to_owned(),
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let current = [("PATH".into(), "/made/up/value".into())];
+        let sandbox =
+            SessionSandbox::new(program, &paths, &Policy::default(), &[], current).unwrap();
+        let shown = format!("{sandbox:?}");
+        assert!(shown.contains("\"PATH\""), "{shown}");
+        assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+}
