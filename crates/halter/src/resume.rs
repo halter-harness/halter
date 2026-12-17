@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use halter_core::clock::SystemClock;
+use halter_core::event::Entry;
+use halter_core::record::read_lines;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume as resume_session};
 
 use crate::adapter::Adapter;
@@ -24,10 +26,10 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let prompt = args.prompt.as_deref().map(read_prompt).transpose()?;
     let limits = args.common.caps.limits();
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
+    check_policy_before_opening(&sessions_dir, &args.session_id)?;
     let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
-    check_policy(Path::new(&stopped.manifest().workspace))?;
     let setup = ResumeSetup {
         limits,
         halter: build_info(),
@@ -39,4 +41,18 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         args.common.output,
         earlier,
     ))
+}
+
+/// Checks the policy for the session's workspace before the record is opened, since opening it
+/// cuts a torn last line, and a resume refused after that would leave no line that says so.
+fn check_policy_before_opening(sessions_dir: &Path, session_id: &str) -> Result<(), Outcome> {
+    // Reading takes no lock and changes nothing. A record that cannot be read here cannot be
+    // opened either, and the open that follows reports why.
+    let Ok(lines) = read_lines(sessions_dir, session_id) else {
+        return Ok(());
+    };
+    if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
+        return check_policy(Path::new(&manifest.workspace));
+    }
+    Ok(())
 }

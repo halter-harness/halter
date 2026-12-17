@@ -888,3 +888,20 @@ fn input_that_is_not_a_terminal_is_refused_even_with_a_terminal_for_output() {
     assert_eq!(ended.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&ended.stderr).contains("for scripts, use halter run"));
 }
+
+#[test]
+fn a_bad_policy_file_stops_halter_before_the_screen_or_a_session() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    std::fs::write(&policy, "[network]\nallow_hosts = [\"pypi.org\"]\n").unwrap();
+
+    let halter = OnTerminal::start(&scratch);
+    let (ended, written) = halter.end_with(Last::Keys(""));
+
+    assert_eq!(ended.status.code(), Some(2), "{written:?}");
+    assert!(written.contains("allow_hosts"), "{written:?}");
+    assert!(!written.contains(ENTER_ALTERNATE_SCREEN), "{written:?}");
+    assert!(!scratch.sessions().exists());
+}

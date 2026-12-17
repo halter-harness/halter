@@ -1,11 +1,11 @@
 //! Reads the user's policy and the project's rules before a session starts or carries on.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use halter_core::policy::read_policy;
 
 use crate::exit::Outcome;
-use crate::halter_home::policy_path;
+use crate::halter_home::{home_folder, policy_path};
 
 /// Reads the policy for `workspace`, so a policy file Halter cannot use stops the command before
 /// the session writes anything.
@@ -15,8 +15,11 @@ pub(crate) fn check_policy(workspace: &Path) -> Result<(), Outcome> {
     let workspace = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.to_owned());
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    read_policy(policy_path().as_deref(), &workspace, home.as_deref())
-        .map(drop)
-        .map_err(|error| Outcome::CannotRun(error.to_string()))
+    read_policy(
+        policy_path().as_deref(),
+        &workspace,
+        home_folder().as_deref(),
+    )
+    .map(drop)
+    .map_err(|error| Outcome::CannotRun(error.to_string()))
 }

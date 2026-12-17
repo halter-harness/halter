@@ -4,22 +4,42 @@
 //! pass variables, hide paths and widen the writable folders of a project. The project's file
 //! lives inside the workspace, where the agent works, so it may only add rules.
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
+use nix::errno::Errno;
+use nix::fcntl::OFlag;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
-use crate::profile::{is_variable_name, toml_problem};
+use crate::profile::{is_variable_name, toml_problem, type_problem};
 use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
 
 /// Where a project keeps its own rules, relative to the workspace.
 pub const PROJECT_RULES_FILE: &str = ".halter/policy.toml";
 
+/// The largest policy file Halter reads. A real one is a few hundred bytes.
+const LARGEST_FILE: u64 = 1024 * 1024;
+
 /// Endings that mark a variable's name as a credential's, which only a grant by name may pass.
-const CREDENTIAL_ENDINGS: [&str; 6] =
-    ["TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"];
+/// The list catches the usual names. A credential under another name still gets through.
+const CREDENTIAL_ENDINGS: [&str; 9] = [
+    "TOKEN",
+    "KEY",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+    "PAT",
+    "COOKIE",
+];
+
+/// Variables that reach a credential without holding one, such as the SSH agent's socket.
+const CREDENTIAL_NAMES: [&str; 1] = ["SSH_AUTH_SOCK"];
 
 /// The policy for one workspace: the user's file, its project tables that apply there, and the
 /// project's rules.
@@ -192,9 +212,12 @@ struct ProjectFile {
 ///
 /// `workspace` must already have its links followed, so a project table's folder can be compared
 /// with it. `home` expands a path that starts with `~`. With no `user_file`, as when Halter has
-/// no home folder, or with no file at either place, that part of the policy is empty. A file
-/// that cannot be read, is not TOML of the policy's shape, or holds a value that cannot be used
-/// is an error, and nothing of either file is used then. The project's file may hold only rules.
+/// no home folder, or with no file at either place, that part of the policy is empty. When the
+/// two places name the same file, as with the home folder as the workspace, it is read once, as
+/// the user's. A file that cannot be read, is not a plain file of at most 1 MiB, is not TOML of
+/// the policy's shape, or holds a value that cannot be used is an error, and nothing of either
+/// file is used then. The project's file may hold only rules, and may not be a link, since the
+/// agent can write it.
 pub fn read_policy(
     user_file: Option<&Path>,
     workspace: &Path,
@@ -202,60 +225,112 @@ pub fn read_policy(
 ) -> Result<Policy, PolicyError> {
     let mut policy = Policy::default();
     if let Some(path) = user_file
-        && let Some(text) = read_file(path, &mut policy.sources)?
+        && let Some(text) = read_file(path, OFlag::empty(), &mut policy.sources)?
     {
-        let file: UserFile = toml::from_str(&text).map_err(|error| PolicyError::NotValid {
-            path: path.to_owned(),
-            problem: toml_problem(&text, &error),
-        })?;
+        let file: UserFile = parse(&text, path)?;
         apply_user_file(file, path, workspace, home, &mut policy)?;
     }
     let project_path = workspace.join(PROJECT_RULES_FILE);
-    if let Some(text) = read_file(&project_path, &mut policy.sources)? {
+    if user_file.is_some_and(|user_file| same_file(user_file, &project_path)) {
+        return Ok(policy);
+    }
+    if let Some(text) = read_file(&project_path, OFlag::O_NOFOLLOW, &mut policy.sources)? {
         let file = project_file(&text, &project_path)?;
         add_rules(file.rules, &project_path, &mut policy.rules)?;
     }
     Ok(policy)
 }
 
+/// Whether two paths name one file that exists.
+fn same_file(one: &Path, other: &Path) -> bool {
+    // A path that cannot be resolved names no file that could be read twice.
+    matches!(
+        (fs::canonicalize(one), fs::canonicalize(other)),
+        (Ok(one), Ok(other)) if one == other
+    )
+}
+
 /// A file's text, or none when it does not exist. A file that was read is added to `sources`.
-fn read_file(path: &Path, sources: &mut Vec<PolicySource>) -> Result<Option<String>, PolicyError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(PolicyError::Unreadable {
-                path: path.to_owned(),
-                error,
-            });
-        }
+///
+/// The file is opened without waiting, with `flags` added, and must be a plain file, so a pipe
+/// or a device in its place is refused rather than read forever.
+fn read_file(
+    path: &Path,
+    flags: OFlag,
+    sources: &mut Vec<PolicySource>,
+) -> Result<Option<String>, PolicyError> {
+    let not_valid = |problem: &str| PolicyError::NotValid {
+        path: path.to_owned(),
+        problem: problem.to_owned(),
     };
+    let unreadable = |error| PolicyError::Unreadable {
+        path: path.to_owned(),
+        error,
+    };
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags((flags | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits())
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.raw_os_error() == Some(Errno::ELOOP as i32) => {
+            return Err(not_valid("it is a link, and this file may not be one"));
+        }
+        Err(error) => return Err(unreadable(error)),
+    };
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(not_valid("it is not a plain file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(LARGEST_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > LARGEST_FILE {
+        return Err(not_valid("it is larger than 1 MiB"));
+    }
     sources.push(PolicySource {
         path: path.to_owned(),
         sha256: sha256_hex(&bytes),
     });
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|_| PolicyError::NotValid {
-            path: path.to_owned(),
-            problem: "it is not UTF-8 text".to_owned(),
+        .map_err(|_| not_valid("it is not UTF-8 text"))
+}
+
+/// Parses a policy file's text into its shape.
+///
+/// A message names the line and the key, and leaves out the file's longer strings: serde quotes
+/// a value it refuses, and a token pasted into the wrong place would otherwise be printed.
+fn parse<T: DeserializeOwned>(text: &str, path: &Path) -> Result<T, PolicyError> {
+    let not_valid = |problem| PolicyError::NotValid {
+        path: path.to_owned(),
+        problem,
+    };
+    let table: toml::Table =
+        toml::from_str(text).map_err(|error| not_valid(toml_problem(text, &error)))?;
+    toml::from_str(text).map_err(|error| {
+        let message = type_problem(&toml::Value::Table(table), &error);
+        not_valid(match error.span() {
+            Some(span) => {
+                let line = text[..span.start].matches('\n').count() + 1;
+                format!("line {line}: {message}")
+            }
+            None => message,
         })
+    })
 }
 
 /// Parses the project's file, refusing any key at its top but the rules.
 fn project_file(text: &str, path: &Path) -> Result<ProjectFile, PolicyError> {
-    let not_valid = |error: toml::de::Error| PolicyError::NotValid {
-        path: path.to_owned(),
-        problem: toml_problem(text, &error),
-    };
-    let table: toml::Table = toml::from_str(text).map_err(not_valid)?;
+    let table: toml::Table = parse(text, path)?;
     if let Some(key) = table.keys().find(|key| *key != "rules") {
         return Err(PolicyError::ProjectFileAllows {
             path: path.to_owned(),
             key: key.clone(),
         });
     }
-    toml::from_str(text).map_err(not_valid)
+    parse(text, path)
 }
 
 fn apply_user_file(
@@ -274,20 +349,23 @@ fn apply_user_file(
     check_hosts(&file.network.allowed_hosts)
         .map_err(|problem| bad("network.allowed_hosts", problem))?;
     policy.allowed_hosts = file.network.allowed_hosts;
-    for name in &file.environment.pass {
-        check_passed_name(name).map_err(|problem| bad("environment.pass", problem))?;
+    for (index, name) in file.environment.pass.iter().enumerate() {
+        let key = format!("environment.pass[{index}]");
+        check_passed_name(name).map_err(|problem| bad(&key, problem))?;
     }
     policy.pass = file.environment.pass;
-    for hidden in &file.files.hidden {
-        let hidden = expand(hidden, home).map_err(|problem| bad("files.hidden", problem))?;
+    for (index, hidden) in file.files.hidden.iter().enumerate() {
+        let key = format!("files.hidden[{index}]");
+        let hidden = expand(hidden, home).map_err(|problem| bad(&key, problem))?;
         policy.hidden.push(hidden);
     }
     for (index, project) in file.project.into_iter().enumerate() {
         let key = |field: &str| format!("project[{index}].{field}");
         let folder = expand(&project.path, home).map_err(|problem| bad(&key("path"), problem))?;
         let mut writable = Vec::new();
-        for folder in &project.writable {
-            let folder = expand(folder, home).map_err(|problem| bad(&key("writable"), problem))?;
+        for (entry, folder) in project.writable.iter().enumerate() {
+            let entry_key = key(&format!("writable[{entry}]"));
+            let folder = expand(folder, home).map_err(|problem| bad(&entry_key, problem))?;
             writable.push(folder);
         }
         check_hosts(&project.allowed_hosts)
@@ -326,8 +404,9 @@ fn add_rules(
             from: path.to_owned(),
         });
     };
-    for frozen in rules.frozen {
-        let frozen = inside_workspace(&frozen).map_err(|problem| bad("frozen", problem))?;
+    for (index, frozen) in rules.frozen.iter().enumerate() {
+        let key = format!("frozen[{index}]");
+        let frozen = inside_workspace(frozen).map_err(|problem| bad(&key, problem))?;
         push(PolicyRule::Frozen(frozen));
     }
     check_hosts(&rules.refused_hosts).map_err(|problem| bad("refused_hosts", problem))?;
@@ -345,21 +424,25 @@ fn add_rules(
     Ok(())
 }
 
+// The checks below never quote the value they refuse: a token pasted into the wrong place
+// would otherwise be printed. The caller names the key and the entry instead.
+
 /// A path the user wrote, which must be absolute or start with `~/`, with `~` expanded.
 fn expand(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let not_absolute = || "it must be absolute or start with ~/".to_owned();
     let rest = match text.strip_prefix('~') {
         None if Path::new(text).is_absolute() => return Ok(PathBuf::from(text)),
-        None => return Err(format!("{text:?} must be absolute or start with ~/")),
+        None => return Err(not_absolute()),
         Some(rest) => rest,
     };
     let Some(home) = home else {
-        return Err(format!("{text:?} starts with ~, and HOME is not set"));
+        return Err("it starts with ~, and HOME is not set".to_owned());
     };
     match rest.strip_prefix('/') {
         Some(below) => Ok(home.join(below)),
         None if rest.is_empty() => Ok(home.to_owned()),
         // `~name` means another user's home, which Halter does not look up.
-        None => Err(format!("{text:?} must be absolute or start with ~/")),
+        None => Err(not_absolute()),
     }
 }
 
@@ -370,9 +453,9 @@ fn inside_workspace(text: &str) -> Result<PathBuf, String> {
         .components()
         .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
     if text.is_empty() || !stays_inside {
-        return Err(format!(
-            "{text:?} must be a path inside the workspace, relative to it, with no .."
-        ));
+        return Err(
+            "it must be a path inside the workspace, relative to it, with no ..".to_owned(),
+        );
     }
     Ok(path.to_owned())
 }
@@ -397,14 +480,16 @@ fn check_words(words: &[String]) -> Result<(), String> {
 /// credential's.
 fn check_passed_name(name: &str) -> Result<(), String> {
     if !is_variable_name(name) {
-        return Err(format!(
-            "{name:?} is not a variable name: capital letters, digits and '_', in short words"
-        ));
+        return Err(
+            "it is not a variable name: capital letters, digits and '_', in short words".to_owned(),
+        );
     }
+    // A name of that shape is safe to print: a pasted token has small letters or long runs.
     let singular = name.strip_suffix('S').unwrap_or(name);
     if CREDENTIAL_ENDINGS
         .iter()
         .any(|ending| singular.ends_with(ending))
+        || CREDENTIAL_NAMES.contains(&name)
     {
         return Err(format!(
             "{name} reads like a credential; grant it to one session with --grant {name}"
@@ -450,6 +535,10 @@ mod tests {
             "DB_PASSWORD",
             "PGPASSWD",
             "GCP_CREDENTIALS",
+            "NPM_AUTH",
+            "GH_PAT",
+            "SESSION_COOKIE",
+            "SSH_AUTH_SOCK",
         ] {
             let problem = check_passed_name(name).unwrap_err();
             assert!(problem.contains(&format!("--grant {name}")), "{problem}");

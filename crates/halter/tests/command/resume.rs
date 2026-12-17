@@ -156,12 +156,22 @@ fn resume_with_no_prompt_after_an_ended_prompt_says_how_it_ended() {
 }
 
 #[test]
-fn a_policy_file_broken_after_the_run_stops_the_resume_and_writes_nothing() {
+fn a_policy_file_broken_after_the_run_stops_the_resume_before_the_record_is_touched() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
     let scratch = Scratch::new(&server.base_url);
-    let first = output(scratch.run(TASK, &[]));
-    assert_eq!(first.status.code(), Some(0));
-    let lines_before = scratch.lines().len();
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    let record = scratch
+        .sessions()
+        .join(scratch.session_id())
+        .join("record.jsonl");
+    // A torn last line, which opening the record would cut.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&record)
+        .unwrap()
+        .write_all(b"{\"seq\":9")
+        .unwrap();
+    let before = fs::read(&record).unwrap();
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
     fs::write(&policy, "[rules]\nrefuse = [[]]\n").unwrap();
@@ -171,7 +181,7 @@ fn a_policy_file_broken_after_the_run_stops_the_resume_and_writes_nothing() {
     assert_eq!(second.status.code(), Some(2));
     let line = last_error_line(&second);
     assert!(line.contains("rules.refuse"), "{line}");
-    assert_eq!(scratch.lines().len(), lines_before);
+    assert_eq!(fs::read(&record).unwrap(), before);
 }
 
 #[test]

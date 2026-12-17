@@ -143,11 +143,24 @@ fn a_wrong_type_or_bad_syntax_stops() {
 #[test]
 fn a_file_that_exists_and_cannot_be_read_stops() {
     let scratch = Scratch::new();
-    // A folder in the file's place cannot be read as a file, whoever runs the test.
-    fs::create_dir_all(scratch.user_file()).unwrap();
+    // A file in the place of the folder that should hold it makes the open fail, whoever runs
+    // the test.
+    fs::write(scratch.user_file().parent().unwrap(), "").unwrap();
 
     let error = scratch.read().unwrap_err();
     assert!(matches!(error, PolicyError::Unreadable { .. }), "{error}");
+}
+
+#[test]
+fn a_folder_in_place_of_the_file_is_refused() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.user_file()).unwrap();
+
+    let error = scratch.read().unwrap_err();
+    assert!(
+        error.to_string().contains("it is not a plain file"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -239,16 +252,16 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
     let scratch = Scratch::new();
     for (text, key) in [
         (
-            "[environment]\npass = [\"GITHUB_TOKEN\"]\n",
-            "environment.pass",
+            "[environment]\npass = [\"PATH\", \"GITHUB_TOKEN\"]\n",
+            "environment.pass[1]",
         ),
-        ("[files]\nhidden = [\"notes\"]\n", "files.hidden"),
+        ("[files]\nhidden = [\"notes\"]\n", "files.hidden[0]"),
         ("[[project]]\npath = \"code/shop\"\n", "project[0].path"),
         (
             "[[project]]\npath = \"~/code/x\"\nwritable = [\"data\"]\n",
-            "project[0].writable",
+            "project[0].writable[0]",
         ),
-        ("[rules]\nfrozen = [\"../outside\"]\n", "rules.frozen"),
+        ("[rules]\nfrozen = [\"../outside\"]\n", "rules.frozen[0]"),
         ("[rules]\nrefuse = [[]]\n", "rules.refuse"),
         ("[rules]\nask = [[\"make\", \"\"]]\n", "rules.ask"),
         (
@@ -275,4 +288,76 @@ fn a_bad_rule_in_the_project_file_stops_too() {
         matches!(&error, PolicyError::BadValue { path, .. } if *path == scratch.project_file()),
         "{error}"
     );
+}
+
+#[test]
+fn a_refused_value_is_not_quoted_in_the_message() {
+    let scratch = Scratch::new();
+    let pasted = "sk-example-0123456789abcdef";
+    for text in [
+        format!("[environment]\npass = [\"{pasted}\"]\n"),
+        format!("[files]\nhidden = [\"{pasted}\"]\n"),
+        format!("sandbox = \"{pasted}\"\n"),
+        format!("[network]\nallowed_hosts = \"{pasted}\"\n"),
+        format!("[rules]\nfrozen = [\"/{pasted}\"]\n"),
+    ] {
+        scratch.write_user(&text);
+        let message = scratch.read().unwrap_err().to_string();
+        assert!(!message.contains(pasted), "{message}");
+    }
+}
+
+#[test]
+fn a_pipe_or_a_link_in_place_of_the_project_file_is_refused_without_waiting() {
+    let scratch = Scratch::new();
+    nix::unistd::mkfifo(&scratch.project_file(), nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let error = scratch.read().unwrap_err();
+    assert!(
+        error.to_string().contains("it is not a plain file"),
+        "{error}"
+    );
+
+    fs::remove_file(scratch.project_file()).unwrap();
+    let elsewhere = scratch.0.join("rules.toml");
+    fs::write(&elsewhere, "[rules]\nask = [[\"make\"]]\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, scratch.project_file()).unwrap();
+    let error = scratch.read().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("it is a link, and this file may not be one"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_user_file_may_be_a_link() {
+    let scratch = Scratch::new();
+    let kept = scratch.0.join("dotfiles-policy.toml");
+    fs::write(&kept, "[network]\nallowed_hosts = [\"pypi.org\"]\n").unwrap();
+    fs::create_dir_all(scratch.user_file().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&kept, scratch.user_file()).unwrap();
+
+    assert_eq!(scratch.read().unwrap().allowed_hosts, ["pypi.org"]);
+}
+
+#[test]
+fn a_file_past_one_mib_is_refused() {
+    let scratch = Scratch::new();
+    scratch.write_user(&format!("# {}\n", "x".repeat(1024 * 1024)));
+
+    let error = scratch.read().unwrap_err();
+    assert!(error.to_string().contains("larger than 1 MiB"), "{error}");
+}
+
+#[test]
+fn with_the_home_folder_as_the_workspace_the_users_file_is_read_once() {
+    let scratch = Scratch::new();
+    // The user's file is `~/.halter/policy.toml`, the same path as the project file of a
+    // workspace at `~`.
+    scratch.write_user("[network]\nallowed_hosts = [\"pypi.org\"]\n");
+
+    let policy = scratch.read_for(&scratch.home()).unwrap();
+    assert_eq!(policy.allowed_hosts, ["pypi.org"]);
+    assert_eq!(policy.sources.len(), 1);
 }

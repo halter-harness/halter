@@ -39,6 +39,13 @@ pub(crate) fn policy_path() -> Option<PathBuf> {
     halter_home().ok().map(|home| home.join("policy.toml"))
 }
 
+/// The user's home folder, from `HOME`, or none when it is unset or empty.
+pub(crate) fn home_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Halter's home folder, from the environment.
 fn halter_home() -> Result<PathBuf, String> {
     choose(std::env::var_os("HALTER_HOME"), std::env::var_os("HOME"))

@@ -324,7 +324,7 @@ pub(crate) fn is_amount(value: f64) -> bool {
 /// toml's message for a value of the wrong type, with the profile's longer string values taken
 /// out. serde quotes the value it refused, and a key pasted into the wrong field would otherwise
 /// be printed.
-fn type_problem(profile: &toml::Value, error: &toml::de::Error) -> String {
+pub(crate) fn type_problem(profile: &toml::Value, error: &toml::de::Error) -> String {
     let mut strings = Vec::new();
     collect_strings(profile, &mut strings);
     strings
