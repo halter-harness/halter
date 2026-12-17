@@ -52,8 +52,8 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
     !(unique_local || link_local || site_local || multicast || teredo || local_nat64)
 }
 
-/// The IPv4 address an IPv6 address carries, in the forms that reach it: mapped, compatible
-/// (which also holds `::` and `::1`), NAT64 and 6to4.
+/// The IPv4 address an IPv6 address carries, in the forms that reach it: mapped, translated,
+/// compatible (which also holds `::` and `::1`), NAT64 and 6to4.
 fn wrapped_v4(segments: [u16; 8]) -> Option<Ipv4Addr> {
     let from = |high: u16, low: u16| {
         let [a, b] = high.to_be_bytes();
@@ -61,10 +61,18 @@ fn wrapped_v4(segments: [u16; 8]) -> Option<Ipv4Addr> {
         Ipv4Addr::new(a, b, c, d)
     };
     match segments {
-        [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0x0064, 0xff9b, 0, 0, 0, 0, high, low] => {
-            Some(from(high, low))
-        }
-        [0x2002, high, low, ..] => Some(from(high, low)),
+        [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
+        | [0, 0, 0, 0, 0xffff, 0, high, low]
+        | [0x0064, 0xff9b, 0, 0, 0, 0, high, low]
+        | [0x2002, high, low, ..] => Some(from(high, low)),
         _ => None,
+    }
+}
+
+/// The IPv4 address `address` reaches when it is an IPv6 form that wraps one, else `address`.
+pub(crate) fn reached_address(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(v6) => wrapped_v4(v6.segments()).map_or(address, IpAddr::V4),
+        IpAddr::V4(_) => address,
     }
 }

@@ -223,7 +223,15 @@ async fn a_name_that_resolves_to_a_refused_address_is_refused() {
     .await;
     let (other, _) = check(&rule, &connect("api.example.com:443"), &["198.51.100.1"]).await;
 
+    let (mapped, _) = check(
+        &rule,
+        &connect("api.example.com:443"),
+        &["::ffff:203.0.113.7"],
+    )
+    .await;
+
     assert_eq!(result, Err(HostRefusal::Rule));
+    assert_eq!(mapped, Err(HostRefusal::Rule));
     assert!(other.is_ok());
 }
 
@@ -343,6 +351,7 @@ fn addresses_off_the_public_internet_are_not_public() {
         "::1",
         "::ffff:127.0.0.1",
         "::ffff:10.0.0.1",
+        "::ffff:0:127.0.0.1",
         "::10.0.0.1",
         "64:ff9b::a00:1",
         "64:ff9b:1::1",

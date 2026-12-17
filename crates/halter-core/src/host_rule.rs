@@ -5,7 +5,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 
 use crate::network_use::HostRefusal;
-use crate::public_address::is_public;
+use crate::public_address::{is_public, reached_address};
 use crate::request_target::{Target, TargetHost, read_host, split_port};
 
 /// The allowed and refused hosts of a session's policy, read once when the proxy starts.
@@ -106,11 +106,13 @@ impl HostRule {
             return Err(HostRefusal::PrivateAddress);
         }
         let refused_address = |&address: &IpAddr| {
-            let resolved = Target {
-                host: TargetHost::Address(address),
-                ..target.clone()
-            };
-            self.refused.iter().any(|entry| entry.refuses(&resolved))
+            [address, reached_address(address)].into_iter().any(|form| {
+                let resolved = Target {
+                    host: TargetHost::Address(form),
+                    ..target.clone()
+                };
+                self.refused.iter().any(|entry| entry.refuses(&resolved))
+            })
         };
         if addresses.iter().any(refused_address) {
             return Err(HostRefusal::Rule);
