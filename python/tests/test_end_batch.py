@@ -79,10 +79,11 @@ def test_every_job_is_uploaded_and_then_the_named_server_is_deleted(
     (jobs / "not-a-job").mkdir()
     uploaded: list[str] = []
 
-    deleted = end_batch(jobs, server(api), lambda job: uploaded.append(job.name) or 0)
+    ended = end_batch(jobs, server(api), lambda job: uploaded.append(job.name) or 0)
 
     assert uploaded == ["checks-a", "checks-b"]
-    assert deleted == "11111111-aaaa"
+    assert ended.server_id == "11111111-aaaa"
+    assert ended.unfinished == []
     assert fake.requests == [
         ("GET", f"/baremetal/v1/zones/{ZONE}/servers?name={NAME}", SECRET),
         ("DELETE", f"/baremetal/v1/zones/{ZONE}/servers/11111111-aaaa", SECRET),
@@ -151,6 +152,33 @@ def test_a_missing_jobs_folder_is_refused(tmp_path: Path):
         job_folders(tmp_path / "jobs")
 
 
+def test_a_jobs_folder_with_no_job_keeps_the_server(
+    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+):
+    fake, api = scaleway
+    jobs = make_jobs(tmp_path)
+    (jobs / "not-a-job").mkdir()
+
+    with pytest.raises(Refused, match="holds no job folder"):
+        end_batch(jobs, server(api), lambda job: 0)
+
+    assert fake.requests == []
+
+
+def test_trials_without_a_result_are_named_as_lost(
+    tmp_path: Path, scaleway: tuple[FakeScaleway, str]
+):
+    _, api = scaleway
+    jobs = make_jobs(tmp_path, "checks-a")
+    for trial in ("task-1__done", "task-2__running"):
+        (jobs / "checks-a" / trial).mkdir()
+    (jobs / "checks-a" / "task-1__done" / "result.json").write_text("{}")
+
+    ended = end_batch(jobs, server(api), lambda job: 0)
+
+    assert ended.unfinished == ["checks-a/task-2__running"]
+
+
 def test_the_command_keeps_the_server_when_a_setting_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
@@ -158,7 +186,7 @@ def test_the_command_keeps_the_server_when_a_setting_is_missing(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SCW_DEFAULT_ZONE", ZONE)
 
-    status = main([str(make_jobs(tmp_path))])
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
 
     assert status == 1
     assert capsys.readouterr().err == (
@@ -181,11 +209,12 @@ def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_serve
     harbor.chmod(0o755)
     monkeypatch.setattr("sys.executable", str(bin_folder / "python"))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    monkeypatch.setenv("HALTER_SCALEWAY_API", api)
+    monkeypatch.setattr("halter_harness.end_batch.SCALEWAY_API", api)
     monkeypatch.setenv("SCW_SECRET_KEY", SECRET)
     monkeypatch.setenv("SCW_DEFAULT_ZONE", ZONE)
     monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
     jobs = make_jobs(tmp_path, "checks-a")
+    (jobs / "checks-a" / "task-1__running").mkdir()
 
     status = main([str(jobs)])
 
@@ -193,5 +222,6 @@ def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_serve
     assert calls.read_text() == f"upload {jobs / 'checks-a'} --private\n"
     assert capsys.readouterr().out == (
         "halter-end-batch: jobs uploaded, server 11111111-aaaa deleted\n"
+        "halter-end-batch: unfinished, not uploaded: checks-a/task-1__running\n"
     )
     assert [method for method, _, _ in fake.requests] == ["GET", "DELETE"]

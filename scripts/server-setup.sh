@@ -41,7 +41,9 @@ if [ ! -s "$settings" ]; then
   chmod 700 "$settings_folder"
   read -rp "Scaleway zone of this server, such as fr-par-2: " zone
   read -rp "This server's name in the Scaleway console: " name
-  read -rsp "Scaleway secret key (not shown): " secret_key
+  # Sandboxes run commands a model wrote on this machine, so the key kept here belongs to an
+  # application whose only rights are Elastic Metal in this project.
+  read -rsp "Secret key of the Elastic Metal-only Scaleway application (not shown): " secret_key
   echo
   (
     umask 077

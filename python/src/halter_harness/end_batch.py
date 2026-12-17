@@ -3,7 +3,9 @@
 The server is billed by the hour until it is deleted, and nobody may be watching when a batch
 ends. So the batch's last command, and a timer set as the batch starts, both run this. It
 uploads every job folder privately first, and deletes the server only when every upload worked,
-since deleting it also deletes the only other copy of the jobs.
+since deleting it also deletes the only other copy of the jobs. Harbor uploads a trial only once
+it has a result, so a trial still running when the timer fires is lost with the server. Its
+folder is named in the output, since a resume would run it again.
 """
 
 import argparse
@@ -21,6 +23,9 @@ SCALEWAY_API = "https://api.scaleway.com"
 
 # Harbor writes this file in every job folder it starts.
 JOB_CONFIG_FILE = "config.json"
+
+# Harbor writes this file in a trial's folder when the trial ends.
+RESULT_FILE = "result.json"
 
 # Long enough for a slow API, short enough that a timer run doesn't hang for good.
 HTTP_SECONDS = 60
@@ -51,10 +56,23 @@ def harbor_upload(job: Path) -> int:
 
 
 def job_folders(jobs: Path) -> list[Path]:
-    """Return the folders under `jobs` that Harbor started a job in, by name."""
+    """Return the folders under `jobs` that Harbor started a job in, by name, and refuse none."""
     if not jobs.is_dir():
         raise Refused(f"{jobs} is not a folder")
-    return sorted(path.parent for path in jobs.glob(f"*/{JOB_CONFIG_FILE}"))
+    found = sorted(path.parent for path in jobs.glob(f"*/{JOB_CONFIG_FILE}"))
+    if not found:
+        raise Refused(f"{jobs} holds no job folder")
+    return found
+
+
+def unfinished_trials(jobs: Sequence[Path]) -> list[str]:
+    """Return each trial folder, as job/trial, that has no result yet."""
+    return [
+        f"{job.name}/{trial.name}"
+        for job in jobs
+        for trial in sorted(job.iterdir())
+        if trial.is_dir() and not (trial / RESULT_FILE).is_file()
+    ]
 
 
 def upload_all(jobs: Sequence[Path], upload: Uploader) -> None:
@@ -99,10 +117,20 @@ def delete_server(server: Server) -> str:
     return found
 
 
-def end_batch(jobs: Path, server: Server, upload: Uploader) -> str:
-    """Upload every job folder under `jobs`, then delete the server and return its id."""
-    upload_all(job_folders(jobs), upload)
-    return delete_server(server)
+@dataclass(frozen=True)
+class Ended:
+    """What a deleted server left behind."""
+
+    server_id: str
+    unfinished: list[str]
+
+
+def end_batch(jobs: Path, server: Server, upload: Uploader) -> Ended:
+    """Upload every job folder under `jobs`, then delete the server and say what was lost."""
+    folders = job_folders(jobs)
+    unfinished = unfinished_trials(folders)
+    upload_all(folders, upload)
+    return Ended(server_id=delete_server(server), unfinished=unfinished)
 
 
 def _server_from_environment() -> Server:
@@ -111,7 +139,7 @@ def _server_from_environment() -> Server:
     if missing:
         raise Refused(f"not set: {', '.join(missing)}")
     return Server(
-        api=os.environ.get("HALTER_SCALEWAY_API", SCALEWAY_API),
+        api=SCALEWAY_API,
         zone=os.environ["SCW_DEFAULT_ZONE"],
         name=os.environ["HALTER_SERVER_NAME"],
         secret_key=os.environ["SCW_SECRET_KEY"],
@@ -124,11 +152,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("jobs", type=Path, help="the folder Harbor writes job folders into")
     arguments = parser.parse_args(argv)
     try:
-        deleted = end_batch(arguments.jobs, _server_from_environment(), harbor_upload)
+        ended = end_batch(arguments.jobs, _server_from_environment(), harbor_upload)
     except Refused as refusal:
         print(f"halter-end-batch: server kept: {refusal}", file=sys.stderr)
         return 1
-    print(f"halter-end-batch: jobs uploaded, server {deleted} deleted")
+    print(f"halter-end-batch: jobs uploaded, server {ended.server_id} deleted")
+    if ended.unfinished:
+        print(f"halter-end-batch: unfinished, not uploaded: {', '.join(ended.unfinished)}")
     return 0
 
 
