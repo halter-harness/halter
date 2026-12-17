@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -140,7 +139,19 @@ impl Bubblewrap {
     ///
     /// Paths are looked at now, for this command: a hidden path that does not exist is
     /// skipped, and a protected path that does not exist is blocked at its first missing part.
-    pub fn start(&self, grace_ms: u128) -> BubblewrapStart {
+    ///
+    /// Fails, saying why, when the workspace's `.git` folder holds a `commondir` file. Git
+    /// never makes one there, and it would point Git outside the sandbox at another folder's
+    /// settings and hooks, so it is left for the user to look at and remove.
+    pub fn start(&self, grace_ms: u128) -> Result<BubblewrapStart, String> {
+        let pointer = self.rules.workspace.join(GIT_COMMON_FOLDER_FILE);
+        if fs::symlink_metadata(&pointer).is_ok() {
+            return Err(format!(
+                "{} exists: a command may have made it to point Git at settings and hooks of its \
+                 own, so no command runs until it is looked at and removed",
+                pointer.display()
+            ));
+        }
         let mounts = mounts(&self.rules);
         let leftovers = mounts
             .iter()
@@ -167,11 +178,11 @@ impl Bubblewrap {
         arguments.push("sandbox-entry".into());
         arguments.push(format!("--grace-ms={grace_ms}").into());
         arguments.push("--".into());
-        BubblewrapStart {
+        Ok(BubblewrapStart {
             arguments,
             leftovers,
             undone,
-        }
+        })
     }
 }
 
@@ -186,73 +197,47 @@ impl BubblewrapStart {
     /// nothing may be made. Call it once the command and everything it started have ended.
     ///
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
-    /// file a person made at that path since is kept. Fails, saying which path, when something
-    /// the command made cannot be removed: that path would then point Git at the command's
-    /// own settings.
-    pub fn restore_protected(&self) -> Result<(), String> {
+    /// file a person made at that path since is kept. Something the command made that cannot
+    /// be removed stays, and the next start refuses to run while it is there.
+    pub fn restore_protected(&self) {
+        for path in self.leftovers.iter().chain(&self.undone) {
+            open_parent_to_owner(path);
+        }
         for path in &self.leftovers {
             remove_if_left_over(path);
         }
         for path in &self.undone {
-            remove_made(path)
-                .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
+            remove_made(path);
         }
-        Ok(())
     }
 }
 
 /// Removes whatever is at `path`. A link is removed itself, never what it points at.
-///
-/// The command could have taken the write permission off the folder holding `path`, or off
-/// folders it made there, which it owns as Halter does. Those permissions are given back to
-/// their owner first.
-fn remove_made(path: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        // A `.git` that is a file, as in a linked worktree, has nothing under it.
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(());
-        }
-        Err(error) => return Err(error),
+fn remove_made(path: &Path) {
+    // A failure leaves the path for the next start to refuse.
+    let _ = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(_) => Ok(()),
     };
-    if let Some(parent) = path.parent() {
-        let parent_metadata = fs::symlink_metadata(parent)?;
-        open_to_owner(parent, &parent_metadata)?;
-    }
-    if metadata.is_dir() {
-        open_folders_to_owner(path)?;
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
 }
 
-/// Gives the owner of every folder under `folder`, and of `folder` itself, read, write and
-/// search permission. Links are not followed.
-fn open_folders_to_owner(folder: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(folder)?;
-    if !metadata.is_dir() {
-        return Ok(());
-    }
-    open_to_owner(folder, &metadata)?;
-    for entry in fs::read_dir(folder)? {
-        open_folders_to_owner(&entry?.path())?;
-    }
-    Ok(())
-}
-
-/// Adds read, write and search permission for the owner to the folder at `path`.
-fn open_to_owner(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+/// Gives the owner of the folder holding `path` read, write and search permission back.
+///
+/// A command can take them off a folder it may write, which it owns as Halter does, so that
+/// what it made there cannot be removed after it.
+fn open_parent_to_owner(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let Ok(metadata) = fs::symlink_metadata(parent) else {
+        return;
+    };
     let mode = metadata.permissions().mode();
-    if !metadata.is_dir() || mode & 0o700 == 0o700 {
-        return Ok(());
+    if metadata.is_dir() && mode & 0o700 != 0o700 {
+        // A failure shows as the removal failing next.
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(mode | 0o700));
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))
 }
 
 /// Removes `path` when it is a file bubblewrap left, and says whether it did.
@@ -364,7 +349,7 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
         };
         // A file on the way, such as the `.git` file of a linked worktree, has nothing under
         // it. It names where Git finds its settings, so it is kept read-only itself.
-        if !metadata.is_dir() {
+        if metadata.is_file() {
             mounts.push(Mount::Protected(folder));
             return mounts;
         }
@@ -375,10 +360,11 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
         }
     }
     remove_stale_leftover(rules, path);
-    if fs::symlink_metadata(path).is_ok() {
-        mounts.push(Mount::Protected(path.to_owned()));
-    } else if *path == rules.workspace.join(GIT_COMMON_FOLDER_FILE) {
+    // `start` refuses to run while Git's pointer exists, so it is always undone after.
+    if *path == rules.workspace.join(GIT_COMMON_FOLDER_FILE) {
         mounts.push(Mount::Undone(path.to_owned()));
+    } else if fs::symlink_metadata(path).is_ok() {
+        mounts.push(Mount::Protected(path.to_owned()));
     } else {
         mounts.push(Mount::Blocked(path.to_owned()));
     }
@@ -559,9 +545,9 @@ mod tests {
         let mut rules = rules(&scratch.0);
         rules.protected = vec![scratch.0.join(".git/hooks")];
         let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules);
-        let before = bubblewrap.start(1);
+        let before = bubblewrap.start(1).unwrap();
         fs::create_dir_all(scratch.0.join(".git/hooks")).unwrap();
-        let after = bubblewrap.start(1);
+        let after = bubblewrap.start(1).unwrap();
         assert_eq!(before.leftovers, [scratch.0.join(".git")]);
         assert_eq!(after.leftovers, Vec::<PathBuf>::new());
     }

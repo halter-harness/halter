@@ -350,15 +350,31 @@ async fn a_command_cannot_keep_a_git_pointer_by_locking_the_git_folder() {
     let mut shell = scratch.sandboxed_with(&rules);
     for command in [
         "echo ../elsewhere > .git/commondir; chmod 555 .git",
-        "mkdir -p .git/commondir/inner; chmod 0 .git/commondir/inner .git/commondir; chmod 555 .git",
+        "echo ../elsewhere > .git/commondir; chmod 000 .git",
+        "echo ../elsewhere > .git/commondir; chmod 600 .git",
+        "mkdir -p .git/commondir/inner; chmod 555 .git",
     ] {
         let run = run(&mut shell, command).await;
         assert_eq!(run.ending, Ending::Exited(0), "{command}: {}", run.output);
-        assert!(
-            fs::symlink_metadata(scratch.path("work/.git/commondir")).is_err(),
-            "{command}"
-        );
+        for left in ["commondir", "modules", "worktrees"] {
+            let path = scratch.path("work/.git").join(left);
+            assert!(fs::symlink_metadata(&path).is_err(), "{command}: {left}");
+        }
     }
+}
+
+#[tokio::test]
+async fn no_command_runs_while_a_git_pointer_is_in_the_git_folder() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/.git/commondir"), "../elsewhere\n").unwrap();
+    let rules = rules_with_git_pointers(&scratch);
+    let run = run(&mut scratch.sandboxed_with(&rules), "touch ran").await;
+    assert!(
+        matches!(&run.ending, Ending::CouldNotStart(why) if why.contains("commondir")),
+        "{:?}",
+        run.ending
+    );
+    assert!(!scratch.path("work/ran").exists());
 }
 
 #[tokio::test]
