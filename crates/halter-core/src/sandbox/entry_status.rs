@@ -1,13 +1,22 @@
-//! The line the program inside a Linux sandbox writes to say how bash ended.
+//! What the program inside a Linux sandbox writes on its status pipe, and how Halter reads it.
 //!
 //! bubblewrap reports a death by signal as exit status 128 plus the signal, so a command that
 //! ran `exit 143` and one stopped by SIGTERM look the same from outside. The program inside
-//! sees bash's real wait status and writes it as one of these lines.
-//!
-//! bubblewrap's own first process inside the sandbox holds the status pipe too, and a command
-//! can open it through `/proc/1/fd/2` and write a line of its own. So each line starts with a
-//! key Halter makes for that one command and hands only to the program inside, and a line
-//! without the key is not a status.
+//! sees bash's real wait status and writes it on a pipe of its own. bubblewrap's first process
+//! inside the sandbox closes every file but the standard three, so this pipe and the stop pipe
+//! are held inside only by the program, which no command can look into. A command can write
+//! to bubblewrap's standard error, so nothing on it is taken for a status.
+
+/// The file number the status pipe has in the program inside: it writes, Halter reads.
+pub const STATUS_PIPE: i32 = 3;
+
+/// The file number the stop pipe has in the program inside: Halter closes its end to ask for
+/// a stop, and the kernel closes it when Halter dies.
+pub const STOP_PIPE: i32 = 4;
+
+/// The line written before bash starts, so a sandbox that ends with no status is known to have
+/// run its command.
+pub const STARTED_LINE: &str = "started\n";
 
 /// How bash ended inside a sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,30 +28,54 @@ pub enum EntryStatus {
 }
 
 impl EntryStatus {
-    /// The line that carries this status under `key`, ending in a line break.
-    pub fn line(self, key: &str) -> String {
+    /// The line that carries this status, ending in a line break.
+    pub fn line(self) -> String {
         match self {
-            EntryStatus::Exited(code) => format!("{key} exited {code}\n"),
-            EntryStatus::Signalled(signal) => format!("{key} signalled {signal}\n"),
+            EntryStatus::Exited(code) => format!("exited {code}\n"),
+            EntryStatus::Signalled(signal) => format!("signalled {signal}\n"),
         }
-    }
-
-    /// Reads the status written under `key` from everything written to the status pipe.
-    ///
-    /// The program inside writes the status last, so the status is the last line that starts
-    /// with the key. A text with no such line is a message from bubblewrap or from the program
-    /// inside, such as why the sandbox could not be set up, and comes back as the error,
-    /// trimmed. Nothing written at all comes back as an empty error.
-    pub fn read(text: &str, key: &str) -> Result<EntryStatus, String> {
-        let text = text.trim_end();
-        text.rsplit('\n')
-            .filter_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
-            .find_map(parse_line)
-            .ok_or_else(|| text.to_owned())
     }
 }
 
-fn parse_line(line: &str) -> Option<EntryStatus> {
+/// Everything the status pipe said about one sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryReport {
+    /// Nothing: the program inside never got as far as starting bash.
+    NotStarted,
+    /// bash started, and no status followed: the program inside was killed.
+    Started,
+    /// bash could not be started, for this reason.
+    Failed(String),
+    /// bash ended this way.
+    Ended(EntryStatus),
+}
+
+impl EntryReport {
+    /// The line that says bash could not be started, ending in a line break.
+    pub fn failed_line(reason: &str) -> String {
+        format!("failed {}\n", reason.replace('\n', " "))
+    }
+
+    /// Reads everything written to the status pipe. The last line that is an end or a failure
+    /// wins; a line of another shape is skipped.
+    pub fn read(text: &str) -> EntryReport {
+        let mut report = EntryReport::NotStarted;
+        for line in text.lines() {
+            if line == STARTED_LINE.trim_end() {
+                if report == EntryReport::NotStarted {
+                    report = EntryReport::Started;
+                }
+            } else if let Some(reason) = line.strip_prefix("failed ") {
+                report = EntryReport::Failed(reason.to_owned());
+            } else if let Some(status) = parse_status(line) {
+                report = EntryReport::Ended(status);
+            }
+        }
+        report
+    }
+}
+
+fn parse_status(line: &str) -> Option<EntryStatus> {
     let (kind, number) = line.split_once(' ')?;
     let number: i32 = number.parse().ok()?;
     match kind {
@@ -56,8 +89,6 @@ fn parse_line(line: &str) -> Option<EntryStatus> {
 mod tests {
     use super::*;
 
-    const KEY: &str = "0a1b2c";
-
     #[test]
     fn a_status_reads_back_as_itself() {
         for status in [
@@ -65,52 +96,38 @@ mod tests {
             EntryStatus::Exited(143),
             EntryStatus::Signalled(15),
         ] {
-            assert_eq!(EntryStatus::read(&status.line(KEY), KEY), Ok(status));
+            let text = format!("{STARTED_LINE}{}", status.line());
+            assert_eq!(EntryReport::read(&text), EntryReport::Ended(status));
         }
     }
 
     #[test]
-    fn a_message_from_bubblewrap_is_the_error() {
-        let text = "bwrap: setting up uid map: Permission denied\n";
-        assert_eq!(
-            EntryStatus::read(text, KEY),
-            Err("bwrap: setting up uid map: Permission denied".to_owned())
+    fn nothing_written_is_not_started() {
+        assert_eq!(EntryReport::read(""), EntryReport::NotStarted);
+    }
+
+    #[test]
+    fn a_start_with_no_end_is_started() {
+        assert_eq!(EntryReport::read(STARTED_LINE), EntryReport::Started);
+    }
+
+    #[test]
+    fn a_failure_reads_back_on_one_line() {
+        let text = format!(
+            "{STARTED_LINE}{}",
+            EntryReport::failed_line("no bash\nhere")
         );
-    }
-
-    #[test]
-    fn a_warning_before_the_status_leaves_the_status() {
-        let text = "bwrap: a warning\n0a1b2c exited 3\n";
-        assert_eq!(EntryStatus::read(text, KEY), Ok(EntryStatus::Exited(3)));
-    }
-
-    #[test]
-    fn a_line_after_the_status_leaves_the_status() {
-        let text = "0a1b2c exited 3\nexited 0\n";
-        assert_eq!(EntryStatus::read(text, KEY), Ok(EntryStatus::Exited(3)));
-    }
-
-    #[test]
-    fn a_status_without_the_key_is_not_a_status() {
-        for text in ["exited 0\n", "ffffff exited 0\n", "0a1b2cexited 0\n"] {
-            assert_eq!(
-                EntryStatus::read(text, KEY),
-                Err(text.trim_end().to_owned()),
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn nothing_written_is_an_empty_error() {
-        assert_eq!(EntryStatus::read("", KEY), Err(String::new()));
+        assert_eq!(
+            EntryReport::read(&text),
+            EntryReport::Failed("no bash here".to_owned())
+        );
     }
 
     #[test]
     fn a_line_of_another_shape_is_not_a_status() {
         for line in ["exited", "exited x", "stopped 9", "exited 1 2"] {
-            let text = format!("{KEY} {line}");
-            assert!(EntryStatus::read(&text, KEY).is_err(), "{line}");
+            let text = format!("{STARTED_LINE}{line}\n");
+            assert_eq!(EntryReport::read(&text), EntryReport::Started, "{line}");
         }
     }
 }

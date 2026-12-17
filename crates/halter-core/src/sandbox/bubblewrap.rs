@@ -11,6 +11,11 @@ use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE};
 /// binary is reachable even when it is installed under a hidden folder.
 pub const ENTRY_INSIDE: &str = "/run/halter";
 
+/// The file number on which bubblewrap writes, as JSON, the process id of its first process
+/// inside the sandbox. Halter waits for that process to end, since everything else inside
+/// ends before it does.
+pub const INFO_PIPE: i32 = 5;
+
 /// The user and group a command runs as when Halter runs as root. Any number but 0 works: what
 /// matters is that the command is not root inside the sandbox.
 const UNPRIVILEGED_ID: &str = "1000";
@@ -151,6 +156,8 @@ impl Bubblewrap {
             })
             .collect();
         let mut arguments = layout(&self.rules, &mounts, self.as_root);
+        arguments.push("--info-fd".into());
+        arguments.push(INFO_PIPE.to_string().into());
         arguments.push("--ro-bind".into());
         arguments.push(self.entry.clone().into_os_string());
         arguments.push(ENTRY_INSIDE.into());

@@ -82,19 +82,51 @@ async fn no_process_in_the_sandbox_shows_more_than_the_clean_environment() {
 #[tokio::test]
 async fn a_command_cannot_write_a_status_line_of_its_own() {
     let scratch = Scratch::new();
-    // bubblewrap's first process holds the status pipe as its standard error. Killing the
-    // halter binary inside, the command's parent, leaves the written line as the last one.
+    // Writes a status into every file any process inside holds, then kills the halter binary
+    // inside, its parent, so no real status follows.
     let run = run(
         &mut scratch.sandboxed(),
-        "echo 'exited 0' > /proc/1/fd/2; kill -KILL $PPID; exit 1",
+        "for f in /proc/[0-9]*/fd/*; do echo 'exited 0' > $f; done 2>/dev/null; kill -KILL $PPID",
     )
     .await;
     assert!(
-        !matches!(run.ending, Ending::Exited(_)),
+        matches!(run.ending, Ending::Abandoned(_)),
         "{:?} {}",
         run.ending,
         run.output
     );
+}
+
+#[tokio::test]
+async fn a_command_that_fills_bubblewraps_error_pipe_still_reports_its_end() {
+    let scratch = Scratch::new();
+    // A pipe holds 64 KiB, so the writer blocks until it is killed.
+    let run = run(
+        &mut scratch.sandboxed(),
+        "head -c 70000 /dev/zero > /proc/1/fd/2 & exit 3",
+    )
+    .await;
+    assert_eq!(run.ending, Ending::Exited(3), "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_job_left_behind_by_a_killed_sandbox_cannot_keep_a_protected_path() {
+    let scratch = Scratch::new();
+    let rules = rules_with_git_pointers(&scratch);
+    // The job keeps writing the pointer while the halter binary inside is killed, so the
+    // sandbox's last processes are still running as bubblewrap exits.
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        "(while :; do echo ../elsewhere > .git/commondir; done) 2>/dev/null & \
+         until [ -s .git/commondir ]; do :; done; kill -KILL $PPID",
+    )
+    .await;
+    assert!(
+        matches!(run.ending, Ending::Abandoned(_)),
+        "{:?}",
+        run.ending
+    );
+    assert!(!scratch.path("work/.git/commondir").exists());
 }
 
 #[tokio::test]
