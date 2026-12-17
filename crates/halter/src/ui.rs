@@ -51,13 +51,14 @@ use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
+use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::run::{profile, utc_day};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 
 use crate::credential_warning::credential_warning;
+use crate::grant_warning::grant_warning;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, same_model_warning};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
@@ -123,9 +124,10 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         sessions_dir: &sessions_folder,
         session_id: &session_id,
         profile: &profile_file,
+        workspace_access: workspace_access(args.read_only),
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
-    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env)?;
+    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     // Printed before the screen is taken over, a warning would be hidden at once, so the
     // session shows it as its first notice.
@@ -133,6 +135,9 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
     start_notices
         .extend(same_model_warning(reviewer.as_ref(), &profile.model.id).map(str::to_owned));
+    if let Some(sandbox) = &os_sandbox {
+        start_notices.extend(grant_warning(sandbox.grants()));
+    }
     let mouse = if args.no_mouse {
         Mouse::LeftToTerminal
     } else {

@@ -2,7 +2,7 @@
 
 use halter_core::event::{Entry, SCHEMA_VERSION};
 use halter_core::limits::Limits;
-use halter_core::manifest::{BuildInfo, Manifest, ManifestError, Mode};
+use halter_core::manifest::{BuildInfo, Manifest, ManifestError, Mode, PromptFacts};
 use halter_core::profile::{Profile, ProfileError};
 use halter_core::record::Record;
 use halter_core::sandbox_setting::SandboxSetting;
@@ -58,6 +58,7 @@ fn build_in(
         limits,
         "/made-up/workspace".to_owned(),
         sandbox,
+        &PromptFacts::default(),
     )
 }
 

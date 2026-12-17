@@ -17,8 +17,9 @@ use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
+use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp};
+use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -39,7 +40,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let prompt = args.prompt.as_deref().map(read_prompt).transpose()?;
     let limits = args.common.caps.limits();
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
-    let prepared = prepare_before_opening(&sessions_dir, &args.session_id)?;
+    let prepared = prepare_before_opening(&sessions_dir, &args.session_id, &args.grant)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy| {
         let when_asked = when_asked_setting(args.when_asked, policy, Answering::Later)?;
@@ -61,7 +62,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), &sessions_dir)?,
+        None => prepare(stopped.manifest(), &sessions_dir, &args.grant)?,
     };
     let (when_asked, reviewer) = match answering {
         Some(answering) => answering,
@@ -73,6 +74,9 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         .as_ref()
         .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
     warn_of_allow(when_asked, sandbox);
+    if let Some(sandbox) = &os_sandbox {
+        warn_of_grants(sandbox.grants());
+    }
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
     warn_of_same_model(reviewer.as_ref(), &stopped.manifest().profile.model.id);
@@ -106,13 +110,15 @@ fn resume_decision(allow: Option<String>, refuse: Option<String>) -> Option<Resu
         .or_else(|| refuse.map(|call_id| decide(call_id, Decision::Refused)))
 }
 
-/// The policy for the session's workspace, and the checked sandbox when line 0 records the
-/// `os` setting. The setting is line 0's, whatever the policy now says, so a session never
+/// The policy for the session's workspace, and the checked sandbox with the credentials named
+/// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy now says, so a session never
 /// leaves its sandbox part way.
 fn prepare(
     manifest: &Manifest,
     sessions_dir: &Path,
+    granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
+    check_granted_at_start(manifest, granted)?;
     let policy = check_policy(Path::new(&manifest.workspace))?;
     let setting = manifest
         .boundary
@@ -126,10 +132,33 @@ fn prepare(
         sessions_dir,
         session_id: &manifest.session_id,
         profile: &profile,
+        workspace_access: workspace_access(
+            manifest
+                .boundary
+                .as_ref()
+                .is_some_and(|boundary| boundary.read_only),
+        ),
     };
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
-    let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env)?;
+    let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
     Ok((policy, sandbox))
+}
+
+/// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names
+/// the credentials the model may ask for, and the record must show every credential a session
+/// held, so a resume may keep some of them but add none.
+fn check_granted_at_start(manifest: &Manifest, granted: &[String]) -> Result<(), Outcome> {
+    let at_start = manifest
+        .boundary
+        .as_ref()
+        .map_or(&[][..], |boundary| boundary.environment.granted.as_slice());
+    match granted.iter().find(|name| !at_start.contains(name)) {
+        Some(name) => Err(Outcome::CannotRun(format!(
+            "--grant {name}: the session did not start with this credential, and a resume can \
+             only keep credentials granted at the start"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Reads the policy for the session's workspace and checks its sandbox before the record is
@@ -138,6 +167,7 @@ fn prepare(
 fn prepare_before_opening(
     sessions_dir: &Path,
     session_id: &str,
+    granted: &[String],
 ) -> Result<Option<(Policy, Option<SessionSandbox>)>, Outcome> {
     // Reading takes no lock and changes nothing. A record that cannot be read here cannot be
     // opened either, and the open that follows reports why.
@@ -145,7 +175,7 @@ fn prepare_before_opening(
         return Ok(None);
     };
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
-        return prepare(manifest, sessions_dir).map(Some);
+        return prepare(manifest, sessions_dir, granted).map(Some);
     }
     Ok(None)
 }
