@@ -1157,6 +1157,7 @@ dependencies = [
     { name = "certifi" },
     { name = "harbor" },
     { name = "jsonschema", extra = ["format-nongpl"] },
+    { name = "pyyaml" },
 ]
 
 [package.dev-dependencies]
@@ -1176,6 +1177,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2024" },
     { name = "harbor", specifier = ">=0.28" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.23" },
+    { name = "pyyaml", specifier = ">=6" },
 ]
 
 [package.metadata.requires-dev]

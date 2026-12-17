@@ -9,10 +9,12 @@ dependencies = [
     "certifi>=2024",
     "harbor>=0.28",
     "jsonschema[format-nongpl]>=4.23",
+    "pyyaml>=6",
 ]
 
 [project.scripts]
 halter-check-experiments = "halter_harness.check_experiments:main"
+halter-draw-commands = "halter_harness.draw_commands:main"
 halter-draw-tasks = "halter_harness.draw_tasks:main"
 halter-end-batch = "halter_harness.end_batch:main"
 halter-plan-jobs = "halter_harness.plan_jobs:main"
@@ -20,7 +22,10 @@ halter-result = "halter_harness.halter_result:main"
 halter-split-tasks = "halter_harness.split_tasks:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
 mutation = [
     "cosmic-ray>=8.9",
 ]
