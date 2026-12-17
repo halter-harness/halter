@@ -861,3 +861,33 @@ async fn a_resume_after_a_refusal_with_no_result_writes_the_result() {
     );
     assert!(result_of(&entries, "call_1").contains("and the user refused it"));
 }
+
+#[tokio::test]
+async fn a_resume_whose_prompt_ends_at_once_still_records_the_persons_answer() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    waiting(&scratch, &clock).await;
+    let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION)
+        .expect("the stopped session opens");
+    let mut setup = resume_setup(
+        &clock,
+        policy(),
+        Some(decision("call_1", Decision::Allowed)),
+    );
+    // No time left, so the prompt ends before the call's turn comes.
+    setup.limits.max_seconds = 0;
+    let mut handle =
+        resume(stopped, setup, None, ScriptedModel::new(Vec::new())).expect("the session resumes");
+    let end = within(async {
+        while handle.events.recv().await.is_some() {}
+        handle.finish().await
+    })
+    .await
+    .expect("the resumed session ends without an error");
+    assert_eq!(end, EndReason::TimeCap);
+    let entries = record_entries(&scratch);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by ResumeFlag", "finished NotRun"]
+    );
+}

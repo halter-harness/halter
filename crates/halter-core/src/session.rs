@@ -920,6 +920,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let mut ends = None;
         for StartingCall { call, asked } in calls {
             self.write_messages().await?;
+            // A decision the resume carries is written before anything else, so a prompt that
+            // ends here still records it.
+            let asked = self.write_resume_decision(&call.id, asked).await?;
             if ends.is_none() && self.inbox.take_cancel() {
                 ends = Some(EndReason::Cancelled);
             }
@@ -945,28 +948,23 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         call: Call,
         asked: Asked,
     ) -> Result<Option<EndReason>, SessionError> {
-        let allowed = match asked {
-            Asked::Nothing => false,
-            Asked::Allowed => true,
-            Asked::Refused {
-                findings,
-                decided_by,
-            } => return self.write_refusal(call.id, &findings, decided_by).await,
-            Asked::Open { findings, .. } => {
-                return Err(SessionError::WaitingForDecision {
-                    call_id: call.id,
-                    finding: findings_text(&findings),
-                });
-            }
-            Asked::AnsweredOnResume {
-                findings,
-                asked_at,
-                decided,
-            } => {
-                let waited = self.since(asked_at);
-                match self.decide(&call.id, &findings, decided, waited).await? {
-                    Answer::Allowed => true,
-                    Answer::Refused(ends) => return Ok(ends),
+        let mut asked = asked;
+        let allowed = loop {
+            match asked {
+                Asked::Nothing => break false,
+                Asked::Allowed => break true,
+                Asked::Refused {
+                    findings,
+                    decided_by,
+                } => return self.write_refusal(call.id, &findings, decided_by).await,
+                Asked::Open { findings, .. } => {
+                    return Err(SessionError::WaitingForDecision {
+                        call_id: call.id,
+                        finding: findings_text(&findings),
+                    });
+                }
+                Asked::AnsweredOnResume { .. } => {
+                    asked = self.write_resume_decision(&call.id, asked).await?;
                 }
             }
         };
@@ -1043,6 +1041,37 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .checked_add(waited)
             .unwrap_or(self.prompt_started);
         self.decide(call_id, &findings, decided, waited).await
+    }
+
+    /// Writes the decision a resume carries for `call_id`, and returns what the call was asked
+    /// once it is written. Any other `asked` comes back as it was.
+    async fn write_resume_decision(
+        &mut self,
+        call_id: &str,
+        asked: Asked,
+    ) -> Result<Asked, SessionError> {
+        let Asked::AnsweredOnResume {
+            findings,
+            asked_at,
+            decided: (decision, decided_by),
+        } = asked
+        else {
+            return Ok(asked);
+        };
+        self.write(Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by,
+            waited_ms: millis(self.since(asked_at)),
+        })
+        .await?;
+        Ok(match decision {
+            Decision::Allowed => Asked::Allowed,
+            Decision::Refused => Asked::Refused {
+                findings,
+                decided_by,
+            },
+        })
     }
 
     /// Writes the decision about a call that waited `waited` for it. A refused call gets its

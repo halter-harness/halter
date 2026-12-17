@@ -6,6 +6,8 @@ use halter_core::event::EndReason;
 use halter_core::record::RecordError;
 use halter_core::session::SessionError;
 
+use crate::text_log::shown;
+
 /// The prompt ended as completed.
 const COMPLETED: u8 = 0;
 
@@ -72,13 +74,18 @@ impl Outcome {
             Outcome::RecordFailed(problem) => (RECORD_FAILED, problem.clone()),
             Outcome::Bug(problem) => (BUG, format!("a bug in Halter: {problem}")),
             Outcome::Shown(summary) => (COMPLETED, summary.clone()),
-            Outcome::Waiting { call_id, finding } => (
-                WAITING,
-                format!(
-                    "call {call_id} waits for a decision: it {finding}; resume the session with \
-                     --allow {call_id} or --refuse {call_id}"
-                ),
-            ),
+            Outcome::Waiting { call_id, finding } => {
+                // Both come from what the model wrote, so they are escaped before they reach
+                // the terminal.
+                let (call_id, finding) = (shown(call_id), shown(finding));
+                (
+                    WAITING,
+                    format!(
+                        "call {call_id} waits for a decision: it {finding}; resume the session \
+                         with --allow {call_id} or --refuse {call_id}"
+                    ),
+                )
+            }
         }
     }
 }
@@ -91,8 +98,9 @@ impl From<SessionError> for Outcome {
             | SessionError::Manifest(_)
             | SessionError::NothingToResume { .. }
             | SessionError::PromptUnfinished { .. }
-            | SessionError::NoPrompt
-            | SessionError::DecisionDoesNotFit { .. } => Outcome::CannotRun(text),
+            | SessionError::NoPrompt => Outcome::CannotRun(text),
+            // The call ids in it come from what the model wrote.
+            SessionError::DecisionDoesNotFit { .. } => Outcome::CannotRun(shown(&text)),
             SessionError::WaitingForDecision { call_id, finding } => {
                 Outcome::Waiting { call_id, finding }
             }
@@ -156,6 +164,24 @@ mod tests {
     use halter_core::model::ModelFailure;
 
     use super::*;
+
+    #[test]
+    fn a_waiting_call_is_named_with_its_control_characters_escaped() {
+        let waiting: Outcome = SessionError::WaitingForDecision {
+            call_id: "call_\u{1b}]0;x\u{7}".to_owned(),
+            finding: "would delete cloud resources (`aws s3 rb \u{1b}[2J`)".to_owned(),
+        }
+        .into();
+        let (status, line) = waiting.status_and_last_line();
+        assert_eq!(status, 5);
+        assert!(!line.contains('\u{1b}'), "{line}");
+        assert!(line.starts_with("call call_"), "{line}");
+        let wrong: Outcome = SessionError::DecisionDoesNotFit {
+            problem: "the question waits on call call_1, not \u{1b}[2J".to_owned(),
+        }
+        .into();
+        assert!(!wrong.status_and_last_line().1.contains('\u{1b}'));
+    }
 
     #[test]
     fn a_model_error_names_its_failure_in_brackets() {
