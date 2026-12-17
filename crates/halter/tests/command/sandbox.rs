@@ -175,3 +175,34 @@ fn a_sandbox_that_cannot_start_stops_the_run_before_line_0() {
     );
     assert_eq!(fs::read_dir(scratch.sessions()).unwrap().count(), 0);
 }
+
+#[test]
+fn a_file_left_open_by_halters_parent_does_not_reach_a_command() {
+    use std::os::fd::AsRawFd;
+
+    let file = fs::File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+    // Not marked to close when a program starts, as a careless parent might leave it.
+    nix::fcntl::fcntl(
+        &file,
+        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+    )
+    .unwrap();
+    let probe = format!(
+        "[ -e /dev/fd/{} ] && echo reached || echo closed",
+        file.as_raw_fd()
+    );
+    for setting in ["os", "outside"] {
+        let server = ModelServer::start(vec![
+            tool_call("call_1", "shell", &json!({"command": probe})),
+            text("Done."),
+        ]);
+        let scratch = Scratch::new(&server.base_url);
+
+        let run = output(scratch.run(TASK, &["--sandbox", setting]));
+
+        assert_eq!(run.status.code(), Some(0), "{setting}: {run:?}");
+        let shown = outputs(&scratch);
+        assert!(shown[0].contains("closed"), "{setting}: {shown:?}");
+    }
+    drop(file);
+}

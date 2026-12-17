@@ -10,8 +10,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
+#[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::FileRules;
+#[cfg(target_os = "macos")]
+use halter_core::sandbox::seatbelt::Seatbelt;
 use halter_core::sandbox::startup_check::{StartupCheckError, check_sandbox};
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
@@ -78,6 +81,7 @@ impl Scratch {
         self.sandboxed_with(&self.rules())
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn sandboxed_with(&self, rules: &FileRules) -> Shell {
         let bubblewrap = Bubblewrap::new(
             PathBuf::from("bwrap"),
@@ -85,6 +89,17 @@ impl Scratch {
             rules,
         );
         Shell::in_bubblewrap(bubblewrap, environment(), self.outputs())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sandboxed_with(&self, rules: &FileRules) -> Shell {
+        let seatbelt = Seatbelt::new(rules);
+        Shell::in_seatbelt(
+            rules.workspace.clone(),
+            seatbelt,
+            environment(),
+            self.outputs(),
+        )
     }
 
     pub(crate) fn unsandboxed(&self) -> Shell {

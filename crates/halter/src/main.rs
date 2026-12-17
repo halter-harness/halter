@@ -6,6 +6,7 @@ mod drive;
 mod environment_names;
 mod exit;
 mod halter_home;
+mod inherited_files;
 mod meter;
 mod meter_line;
 mod model_catalog;
@@ -198,7 +199,9 @@ fn main() -> ExitCode {
         let grace = std::time::Duration::from_millis(args.grace_ms);
         return sandbox_entry::sandbox_entry(&args.command, grace);
     }
-    let outcome = match private_process::make_private() {
+    let ready =
+        inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());
+    let outcome = match ready {
         Err(problem) => Outcome::CannotRun(problem),
         Ok(()) => match cli.command {
             Some(Command::Run(args)) => run::run(args),

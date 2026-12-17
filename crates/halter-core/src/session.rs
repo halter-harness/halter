@@ -485,7 +485,7 @@ where
         },
         id: parts.id,
         shell: match &parts.sandbox {
-            Some(sandbox) => sandbox.shell(outputs),
+            Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
         },
         workspace: parts.workspace,
