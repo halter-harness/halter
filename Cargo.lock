@@ -818,6 +818,7 @@ version = "0.0.1"
 dependencies = [
  "brush-parser",
  "command-fds",
+ "httparse",
  "jiff",
  "nix",
  "rustix",

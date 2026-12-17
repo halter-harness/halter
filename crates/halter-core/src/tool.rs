@@ -7,6 +7,7 @@ use serde_json::json;
 use crate::sandbox_setting::SandboxSetting;
 
 pub mod edit;
+pub mod edit_step;
 pub mod live_output;
 pub mod output_file;
 pub mod shell;
