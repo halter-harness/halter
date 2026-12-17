@@ -4,6 +4,7 @@
 mod adapter;
 mod credential_warning;
 mod drive;
+mod edit_entry;
 mod environment_names;
 mod exit;
 mod gate_environment;
@@ -19,7 +20,10 @@ mod policy_file;
 mod price_list;
 mod private_process;
 mod prompt_text;
+#[cfg(target_os = "linux")]
+mod proxy_bridge;
 mod resume;
+mod review_verdicts;
 mod reviewer_choice;
 mod run;
 mod sandbox_choice;
@@ -106,6 +110,14 @@ enum Command {
     /// line. For measuring the gate.
     #[command(hide = true)]
     GateVerdicts,
+    /// Put each command read from standard input, one per line, to the reviewer a profile
+    /// names, and print its answer. For measuring reviewers; it calls the model.
+    #[command(hide = true)]
+    ReviewVerdicts(ReviewVerdictsArgs),
+    /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
+    /// never does.
+    #[command(hide = true)]
+    EditEntry,
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -129,6 +141,14 @@ struct SeatbeltEntryArgs {
     bash_arguments: Vec<std::ffi::OsString>,
 }
 
+/// What the hidden reviewer measuring mode takes.
+#[derive(Debug, Args)]
+struct ReviewVerdictsArgs {
+    /// The reviewer's profile.
+    #[arg(long, value_name = "FILE")]
+    profile: PathBuf,
+}
+
 /// What the hidden sandbox mode takes.
 #[cfg(target_os = "linux")]
 #[derive(Args)]
@@ -136,6 +156,9 @@ struct SandboxEntryArgs {
     /// How long, in milliseconds, the processes get between the polite stop and the kill.
     #[arg(long, value_name = "MS")]
     grace_ms: u64,
+    /// The loopback port inside the sandbox that leads to the proxy, when there is one.
+    #[arg(long, value_name = "PORT")]
+    bridge_port: Option<u16>,
     /// The command to run with bash.
     command: String,
 }
@@ -244,7 +267,11 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
         let grace = std::time::Duration::from_millis(args.grace_ms);
-        return sandbox_entry::sandbox_entry(&args.command, grace);
+        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port);
+    }
+    // The edit mode's output is its reply, read by Halter, so it skips that last line too.
+    if let Some(Command::EditEntry) = &cli.command {
+        return edit_entry::edit_entry();
     }
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
@@ -261,6 +288,10 @@ fn main() -> ExitCode {
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
+            Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(&args.profile),
+            Some(Command::EditEntry) => {
+                Outcome::Bug("the edit mode is handled before this".to_owned())
+            }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
                 Outcome::Bug("the sandbox mode is handled before this".to_owned())

@@ -3,16 +3,20 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::boundary::{Boundary, SandboxTool};
 use crate::clock::Clock;
-use crate::policy::Policy;
-use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::host_rule::{BadHost, HostRule};
+use crate::policy::{Policy, PolicyRule};
+use crate::proxy::running_proxy::RunningProxy;
+use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment};
 use crate::sandbox::file_rules::{FileRules, FileRulesError, PolicyPaths, SessionPaths};
-use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
-use crate::sandbox::startup_check::{StartupCheckError, check_sandbox};
+use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
+use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 
@@ -45,7 +49,8 @@ enum Launcher {
 /// A session's sandbox in the `os` setting.
 ///
 /// Its environment holds the values of the variables commands get, so `Debug` shows only
-/// their names.
+/// their names. The proxy runs until the last clone, and the last shell made from it, is
+/// dropped.
 #[derive(Clone)]
 pub struct SessionSandbox {
     rules: FileRules,
@@ -53,6 +58,22 @@ pub struct SessionSandbox {
     environment: CleanEnvironment,
     tool: SandboxTool,
     halter_home: PathBuf,
+    loopback: LoopbackPorts,
+    proxy: Arc<RunningProxy>,
+}
+
+/// Why a session's sandbox cannot be made.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionSandboxError {
+    /// A path the sandbox needs is in the wrong place.
+    #[error(transparent)]
+    Files(#[from] FileRulesError),
+    /// A host in the policy cannot be read.
+    #[error(transparent)]
+    Hosts(#[from] BadHost),
+    /// The proxy could not start.
+    #[error("cannot start the proxy: {0}")]
+    Proxy(io::Error),
 }
 
 impl SessionSandbox {
@@ -72,13 +93,17 @@ impl SessionSandbox {
     /// Fails when Halter's home folder, the session's folder, the profile, bubblewrap or the
     /// halter binary lies inside a writable folder. A command that could change bubblewrap
     /// would decide what the next command's sandbox allows.
+    ///
+    /// It starts the session's proxy, which lets commands reach the policy's allowed hosts, and
+    /// fails when the proxy cannot start. On Linux the proxy listens on a Unix socket beside
+    /// the session's temporary folder, inside Halter's home, which commands cannot see.
     pub fn new(
         program: SandboxProgram,
         paths: &SessionPaths,
         policy: &Policy,
         hidden_env: &[String],
         current: impl IntoIterator<Item = (OsString, OsString)>,
-    ) -> Result<SessionSandbox, FileRulesError> {
+    ) -> Result<SessionSandbox, SessionSandboxError> {
         let rules = FileRules::for_session(paths, &PolicyPaths::from_policy(policy))?;
         let also_pass: Vec<String> = policy
             .pass
@@ -86,7 +111,9 @@ impl SessionSandbox {
             .filter(|name| !hidden_env.contains(name))
             .cloned()
             .collect();
-        let environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
+        let mut environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
+        let mut loopback = LoopbackPorts::Closed;
+        let proxy;
         let (launcher, tool) = match program {
             SandboxProgram::Bubblewrap {
                 program,
@@ -95,8 +122,15 @@ impl SessionSandbox {
             } => {
                 let program = rules.outside_writable("bubblewrap", &program)?;
                 let entry = rules.outside_writable("the halter binary", &entry)?;
+                let socket =
+                    rules.outside_writable("the proxy's socket", &proxy_socket(&rules.temp))?;
+                let running = RunningProxy::at_socket(host_rule(policy)?, &socket)
+                    .map_err(SessionSandboxError::Proxy)?;
+                environment = environment.through_proxy(BRIDGE_PORT);
+                proxy = Arc::new(running);
+                let bubblewrap = Bubblewrap::new(program, entry, &rules).through_proxy(socket);
                 (
-                    Launcher::Bubblewrap(Bubblewrap::new(program, entry, &rules)),
+                    Launcher::Bubblewrap(bubblewrap),
                     SandboxTool {
                         name: "bubblewrap".to_owned(),
                         version,
@@ -105,8 +139,19 @@ impl SessionSandbox {
             }
             SandboxProgram::Seatbelt { entry } => {
                 let entry = rules.outside_writable("the halter binary", &entry)?;
+                let (running, port) = RunningProxy::on_port(host_rule(policy)?)
+                    .map_err(SessionSandboxError::Proxy)?;
+                environment = environment.through_proxy(port);
+                let network = Network {
+                    proxy_port: Some(port),
+                    loopback: policy.loopback,
+                };
+                if policy.loopback {
+                    loopback = LoopbackPorts::Open;
+                }
+                proxy = Arc::new(running);
                 (
-                    Launcher::Seatbelt(Seatbelt::new(&rules, &entry)),
+                    Launcher::Seatbelt(Seatbelt::new(&rules, &entry, network)),
                     SandboxTool {
                         name: SANDBOX_EXEC.to_owned(),
                         version: "unknown".to_owned(),
@@ -120,6 +165,8 @@ impl SessionSandbox {
             environment,
             tool,
             halter_home: paths.halter_home.clone(),
+            loopback,
+            proxy,
         })
     }
 
@@ -131,21 +178,30 @@ impl SessionSandbox {
         // The checks print a line at most, so the outputs folder is never made.
         let outputs = OutputFolder::new(&self.rules.temp, OutputLimits::DEFAULT);
         let mut shell = self.shell(self.rules.workspace.clone(), outputs);
-        check_sandbox(&mut shell, &self.rules, &self.halter_home, clock).await
+        check_sandbox(
+            &mut shell,
+            &self.rules,
+            &self.halter_home,
+            self.loopback,
+            clock,
+        )
+        .await
     }
 
     /// A shell that runs every command in this sandbox, starting in `workspace`, and saves long
-    /// outputs in `outputs`.
+    /// outputs in `outputs`. The shell keeps the session's proxy running, so it may outlive
+    /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         let environment = self.environment.passed.clone();
-        match &self.launcher {
+        let shell = match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
                 Shell::in_bubblewrap(bubblewrap.clone(), environment, outputs)
             }
             Launcher::Seatbelt(seatbelt) => {
                 Shell::in_seatbelt(workspace, seatbelt.clone(), environment, outputs)
             }
-        }
+        };
+        shell.keeping_open(Arc::clone(&self.proxy))
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
@@ -195,8 +251,30 @@ impl fmt::Debug for SessionSandbox {
             .field("rules", &self.rules)
             .field("tool", &self.tool)
             .field("passed", &names)
+            .field("proxy", &self.proxy)
             .finish_non_exhaustive()
     }
+}
+
+/// The proxy's rule from the policy's allowed hosts and its refused-host rules.
+fn host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
+    let refused: Vec<String> = policy
+        .rules
+        .iter()
+        .filter_map(|sourced| match &sourced.rule {
+            PolicyRule::RefusedHost(host) => Some(host.clone()),
+            PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
+        })
+        .collect();
+    HostRule::new(&policy.allowed_hosts, &refused)
+}
+
+/// Where a Linux session's proxy listens: beside the session's temporary folder `temp`, with
+/// its name, so each session has its own and none is inside a folder commands can write.
+fn proxy_socket(temp: &Path) -> PathBuf {
+    let mut name = temp.as_os_str().to_owned();
+    name.push(".proxy");
+    PathBuf::from(name)
 }
 
 fn path_text(path: &Path) -> String {
@@ -207,9 +285,8 @@ fn path_text(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn debug_output_names_the_variables_without_their_values() {
-        let paths = SessionPaths {
+    fn paths() -> SessionPaths {
+        SessionPaths {
             workspace: PathBuf::from("/no-such-root/work"),
             temp: PathBuf::from("/no-such-root/home/.halter/temp/s1"),
             cache: PathBuf::from("/no-such-root/home/.halter/cache/work"),
@@ -218,10 +295,13 @@ mod tests {
             sessions: PathBuf::from("/no-such-root/home/.halter/sessions"),
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
-        };
-        let program = SandboxProgram::Bubblewrap {
-            program: PathBuf::from("/usr/bin/bwrap"),
-            version: "bubblewrap 0.9.0".to_owned(),
+        }
+    }
+
+    #[test]
+    fn debug_output_names_the_variables_without_their_values() {
+        let paths = paths();
+        let program = SandboxProgram::Seatbelt {
             entry: PathBuf::from("/usr/bin/halter"),
         };
         let current = [("PATH".into(), "/made/up/value".into())];
@@ -230,5 +310,123 @@ mod tests {
         let shown = format!("{sandbox:?}");
         assert!(shown.contains("\"PATH\""), "{shown}");
         assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+
+    #[test]
+    fn a_seatbelt_session_sends_its_commands_to_a_running_proxy_that_follows_the_policy() {
+        use std::io::{Read, Write};
+
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let policy = Policy {
+            loopback: true,
+            ..Policy::default()
+        };
+        let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], []).unwrap();
+        let Launcher::Seatbelt(seatbelt) = &sandbox.launcher else {
+            panic!("the launcher is not Seatbelt");
+        };
+        let port: u16 = seatbelt
+            .profile()
+            .split("localhost:")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|port| port.parse().ok())
+            .unwrap();
+        let value = |wanted: &str| {
+            sandbox
+                .environment
+                .passed
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            value("https_proxy"),
+            Some(format!("http://127.0.0.1:{port}"))
+        );
+        assert_eq!(sandbox.loopback, LoopbackPorts::Open);
+
+        // Nothing is allowed, so the proxy refuses the host.
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .write_all(b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 Forbidden"), "{answer}");
+
+        // The session drops its sandbox once it has made its shell, and the proxy runs on
+        // until the shell is gone.
+        let outputs = OutputFolder::new(Path::new("/no-such-root/outputs"), OutputLimits::DEFAULT);
+        let shell = sandbox.shell(PathBuf::from("/no-such-root/work"), outputs);
+        let proxy = Arc::downgrade(&sandbox.proxy);
+        drop(sandbox);
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        drop(shell);
+        // Another test may take the freed port at once, so the proxy's end is checked by
+        // whether anything still holds it, not by connecting.
+        assert!(proxy.upgrade().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bubblewrap_session_listens_on_a_socket_beside_its_temporary_folder() {
+        use crate::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        let scratch =
+            std::env::temp_dir().join(format!("halter-session-sandbox-{}", std::process::id()));
+        let halter_home = scratch.join(".halter");
+        let temp = halter_home.join("temp").join("s1");
+        std::fs::create_dir_all(&temp).unwrap();
+        let paths = SessionPaths {
+            temp: temp.clone(),
+            halter_home: halter_home.clone(),
+            ..paths()
+        };
+        let program = SandboxProgram::Bubblewrap {
+            program: PathBuf::from("/usr/bin/bwrap"),
+            version: "bubblewrap 0.9.0".to_owned(),
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let sandbox = SessionSandbox::new(program, &paths, &Policy::default(), &[], []).unwrap();
+        let socket = halter_home.join("temp").join("s1.proxy");
+        let Launcher::Bubblewrap(bubblewrap) = &sandbox.launcher else {
+            panic!("the launcher is not bubblewrap");
+        };
+        let arguments = bubblewrap.start(0).unwrap().arguments().to_vec();
+        assert!(arguments.windows(3).any(|three| three
+            == [
+                "--ro-bind".into(),
+                socket.clone().into_os_string(),
+                PROXY_SOCKET_INSIDE.into()
+            ]));
+        assert!(arguments.contains(&format!("--bridge-port={BRIDGE_PORT}").into()));
+        let https_proxy = sandbox
+            .environment
+            .passed
+            .iter()
+            .find(|(name, _)| name == "https_proxy")
+            .map(|(_, value)| value.clone());
+        assert_eq!(
+            https_proxy,
+            Some(format!("http://127.0.0.1:{BRIDGE_PORT}").into())
+        );
+
+        // Nothing is allowed, so the proxy refuses the host.
+        let mut client = UnixStream::connect(&socket).unwrap();
+        client
+            .write_all(b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 Forbidden"), "{answer}");
+
+        drop(sandbox);
+        assert!(std::fs::symlink_metadata(&socket).is_err());
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 }

@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::file_rules::FileRules;
+use crate::tool::edit_step::EDIT_MODE;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -70,6 +71,34 @@ const TERMINAL_RULES: &str = r#"(deny file-read* file-write* file-ioctl
   (regex #"^/dev/pty"))
 "#;
 
+/// What a command may reach over the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Network {
+    /// The port of Halter's proxy on the loopback address, or none when commands reach no
+    /// host at all.
+    pub proxy_port: Option<u16>,
+    /// Whether commands may use every port of the loopback address, as a project's policy can
+    /// allow, so a command can start a local server and reach it.
+    pub loopback: bool,
+}
+
+impl Network {
+    /// No network at all.
+    pub const NONE: Network = Network {
+        proxy_port: None,
+        loopback: false,
+    };
+}
+
+/// The system services that check a TLS certificate, open when commands can reach hosts.
+/// Programs written in Go or Swift, such as `terraform` and `gh`, ask them whether a host's
+/// certificate is trusted. They can fetch revocation lists themselves, so they are also a
+/// narrow way out that the proxy does not see. `com.apple.SecurityServer` stays closed: it
+/// also hands out keychain items, such as the tokens `git` and `gh` store there.
+const TRUST_RULES: &str = r#"(allow mach-lookup
+  (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.ocspd"))"#;
+
 /// The name of the parameter that holds the halter binary's path.
 const ENTRY_PARAMETER: &str = "ENTRY";
 
@@ -83,10 +112,10 @@ pub struct Seatbelt {
 }
 
 impl Seatbelt {
-    /// The profile for `rules`, under which the halter binary at `entry` starts each command.
+    /// The profile for `rules` and `network`, under which the halter binary at `entry` starts each command.
     /// Paths are resolved once, now, so `/tmp` and `/var` match under their real names under
     /// `/private`.
-    pub fn new(rules: &FileRules, entry: &Path) -> Seatbelt {
+    pub fn new(rules: &FileRules, entry: &Path, network: Network) -> Seatbelt {
         let mut profile = Profile::default();
         profile.text.push_str(BASE_RULES);
         // Reads are open everywhere but the hidden paths.
@@ -94,6 +123,7 @@ impl Seatbelt {
         profile.place_rules(rules);
         profile.pin_folders(rules);
         profile.allow_unix_sockets(rules);
+        profile.allow_network(network);
         // The binary has to load even when it is installed in a hidden folder. Reading it
         // shows nothing a command could not download.
         profile.add(&format!(
@@ -120,6 +150,15 @@ impl Seatbelt {
         arguments.push("seatbelt-entry".into());
         arguments.push(format!("--grace-ms={grace_ms}").into());
         arguments.push("--".into());
+        arguments
+    }
+
+    /// The arguments to `sandbox-exec` that run one step of an edit under the profile: the
+    /// halter binary's edit mode, which reads its request on standard input.
+    pub fn edit_arguments(&self) -> Vec<OsString> {
+        let mut arguments = self.profile_arguments();
+        arguments.push(self.entry.clone().into_os_string());
+        arguments.push(EDIT_MODE.into());
         arguments
     }
 
@@ -265,6 +304,27 @@ impl Profile {
             }
         }
     }
+
+    /// Opens the proxy's port and, when the policy says so, the rest of the loopback address.
+    /// Names cannot be looked up, since no lookup service is allowed: a client that uses the
+    /// proxy leaves that to the proxy.
+    fn allow_network(&mut self, network: Network) {
+        if let Some(port) = network.proxy_port {
+            self.add(&format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))"
+            ));
+            self.add(TRUST_RULES);
+        }
+        if network.loopback {
+            // A server usually binds every address. Connections still come only from this
+            // machine, since the inbound and outbound rules name the loopback address.
+            self.add(
+                "(allow network-bind (local ip \"*:*\"))\n\
+                 (allow network-inbound (local ip \"localhost:*\"))\n\
+                 (allow network-outbound (remote ip \"localhost:*\"))",
+            );
+        }
+    }
 }
 
 /// How a path is open to the commands.
@@ -345,7 +405,7 @@ mod tests {
 
     #[test]
     fn no_path_appears_in_the_profile_text() {
-        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         assert!(!seatbelt.profile().contains("/nonexistent"));
         assert!(
             seatbelt
@@ -357,7 +417,7 @@ mod tests {
 
     #[test]
     fn the_halter_binary_starts_bash_and_can_be_read_even_when_hidden() {
-        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let arguments = seatbelt.arguments(2000);
         let tail: Vec<_> = arguments[arguments.len() - 4..]
             .iter()
@@ -373,6 +433,17 @@ mod tests {
             .expect("the profile hides paths");
         assert!(read_entry > last_hidden, "{profile}");
         assert_eq!(parameter_for(&seatbelt, ENTRY), ["ENTRY"]);
+    }
+
+    #[test]
+    fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
+        let arguments = seatbelt.edit_arguments();
+        let command = seatbelt.arguments(2000);
+        let profile_part = &command[..command.len() - 4];
+        assert_eq!(&arguments[..arguments.len() - 2], profile_part);
+        assert_eq!(arguments[arguments.len() - 2], ENTRY);
+        assert_eq!(arguments[arguments.len() - 1], EDIT_MODE);
     }
 
     /// A workspace with `.git/hooks` in it, removed when dropped.
@@ -413,7 +484,7 @@ mod tests {
     #[test]
     fn a_protected_path_is_left_out_of_the_writes_by_name_and_below() {
         let workspace = GitWorkspace::new("protected");
-        let seatbelt = Seatbelt::new(&workspace.rules(), Path::new(ENTRY));
+        let seatbelt = Seatbelt::new(&workspace.rules(), Path::new(ENTRY), Network::NONE);
         assert!(left_out_of_writes(
             &seatbelt,
             &workspace.0.join(".git/hooks")
@@ -427,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_missing_folder_on_the_way_to_a_protected_path_is_left_out_whole() {
-        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         assert!(left_out_of_writes(
             &seatbelt,
             Path::new("/nonexistent/work/.git")
@@ -437,7 +508,7 @@ mod tests {
     #[test]
     fn the_folders_on_the_way_to_a_protected_path_are_pinned() {
         let workspace = GitWorkspace::new("pinned");
-        let seatbelt = Seatbelt::new(&workspace.rules(), Path::new(ENTRY));
+        let seatbelt = Seatbelt::new(&workspace.rules(), Path::new(ENTRY), Network::NONE);
         let names = parameter_for(&seatbelt, &workspace.0.join(".git").to_string_lossy());
         assert!(names.iter().any(|name| seatbelt.profile().contains(&format!(
             "(deny file-write-unlink file-write-create (require-all (literal (param \"{name}\")) (vnode-type DIRECTORY)))"
@@ -446,7 +517,7 @@ mod tests {
 
     #[test]
     fn a_hidden_path_is_denied_to_reads_and_writes() {
-        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY));
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let names = parameter_for(&seatbelt, "/nonexistent/home/.ssh");
         let name = names.first().expect("the hidden path has a parameter");
         assert!(seatbelt.profile().contains(&format!(
@@ -468,6 +539,47 @@ mod tests {
         assert!(names[1].ends_with("real/missing"), "{names:?}");
     }
 
+    #[test]
+    fn with_no_network_no_address_is_open() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
+        assert!(!seatbelt.profile().contains("(remote ip"));
+        assert!(!seatbelt.profile().contains("(local ip"));
+        assert!(!seatbelt.profile().contains("trustd"));
+    }
+
+    #[test]
+    fn only_the_proxy_s_port_is_open_when_loopback_is_closed() {
+        let network = Network {
+            proxy_port: Some(4321),
+            loopback: false,
+        };
+        let profile = Seatbelt::new(&rules(), Path::new(ENTRY), network)
+            .profile()
+            .to_owned();
+        assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4321\"))"));
+        assert!(profile.contains("com.apple.trustd.agent"));
+        assert!(!profile.contains("com.apple.SecurityServer"));
+        assert!(!profile.contains("localhost:*"));
+    }
+
+    #[test]
+    fn an_open_loopback_lets_commands_serve_and_reach_any_local_port() {
+        let network = Network {
+            proxy_port: Some(4321),
+            loopback: true,
+        };
+        let profile = Seatbelt::new(&rules(), Path::new(ENTRY), network)
+            .profile()
+            .to_owned();
+        for rule in [
+            "(allow network-bind (local ip \"*:*\"))",
+            "(allow network-inbound (local ip \"localhost:*\"))",
+            "(allow network-outbound (remote ip \"localhost:*\"))",
+        ] {
+            assert!(profile.contains(rule), "{rule}");
+        }
+    }
+
     fn position(profile: &str, rule: &str) -> usize {
         profile
             .find(rule)
@@ -476,7 +588,7 @@ mod tests {
 
     #[test]
     fn the_terminal_is_denied_after_every_rule_that_opens_files() {
-        let profile = Seatbelt::new(&rules(), Path::new(ENTRY))
+        let profile = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE)
             .profile()
             .to_owned();
         let terminal = position(&profile, "(deny file-read* file-write* file-ioctl");
@@ -499,6 +611,7 @@ mod tests {
                 ..rules()
             },
             Path::new(ENTRY),
+            Network::NONE,
         );
         let hidden = &parameter_for(&seatbelt, "/nonexistent/home")[0];
         let temp = &parameter_for(&seatbelt, "/nonexistent/home/sessions/temp")[0];
@@ -516,6 +629,7 @@ mod tests {
                 ..rules()
             },
             Path::new(ENTRY),
+            Network::NONE,
         );
         let work = &parameter_for(&seatbelt, "/nonexistent/work")[0];
         let hidden = &parameter_for(&seatbelt, "/nonexistent/work/.env")[0];
@@ -541,6 +655,7 @@ mod tests {
                 ..rules()
             },
             Path::new(ENTRY),
+            Network::NONE,
         );
         assert!(pinned(&seatbelt, "/nonexistent/work"));
         assert!(pinned(&seatbelt, "/nonexistent/work/config"));
