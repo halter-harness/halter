@@ -520,8 +520,8 @@ async fn the_review_holds_the_users_words_the_command_and_the_facts_and_none_of_
         text,
         &format!(
             "What the user asked in this session, oldest first:\n1. deploy the site\n\nThe \
-             command, run in {}:\n\"echo deploy\"\n\nWhy Halter stopped it: it matches the user's \
-             rule to ask first (`echo deploy`).\nNo sandbox holds it: it can do what the user \
+             command, run in {}:\n\"echo deploy\"\n\nWhy Halter stopped it:\n\"It matches the \
+             user's rule to ask first (`echo deploy`).\"\nNo sandbox holds it: it can do what the user \
              can on this machine.\n\nCommands you denied earlier in this session:\n(none)\n\n\
              Answer allow or deny.",
             workspace.display()
