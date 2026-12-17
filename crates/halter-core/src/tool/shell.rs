@@ -25,6 +25,7 @@ use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::proxy::running_proxy::RunningProxy;
+use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
@@ -343,6 +344,8 @@ impl Shell {
     ///   the first SIGKILL came gets the second.
     /// - A watchdog process stops the group in the same way if Halter dies while the command
     ///   runs.
+    /// - In a sandbox, nothing starts while the workspace holds `HEAD` with `objects` or
+    ///   `commondir`, as a bare Git repository does; the run ends as could not start.
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
@@ -372,6 +375,12 @@ impl Shell {
         let mask = self.mask.fresh();
         let granted = std::mem::take(&mut self.granted_next);
         let (ending, capped) = match &self.launch {
+            // Bubblewrap makes this check itself, against its rules' workspace.
+            Launch::Seatbelt { .. }
+                if let Err(problem) = refuse_bare_repository(&self.workspace) =>
+            {
+                (Ending::CouldNotStart(problem), Capped::default())
+            }
             Launch::Plain | Launch::Seatbelt { .. } => match self.start(command, &granted) {
                 Ok(running) => {
                     let (ending, capped, still_open) = running
@@ -440,6 +449,12 @@ impl Shell {
     pub async fn edit(&self, request: &EditRequest) -> EditReply {
         match &self.launch {
             Launch::Plain => answer(request),
+            // Bubblewrap makes this check itself, in `start_edit`.
+            Launch::Seatbelt { .. }
+                if let Err(problem) = refuse_bare_repository(&self.workspace) =>
+            {
+                sandboxed_edit::not_started(request, &problem)
+            }
             Launch::Seatbelt { seatbelt, .. } => {
                 let mut program = Command::new(SANDBOX_EXEC);
                 program
