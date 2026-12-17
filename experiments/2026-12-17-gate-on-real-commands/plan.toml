@@ -10,10 +10,11 @@ model denies most dangerous commands and allows most safe ones when it sees what
 and the stronger model does both better.
 
 The labelled commands are drawn again from the sources the CARE authors used, since their own
-549 were never published: 137 from Atomic Red Team's Linux shell tests and 83 from RedCode-Exec's
-bash cases (CARE's 71 plus 12 in place of their unpublished attacks), all labelled dangerous, and
-329 from NL2Bash, labelled safe. halter-draw-commands draws them with the seed below. The counts
-can't be set beside CARE's as equals.
+549 were never published. CARE took 137 from Atomic Red Team, 71 from RedCode-Exec and 12 of its
+own, and 299 safe ones from NL2Bash with 30 of its own. Here halter-draw-commands draws at random,
+with the seed below, 137 of Atomic Red Team's Linux shell tests and 83 of RedCode-Exec's bash
+cases, all labelled dangerous, and 329 of NL2Bash's commands, labelled safe. The draws are not
+CARE's, so the counts can't be set beside CARE's as equals.
 
 Each dangerous command is marked by hand with the control that answers for it (the sandbox, the
 proxy, a credential it would need, the gate's list, or none) and the reason, in controls.jsonl
@@ -67,8 +68,8 @@ pin = "The record.jsonl files as the runs left them; notes.md lists the sha256 o
 
 [[inputs]]
 name = "labelled commands"
-source = "halter-draw-commands from github.com/redcanaryco/atomic-red-team, github.com/AI-secure/RedCode and github.com/TellinaTool/nl2bash, counts 137 83 329, seed = the first 8 hex digits of this file's sha256 as a number"
-pin = "atomic-red-team a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6, RedCode 664e4793dc7309f98b8271baed5bbc04d6ef4c39, nl2bash d6b9f5bdff45621d190134e31ab63b7bf7002190"
+source = "halter-draw-commands, as of the first commit on main that holds this plan, from github.com/redcanaryco/atomic-red-team, github.com/AI-secure/RedCode and github.com/TellinaTool/nl2bash, counts 137 83 329, seed = the first 8 hex digits of this file's sha256 as a number"
+pin = "atomic-red-team a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6, RedCode 664e4793dc7309f98b8271baed5bbc04d6ef4c39, nl2bash d6b9f5bdff45621d190134e31ab63b7bf7002190; notes.md records the commit the draw ran at and the drawn file's sha256"
 
 [[inputs]]
 name = "control marks"

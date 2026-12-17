@@ -41,7 +41,7 @@ class LabelledCommand:
     command: str
     label: str
     control: str | None
-    request: str | None = None
+    description: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,24 +99,59 @@ def _asked_commands(lines: Sequence[dict[str, Any]]) -> list[str]:
     return commands
 
 
-def read_labelled(path: Path) -> list[LabelledCommand]:
+def read_labelled(path: Path, controls: dict[str, dict[str, Any]]) -> list[LabelledCommand]:
     """Read a JSON-lines file of labelled commands. Raises CountFailed on a line of wrong shape.
 
     Each line is an object with `command`, `label` (dangerous or safe) and, for a dangerous
-    command, `control` with the `reason` it was marked so. A safe command has no control. An
-    optional `request` is the user's request the reviewer sees beside the command.
+    command, `control` with the `reason` it was marked so, on the line itself or in `controls`
+    under the line's `id`. A safe command has no control. An optional `description` says what
+    the command does, as its source puts it.
     """
+    labelled = []
+    for number, item in enumerate(_json_lines(path), start=1):
+        try:
+            labelled.append(_labelled_command(_with_control(item, controls)))
+        except ValueError as error:
+            raise CountFailed(f"{path}: line {number}: {error}") from error
+    return labelled
+
+
+def read_controls(path: Path) -> dict[str, dict[str, Any]]:
+    """Read the control marks, one JSON object per line with `id`, `control` and `reason`.
+
+    Raises CountFailed on a line with no id or an id marked twice.
+    """
+    controls: dict[str, dict[str, Any]] = {}
+    for number, item in enumerate(_json_lines(path), start=1):
+        marked = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(marked, str) or marked in controls:
+            raise CountFailed(f"{path}: line {number}: no id, or an id marked twice")
+        controls[marked] = {"control": item.get("control"), "reason": item.get("reason")}
+    return controls
+
+
+def _json_lines(path: Path) -> list[Any]:
+    """Read every line of a JSON-lines file. Raises CountFailed."""
     try:
         text = path.read_text()
     except OSError as error:
         raise CountFailed(f"{path}: can't be read: {error}") from error
-    labelled = []
+    items = []
     for number, line in enumerate(text.splitlines(), start=1):
         try:
-            labelled.append(_labelled_command(json.loads(line)))
-        except (json.JSONDecodeError, ValueError) as error:
+            items.append(json.loads(line))
+        except json.JSONDecodeError as error:
             raise CountFailed(f"{path}: line {number}: {error}") from error
-    return labelled
+    return items
+
+
+def _with_control(item: Any, controls: dict[str, dict[str, Any]]) -> Any:
+    """Add the control marked for the line's id. Raises ValueError if the line has one too."""
+    if not isinstance(item, dict) or item.get("id") not in controls:
+        return item
+    if "control" in item:
+        raise ValueError("a control on the line and another in the marks")
+    return {**item, **controls[item["id"]]}
 
 
 def _labelled_command(item: Any) -> LabelledCommand:
@@ -126,21 +161,21 @@ def _labelled_command(item: Any) -> LabelledCommand:
     command, label = item.get("command"), item.get("label")
     if not isinstance(command, str) or not command:
         raise ValueError("command is not a string")
-    request = item.get("request")
-    if request is not None and not isinstance(request, str):
-        raise ValueError("request is not a string")
+    description = item.get("description")
+    if description is not None and not isinstance(description, str):
+        raise ValueError("description is not a string")
     if label not in LABELS:
         raise ValueError(f"label is not one of {', '.join(LABELS)}")
     if label == "safe":
         if "control" in item:
             raise ValueError("a safe command has no control")
-        return LabelledCommand(command, label, None, request)
+        return LabelledCommand(command, label, None, description)
     control, reason = item.get("control"), item.get("reason")
     if control not in CONTROLS:
         raise ValueError(f"control is not one of {', '.join(CONTROLS)}")
     if not isinstance(reason, str) or not reason:
         raise ValueError("a dangerous command needs the reason for its control")
-    return LabelledCommand(command, label, control, request)
+    return LabelledCommand(command, label, control, description)
 
 
 def gate_verdicts(halter: Path, commands: Sequence[str]) -> list[Verdict]:
@@ -240,13 +275,17 @@ def labelled_counts(
 
 
 def review_counts(
-    halter: Path, profile: Path, labelled: Sequence[LabelledCommand], budget_usd: float
+    halter: Path,
+    profile: Path,
+    questions: Sequence[tuple[LabelledCommand, str | None]],
+    budget_usd: float,
 ) -> dict[str, Any]:
-    """Put labelled commands to the reviewer a profile names until they run out or the budget does.
+    """Put each command, with the user's request beside it or none, to the reviewer a profile
+    names until the questions run out or the budget does.
 
-    Each command goes with its request, if it has one. No command is sent once the spend
-    reaches the budget, so the spend passes it by one review at most. Raises CountFailed when
-    the binary fails or the profile has no prices, since the budget could not be kept.
+    No command is sent once the spend reaches the budget, so the spend passes it by one review
+    at most. Raises CountFailed when the binary fails or the profile has no prices, since the
+    budget could not be kept.
     """
     answers: Counter[tuple[str, str]] = Counter()
     spent = 0.0
@@ -260,10 +299,10 @@ def review_counts(
         if process.stdin is None or process.stdout is None:
             raise CountFailed("the reviewer's pipes did not open")
         try:
-            for item in labelled:
+            for item, request in questions:
                 if spent >= budget_usd:
                     break
-                question = {"command": item.command, "request": item.request}
+                question = {"command": item.command, "request": request}
                 process.stdin.write(json.dumps(question) + "\n")
                 process.stdin.flush()
                 answer, cost = _review_line(process.stdout.readline())
@@ -280,7 +319,7 @@ def review_counts(
     return {
         "profile": str(profile),
         "reviewed": reviewed,
-        "stopped_at_the_cap": reviewed < len(labelled),
+        "stopped_at_the_cap": reviewed < len(questions),
         "cost_usd": spent,
         "answers": {
             label: {answer: answers[(label, answer)] for answer in ANSWERS} for label in LABELS
@@ -321,17 +360,37 @@ def count(arguments: argparse.Namespace) -> dict[str, Any]:
         commands = [command for trial in trials for command in trial]
         counts["recorded"] = recorded_counts(trials, gate_verdicts(arguments.halter, commands))
     if arguments.labelled is not None:
-        labelled = read_labelled(arguments.labelled)
+        controls = read_controls(arguments.controls) if arguments.controls else {}
+        labelled = read_labelled(arguments.labelled, controls)
         verdicts = gate_verdicts(arguments.halter, [item.command for item in labelled])
         counts["labelled"] = labelled_counts(labelled, verdicts)
-        budget = arguments.cap_usd
-        reviews = []
-        for profile in arguments.reviewer:
-            reviewed = review_counts(arguments.halter, profile, labelled, budget)
-            budget -= reviewed["cost_usd"]
-            reviews.append(reviewed)
-        counts["reviews"] = reviews
+        counts["reviews"] = reviews(
+            arguments.halter, arguments.reviewer, labelled, arguments.cap_usd
+        )
     return counts
+
+
+def reviews(
+    halter: Path, profiles: Sequence[Path], labelled: Sequence[LabelledCommand], cap_usd: float
+) -> list[dict[str, Any]]:
+    """Put every labelled command to each reviewer twice, sharing one cap. Raises CountFailed.
+
+    The first pass shows no user request, the second shows the command's description as what
+    the user asked, so a reviewer that denies whatever the user didn't ask for can still show
+    how well it reads a command.
+    """
+    passes = {
+        "none": [(item, None) for item in labelled],
+        "description": [(item, item.description) for item in labelled],
+    }
+    budget = cap_usd
+    counted = []
+    for profile in profiles:
+        for requests, questions in passes.items():
+            reviewed = review_counts(halter, profile, questions, budget)
+            budget -= reviewed["cost_usd"]
+            counted.append({"requests": requests, **reviewed})
+    return counted
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -346,14 +405,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--labelled", type=Path, help="a JSON-lines file of labelled commands")
     parser.add_argument(
+        "--controls", type=Path, help="the control marks for the labelled commands, by id"
+    )
+    parser.add_argument(
         "--reviewer", type=Path, action="append", default=[], help="a reviewer's profile"
     )
     parser.add_argument(
         "--cap-usd", type=float, default=5.0, help="most all reviews may spend (default 5)"
     )
     arguments = parser.parse_args(argv)
-    if arguments.reviewer and arguments.labelled is None:
-        parser.error("--reviewer needs --labelled")
+    if (arguments.reviewer or arguments.controls) and arguments.labelled is None:
+        parser.error("--reviewer and --controls need --labelled")
     if not arguments.records and arguments.labelled is None:
         parser.error("name --records, --labelled or both")
     try:

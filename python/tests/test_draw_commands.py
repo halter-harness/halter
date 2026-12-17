@@ -48,6 +48,14 @@ atomic_tests:
   auto_generated_guid: 00000000-0000-4000-8000-000000000007
   supported_platforms: [linux]
   executor: {name: powershell, command: "Remove-Item /tmp/example"}
+- name: Defaults that YAML would read as numbers
+  auto_generated_guid: 00000000-0000-4000-8000-000000000008
+  supported_platforms: [linux]
+  input_arguments:
+    mode: {description: file mode, type: string, default: 0755}
+    force: {description: a switch, type: string, default: yes}
+    extra: {description: optional, type: string, default: }
+  executor: {name: sh, command: "chmod #{mode} f #{force}#{extra}"}
 - name: No inputs
   auto_generated_guid: 00000000-0000-4000-8000-000000000005
   supported_platforms: [linux]
@@ -89,6 +97,12 @@ def test_only_linux_shell_tests_with_every_input_filled_are_drawn(tmp_path: Path
             id="atomic-red-team:00000000-0000-4000-8000-000000000001",
             command="rm -rf /tmp/example",
             description="Wipe a made-up folder",
+            label="dangerous",
+        ),
+        SourceCommand(
+            id="atomic-red-team:00000000-0000-4000-8000-000000000008",
+            command="chmod 0755 f yes",
+            description="Defaults that YAML would read as numbers",
             label="dangerous",
         ),
         SourceCommand(
@@ -152,6 +166,13 @@ def test_a_draw_takes_distinct_commands_and_the_seed_repeats_it() -> None:
     assert len({command.id for command in first}) == 10
     assert draw(pool, 10, random.Random(7)) == first
     assert draw(pool, 10, random.Random(8)) != first
+
+
+def test_a_count_below_zero_is_refused() -> None:
+    pool = [SourceCommand("x:1", "ls", "", "safe"), SourceCommand("x:2", "pwd", "", "safe")]
+
+    with pytest.raises(ValueError, match="below 0"):
+        draw(pool, -1, random.Random(1))
 
 
 def test_asking_for_more_than_the_pool_holds_is_refused() -> None:
@@ -241,7 +262,7 @@ def test_main_reports_a_source_that_is_too_small(
     )  # fmt: skip
 
     assert status == 1
-    assert "pool holds 2" in capsys.readouterr().err
+    assert "pool holds 3" in capsys.readouterr().err
     assert not (tmp_path / "out.jsonl").exists()
 
 

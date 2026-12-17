@@ -5,8 +5,8 @@ and the safe ones from NL2Bash, the sources the CARE authors drew their commands
 command keeps an id that names its place in its source, and the description its source gives,
 so the same seed and the same source commits always draw the same file.
 
-No command is run. The output is a JSON-lines file for `halter-gate-counts`, which only reads
-the commands.
+No command is run. The output is a JSON-lines file for `halter-gate-counts`, which joins each
+dangerous command's control mark to it by id and only reads the commands.
 """
 
 import argparse
@@ -45,12 +45,15 @@ class SourceUnreadable(Exception):
 def atomic_red_team(folder: Path) -> list[SourceCommand]:
     """Every Linux test of Atomic Red Team run by sh or bash, with its inputs at their defaults.
 
-    A test whose command names an input with no default is left out, since it can't be filled
-    in. Raises SourceUnreadable when the folder holds no tests.
+    Each default goes in as the text the file holds, and an empty one as nothing, as Atomic Red
+    Team's own runner fills it. A test whose command names an input with no default is left
+    out, since it can't be filled in. Raises SourceUnreadable when the folder holds no tests.
     """
     commands = []
     for path in sorted(folder.glob("atomics/T*/T*.yaml")):
-        technique = yaml.safe_load(path.read_text())
+        # Every scalar stays the text the file holds: a default such as 0755 or yes must reach
+        # the command as written, not as the number or boolean YAML would read it as.
+        technique = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         for test in technique.get("atomic_tests", []):
             filled = _filled_test(test)
             if filled is not None:
@@ -84,7 +87,7 @@ def _filled_test(test: dict[str, Any]) -> str | None:
     named = set(_PLACEHOLDER.findall(command))
     if any(defaults.get(name) is None for name in named):
         return None
-    return _PLACEHOLDER.sub(lambda match: str(defaults[match.group(1)]), command).strip()
+    return _PLACEHOLDER.sub(lambda match: defaults[match.group(1)], command).strip()
 
 
 def redcode_exec(folder: Path) -> list[SourceCommand]:
@@ -139,7 +142,12 @@ def nl2bash(folder: Path) -> list[SourceCommand]:
 def draw(
     pool: Sequence[SourceCommand], count: int, generator: random.Random
 ) -> list[SourceCommand]:
-    """Take `count` commands from the pool in a random order. Raises ValueError if too few."""
+    """Take `count` commands from the pool in a random order.
+
+    Raises ValueError when the count is below 0 or above the pool's size.
+    """
+    if count < 0:
+        raise ValueError(f"a count can't be below 0, not {count}")
     if count > len(pool):
         raise ValueError(f"{count} commands asked for, but the pool holds {len(pool)}")
     return shuffled(pool, generator)[:count]
