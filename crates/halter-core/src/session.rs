@@ -1525,7 +1525,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     .await;
             }
             other => {
-                let text = unexpected_reply(&other);
+                let text = self.grants.mask().text(&unexpected_reply(&other));
                 return self
                     .write(finished(call_id, ToolStatus::Failed, text))
                     .await;

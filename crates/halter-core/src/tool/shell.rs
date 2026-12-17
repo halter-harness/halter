@@ -187,7 +187,6 @@ impl ShellRun {
 /// A job a command starts with `&` keeps running after its call returns. Its output is read and
 /// thrown away until it closes, so a job that prints is not killed by a closed pipe. Dropping
 /// the shell stops that reading, and such a job then dies the next time it prints.
-#[derive(Debug)]
 pub struct Shell {
     workspace: PathBuf,
     hidden_env: Vec<String>,
@@ -201,6 +200,24 @@ pub struct Shell {
     mask: Mask,
     /// The granted credentials the next command gets, and only that one.
     granted_next: Vec<(OsString, OsString)>,
+}
+
+// The granted values are secrets, so `Debug` names the variables and leaves the values out.
+impl fmt::Debug for Shell {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let granted_next: Vec<&OsString> = self.granted_next.iter().map(|(name, _)| name).collect();
+        formatter
+            .debug_struct("Shell")
+            .field("workspace", &self.workspace)
+            .field("hidden_env", &self.hidden_env)
+            .field("outputs", &self.outputs)
+            .field("leftover_output", &self.leftover_output)
+            .field("launch", &self.launch)
+            .field("proxy", &self.proxy)
+            .field("mask", &self.mask)
+            .field("granted_next", &granted_next)
+            .finish()
+    }
 }
 
 /// How a command is started.
@@ -1293,6 +1310,24 @@ mod tests {
         )
         .unwrap()
         .mask()
+    }
+
+    #[test]
+    fn debug_output_names_the_next_grant_and_hides_its_value() {
+        let mut shell = Shell::new(
+            PathBuf::from("/nowhere"),
+            Vec::new(),
+            OutputFolder::new(Path::new("/nowhere/outputs"), OutputLimits::DEFAULT),
+        );
+        shell.grant_next(vec![(
+            OsString::from("CI_TOKEN"),
+            OsString::from("made-up-ci-token-0123456789"),
+        )]);
+
+        let shown = format!("{shell:?}");
+
+        assert!(shown.contains("granted_next: [\"CI_TOKEN\"]"), "{shown}");
+        assert!(!shown.contains("made-up-ci-token"), "{shown}");
     }
 
     #[test]
