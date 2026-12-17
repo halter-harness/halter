@@ -188,15 +188,17 @@ impl FileRules {
     }
 
     /// Fails when `path`, named by `what`, lies inside a folder commands can write: a command
-    /// could change it, and it is read or run outside the sandbox.
+    /// could change it, and it is read or run outside the sandbox. Links in `path` are
+    /// followed, so a link outside to a file inside counts as inside.
     pub(crate) fn check_outside_writable(
         &self,
         what: &'static str,
         path: &Path,
     ) -> Result<(), FileRulesError> {
+        let real = resolved(path);
         match self
             .all_writable()
-            .find(|writable| path.starts_with(writable))
+            .find(|writable| path.starts_with(writable) || real.starts_with(writable))
         {
             Some(writable) => Err(FileRulesError::InsideWritable {
                 what,
@@ -288,6 +290,7 @@ fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn rules() -> FileRules {
         FileRules {
@@ -480,6 +483,39 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_link_outside_to_a_file_in_a_writable_folder_is_refused() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-file-rules-link-{}", std::process::id()));
+        let workspace = scratch.join("work");
+        fs::create_dir_all(workspace.join("target")).unwrap();
+        fs::write(workspace.join("target/halter"), "made-up binary").unwrap();
+        let link = scratch.join("halter");
+        std::os::unix::fs::symlink(workspace.join("target/halter"), &link).unwrap();
+        let rules = FileRules {
+            workspace: workspace.canonicalize().unwrap(),
+            temp: scratch.join("temp"),
+            writable: Vec::new(),
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: Vec::new(),
+        };
+
+        let checked = rules.check_outside_writable("the halter binary", &link);
+
+        fs::remove_dir_all(&scratch).unwrap();
+        assert!(
+            matches!(
+                checked,
+                Err(FileRulesError::InsideWritable {
+                    what: "the halter binary",
+                    ..
+                })
+            ),
+            "{checked:?}"
+        );
     }
 
     #[test]
