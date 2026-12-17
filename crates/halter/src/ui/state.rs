@@ -3233,6 +3233,7 @@ mod tests {
             press(KeyCode::Char('c')),
             press(KeyCode::Backspace),
             control('y'),
+            control('n'),
             control('d'),
         ] {
             assert_eq!(state.take_key_at(key, at("00:03.000")), None);
