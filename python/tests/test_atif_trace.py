@@ -402,13 +402,18 @@ def test_responses_reasoning_is_read_from_its_reasoning_items():
     )
 
 
-def test_a_responses_summary_counts_no_reasoning_characters_beyond_the_text_it_sums_up():
-    items = [
-        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Look at it."}]},
-        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Looked."}]},
-    ]
-    content = {"provider": "openai-responses", "message": items}
-    assert reasoning_characters(content) == len("Look at it.")
+def test_responses_reasoning_characters_count_each_item_once_and_add_up_the_items():
+    summed_up = {
+        "type": "reasoning",
+        "content": [{"type": "reasoning_text", "text": "Look at it."}],
+        "summary": [{"type": "summary_text", "text": "Looked."}],
+    }
+    summary_only = {
+        "type": "reasoning",
+        "summary": [{"type": "summary_text", "text": "Then ran it."}],
+    }
+    content = {"provider": "openai-responses", "message": [summed_up, summary_only]}
+    assert reasoning_characters(content) == len("Look at it.\n\nThen ran it.")
 
 
 def test_a_reply_keeps_its_backend_and_request_hash():
