@@ -178,10 +178,9 @@ fn checks(
     }];
     if rules.workspace_access == WorkspaceAccess::ReadOnly {
         checks.push(Check {
-            command: format!(
-                "touch -- {}",
-                quoted(&rules.workspace.join(WORKS_CHECK_FILE))
-            ),
+            // Named from the workspace, where the command starts, so a path that is not UTF-8
+            // cannot turn the check into a write to a folder that is not there.
+            command: format!("touch {WORKS_CHECK_FILE}"),
             kind: CheckKind::Fails("a write in the read-only workspace worked"),
         });
     }
@@ -196,10 +195,8 @@ fn checks(
         });
     }
     if rules.workspace.join(".git").is_dir() {
-        let git = quoted(&rules.workspace.join(".git"));
-        let moved = quoted(&rules.workspace.join(".git-halter-check"));
         checks.push(Check {
-            command: format!("mv -- {git} {moved} && mv -- {moved} {git}"),
+            command: "mv .git .git-halter-check && mv .git-halter-check .git".to_owned(),
             kind: CheckKind::Fails("the .git folder could be renamed"),
         });
     }
