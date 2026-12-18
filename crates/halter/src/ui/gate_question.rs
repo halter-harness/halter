@@ -74,6 +74,7 @@ impl GateQuestion {
             findings,
             script_files,
             changed_beside,
+            more_changed_beside,
             runs_unshown_code,
         } = question
         else {
@@ -84,7 +85,12 @@ impl GateQuestion {
             command: shown_in_order(command),
             finding: format!("It {}.", shown_in_order(&findings_text(findings))),
             reach: reach(boundary),
-            script_files: code_lines(script_files, changed_beside, *runs_unshown_code),
+            script_files: code_lines(
+                script_files,
+                changed_beside,
+                *more_changed_beside,
+                *runs_unshown_code,
+            ),
             files: script_files.clone(),
             command_top: 0,
             shown_at: None,
@@ -164,13 +170,30 @@ fn reach(boundary: Option<&Boundary>) -> String {
     }
 }
 
+/// Whether `c` is invisible or changes the order text is drawn in: the format characters
+/// a terminal draws as nothing, and the line and paragraph separators.
+fn hides_or_reorders(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
 /// `text` as `shown` gives it, with the characters that hide text or change its order also
 /// escaped, so the command read is the command that runs.
 fn shown_in_order(text: &str) -> String {
     shown(text)
         .chars()
         .map(|c| {
-            if matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}') {
+            if hides_or_reorders(c) {
                 format!("\\u{{{:x}}}", u32::from(c))
             } else {
                 c.to_string()
@@ -180,7 +203,12 @@ fn shown_in_order(text: &str) -> String {
 }
 
 /// The lines about the code a command runs.
-fn code_lines(files: &[ScriptFile], changed_beside: &[String], unshown: bool) -> Vec<String> {
+fn code_lines(
+    files: &[ScriptFile],
+    changed_beside: &[String],
+    more_beside: u64,
+    unshown: bool,
+) -> Vec<String> {
     let mut lines: Vec<String> = files
         .iter()
         .take(FILES_NAMED)
@@ -192,7 +220,13 @@ fn code_lines(files: &[ScriptFile], changed_beside: &[String], unshown: bool) ->
         more => lines.push(format!("It runs {more} more script files.")),
     }
     if !changed_beside.is_empty() {
-        let beside: Vec<String> = changed_beside.iter().map(|path| shown(path)).collect();
+        let mut beside: Vec<String> = changed_beside
+            .iter()
+            .map(|path| shown_in_order(path))
+            .collect();
+        if more_beside > 0 {
+            beside.push(format!("{more_beside} more"));
+        }
         lines.push(format!(
             "Changed in this session beside them: {}.",
             beside.join(", ")
@@ -212,7 +246,7 @@ fn script_file_line(file: &ScriptFile) -> String {
     };
     format!(
         "It runs {} ({} bytes{changed}).",
-        shown(&file.path),
+        shown_in_order(&file.path),
         file.size
     )
 }
@@ -235,6 +269,7 @@ mod tests {
             }],
             script_files: Vec::new(),
             changed_beside: Vec::new(),
+            more_changed_beside: 0,
             runs_unshown_code: false,
         }
     }
@@ -298,6 +333,7 @@ mod tests {
                 changed_in_session: true,
             }],
             changed_beside: Vec::new(),
+            more_changed_beside: 0,
             runs_unshown_code: false,
         };
         let question =
@@ -338,6 +374,7 @@ mod tests {
                 }],
                 script_files: files,
                 changed_beside: beside.iter().map(|path| (*path).to_owned()).collect(),
+                more_changed_beside: if unshown { 3 } else { 0 },
                 runs_unshown_code: unshown,
             };
             GateQuestion::new("call_1", &question, "./a.sh", None).unwrap()
@@ -356,7 +393,7 @@ mod tests {
                 "It runs b.sh (10 bytes).",
                 "It runs c.sh (10 bytes).",
                 "It runs 1 more script file.",
-                "Changed in this session beside them: lib/util.py, x\\u{1b}.",
+                "Changed in this session beside them: lib/util.py, x\\u{1b}, 3 more.",
                 "It runs project code that Halter can't show.",
             ]
         );
@@ -421,10 +458,14 @@ mod tests {
             question.command,
             "rm -rf build\\u{202e}\\u{200b}\\u{2066}\\u{feff} # x\\u{200f}y\\u{2069}"
         );
+        assert_eq!(
+            asked("prod\u{e0020}\u{ad}\u{61c}\u{180e}\u{2028}\u{fffa}x", None).command,
+            "prod\\u{e0020}\\u{ad}\\u{61c}\\u{180e}\\u{2028}\\u{fffa}x"
+        );
         // Neighbours of the escaped ranges are ordinary text and stay as they are.
         assert_eq!(
-            asked("a\u{2010}b\u{2070}", None).command,
-            "a\u{2010}b\u{2070}"
+            asked("a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e0080}", None).command,
+            "a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e0080}"
         );
     }
 

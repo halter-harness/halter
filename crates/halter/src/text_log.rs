@@ -130,6 +130,7 @@ fn approval_requested(question: &Question) -> String {
             findings,
             script_files,
             changed_beside,
+            more_changed_beside,
             runs_unshown_code,
         } => {
             let found: Vec<String> = findings.iter().map(finding_words).collect();
@@ -149,7 +150,11 @@ fn approval_requested(question: &Question) -> String {
                 );
             }
             if !changed_beside.is_empty() {
-                let beside: Vec<String> = changed_beside.iter().map(|path| shown(path)).collect();
+                let mut beside: Vec<String> =
+                    changed_beside.iter().map(|path| shown(path)).collect();
+                if *more_changed_beside > 0 {
+                    beside.push(format!("{more_changed_beside} more"));
+                }
                 // Writing to a String cannot fail.
                 let _ = writeln!(
                     text,
@@ -341,6 +346,7 @@ mod tests {
                 "scripts/helpers.sh".to_owned(),
                 "scripts/\u{1b}x".to_owned(),
             ],
+            more_changed_beside: 2,
             runs_unshown_code: true,
         };
         assert_eq!(
@@ -349,7 +355,7 @@ mod tests {
              infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text\n\
              \x20 runs scripts/clean.sh (120 bytes, changed in this session)\n\
              \x20 runs Makefile\\u{7} (4096 bytes)\n\
-             \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x\n\
+             \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x, 2 more\n\
              \x20 runs project code Halter can't show\n"
         );
     }

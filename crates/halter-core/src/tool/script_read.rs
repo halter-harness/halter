@@ -33,9 +33,12 @@ pub struct ScriptRequest {
 pub struct ReadScripts {
     /// Each script file, once, in the order the paths named it.
     pub files: Vec<ReadScript>,
-    /// Up to [`CHANGED_BESIDE`] other files in the script files' folders that changed in the
-    /// session, shown as a script's path is, in order of path.
+    /// Up to [`CHANGED_BESIDE`] other files and folders in the script files' folders that
+    /// changed in the session, shown as a script's path is, a folder's with a `/` after it, in
+    /// order of path.
     pub changed_beside: Vec<String>,
+    /// How many more changed beside them than are listed.
+    pub more_changed_beside: u64,
 }
 
 /// A script file as it was read.
@@ -69,9 +72,10 @@ pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
 /// its path is not UTF-8, it is larger than [`LARGEST_SCRIPT`], or its path starts with `~`,
 /// which bash would expand to a home folder this read does not know.
 ///
-/// A file beside a script counts when it is a regular file, not itself a link, that a command
-/// could have written. A folder that can't be listed lists nothing, since what it holds is
-/// shown, not checked.
+/// A file beside a script counts when it is a regular file or a folder, not itself a link,
+/// that a command could have written. A folder changes when an entry is made in it, so a
+/// package planted beside a script shows as its folder. A folder that can't be listed lists
+/// nothing, since what it holds is shown, not checked.
 pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     let workspace = fs::canonicalize(&request.workspace).unwrap_or(request.workspace.clone());
     let writable: Option<Vec<PathBuf>> = request.writable.as_ref().map(|folders| {
@@ -96,31 +100,45 @@ pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     let mut changed_beside: Vec<String> = folders
         .iter()
         .flat_map(|folder| changed_in(folder, request.changed_since, writable.as_deref()))
-        .filter_map(|path| shown_path(&workspace, &path))
+        .filter_map(|(path, is_folder)| {
+            let shown = shown_path(&workspace, &path)?;
+            Some(if is_folder {
+                format!("{shown}/")
+            } else {
+                shown
+            })
+        })
         .filter(|path| !files.iter().any(|script| &script.path == path))
         .collect();
     changed_beside.sort();
     changed_beside.dedup();
-    changed_beside.truncate(CHANGED_BESIDE);
+    let more = changed_beside.split_off(CHANGED_BESIDE.min(changed_beside.len()));
     Ok(ReadScripts {
         files,
         changed_beside,
+        more_changed_beside: u64::try_from(more.len()).unwrap_or(u64::MAX),
     })
 }
 
-/// The regular files in `folder`, not links, that changed at or after `since` and that a
-/// command could have written.
-fn changed_in(folder: &Path, since: (i64, i64), writable: Option<&[PathBuf]>) -> Vec<PathBuf> {
+/// The regular files and folders in `folder`, not links, that changed at or after `since` and
+/// that a command could have written, each a path and whether it is a folder.
+fn changed_in(
+    folder: &Path,
+    since: (i64, i64),
+    writable: Option<&[PathBuf]>,
+) -> Vec<(PathBuf, bool)> {
     let Ok(entries) = fs::read_dir(folder) else {
         return Vec::new();
     };
     entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            fs::symlink_metadata(path).is_ok_and(|details| {
-                details.is_file() && (details.ctime(), details.ctime_nsec()) >= since
-            }) && may_write(path, writable)
+        .filter_map(|path| {
+            let details = fs::symlink_metadata(&path).ok()?;
+            let changed = (details.ctime(), details.ctime_nsec()) >= since;
+            let kind_counts = details.is_file() || details.is_dir();
+            (changed && kind_counts && may_write(&path, writable))
+                .then_some((path, details.is_dir()))
         })
         .collect()
 }

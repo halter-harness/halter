@@ -8,8 +8,14 @@ use crate::wrapper_command::{Word, program_name};
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 
 /// The programs that run code from the project that no word of the command points at, such
-/// as a Makefile's recipes or a package's scripts.
-const PROJECT_RUNNERS: [&str; 6] = ["make", "npm", "pnpm", "yarn", "npx", "just"];
+/// as a Makefile's recipes, a package's scripts, a build script or a test suite's setup.
+const PROJECT_RUNNERS: [&str; 18] = [
+    "make", "npm", "pnpm", "yarn", "npx", "just", "cargo", "go", "pytest", "tox", "nox", "uv",
+    "poetry", "bun", "deno", "rake", "gradle", "mvn",
+];
+
+/// The words that tell an interpreter to read its code from the standard input.
+const STANDARD_INPUT: [&str; 2] = ["-", "/dev/stdin"];
 
 /// What a command's words say about the code it runs.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -31,7 +37,8 @@ pub(crate) struct NamedScripts {
 /// workspace. When an option might take the next word as its value, both that word and the
 /// next file are named: a file named that the command does not run only adds a check. Whether
 /// each path is a file a command could have written is for the reader of the files to find out.
-/// Project code is noted wherever in the command it runs, after a change of folder too.
+/// Project code is noted wherever in the command it runs, and so is a script named after a
+/// change of folder or found through `PATH` by `source`, since neither can be shown.
 pub(crate) fn named_script_files(command: &str) -> NamedScripts {
     let mut named = NamedScripts::default();
     let mut moved = false;
@@ -54,15 +61,12 @@ pub(crate) fn named_script_files(command: &str) -> NamedScripts {
         }
         let arguments = &call.words[1..];
         let files = match program {
-            "source" | "." => Files::Named(
-                arguments
-                    .first()
-                    .and_then(Option::as_ref)
-                    .filter(|path| path.contains('/'))
-                    .cloned()
-                    .into_iter()
-                    .collect(),
-            ),
+            "source" | "." => match arguments.first() {
+                Some(Some(path)) if path.contains('/') => Files::Named(vec![path.clone()]),
+                // Without a slash, the shell looks the file up in PATH before the workspace.
+                Some(Some(_)) => Files::Unshown,
+                Some(None) | None => Files::Named(Vec::new()),
+            },
             _ => interpreter_options(program).map_or(Files::Named(Vec::new()), |options| {
                 first_file(arguments, &options)
             }),
@@ -74,6 +78,9 @@ pub(crate) fn named_script_files(command: &str) -> NamedScripts {
             Files::Moved => moved = true,
         }
         if moved {
+            if !found.is_empty() {
+                named.runs_unshown_code = true;
+            }
             continue;
         }
         for path in found {
@@ -194,8 +201,17 @@ fn first_file(arguments: &[Word], options: &InterpreterOptions) -> Files {
             return Files::Named(named);
         };
         if word == "--" {
-            named.extend(words.next().cloned().flatten());
-            return Files::Named(named);
+            return match words.next() {
+                Some(Some(file)) if STANDARD_INPUT.contains(&file.as_str()) => Files::Unshown,
+                Some(file) => {
+                    named.extend(file.clone());
+                    Files::Named(named)
+                }
+                None => Files::Unshown,
+            };
+        }
+        if STANDARD_INPUT.contains(&word.as_str()) {
+            return Files::Unshown;
         }
         let option = word.as_str();
         if options
@@ -378,6 +394,8 @@ mod tests {
         assert_eq!(named("source ./env.sh && make"), ["./env.sh"]);
         assert_eq!(named(". scripts/env.sh"), ["scripts/env.sh"]);
         assert_eq!(named("source env.sh"), NONE);
+        assert_eq!(named("source \"$ENV_FILE\""), NONE);
+        assert!(!runs_unshown_code("source \"$ENV_FILE\""));
     }
 
     #[test]
@@ -410,6 +428,14 @@ mod tests {
             "bash -s -- prod",
             "cd sub && make",
             "sudo -u app /usr/bin/make install",
+            "cargo test",
+            "pytest -q",
+            "python - < job.py",
+            "bash /dev/stdin",
+            "node -- -",
+            "source env.sh",
+            "cd deploy && ./release.sh",
+            "(cd sub && bash run.sh)",
         ] {
             assert!(runs_unshown_code(command), "{command}");
         }

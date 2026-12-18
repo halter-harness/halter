@@ -1179,6 +1179,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let ScriptsSeen {
             files: script_files,
             changed_beside,
+            more_changed_beside,
             runs_unshown_code,
         } = match self.script_files(command).await {
             Ok(seen) => seen,
@@ -1197,6 +1198,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 findings: findings.clone(),
                 script_files: script_files.clone(),
                 changed_beside,
+                more_changed_beside,
                 runs_unshown_code,
             },
         })
@@ -1267,6 +1269,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(ScriptsSeen {
             files,
             changed_beside: read.changed_beside,
+            more_changed_beside: read.more_changed_beside,
             runs_unshown_code: named.runs_unshown_code,
         })
     }
@@ -1984,8 +1987,10 @@ pub(crate) enum Asked {
 struct ScriptsSeen {
     /// The script files it runs, which the answer is tied to.
     files: Vec<ScriptFile>,
-    /// The files that changed in this session beside them.
+    /// The files that changed in this session beside them, the first five.
     changed_beside: Vec<String>,
+    /// How many more changed beside them.
+    more_changed_beside: u64,
     /// Whether it runs project code no word of it points at.
     runs_unshown_code: bool,
 }

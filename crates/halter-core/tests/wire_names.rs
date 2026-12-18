@@ -408,6 +408,7 @@ fn questions_are_written_under_kind() {
         findings: Vec::new(),
         script_files: Vec::new(),
         changed_beside: Vec::new(),
+        more_changed_beside: 0,
         runs_unshown_code: false,
     };
     assert_eq!(
@@ -418,12 +419,14 @@ fn questions_are_written_under_kind() {
         findings: Vec::new(),
         script_files: Vec::new(),
         changed_beside: vec!["lib/util.py".to_owned()],
+        more_changed_beside: 4,
         runs_unshown_code: true,
     };
     assert_eq!(
         written(&noted),
         json!({"kind": "command", "findings": [], "script_files": [],
-            "changed_beside": ["lib/util.py"], "runs_unshown_code": true})
+            "changed_beside": ["lib/util.py"], "more_changed_beside": 4,
+            "runs_unshown_code": true})
     );
     match command {
         Question::Command { .. } | Question::Hosts { .. } => {}

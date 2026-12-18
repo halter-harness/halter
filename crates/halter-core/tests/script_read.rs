@@ -180,7 +180,7 @@ fn a_path_that_is_not_utf8_fails_the_read() {
 }
 
 #[test]
-fn regular_files_beside_a_script_that_changed_since_the_start_are_listed() {
+fn files_and_folders_beside_a_script_that_changed_since_the_start_are_listed() {
     let workspace = folder();
     let elsewhere = folder();
     fs::create_dir_all(workspace.join("scripts/sub")).unwrap();
@@ -201,7 +201,9 @@ fn regular_files_beside_a_script_that_changed_since_the_start_are_listed() {
     );
 
     let read = read_scripts(&asked).expect("the files are read");
-    assert_eq!(read.changed_beside, ["scripts/util.py"]);
+    // A package planted beside the script shows as its folder.
+    assert_eq!(read.changed_beside, ["scripts/sub/", "scripts/util.py"]);
+    assert_eq!(read.more_changed_beside, 0);
 
     asked.changed_since = (i64::MAX, 0);
     let read = read_scripts(&asked).expect("the files are read");
@@ -225,6 +227,7 @@ fn at_most_five_files_beside_are_listed_in_order_and_none_outside_the_writable_f
         read.changed_beside,
         ["a.sh", "b.sh", "c.sh", "d.sh", "e.sh"]
     );
+    assert_eq!(read.more_changed_beside, 1);
 
     let elsewhere = folder();
     fs::write(elsewhere.join("tool.sh"), "true\n").unwrap();

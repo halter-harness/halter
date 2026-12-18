@@ -592,13 +592,28 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     {
         after.extend(wrap(text, width));
     }
+    let read = if question.files.is_empty() {
+        String::new()
+    } else {
+        format!(" · {READ_KEY}")
+    };
+    let answer_keys = format!("{ANSWER_KEYS}{read}");
+    let bigger_keys = format!("make the window bigger to answer y · {DONT_RUN_KEY}{read}");
+    let scroll_keys = format!("↓ to the last row to answer y · {DONT_RUN_KEY}{read}");
+    // The rows the keys take are set aside first, whichever keys end up shown, so wrapped keys
+    // never push the last line about the command out of sight.
+    let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
+        .iter()
+        .map(|keys| wrap(keys, width).len())
+        .max()
+        .unwrap_or(1);
     let command_rows = room
-        .saturating_sub(2 + after.len())
+        .saturating_sub(1 + key_rows + after.len())
         .clamp(1, command.len().max(1));
     let top = question
         .command_top
         .min(command.len().saturating_sub(command_rows));
-    let cut = 2 + command_rows + after.len() > room;
+    let cut = 1 + key_rows + command_rows + after.len() > room;
     let shows_the_end = !cut && top + command_rows >= command.len();
     let first = if command_rows < command.len() {
         format!(
@@ -611,17 +626,13 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     } else {
         STOPPED.to_owned()
     };
-    let mut keys = if question.seen_all || shows_the_end {
-        ANSWER_KEYS.to_owned()
+    let keys = if question.seen_all || shows_the_end {
+        answer_keys
     } else if cut {
-        format!("make the window bigger to answer y · {DONT_RUN_KEY}")
+        bigger_keys
     } else {
-        format!("↓ to the last row to answer y · {DONT_RUN_KEY}")
+        scroll_keys
     };
-    if !question.files.is_empty() {
-        keys.push_str(" · ");
-        keys.push_str(READ_KEY);
-    }
     let mut lines = vec![first];
     lines.extend(command.into_iter().skip(top).take(command_rows));
     lines.extend(after);
@@ -2638,6 +2649,44 @@ mod tests {
             }),
         ));
         state
+    }
+
+    #[test]
+    fn keys_that_wrap_never_push_the_last_line_about_the_command_out_of_sight() {
+        let file = halter_core::approval::ScriptFile {
+            path: "deploy.sh".to_owned(),
+            size: 412,
+            sha256: "9".repeat(64),
+            changed_in_session: true,
+        };
+        let question = GateQuestion {
+            call_id: "call_7".to_owned(),
+            command: "bash deploy.sh".to_owned(),
+            finding: "It matches an ask rule.".to_owned(),
+            reach: "No sandbox holds it.".to_owned(),
+            script_files: vec![
+                "It runs deploy.sh (412 bytes).".to_owned(),
+                "It runs project code that Halter can't show.".to_owned(),
+            ],
+            files: vec![file],
+            command_top: 0,
+            shown_at: None,
+            seen_all: false,
+        };
+        let last = "It runs project code that Halter can't show.";
+        for room in 4..12 {
+            let view = question_lines(&question, 45, room);
+            let text = view.lines.join("\n");
+            assert!(view.lines.len() <= room, "{room}: {text}");
+            if view.shows_the_end {
+                assert!(text.contains(last), "room {room}:\n{text}");
+                assert!(text.contains("y run it once"), "room {room}:\n{text}");
+            }
+            assert!(
+                view.lines.join(" ").contains(DONT_RUN_KEY),
+                "room {room}:\n{text}"
+            );
+        }
     }
 
     #[test]
