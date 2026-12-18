@@ -504,9 +504,9 @@ impl Shell {
     /// this shell's commands run: in this process for a plain shell, and in the sandbox
     /// otherwise, so a link to a file a command could not read gives nothing.
     ///
-    /// A caller can rely on what `read_scripts` promises for each path, judged against the
-    /// folders this shell's commands may write in. Fails with the reason when the sandbox
-    /// could not start or gave no list back.
+    /// A caller can rely on what `read_scripts` promises, judged against the folders this
+    /// shell's commands may write in. Fails with the reason when a file could not be read, or
+    /// when the sandbox could not start or gave no list back.
     pub async fn read_scripts(
         &self,
         workspace: &Path,
@@ -518,7 +518,9 @@ impl Shell {
             writable: self.writable.clone(),
         };
         match &self.launch {
-            Launch::Plain => Ok(read_scripts(&request)),
+            Launch::Plain => tokio::task::spawn_blocking(move || read_scripts(&request))
+                .await
+                .map_err(|error| error.to_string())?,
             Launch::Seatbelt { seatbelt, .. } => {
                 let mut program = Command::new(SANDBOX_EXEC);
                 program

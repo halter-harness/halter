@@ -369,6 +369,34 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_reads_script_files_against_the_sandboxs_writable_folders() {
+        let paths = paths();
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let sandbox = SessionSandbox::new(
+            program,
+            &paths,
+            &Policy::default(),
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
+        let outputs = OutputFolder::new(&paths.outputs, OutputLimits::DEFAULT);
+        let shown = format!("{:?}", sandbox.shell(paths.workspace.clone(), outputs));
+        let writable: Vec<&Path> = sandbox.rules.all_writable().collect();
+        assert!(
+            writable.contains(&paths.workspace.as_path()),
+            "{writable:?}"
+        );
+        assert!(
+            shown.contains(&format!("writable: Some({writable:?})")),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn a_seatbelt_session_sends_its_commands_to_a_running_proxy_that_follows_the_policy() {
         use std::io::{Read, Write};
 

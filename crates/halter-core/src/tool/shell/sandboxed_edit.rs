@@ -40,13 +40,15 @@ pub(super) async fn take_step(program: Command, request: &EditRequest) -> EditRe
 }
 
 /// Reads the script files `request` names with `program`, a command that starts the edit mode
-/// in the sandbox. Fails with the reason when no list of files comes back.
+/// in the sandbox. Fails with the reason when a file could not be read or no list came back.
 pub(super) async fn read_scripts(
     program: Command,
     request: &ScriptRequest,
 ) -> Result<Vec<ReadScript>, String> {
-    match ask(program, &EntryRequest::Scripts(request.clone())).await {
-        Ok(read) => Ok(read),
+    match ask::<Result<Vec<ReadScript>, String>>(program, &EntryRequest::Scripts(request.clone()))
+        .await
+    {
+        Ok(read) => read,
         Err(NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) => Err(problem),
     }
 }

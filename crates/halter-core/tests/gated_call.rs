@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::future::Future;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -23,6 +25,7 @@ use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use halter_core::sha256::sha256_hex;
 use halter_core::when_asked::WhenAsked;
+use jiff::Timestamp;
 use serde_json::json;
 
 const SESSION: &str = "gated-session";
@@ -975,11 +978,14 @@ const PLANTED: &str = "touch planted\n";
 #[tokio::test]
 async fn a_question_shows_the_script_file_and_an_unchanged_one_runs() {
     let scratch = Scratch::new();
-    let clock = clock();
     let workspace = scratch.0.join("workspace");
     fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    // The session starts after the file was last changed, so it is not from this session.
+    let changed = fs::metadata(workspace.join("deploy.sh"))
+        .expect("the file is there")
+        .ctime();
+    let clock = ManualClock::new(Timestamp::from_second(changed + 1).expect("the time is valid"));
     let entries = allowed_after(&scratch, &clock, || {}).await;
-    // The test's clock starts after the file was written, so it is not from this session.
     assert_eq!(
         shown_files(&entries, "call_1"),
         [ScriptFile {
@@ -1097,5 +1103,52 @@ async fn a_resume_refuses_an_allowed_call_whose_script_file_changed_since() {
         ["asked", "Allowed by Person", "finished RefusedByBoundary"]
     );
     assert!(result_of(&entries, "call_1").contains("changed after the question"));
+    assert!(!workspace.join("planted").exists());
+}
+
+#[tokio::test]
+async fn a_script_file_that_cant_be_read_refuses_the_call_with_no_question() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let workspace = scratch.0.join("workspace");
+    let odd_name = workspace.join(std::ffi::OsStr::from_bytes(b"deploy-\xff.sh"));
+    fs::write(&odd_name, DEPLOY).expect("the workspace is writable");
+    std::os::unix::fs::symlink(&odd_name, workspace.join("deploy.sh")).expect("the link is made");
+    let running = Running::start(
+        script_setup(&scratch, &clock, WhenAsked::Ask),
+        script(&["bash deploy.sh"]),
+    );
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["finished RefusedByBoundary"]
+    );
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        "Halter did not run this command: the script files it runs could not be read to check \
+         them (the path of deploy.sh is not UTF-8)."
+    );
+}
+
+#[tokio::test]
+async fn a_script_file_that_cant_be_read_again_before_the_start_refuses_the_call() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let workspace = scratch.0.join("workspace");
+    fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    let entries = allowed_after(&scratch, &clock, || {
+        let odd_name = workspace.join(std::ffi::OsStr::from_bytes(b"deploy-\xff.sh"));
+        fs::write(&odd_name, PLANTED).expect("the workspace is writable");
+        fs::remove_file(workspace.join("deploy.sh")).expect("the file is there");
+        std::os::unix::fs::symlink(&odd_name, workspace.join("deploy.sh"))
+            .expect("the link is made");
+    })
+    .await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by Person", "finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("could not be read to check them"));
     assert!(!workspace.join("planted").exists());
 }
