@@ -64,9 +64,9 @@ Every command the model writes runs in the operating system's sandbox: bubblewra
 
 Before line 0 of the record is written, Halter checks the sandbox by running commands that must fail: a write outside the workspace, a read of a hidden path, a connection around the proxy. If the sandbox can't start or a check succeeds, the session doesn't start, and the message names the fix. On Linux, install the `bubblewrap` package (0.8 or later). On Ubuntu 24.04 and later, AppArmor stops bubblewrap until `kernel.apparmor_restrict_unprivileged_userns=0` is set or a profile allows it.
 
-When a container or a virtual machine already holds Halter, pass `--sandbox outside`, or set `sandbox = "outside"` in your policy file. Halter then adds no sandbox, no proxy and no clean environment, and says which of your policy's settings it leaves unapplied. A stock Docker container blocks what bubblewrap needs, so inside one this is the setting to use. The Harbor adapter uses it, since each benchmark task runs in its own container.
+When a container or a virtual machine already holds Halter, pass `--sandbox outside`, or set `sandbox = "outside"` in your policy file. Halter then adds no sandbox, no proxy and no clean environment, and says which of your policy's settings it leaves unapplied. Your `refuse` and `ask` rules still apply, since the gate reads every command in both settings. A rule matches only words Halter can read before the command runs: in the `outside` setting a command whose words are built at run time stops for a decision, and with `--when-asked refuse` or `allow` it runs. Nothing outside keeps a command from editing your policy file either. A stock Docker container blocks what bubblewrap needs, so inside one this is the setting to use. The Harbor adapter uses it, since each benchmark task runs in its own container.
 
-Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. Commands can't see that folder, so the agent can't loosen its own rules:
+Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. In the `os` setting commands can't see that folder, so the agent can't loosen its own rules:
 
 ```toml
 when_asked = "ask"                    # who answers a command the gate stops: ask, wait, refuse or review

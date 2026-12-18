@@ -1,7 +1,7 @@
 //! The `--sandbox` flag, and which sandbox a new session runs its commands in.
 
 use clap::ValueEnum;
-use halter_core::policy::Policy;
+use halter_core::policy::{Policy, PolicyRule};
 use halter_core::sandbox_setting::SandboxSetting;
 
 use crate::exit::Outcome;
@@ -50,7 +50,20 @@ pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Ve
             ("files.hidden", !policy.hidden.is_empty()),
             ("project.writable", !policy.writable.is_empty()),
             ("project.loopback", policy.loopback),
-            ("rules", !policy.rules.is_empty()),
+            (
+                "rules.frozen",
+                policy
+                    .rules
+                    .iter()
+                    .any(|sourced| matches!(sourced.rule, PolicyRule::Frozen(_))),
+            ),
+            (
+                "rules.refused_hosts",
+                policy
+                    .rules
+                    .iter()
+                    .any(|sourced| matches!(sourced.rule, PolicyRule::RefusedHost(_))),
+            ),
         ]
         .into_iter()
         .filter_map(|(name, set)| set.then_some(name))
