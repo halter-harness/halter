@@ -4,13 +4,14 @@ use halter_core::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
 };
 use halter_core::profile::ModelSettings;
-use halter_models::{AnthropicModel, OpenaiCompatibleModel};
+use halter_models::{AnthropicModel, OpenaiCompatibleModel, OpenaiResponsesModel};
 
 /// One of the model adapters, picked by the profile's provider.
 #[derive(Debug)]
 pub(crate) enum Adapter {
     Anthropic(AnthropicModel),
     OpenaiCompatible(OpenaiCompatibleModel),
+    OpenaiResponses(OpenaiResponsesModel),
 }
 
 impl Adapter {
@@ -45,6 +46,10 @@ impl Adapter {
                 OpenaiCompatibleModel::new(&model.id, base_url, key.as_deref())
                     .map(Adapter::OpenaiCompatible)
             }
+            Provider::OpenaiResponses => {
+                OpenaiResponsesModel::new(&model.id, base_url, key.as_deref())
+                    .map(Adapter::OpenaiResponses)
+            }
         };
         setup.map_err(|error| error.to_string())
     }
@@ -59,6 +64,7 @@ impl ModelClient for Adapter {
         match self {
             Adapter::Anthropic(model) => model.call(request, deltas).await,
             Adapter::OpenaiCompatible(model) => model.call(request, deltas).await,
+            Adapter::OpenaiResponses(model) => model.call(request, deltas).await,
         }
     }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use halter_core::model::ModelFailure;
 use reqwest::Url;
-use reqwest::header::{HeaderMap, RETRY_AFTER};
+use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::redirect::Policy;
 
 use crate::setup_error::SetupError;
@@ -44,6 +44,15 @@ pub(crate) fn endpoint(base_url: &str, path: &str) -> Result<Url, SetupError> {
     }
     let joined = format!("{}/{path}", base.as_str().trim_end_matches('/'));
     Url::parse(&joined).map_err(|_| SetupError::InvalidBaseUrl)
+}
+
+/// The `Authorization` header that carries `api_key`, marked sensitive so it never shows in
+/// `Debug` output.
+pub(crate) fn bearer(api_key: &str) -> Result<HeaderValue, SetupError> {
+    let mut value = HeaderValue::from_str(&format!("Bearer {api_key}"))
+        .map_err(|_| SetupError::InvalidApiKey)?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 /// Sends a request, waiting no longer than the stall limit for the response's headers.
@@ -119,7 +128,6 @@ fn describe(error: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::header::HeaderValue;
 
     #[test]
     fn the_path_goes_under_the_base_url_with_or_without_a_slash() {
