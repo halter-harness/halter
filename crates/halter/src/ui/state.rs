@@ -3302,6 +3302,8 @@ mod tests {
             changed_in_session: true,
         };
         state.question.as_mut().unwrap().files = vec![file.clone()];
+        assert_eq!(state.take_key_at(control('v'), at("00:03.000")), None);
+        assert_eq!(state.screen_action, None);
         assert_eq!(
             state.take_key_at(press(KeyCode::Char('v')), at("00:03.000")),
             None
