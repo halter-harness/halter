@@ -1,6 +1,7 @@
 //! The question the screen shows in place of the writing area when the gate stops a command:
 //! what was stopped, why, and what the command could reach.
 
+use std::fmt::Write;
 use std::path::Path;
 
 use halter_core::approval::{Question, ScriptFile};
@@ -107,12 +108,14 @@ impl GateQuestion {
 pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
     let mut text = String::new();
     for file in files {
-        text.push_str(&format!(
-            "── {} · {} bytes · SHA-256 {} ──\n",
+        // Writing to a String cannot fail.
+        let _ = writeln!(
+            text,
+            "── {} · {} bytes · SHA-256 {} ──",
             shown_in_order(&file.path),
             file.size,
             file.sha256
-        ));
+        );
         match read_as_shown(workspace, file) {
             Some(bytes) => {
                 text.push_str(&shown_in_order(&String::from_utf8_lossy(&bytes)));
