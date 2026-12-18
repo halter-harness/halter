@@ -59,6 +59,9 @@ class Cloud:
     # other parameters the list needs.
     name_parameter: str | None
     list_parameters: dict[str, str] = field(default_factory=dict[str, str])
+    # Where a cloud's list says how many servers there are in all, so a list cut short by its
+    # page is refused rather than searched in part.
+    total_path: tuple[str, ...] = ()
 
 
 def scaleway(api: str, zone: str, secret_key: str) -> Cloud:
@@ -93,7 +96,7 @@ def betterstack(api: str, zone: str, token: str) -> Cloud:
     """Return Better Stack Cloud's API for one zone.
 
     Its server list has no name filter, so one page holds as many servers as the API allows,
-    and a server past that page is not found, which keeps it.
+    and a list longer than that page is refused, which keeps the server.
     """
     if not ZONE_PATTERN.fullmatch(zone):
         raise Refused(f"Better Stack zone {zone!r} is not a zone name")
@@ -105,6 +108,7 @@ def betterstack(api: str, zone: str, token: str) -> Cloud:
         name_field="name",
         name_parameter=None,
         list_parameters={"per_page": "1000"},
+        total_path=("meta", "total"),
     )
 
 
@@ -174,10 +178,18 @@ def server_id(server: Server) -> str:
     query = urllib.parse.urlencode(parameters)
     body = _request(cloud, "GET", f"{cloud.servers_url}?{query}")
     try:
-        listed = json.loads(body)[cloud.list_field]
+        answer = json.loads(body)
+        listed = answer[cloud.list_field]
         ids = [entry["id"] for entry in listed if entry[cloud.name_field] == server.name]
+        total = len(listed)
+        for key in cloud.total_path:
+            answer = answer[key]
+        if cloud.total_path:
+            total = answer
     except (ValueError, KeyError, TypeError):
         raise Refused(f"{cloud.title}'s server list could not be read") from None
+    if total != len(listed):
+        raise Refused(f"{cloud.title} lists {len(listed)} of {total} servers on one page")
     if len(ids) != 1:
         raise Refused(f"{len(ids)} servers on {cloud.title} are named {server.name}, not 1")
     return ids[0]

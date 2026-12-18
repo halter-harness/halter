@@ -34,6 +34,7 @@ class FakeCloud:
         self.requests: list[tuple[str, str, str | None]] = []
         self.status = 200
         self.body: bytes | None = None
+        self.total: int | None = None
 
     def act_as_vultr(self) -> None:
         self.list_field = "instances"
@@ -43,6 +44,7 @@ class FakeCloud:
     def act_as_betterstack(self) -> None:
         self.list_field = "data"
         self.servers = [{"id": "44444444-dddd", "name": NAME, "status": "running"}]
+        self.total = 1
 
 
 @pytest.fixture
@@ -53,11 +55,10 @@ def cloud_api() -> Iterator[tuple[FakeCloud, str]]:
         def _answer(self) -> None:
             key = self.headers.get("X-Auth-Token") or self.headers.get("Authorization")
             fake.requests.append((self.command, self.path, key))
-            body = (
-                fake.body
-                if fake.body is not None
-                else json.dumps({fake.list_field: fake.servers}).encode()
-            )
+            listed: dict[str, object] = {fake.list_field: fake.servers}
+            if fake.total is not None:
+                listed["meta"] = {"page": 1, "per_page": 1000, "total": fake.total}
+            body = fake.body if fake.body is not None else json.dumps(listed).encode()
             self.send_response(fake.status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -311,6 +312,7 @@ def test_a_betterstack_server_is_found_in_a_full_page_and_deleted_with_a_bearer_
     fake, api = cloud_api
     fake.act_as_betterstack()
     fake.servers.insert(0, {"id": "55555555-eeee", "name": NAME + "-2", "status": "running"})
+    fake.total = 2
 
     ended = end_batch(
         make_jobs(tmp_path, "checks-a"),
@@ -323,6 +325,25 @@ def test_a_betterstack_server_is_found_in_a_full_page_and_deleted_with_a_bearer_
         ("GET", "/v1/servers?per_page=1000", f"Bearer {SECRET}"),
         ("DELETE", "/v1/servers/44444444-dddd", f"Bearer {SECRET}"),
     ]
+
+
+@pytest.mark.parametrize("total", [3, None])
+def test_a_betterstack_list_that_is_cut_short_or_has_no_total_keeps_the_server(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str], total: int | None
+):
+    fake, api = cloud_api
+    fake.act_as_betterstack()
+    fake.total = total
+    message = "lists 1 of 3 servers on one page" if total else "server list could not be read"
+
+    with pytest.raises(Refused, match=message):
+        end_batch(
+            make_jobs(tmp_path, "checks-a"),
+            Server(cloud=betterstack(api, "us-west-2a", SECRET), name=NAME),
+            lambda job: 0,
+        )
+
+    assert [method for method, _, _ in fake.requests] == ["GET"]
 
 
 def test_a_betterstack_zone_is_put_in_the_api_host():
