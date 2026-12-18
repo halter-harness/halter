@@ -7,7 +7,12 @@ from typing import Any
 import pytest
 from harbor.models.trajectories import Trajectory
 
-from halter_harness.atif_trace import RecordNotTraceable, read_record, trace_from_record
+from halter_harness.atif_trace import (
+    RecordNotTraceable,
+    read_record,
+    reasoning_characters,
+    trace_from_record,
+)
 
 RECORD = Path(__file__).resolve().parents[2] / "crates/halter-core/tests/fixtures/record.jsonl"
 
@@ -248,6 +253,8 @@ def test_an_anthropic_reply_gives_its_thinking_as_reasoning():
         {"provider": "openai-compatible", "message": {"reasoning_details": [{"data": "x"}]}},
         {"provider": "anthropic", "message": {"content": "plain text"}},
         {"provider": "anthropic", "message": None},
+        {"provider": "openai-responses", "message": [{"type": "reasoning", "summary": []}]},
+        {"provider": "openai-responses", "message": {"content": "plain text"}},
     ],
 )
 def test_a_reply_without_reasoning_has_none(content: dict[str, Any]):
@@ -370,6 +377,43 @@ def test_openai_compatible_reasoning_is_read_under_each_name(
         reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
     ]
     assert trace_from_record(lines)["steps"][1]["reasoning_content"] == reasoning
+
+
+def test_responses_reasoning_is_read_from_its_reasoning_items():
+    # Read from JSON, as a record is, so the type names are not the test's own string objects.
+    items = json.loads("""[
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Look first."}]},
+        {"type": "message", "content": [{"type": "output_text", "text": "Not reasoning."}]},
+        {"type": "web_search_call", "summary": [{"type": "summary_text", "text": "Not it."}]},
+        {
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "Checked the tests."}, {"text": 7}],
+            "encrypted_content": "bWFkZS11cA=="
+        }
+    ]""")
+    content = {"provider": "openai-responses", "message": items}
+    lines = [
+        fixture_lines()[0],
+        reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
+    ]
+    assert (
+        trace_from_record(lines)["steps"][1]["reasoning_content"]
+        == "Look first.\n\nChecked the tests."
+    )
+
+
+def test_responses_reasoning_characters_count_each_item_once_and_add_up_the_items():
+    summed_up = {
+        "type": "reasoning",
+        "content": [{"type": "reasoning_text", "text": "Look at it."}],
+        "summary": [{"type": "summary_text", "text": "Looked."}],
+    }
+    summary_only = {
+        "type": "reasoning",
+        "summary": [{"type": "summary_text", "text": "Then ran it."}],
+    }
+    content = {"provider": "openai-responses", "message": [summed_up, summary_only]}
+    assert reasoning_characters(content) == len("Look at it.\n\nThen ran it.")
 
 
 def test_a_reply_keeps_its_backend_and_request_hash():

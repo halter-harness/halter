@@ -5,6 +5,7 @@
 //!
 //! - `cargo run -p halter-models --example ask -- anthropic MODEL KEY_VARIABLE [BASE_URL]`
 //! - `cargo run -p halter-models --example ask -- openai-compatible MODEL KEY_VARIABLE BASE_URL`
+//! - `cargo run -p halter-models --example ask -- openai-responses MODEL KEY_VARIABLE [BASE_URL]`
 //!
 //! `KEY_VARIABLE` names the environment variable that holds the API key, or is `-` for a local
 //! server that takes none. The key itself is never printed. Each run costs a few cents.
@@ -22,7 +23,7 @@ use halter_core::model::{
     ToolResult,
 };
 use halter_core::tool::ToolSpec;
-use halter_models::{AnthropicModel, OpenaiCompatibleModel, SetupError};
+use halter_models::{AnthropicModel, OpenaiCompatibleModel, OpenaiResponsesModel, SetupError};
 use serde_json::json;
 
 const QUESTION: &str = "Use the list_files tool to see what is in the folder src, then say in one \
@@ -32,7 +33,8 @@ const QUESTION: &str = "Use the list_files tool to see what is in the folder src
 const LISTING: &str = "main.py\ndates.py\ntest_dates.py\nREADME.md";
 
 const USAGE: &str = "usage: ask anthropic MODEL KEY_VARIABLE [BASE_URL]\n       \
-                     ask openai-compatible MODEL KEY_VARIABLE BASE_URL";
+                     ask openai-compatible MODEL KEY_VARIABLE BASE_URL\n       \
+                     ask openai-responses MODEL KEY_VARIABLE [BASE_URL]";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -59,6 +61,12 @@ async fn main() -> ExitCode {
         }
         ("openai-compatible", Some(base_url)) => {
             match OpenaiCompatibleModel::new(model, base_url, key.as_deref()) {
+                Ok(adapter) => converse(&adapter).await,
+                Err(error) => return setup_failed(&error),
+            }
+        }
+        ("openai-responses", _) => {
+            match OpenaiResponsesModel::new(model, base_url, key.as_deref()) {
                 Ok(adapter) => converse(&adapter).await,
                 Err(error) => return setup_failed(&error),
             }
