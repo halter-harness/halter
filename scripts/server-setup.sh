@@ -48,11 +48,12 @@ export PATH="/root/.local/bin:/root/.cargo/bin:$PATH"
 if [ ! -s "$settings" ]; then
   mkdir -p "$settings_folder"
   chmod 700 "$settings_folder"
-  read -rp "Cloud this server runs on, vultr or scaleway: " cloud
+  read -rp "Cloud this server runs on, vultr, scaleway or betterstack: " cloud
   read -rp "This server's name (Vultr: its label) in the cloud's console: " name
   # Sandboxes run commands a model wrote on this machine, so the key kept here gets the fewest
   # rights each cloud allows: on Vultr a user whose only policy lists, reads and deletes
-  # instances, and on Scaleway an application with only Elastic Metal rights.
+  # instances, and on Scaleway an application with only Elastic Metal rights. Better Stack has
+  # no token for servers alone, so its key is a team token, which reaches only one team.
   case "$cloud" in
     vultr)
       read -rsp "API key of the Vultr user that only lists, reads and deletes instances (not shown): " key
@@ -65,6 +66,13 @@ if [ ! -s "$settings" ]; then
       echo
       settings_lines="SCW_DEFAULT_ZONE=$zone
 SCW_SECRET_KEY=$key"
+      ;;
+    betterstack)
+      read -rp "Better Stack zone of this server, such as us-west-2a: " zone
+      read -rsp "Better Stack team API token (not shown): " key
+      echo
+      settings_lines="BETTERSTACK_ZONE=$zone
+BETTERSTACK_API_TOKEN=$key"
       ;;
     *)
       echo "Unknown cloud: $cloud" >&2

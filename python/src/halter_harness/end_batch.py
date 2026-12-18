@@ -13,6 +13,7 @@ run it again.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -24,6 +25,8 @@ from pathlib import Path
 
 from halter_harness.secret_search import Unreadable, files_holding, secrets_from_settings
 
+# Better Stack serves each zone's API from its own host.
+BETTERSTACK_API = "https://{zone}.betterstackcloud.com"
 SCALEWAY_API = "https://api.scaleway.com"
 VULTR_API = "https://api.vultr.com"
 
@@ -49,10 +52,13 @@ class Cloud:
     servers_url: str
     # The key is in these headers, so they stay out of the record's printed form.
     headers: dict[str, str] = field(repr=False)
-    # The field of the server list that holds the servers, and the field and query parameter
-    # that hold a server's name.
+    # The field of the server list that holds the servers, and the field that holds a name.
     list_field: str
     name_field: str
+    # The query parameter that asks the list for one name, where the cloud has one, and any
+    # other parameters the list needs.
+    name_parameter: str | None
+    list_parameters: dict[str, str] = field(default_factory=dict[str, str])
 
 
 def scaleway(api: str, zone: str, secret_key: str) -> Cloud:
@@ -63,6 +69,7 @@ def scaleway(api: str, zone: str, secret_key: str) -> Cloud:
         headers={"X-Auth-Token": secret_key},
         list_field="servers",
         name_field="name",
+        name_parameter="name",
     )
 
 
@@ -74,6 +81,30 @@ def vultr(api: str, api_key: str) -> Cloud:
         headers={"Authorization": f"Bearer {api_key}"},
         list_field="instances",
         name_field="label",
+        name_parameter="label",
+    )
+
+
+# A zone such as us-west-2a. It becomes part of a host name, so nothing else may get in.
+ZONE_PATTERN = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+
+
+def betterstack(api: str, zone: str, token: str) -> Cloud:
+    """Return Better Stack Cloud's API for one zone.
+
+    Its server list has no name filter, so one page holds as many servers as the API allows,
+    and a server past that page is not found, which keeps it.
+    """
+    if not ZONE_PATTERN.fullmatch(zone):
+        raise Refused(f"Better Stack zone {zone!r} is not a zone name")
+    return Cloud(
+        title=f"Better Stack {zone}",
+        servers_url=f"{api.format(zone=zone)}/v1/servers",
+        headers={"Authorization": f"Bearer {token}"},
+        list_field="data",
+        name_field="name",
+        name_parameter=None,
+        list_parameters={"per_page": "1000"},
     )
 
 
@@ -137,7 +168,10 @@ def _request(cloud: Cloud, method: str, url: str) -> bytes:
 def server_id(server: Server) -> str:
     """Return the id of the one server on the cloud with exactly this name."""
     cloud = server.cloud
-    query = urllib.parse.urlencode({cloud.name_field: server.name})
+    parameters = dict(cloud.list_parameters)
+    if cloud.name_parameter is not None:
+        parameters[cloud.name_parameter] = server.name
+    query = urllib.parse.urlencode(parameters)
     body = _request(cloud, "GET", f"{cloud.servers_url}?{query}")
     try:
         listed = json.loads(body)[cloud.list_field]
@@ -189,6 +223,7 @@ def end_batch(jobs: Path, server: Server, upload: Uploader, secrets: Sequence[st
 
 # The settings each cloud needs, besides HALTER_CLOUD and HALTER_SERVER_NAME.
 CLOUD_SETTINGS = {
+    "betterstack": ("BETTERSTACK_API_TOKEN", "BETTERSTACK_ZONE"),
     "scaleway": ("SCW_SECRET_KEY", "SCW_DEFAULT_ZONE"),
     "vultr": ("VULTR_API_KEY",),
 }
@@ -202,12 +237,17 @@ def _server_from_environment() -> Server:
     missing = [name for name in names if not os.environ.get(name)]
     if missing:
         raise Refused(f"not set: {', '.join(missing)}")
-    cloud = (
-        scaleway(SCALEWAY_API, os.environ["SCW_DEFAULT_ZONE"], os.environ["SCW_SECRET_KEY"])
-        if cloud_name == "scaleway"
-        else vultr(VULTR_API, os.environ["VULTR_API_KEY"])
-    )
-    return Server(cloud=cloud, name=os.environ["HALTER_SERVER_NAME"])
+    return Server(cloud=_cloud(cloud_name), name=os.environ["HALTER_SERVER_NAME"])
+
+
+def _cloud(cloud_name: str) -> Cloud:
+    if cloud_name == "betterstack":
+        return betterstack(
+            BETTERSTACK_API, os.environ["BETTERSTACK_ZONE"], os.environ["BETTERSTACK_API_TOKEN"]
+        )
+    if cloud_name == "scaleway":
+        return scaleway(SCALEWAY_API, os.environ["SCW_DEFAULT_ZONE"], os.environ["SCW_SECRET_KEY"])
+    return vultr(VULTR_API, os.environ["VULTR_API_KEY"])
 
 
 def main(argv: Sequence[str] | None = None) -> int:
