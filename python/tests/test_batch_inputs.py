@@ -105,6 +105,14 @@ def test_a_reference_arm_reads_the_key_harbor_names_for_its_models_provider(tmp_
     ]
 
 
+def test_a_reference_arm_reads_the_first_of_several_keys_harbor_names(tmp_path: Path):
+    experiment = write_experiment(
+        tmp_path, comparison(reference("together/example-model"), halter(COMMIT_B))
+    )
+
+    assert batch_inputs(experiment)[0] == "key TOGETHER_API_KEY"
+
+
 @pytest.mark.parametrize("model", ["no-provider", "made-up-host/example-model"])
 def test_a_reference_arm_whose_provider_harbor_has_no_key_for_is_refused(
     tmp_path: Path, model: str
