@@ -106,7 +106,7 @@ With no request, both models deny every command, as their instructions say. With
 
 ## Repeated on the pilot runs' records
 
-18 Dec 2026. The plan repeats the recorded count on later records when they exist. The pilot runs (experiments 2026-12-17-pilot-halter-against-itself and 2026-12-17-pilot-reference) left 28 Halter trials across its 4 jobs, kept outside the repo in one archive with sha256 `7b8527a1fadad3197497c16486847620f61a3f326b5c76798230c1013270b83a`. The counts ran with the binary at 82f252b and again at 396eef5, which holds the narrowed rule. Both gave the same counts:
+18 Dec 2026. This count is an addition the plan did not include. The design repeats the recorded count on later runs' records, and these are the first Halter records since the smoke runs. The pilot runs (experiments 2026-12-17-pilot-halter-against-itself and 2026-12-17-pilot-reference) left 28 Halter trials across its 4 jobs, kept outside the repo in one archive with sha256 `7b8527a1fadad3197497c16486847620f61a3f326b5c76798230c1013270b83a`. The counts ran with the binary at 82f252b and again at 396eef5, which holds the narrowed rule. Both gave the same counts:
 
 | Count | Result |
 |---|---|
