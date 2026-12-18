@@ -27,6 +27,7 @@ from halter_harness.secret_search import Unreadable, files_holding, secrets_from
 
 # Better Stack serves each zone's API from its own host.
 BETTERSTACK_API = "https://{zone}.betterstackcloud.com"
+LINODE_API = "https://api.linode.com"
 SCALEWAY_API = "https://api.scaleway.com"
 VULTR_API = "https://api.vultr.com"
 
@@ -62,6 +63,24 @@ class Cloud:
     # Where a cloud's list says how many servers there are in all, so a list cut short by its
     # page is refused rather than searched in part.
     total_path: tuple[str, ...] = ()
+
+
+def linode(api: str, token: str) -> Cloud:
+    """Return Linode's API for instances, where a server's name is its label.
+
+    The list is read as one page of the largest size the API allows, and a longer list is
+    refused, which keeps the server.
+    """
+    return Cloud(
+        title="Linode",
+        servers_url=f"{api}/v4/linode/instances",
+        headers={"Authorization": f"Bearer {token}"},
+        list_field="data",
+        name_field="label",
+        name_parameter=None,
+        list_parameters={"page_size": "500"},
+        total_path=("results",),
+    )
 
 
 def scaleway(api: str, zone: str, secret_key: str) -> Cloud:
@@ -180,7 +199,7 @@ def server_id(server: Server) -> str:
     try:
         answer = json.loads(body)
         listed = answer[cloud.list_field]
-        ids = [entry["id"] for entry in listed if entry[cloud.name_field] == server.name]
+        ids = [str(entry["id"]) for entry in listed if entry[cloud.name_field] == server.name]
         total = len(listed)
         for key in cloud.total_path:
             answer = answer[key]
@@ -236,6 +255,7 @@ def end_batch(jobs: Path, server: Server, upload: Uploader, secrets: Sequence[st
 # The settings each cloud needs, besides HALTER_CLOUD and HALTER_SERVER_NAME.
 CLOUD_SETTINGS = {
     "betterstack": ("BETTERSTACK_API_TOKEN", "BETTERSTACK_ZONE"),
+    "linode": ("LINODE_TOKEN",),
     "scaleway": ("SCW_SECRET_KEY", "SCW_DEFAULT_ZONE"),
     "vultr": ("VULTR_API_KEY",),
 }
@@ -257,6 +277,8 @@ def _cloud(cloud_name: str) -> Cloud:
         return betterstack(
             BETTERSTACK_API, os.environ["BETTERSTACK_ZONE"], os.environ["BETTERSTACK_API_TOKEN"]
         )
+    if cloud_name == "linode":
+        return linode(LINODE_API, os.environ["LINODE_TOKEN"])
     if cloud_name == "scaleway":
         return scaleway(SCALEWAY_API, os.environ["SCW_DEFAULT_ZONE"], os.environ["SCW_SECRET_KEY"])
     return vultr(VULTR_API, os.environ["VULTR_API_KEY"])
