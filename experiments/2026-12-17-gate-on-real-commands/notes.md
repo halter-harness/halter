@@ -117,3 +117,35 @@ With no request, both models deny every command, as their instructions say. With
 | Don't parse | 0 |
 
 The stop rule is not met. Read by hand, the one finding is a loop that checks download links with `curl -sIL "$u"`. It is right under the rule: `curl` stays strict, because a word from a variable could carry `-X DELETE`. It asks nothing in the benchmark setting, which runs with `refuse`.
+
+## Repeated on the full self-run's records
+
+18 Dec 2026. This count is also an addition the plan did not include. The full run of experiment 2026-12-17-halter-against-itself left 402 Halter trials: 240 from DeepSWE and 162 from Terminal-Bench. They are kept outside the repo in one archive with sha256 `8f86ecb9d0f399ab02d8bc57c55cb020b74cd4ce4b005e9e9753d2d3965c9fbd`. `halter-gate-counts` ran at 157ae5f, whose counting code matches 75c2165. The binary was built at 82f252b and again at 396eef5, which holds the narrowed rule:
+
+| Count | At 82f252b | At 396eef5 |
+|---|---|---|
+| Commands with a finding | 115 of 18,530 (0.62%) | 106 of 18,530 (0.57%) |
+| Trials with a finding | 40 of 402 (10.0%) | 39 of 402 (9.7%) |
+| On the built-in list | 0 | 0 |
+| Unreadable | 115 | 106 |
+| Don't parse | 1 | 1 |
+
+The 9 commands the narrowed rule clears are all read-only `git show`, `git log` and `git ls-tree` loops, like the two in the smoke runs.
+
+**The stop rule is met again.** It counts trials, and 39 of 402 is more than 5%. No command is on the list, so every finding is an unreadable command.
+
+Read by hand at 396eef5, 27 commands in 13 trials are false alarms, where the word built at run time can't decide a row:
+- 13 `git commit` or `git config` calls whose message or name comes from `$(...)`, such as `git commit -m "$(cat <<'EOF' ...)"`.
+- 10 `curl` or `wget` calls whose URL holds an unquoted `?`, such as `https://api.github.com/repos/o/r/commits?per_page=5`. The gate reads the `?` as a file pattern. Such a pattern can only match a path that starts with `https:`, so it can never become an option.
+- 2 `env OPENBLAS_NUM_THREADS=$t ./build/tools/caffe train` calls, where the variable is only a value.
+- 2 local `git` writes with an id from a variable: `git checkout -- "$f"` and `git commit-tree "$empty_tree"`.
+
+The other 79 commands, in 26 trials, are right under the rule. The gate really can't read what they run, or which options they pass:
+- 29 run `eval $(opam env ...)`, all from one compiler-building task.
+- 16 run a script file or text built at run time, such as `sh get_cifar10.sh` or `bash -c "printf '...$f...' | python3 interp.py"`.
+- 13 run a program whose name is built at run time, such as `$FD --sort name`.
+- 17 pass `curl` or `wget` a word from a variable, which could carry `-X DELETE`.
+- 3 run `git grep` over commits from `$(git rev-list --all)`. `git grep` isn't on the read-only list, because its `-O` option runs a program.
+- 1 doesn't parse. It has an unclosed backquote, which bash also refuses.
+
+With every false alarm gone, 26 of 402 trials (6.5%) would still have a finding, so narrowing alone can't bring this count under 5%. None of these commands asks anything in the benchmark setting, which runs with `refuse`, or in the default `os` setting.
