@@ -1,0 +1,94 @@
+schema_version = 2
+kind = "measurement"
+title = "How sessions end and how tools fail, per model, in a run of Halter against itself"
+hypothesis = """
+A process guard, or a second way to write files, helps a model only on the sessions it would have
+changed, so the share of a model's sessions that show its pattern caps what it can gain.
+halter-failure-mix counts each pattern over every session of a model's run of Halter against
+itself, and a guard or a dialect test is built for that model only when its count reaches the
+threshold below. The thresholds are fixed here, before the command exists and before the second
+model's run has started.
+
+A session counts when its trial has a graded result, and a grader that ran out of time counts as
+a failed grade, as the experiments README says. Each share is of all such sessions of that model,
+not of its failures.
+
+- Finish check: sessions that ended completed and failed the grader, at least 5%.
+- Empty-reply retry: failed sessions whose last reply had no text and no tool call, at least 5%.
+- Repeated-call stop: failed sessions that made the same call, with the same tool and the same
+  input, three or more times in a row, at least 5%.
+- A second edit format: the edit tool carries at least a quarter of the calls that write a file,
+  and at least 1 in 10 edit calls fail, meaning their result has the status failed or rejected.
+- A tool that writes a whole file: at least 1 in 10 shell commands that write a file stop on a
+  shell or Python syntax error, such as a broken quote or an unclosed here-document. A non-zero
+  exit after the write, such as a failing test in the same command, is not a failed write.
+
+A shell command writes a file when it holds a redirect into a file (> or >>), tee, a
+here-document, a script run by python, perl, node or another interpreter, an in-place edit
+(sed -i, perl -i), patch or git apply, or a cp or mv into the workspace. Each write is counted
+under one route: the edit tool, a here-document, a redirect, a script, an in-place edit, a patch,
+a copy or move, or other.
+
+On deepseek-flash the run's own result.json holds 83 of 402 sessions (20.6%) that ended completed
+and failed, 3 of them on a grader that ran out of time. A first count with scratch scripts found 1
+session each with an empty last reply and with a call made twice in a row. So the finish check is
+expected to pass on that model and the other two guards not. Qwen4 35B-A3B is smaller and
+further from its ceiling, so its process failures are expected to be more common, by an amount
+nobody has measured on this pool.
+
+Tool calls are taken from the model's replies and paired with their result lines, because a
+refused call writes no start line. Write routes and syntax errors are read from the commands by
+pattern, so those two counts are good to about one part in ten. A count that falls within one
+part in ten of its threshold is reported as such in notes.md.
+"""
+stop_rule = """
+A guard or a dialect test whose count is below its threshold on a model is not built for that
+model, and notes.md records the count. If halter-failure-mix can't read a record, it names the
+trial and stops, and no count is taken from that run until the record is accounted for.
+"""
+cost_cap_usd = 0.0
+
+[[counts]]
+count = "Sessions that ended completed and failed the grader"
+over = ["halter-failure-mix", "deepseek-flash sessions", "Qwen4 sessions"]
+answers = "Whether the finish check is built and tested on that model"
+
+[[counts]]
+count = "Failed sessions whose last reply was empty"
+over = ["halter-failure-mix", "deepseek-flash sessions", "Qwen4 sessions"]
+answers = "Whether the empty-reply retry is built and tested on that model"
+
+[[counts]]
+count = "Failed sessions with the same call three or more times in a row"
+over = ["halter-failure-mix", "deepseek-flash sessions", "Qwen4 sessions"]
+answers = "Whether the repeated-call stop is built and tested on that model"
+
+[[counts]]
+count = "Malformed calls, shell commands that timed out, and shell commands that ended non-zero"
+over = ["halter-failure-mix", "deepseek-flash sessions", "Qwen4 sessions"]
+answers = "Whether the model can drive the tools at all"
+
+[[counts]]
+count = "Edit calls and their failures by cause (text not found, found more than once, no such file, other), file writes by route, and write commands that stopped on a syntax error"
+over = ["halter-failure-mix", "deepseek-flash sessions", "Qwen4 sessions"]
+answers = "Whether a second edit format or a whole-file tool is tested on that model"
+
+[[counts]]
+count = "Output tokens, and the share that was reasoning where the host sends it as plain text"
+over = ["halter-failure-mix", "deepseek-flash sessions", "Qwen4 sessions"]
+answers = "How much of the output a lower reasoning effort could save"
+
+[[inputs]]
+name = "halter-failure-mix"
+source = "halter-harness/halter: the halter-failure-mix command in the Python package"
+pin = "The first commit on main that holds the command, which merges before any count is taken. Its tests show the patterns that find a write, its route and a syntax error. The counts the thresholds are read against are taken at that commit; a count taken again at a later commit gets a dated line in notes.md saying what changed and why, and doesn't replace the first."
+
+[[inputs]]
+name = "deepseek-flash sessions"
+source = "The 402 trials of experiments/2026-12-17-halter-against-itself, from the two Harbor jobs its result.json names"
+pin = "The job folders as the run left them, with the lock files whose sha256 that result.json records"
+
+[[inputs]]
+name = "Qwen4 sessions"
+source = "The trials of experiments/2026-12-18-qwen4-against-itself, from the Harbor jobs its result.json names"
+pin = "The job folders as that run leaves them, with the lock files whose sha256 its result.json records"

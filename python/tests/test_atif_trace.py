@@ -7,7 +7,12 @@ from typing import Any
 import pytest
 from harbor.models.trajectories import Trajectory
 
-from halter_harness.atif_trace import RecordNotTraceable, read_record, trace_from_record
+from halter_harness.atif_trace import (
+    RecordNotTraceable,
+    read_record,
+    reasoning_characters,
+    trace_from_record,
+)
 
 RECORD = Path(__file__).resolve().parents[2] / "crates/halter-core/tests/fixtures/record.jsonl"
 
@@ -395,6 +400,15 @@ def test_responses_reasoning_is_read_from_its_reasoning_items():
         trace_from_record(lines)["steps"][1]["reasoning_content"]
         == "Look first.\n\nChecked the tests."
     )
+
+
+def test_a_responses_summary_counts_no_reasoning_characters_beyond_the_text_it_sums_up():
+    items = [
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Look at it."}]},
+        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Looked."}]},
+    ]
+    content = {"provider": "openai-responses", "message": items}
+    assert reasoning_characters(content) == len("Look at it.")
 
 
 def test_a_reply_keeps_its_backend_and_request_hash():
