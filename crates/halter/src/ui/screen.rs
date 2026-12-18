@@ -10,12 +10,12 @@ use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
 use crate::text_log::shown;
-use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, GateQuestion, READ_KEY, STOPPED};
+use crate::ui::gate_question::{Asking, GateQuestion, READ_KEY};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
 };
@@ -597,9 +597,10 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     } else {
         format!(" · {READ_KEY}")
     };
-    let answer_keys = format!("{ANSWER_KEYS}{read}");
-    let bigger_keys = format!("make the window bigger to answer y · {DONT_RUN_KEY}{read}");
-    let scroll_keys = format!("↓ to the last row to answer y · {DONT_RUN_KEY}{read}");
+    let refuse = question.refuse_key();
+    let answer_keys = format!("{}{read}", question.answer_keys());
+    let bigger_keys = format!("make the window bigger to answer y · {refuse}{read}");
+    let scroll_keys = format!("↓ to the last row to answer y · {refuse}{read}");
     // The rows the keys take are set aside first, whichever keys end up shown, so wrapped keys
     // never push the last line about the command out of sight.
     let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
@@ -618,13 +619,13 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     let first = if command_rows < command.len() {
         format!(
             "{} (rows {}-{} of {}):",
-            STOPPED.trim_end_matches(':'),
+            question.first_line().trim_end_matches(':'),
             top + 1,
             top + command_rows,
             command.len()
         )
     } else {
-        STOPPED.to_owned()
+        question.first_line().to_owned()
     };
     let keys = if question.seen_all || shows_the_end {
         answer_keys
@@ -647,6 +648,15 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     }
 }
 
+/// The colour of a question's bar and first line: red for a command the gate stopped, green
+/// for hosts the proxy refused.
+fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
+    match question.asking {
+        Asking::Command => theme.red,
+        Asking::Hosts => theme.green,
+    }
+}
+
 /// The columns the writing area's text can use: from where text starts to a column before the
 /// right margin.
 fn writing_text_width(width: usize) -> usize {
@@ -659,8 +669,9 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
     let area = frame.area();
     let fill = Style::new().bg(theme.writing_fill);
     let bar = match state.activity {
-        // A command the gate stopped waits for the user, which the bar says in red.
-        _ if state.question.is_some() => theme.red,
+        // A question waits for the user: red for a command the gate stopped, green for hosts
+        // the proxy refused.
+        _ if let Some(question) = &state.question => question_colour(question, theme),
         // A command runs on the screen and not in the session, so its bar is neither colour.
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
@@ -700,7 +711,8 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
         let buffer = frame.buffer_mut();
         for (row, line) in (text.y..text.y + text.height).zip(&lines) {
             let style = if row == text.y {
-                fill.fg(theme.red).add_modifier(Modifier::BOLD)
+                fill.fg(question_colour(question, theme))
+                    .add_modifier(Modifier::BOLD)
             } else if row + 1 == text.y + u16::try_from(lines.len()).unwrap_or(0) {
                 fill.fg(theme.faint)
             } else {
@@ -802,9 +814,13 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         format!("{} again to stop{stays}", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
-    } else if state.question.is_some() {
+    } else if let Some(question) = &state.question {
+        let shown = match question.asking {
+            Asking::Command => "the command",
+            Asking::Hosts => "the hosts",
+        };
         format!(
-            "↑ ↓ show more of the command · {} {} stop",
+            "↑ ↓ show more of {shown} · {} {} stop",
             keys.escape, keys.escape
         )
     } else if state.page.is_some() && !state.page_fits {
@@ -977,6 +993,8 @@ pub(crate) fn percent(share: f64) -> String {
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
+
+    use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, HOST_KEYS, HOSTS_REFUSED, STOPPED};
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -2661,6 +2679,7 @@ mod tests {
         };
         let question = GateQuestion {
             call_id: "call_7".to_owned(),
+            asking: Asking::Command,
             command: "bash deploy.sh".to_owned(),
             finding: "It matches an ask rule.".to_owned(),
             reach: "No sandbox holds it.".to_owned(),
@@ -2719,6 +2738,62 @@ mod tests {
             rows.contains(&first),
             "the bar rows {rows:?} miss row {first}"
         );
+    }
+
+    #[test]
+    fn a_host_question_lists_the_hosts_with_a_green_bar() {
+        let mut state = waiting();
+        state.take_event(reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[(
+                "call_7",
+                "shell",
+                json!({ "command": "pip install requests" }),
+            )],
+        ));
+        state.take_event(line(
+            4,
+            "00:01.500",
+            "tool_call_started",
+            json!({"call_id": "call_7", "name": "shell", "input": {"command": "pip install requests"}}),
+        ));
+        state.take_event(line(
+            5,
+            "00:02.000",
+            "approval_requested",
+            json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {"kind": "hosts", "hosts": ["pypi.org", "files.pythonhosted.org"]}
+            }),
+        ));
+
+        let buffer = drawn(&mut state, 100, 38, "00:03.000");
+
+        let screen = text(&buffer);
+        assert!(screen.contains(HOSTS_REFUSED), "{screen}");
+        assert!(screen.contains("  pypi.org"), "{screen}");
+        assert!(screen.contains("  files.pythonhosted.org"), "{screen}");
+        assert!(
+            screen.contains("allowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]"),
+            "{screen}"
+        );
+        assert!(screen.contains(HOST_KEYS), "{screen}");
+        assert!(!screen.contains(STOPPED), "{screen}");
+        let first = writing_rows(&buffer)[0];
+        assert_eq!(
+            colour_at(&buffer, 3, first),
+            (DARK.green, DARK.writing_fill)
+        );
+        let asked_row = screen
+            .lines()
+            .position(|row| row.contains(HOSTS_REFUSED))
+            .unwrap();
+        let asked_row = u16::try_from(asked_row).unwrap();
+        let start = u16::try_from(TEXT_START).unwrap();
+        assert_eq!(colour_at(&buffer, start, asked_row).0, DARK.green);
     }
 
     #[test]

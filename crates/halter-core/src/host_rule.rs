@@ -57,6 +57,29 @@ impl HostRule {
         })
     }
 
+    /// Adds `host`, one host written as a policy's allowed host, to the allowed hosts. A
+    /// refused host still wins over it. Every name under a domain, `*.` and the domain, is not
+    /// one host: only the policy file can allow that.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `host` does not read as an allowed host does, or names every name under a
+    /// domain.
+    pub fn allow(&mut self, host: &str) -> Result<(), BadHost> {
+        let bad = || BadHost {
+            key: "the host allowed for the session".to_owned(),
+        };
+        let entry = HostEntry::read(host).ok_or_else(bad)?;
+        match entry.pattern {
+            Pattern::Exact(_) => {}
+            Pattern::Under(_) => return Err(bad()),
+        }
+        if !self.allowed.contains(&entry) {
+            self.allowed.push(entry);
+        }
+        Ok(())
+    }
+
     /// The address to connect to for `target`, or why the proxy refuses it.
     ///
     /// A refused host is checked first, then the allowed ones. A name must be on an allowed

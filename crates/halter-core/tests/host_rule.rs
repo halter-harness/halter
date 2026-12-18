@@ -390,3 +390,27 @@ fn addresses_on_the_public_internet_are_public() {
         assert!(is_public(address(text)), "{text}");
     }
 }
+
+#[tokio::test]
+async fn a_host_allowed_later_is_let_through_unless_a_refused_host_names_it() {
+    let mut rule = rule(&[], &["blocked.example"]);
+    rule.allow("files.example").unwrap();
+    rule.allow("blocked.example").unwrap();
+
+    let (allowed, _) = check(&rule, &connect("files.example:443"), &[PUBLIC]).await;
+    let (blocked, _) = check(&rule, &connect("blocked.example:443"), &[PUBLIC]).await;
+
+    assert_eq!(allowed, Ok(SocketAddr::new(address(PUBLIC), 443)));
+    assert_eq!(blocked, Err(HostRefusal::Rule));
+}
+
+#[tokio::test]
+async fn every_name_under_a_domain_is_never_allowed_later() {
+    let mut rule = rule(&[], &[]);
+
+    assert!(rule.allow("*.example").is_err());
+    assert!(rule.allow("not a host").is_err());
+
+    let (result, _) = check(&rule, &connect("files.example:443"), &[PUBLIC]).await;
+    assert_eq!(result, Err(HostRefusal::NotAllowed));
+}
