@@ -10,7 +10,8 @@ provider = "openai-compatible"
 id = "deepseek-flash"
 base_url = "https://api.deepseek.com"
 api_key_env = "DEEPSEEK_API_KEY"
-# DeepSeek takes low, high and max, and thinks at high when the request names none.
+# DeepSeek's thinking-mode guide keeps low as low, maps medium and xhigh to high, and thinks at
+# high when the request names none.
 effort = "low"
 # DeepSeek gives the window as 1 million tokens. The meter reads it, and nothing is cleared,
 # since the profile has no [context] table.
