@@ -1448,6 +1448,17 @@
         }
       ]
     },
+    "Guards": {
+      "description": "Which guards a session applies. A guard adds a message to the conversation; it never allows\na command, a write or a host that the boundary would not.",
+      "type": "object",
+      "properties": {
+        "finish_check": {
+          "description": "Ask the model once a prompt to check its work before the prompt ends as completed. It\napplies only in a headless session, since at the terminal a person reads the answer.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
     "HostRefusal": {
       "description": "Why the proxy refused a host.",
       "oneOf": [
@@ -1976,6 +1987,10 @@
         "context": {
           "description": "When old tool output is cleared, or none to clear nothing.",
           "$ref": "#/$defs/ContextSettings"
+        },
+        "guards": {
+          "description": "The guards the session applies, or none to apply none.",
+          "$ref": "#/$defs/Guards"
         },
         "model": {
           "description": "The model and how to reach it.",
