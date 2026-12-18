@@ -163,11 +163,19 @@ def test_calls_in_one_reply_and_malformed_calls_repeat_too() -> None:
         ["ls", "ls", "pwd", "ls"],
         ["ls", "ls"],
         ["ls", "ls -la", "ls -a"],
+        ["ls", "pwd", "ls", "pwd", "ls"],
+        ["ls", "pwd", "ls", "ls"],
     ],
 )
 def test_calls_that_differ_or_break_the_run_are_not_a_repeat(commands: list[str]) -> None:
     lines = [reply(shell(f"c{n}", command)) for n, command in enumerate(commands)]
     assert counted(*lines)["failed_with_a_call_repeated"] == 0
+
+
+def test_the_same_input_in_another_key_order_is_the_same_call() -> None:
+    orders = [{"command": "ls", "timeout": 5}, {"timeout": 5, "command": "ls"}]
+    lines = [reply(call(f"c{n}", "shell", orders[n % 2])) for n in range(3)]
+    assert counted(*lines)["failed_with_a_call_repeated"] == 1
 
 
 def test_the_same_input_to_another_tool_breaks_the_run() -> None:
@@ -205,25 +213,30 @@ def test_a_result_with_no_call_waiting_is_left_out() -> None:
 def test_shell_timeouts_and_non_zero_exits_are_counted() -> None:
     counts = counted(
         reply(shell("c1", "sleep 999"), shell("c2", "false"), shell("c3", "true")),
+        reply(shell("c4", "true")),
         started_call("c1", "shell", {"command": "sleep 999"}),
         finished("c1", "timed_out", "timed out after 120 s and was stopped", None),
-        finished("c2", "completed", "exit code 1\n", 1),
+        finished("c2", "completed", "exit code 2\n", 2),
         finished("c3"),
+        finished("c4"),
     )
-    assert counts["shell_calls"] == 3
+    assert counts["shell_calls"] == 4
     assert counts["shell_timed_out"] == 1
     assert counts["shell_non_zero_exit"] == 1
 
 
 def test_malformed_and_rejected_calls_are_counted() -> None:
     counts = counted(
-        reply(malformed("m1"), call("c1", "write", {"path": "a"})),
+        reply(malformed("m1"), call("c1", "write", {"path": "a"}), call("c2", "apply", {})),
         finished("m1", "rejected", "the input is not valid JSON", None),
         finished("c1", "rejected", "there is no tool named write", None),
+        finished("c2", "rejected", "there is no tool named apply", None),
     )
-    assert counts["tool_calls"] == 2
+    assert counts["tool_calls"] == 3
     assert counts["malformed_calls"] == 1
-    assert counts["rejected_calls"] == 2
+    assert counts["rejected_calls"] == 3
+    assert counts["shell_calls"] == 1
+    assert counts["edit_calls"] == 0
 
 
 @pytest.mark.parametrize(
@@ -300,14 +313,17 @@ def test_output_tokens_and_the_reasoning_written_are_counted() -> None:
     counts = counted(
         reply(text("abc"), output_tokens=100, reasoning="think"),
         failed_call,
-        reply(shell("c1", "ls"), output_tokens=20),
+        reply(shell("c1", "ls é"), output_tokens=20),
         {"type": "model_call_failed", "usage": None},
+        reply(text("d"), output_tokens=0, reasoning="r"),
+        reply(output_tokens=0),
+        reply(text("e"), output_tokens=0),
     )
-    assert counts["replies"] == 2
+    assert counts["replies"] == 5
     assert counts["output_tokens"] == 127
-    assert counts["replies_with_reasoning"] == 1
-    assert counts["reasoning_characters"] == 5
-    written = 5 + 3 + len(json.dumps({"command": "ls"}))
+    assert counts["replies_with_reasoning"] == 2
+    assert counts["reasoning_characters"] == 6
+    written = 5 + 3 + len('{"command": "ls é"}') + 2 + 1
     assert counts["written_characters"] == written
 
 
@@ -330,15 +346,21 @@ def test_reasoning_reads_the_thinking_of_an_anthropic_reply() -> None:
     assert counts["reasoning_characters"] == 3
 
 
-def test_a_reply_with_no_provider_content_has_no_reasoning() -> None:
-    bare = reply(text("ok"))
-    del bare["provider_content"]
+@pytest.mark.parametrize("missing", ["provider_content", "provider", "message"])
+def test_a_reply_with_no_provider_content_has_no_reasoning(missing: str) -> None:
+    bare = reply(text("ok"), reasoning="why")
+    if missing == "provider_content":
+        del bare["provider_content"]
+    else:
+        del bare["provider_content"][missing]
     assert counted(bare)["reasoning_characters"] == 0
 
 
 def test_a_field_of_wrong_type_is_refused() -> None:
     with pytest.raises(WrongShape, match="blocks"):
         counted({"type": "assistant_message", "blocks": "none"})
+    with pytest.raises(WrongShape, match="output_tokens"):
+        counted({"type": "model_call_failed", "usage": {"output_tokens": True}})
     with pytest.raises(WrongShape, match="status"):
         counted(reply(shell("c1", "ls")), {"type": "tool_call_finished", "call_id": "c1"})
 
@@ -417,11 +439,54 @@ def job_with(
 
 
 def test_graded_trials_are_counted_and_lost_ones_left_out(tmp_path: Path) -> None:
-    job = job_with(tmp_path, {"t1": 1, "t2": 0, "t3": "VerifierTimeoutError", "t4": "ApiError"})
+    job = job_with(tmp_path, {"t0": "ApiError", "t1": 1, "t2": 0, "t3": "VerifierTimeoutError"})
     sessions = list(read_sessions([job]))
     assert [item.counts["failed_sessions"] for item in sessions] == [0, 1, 1]
     assert {item.model for item in sessions} == {"model-a"}
     assert {item.job_name for item in sessions} == {"job-a"}
+
+
+def test_a_record_read_from_its_file_gives_every_count(tmp_path: Path) -> None:
+    job = job_with(tmp_path, {"t1": 0})
+    (record,) = (job / "t1" / "agent").glob("halter/*/record.jsonl")
+    lines = session(
+        reply(text("Look."), shell("c1", "echo x > a.txt"), edit("e1"), reasoning="why"),
+        started_call("c1", "shell", {"command": "echo x > a.txt"}),
+        finished("c1", "completed", "exit code 1\n", 1),
+        finished("e1", "failed", "old_text was not found in a.py", None),
+        reply(malformed("m1")),
+        finished("m1", "rejected", "not valid JSON", None),
+        reply(shell("c2", "sleep 9"), edit("e2")),
+        {"type": "approval_reviewed", "call_id": "c2", "usage": {"output_tokens": 99}},
+        finished("c2", "timed_out", "timed out", None),
+        finished("e2", "rejected", "the input does not fit the edit tool", None),
+        reply(text(" ")),
+    )
+    record.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    (only,) = read_sessions([job])
+    written = 3 + len("Look.") + len(json.dumps({"command": "echo x > a.txt"}))
+    written += len(json.dumps({"path": "a.py", "old_text": "a", "new_text": "b"}))
+    written += len('{"command": "ls') + len(json.dumps({"command": "sleep 9"})) + 1
+    written += len(json.dumps({"path": "a.py", "old_text": "a", "new_text": "b"}))
+    expected = {
+        "completed_and_failed": 1,
+        "failed_with_empty_last_reply": 1,
+        "replies": 4,
+        "tool_calls": 5,
+        "malformed_calls": 1,
+        "rejected_calls": 2,
+        "shell_calls": 3,
+        "shell_timed_out": 1,
+        "shell_non_zero_exit": 1,
+        "edit_failed_text_not_found": 1,
+        "edit_failed_input_does_not_fit": 1,
+        "writes_by_redirect": 1,
+        "shell_writes": 1,
+        "output_tokens": 40,
+        "reasoning_characters": 3,
+        "written_characters": written,
+    }
+    assert {name: only.counts[name] for name in expected} == expected
 
 
 def test_a_lost_trial_that_left_a_record_is_left_out(tmp_path: Path) -> None:
@@ -469,6 +534,7 @@ def test_a_trial_with_two_records_stops_the_count(tmp_path: Path, capsys) -> Non
     [
         ('{"type": "session_started"}\nnot json\n{"type": "prompt_ended"}\n', "line 2 is not JSON"),
         ('{"type": "prompt_started"}\n', "does not start with the session"),
+        ('{"type": "turn_started"}\n', "does not start with the session"),
         ("", "does not start with the session"),
         ('{"type": "session_started", "profile": {"model": {}}}\n', "id is missing"),
     ],

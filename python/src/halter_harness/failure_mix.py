@@ -315,8 +315,8 @@ def _written(block: dict[str, Any]) -> int:
 def _field[T](line: dict[str, Any], key: str, kind: type[T]) -> T:
     """Return a field, which must be present and of the given type. Raises WrongShape."""
     value = line.get(key)
-    # True and false are numbers to Python, but never a count in a record.
-    if not isinstance(value, kind) or (kind is not bool and isinstance(value, bool)):
+    # True and false are numbers to Python, and no field this count reads is a flag.
+    if not isinstance(value, kind) or isinstance(value, bool):
         raise WrongShape(f"a line's {key} is missing or not a {kind.__name__}")
     return value
 

@@ -73,6 +73,8 @@ def test_each_way_of_writing_a_file_has_its_route(command: str, route: str) -> N
         "perl -Ilib t/run.pl",
         'python3 -c "\nfor d in ds:\n    if d>2: print(d)\n"',
         "cp app.py /tmp/app.py.bak",
+        "cp a.py b.py /tmp/backup/",
+        "cp --help",
         "mv build.log /dev/null",
         "pip install -e . && npm install",
         "diff <(sort a) <(sort b)",
@@ -88,6 +90,11 @@ def test_a_here_document_body_is_not_read_as_commands() -> None:
     assert write_route(command) == "here_document"
     body_only = "python3 - <<'EOF'\ncp a b > c\nEOF\necho done"
     assert write_route(body_only) is None
+
+
+def test_a_body_is_skipped_up_to_its_own_closing_word() -> None:
+    assert write_route("python3 - <<'EOF'\nprint(1)\nA = 1\ncp a b\nEOF") is None
+    assert write_route("cat <<ONE 3<<TWO\nx\nONE\ny\nTWO\ncp a b") == "copy_or_move"
 
 
 def test_a_body_closed_by_a_tab_indented_word_ends_there() -> None:
