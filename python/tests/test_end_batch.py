@@ -11,6 +11,7 @@ import pytest
 from halter_harness.end_batch import (
     Refused,
     Server,
+    betterstack,
     end_batch,
     job_folders,
     main,
@@ -33,11 +34,17 @@ class FakeCloud:
         self.requests: list[tuple[str, str, str | None]] = []
         self.status = 200
         self.body: bytes | None = None
+        self.total: int | None = None
 
     def act_as_vultr(self) -> None:
         self.list_field = "instances"
         self.name_field = "label"
         self.servers = [{"id": "22222222-bbbb", "label": NAME}]
+
+    def act_as_betterstack(self) -> None:
+        self.list_field = "data"
+        self.servers = [{"id": "44444444-dddd", "name": NAME, "status": "running"}]
+        self.total = 1
 
 
 @pytest.fixture
@@ -48,11 +55,10 @@ def cloud_api() -> Iterator[tuple[FakeCloud, str]]:
         def _answer(self) -> None:
             key = self.headers.get("X-Auth-Token") or self.headers.get("Authorization")
             fake.requests.append((self.command, self.path, key))
-            body = (
-                fake.body
-                if fake.body is not None
-                else json.dumps({fake.list_field: fake.servers}).encode()
-            )
+            listed: dict[str, object] = {fake.list_field: fake.servers}
+            if fake.total is not None:
+                listed["meta"] = {"page": 1, "per_page": 1000, "total": fake.total}
+            body = fake.body if fake.body is not None else json.dumps(listed).encode()
             self.send_response(fake.status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -300,6 +306,60 @@ def test_a_vultr_server_is_found_by_its_label_and_deleted_with_a_bearer_key(
     ]
 
 
+def test_a_betterstack_server_is_found_in_a_full_page_and_deleted_with_a_bearer_token(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
+):
+    fake, api = cloud_api
+    fake.act_as_betterstack()
+    fake.servers.insert(0, {"id": "55555555-eeee", "name": NAME + "-2", "status": "running"})
+    fake.total = 2
+
+    ended = end_batch(
+        make_jobs(tmp_path, "checks-a"),
+        Server(cloud=betterstack(api, "us-west-2a", SECRET), name=NAME),
+        lambda job: 0,
+    )
+
+    assert ended.server_id == "44444444-dddd"
+    assert fake.requests == [
+        ("GET", "/v1/servers?per_page=1000", f"Bearer {SECRET}"),
+        ("DELETE", "/v1/servers/44444444-dddd", f"Bearer {SECRET}"),
+    ]
+
+
+@pytest.mark.parametrize("total", [3, None])
+def test_a_betterstack_list_that_is_cut_short_or_has_no_total_keeps_the_server(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str], total: int | None
+):
+    fake, api = cloud_api
+    fake.act_as_betterstack()
+    fake.total = total
+    message = "lists 1 of 3 servers on one page" if total else "server list could not be read"
+
+    with pytest.raises(Refused, match=message):
+        end_batch(
+            make_jobs(tmp_path, "checks-a"),
+            Server(cloud=betterstack(api, "us-west-2a", SECRET), name=NAME),
+            lambda job: 0,
+        )
+
+    assert [method for method, _, _ in fake.requests] == ["GET"]
+
+
+def test_a_betterstack_zone_is_put_in_the_api_host():
+    cloud = betterstack("https://{zone}.betterstackcloud.com", "us-west-2a", SECRET)
+
+    assert cloud.servers_url == "https://us-west-2a.betterstackcloud.com/v1/servers"
+
+
+@pytest.mark.parametrize(
+    "zone", ["evil.example/", "us-west-2a.evil.example", "US-WEST", "a@b", "-a"]
+)
+def test_a_betterstack_zone_that_could_change_the_host_is_refused(zone: str):
+    with pytest.raises(Refused, match="is not a zone name"):
+        betterstack("https://{zone}.betterstackcloud.com", zone, SECRET)
+
+
 def test_the_key_stays_out_of_the_printed_server(tmp_path: Path):
     printed = repr(Server(cloud=vultr("http://127.0.0.1:9", SECRET), name=NAME))
 
@@ -324,7 +384,7 @@ def test_the_command_keeps_the_server_unless_the_cloud_is_known(
     assert status == 1
     assert capsys.readouterr().err == (
         f"halter-end-batch: server kept: HALTER_CLOUD is {cloud or ''!r},"
-        " not one of scaleway, vultr\n"
+        " not one of betterstack, scaleway, vultr\n"
     )
 
 
@@ -351,6 +411,64 @@ def test_the_command_deletes_a_vultr_server_with_the_vultr_key(
         ("GET", f"/v2/instances?label={NAME}", "Bearer made-up-vultr-key"),
         ("DELETE", "/v2/instances/22222222-bbbb", "Bearer made-up-vultr-key"),
     ]
+
+
+def test_the_command_deletes_a_betterstack_server_in_its_zone_with_the_token(
+    tmp_path: Path,
+    cloud_api: tuple[FakeCloud, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = cloud_api
+    fake.act_as_betterstack()
+    fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
+    monkeypatch.setattr("halter_harness.end_batch.BETTERSTACK_API", api + "/{zone}")
+    monkeypatch.setenv("HALTER_CLOUD", "betterstack")
+    monkeypatch.setenv("BETTERSTACK_ZONE", "us-east-1b")
+    monkeypatch.setenv("BETTERSTACK_API_TOKEN", "made-up-betterstack-token")
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 0
+    assert (
+        capsys.readouterr().out == "halter-end-batch: jobs uploaded, server 44444444-dddd deleted\n"
+    )
+    assert fake.requests == [
+        ("GET", "/us-east-1b/v1/servers?per_page=1000", "Bearer made-up-betterstack-token"),
+        ("DELETE", "/us-east-1b/v1/servers/44444444-dddd", "Bearer made-up-betterstack-token"),
+    ]
+
+
+def test_the_command_keeps_the_server_when_the_betterstack_zone_is_not_a_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("HALTER_CLOUD", "betterstack")
+    monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
+    monkeypatch.setenv("BETTERSTACK_ZONE", "evil.example/")
+    monkeypatch.setenv("BETTERSTACK_API_TOKEN", SECRET)
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 1
+    assert capsys.readouterr().err == (
+        "halter-end-batch: server kept: Better Stack zone 'evil.example/' is not a zone name\n"
+    )
+
+
+def test_the_command_names_the_betterstack_settings_that_are_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("HALTER_CLOUD", "betterstack")
+    monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
+    monkeypatch.delenv("BETTERSTACK_ZONE", raising=False)
+    monkeypatch.delenv("BETTERSTACK_API_TOKEN", raising=False)
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 1
+    assert capsys.readouterr().err == (
+        "halter-end-batch: server kept: not set: BETTERSTACK_API_TOKEN, BETTERSTACK_ZONE\n"
+    )
 
 
 def test_the_command_names_the_vultr_key_when_it_is_missing(
