@@ -14,14 +14,10 @@ use crate::scratch::{Scratch, last_error_line, output};
 
 const TASK: &str = "make days_between count days";
 
-/// The flags of every run here. The commands write a ledger beside the workspace, which only
-/// the outside setting lets them do.
-const OUTSIDE: &[&str] = &["--sandbox", "outside"];
-
 /// What `src/dates.py` holds once the session has done its work.
 const FIXED: &str = "def days_between(start, end):\n    return (end - start).days\n";
 
-/// The session's replies by turn. Each command adds its call id to a ledger outside the
+/// The session's replies by turn. Each command adds its call id to a ledger in the
 /// workspace when it really runs, so a command run twice shows.
 fn by_turn() -> Vec<fn() -> Reply> {
     vec![
@@ -29,7 +25,7 @@ fn by_turn() -> Vec<fn() -> Reply> {
             tool_call(
                 "call_1",
                 "shell",
-                &json!({"command": "echo call_1 >> ../ledger; cat src/dates.py"}),
+                &json!({"command": "echo call_1 >> ledger; cat src/dates.py"}),
             )
         },
         || {
@@ -47,7 +43,7 @@ fn by_turn() -> Vec<fn() -> Reply> {
             tool_call(
                 "call_3",
                 "shell",
-                &json!({"command": "echo call_3 >> ../ledger; grep -c days src/dates.py"}),
+                &json!({"command": "echo call_3 >> ledger; grep -c days src/dates.py"}),
             )
         },
         || text("days_between counts days now."),
@@ -68,13 +64,21 @@ fn results(lines: &[Line]) -> BTreeMap<String, Vec<ToolStatus>> {
     results
 }
 
+/// The call ids the commands wrote to the ledger in the workspace, one per line, in the order
+/// they ran.
+fn ledger(scratch: &Scratch) -> String {
+    fs::read_to_string(scratch.workspace().join("ledger")).unwrap_or_default()
+}
+
 /// The record's lines from a run that was not stopped.
 fn uninterrupted() -> Vec<Line> {
     let server = ModelServer::start_by_turn(by_turn(), 4);
     let scratch = Scratch::new(&server.base_url);
     scratch.clear_old_output();
-    let run = output(scratch.run(TASK, OUTSIDE));
+    let run = output(scratch.run(TASK, &[]));
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    // The sandbox lets the commands write their ledger, so a command run twice would show.
+    assert_eq!(ledger(&scratch), "call_1\ncall_3\n");
     let lines = scratch.lines();
     let clears = lines
         .iter()
@@ -125,7 +129,7 @@ fn a_resume_stopped_again_at_any_line_resumes_to_the_same_end_and_repeats_nothin
         let server = ModelServer::start_by_turn(by_turn(), 8);
         let scratch = Scratch::new(&server.base_url);
         scratch.clear_old_output();
-        let mut run = scratch.run(TASK, OUTSIDE);
+        let mut run = scratch.run(TASK, &[]);
         run.env("HALTER_CRASH_AT", &first);
         assert_eq!(
             output(run).status.code(),
@@ -172,7 +176,7 @@ fn stop_and_resume_at_each_line(side: &str) {
         let server = ModelServer::start_by_turn(by_turn(), 8);
         let scratch = Scratch::new(&server.base_url);
         scratch.clear_old_output();
-        let mut run = scratch.run(TASK, OUTSIDE);
+        let mut run = scratch.run(TASK, &[]);
         run.env("HALTER_CRASH_AT", &point);
         let crashed = output(run);
         assert_eq!(
@@ -223,7 +227,7 @@ fn check_session_end(point: &str, scratch: &Scratch) {
         FIXED,
         "{point}"
     );
-    let ledger = fs::read_to_string(scratch.path().join("ledger")).unwrap_or_default();
+    let ledger = ledger(scratch);
     let mut runs: Vec<&str> = ledger.lines().collect();
     let count = runs.len();
     runs.dedup();
@@ -253,21 +257,21 @@ fn check_session_end(point: &str, scratch: &Scratch) {
 }
 
 /// A session whose first command asks first and whose second a rule refuses. Each command adds
-/// its call id to a ledger outside the workspace when it really runs.
+/// its call id to the ledger in the workspace when it really runs.
 fn gated_by_turn() -> Vec<fn() -> Reply> {
     vec![
         || {
             tool_call(
                 "call_1",
                 "shell",
-                &json!({"command": "echo call_1 >> ../ledger"}),
+                &json!({"command": "echo call_1 >> ledger"}),
             )
         },
         || {
             tool_call(
                 "call_2",
                 "shell",
-                &json!({"command": "echo call_2 >> ../ledger"}),
+                &json!({"command": "echo call_2 >> ledger"}),
             )
         },
         || text("Both handled."),
@@ -293,8 +297,10 @@ fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_o
     for (setting, call_1_runs) in [("allow", true), ("refuse", false)] {
         let server = ModelServer::start_by_turn(gated_by_turn(), 3);
         let scratch = gated_scratch(&server);
-        let clean = output(scratch.run(TASK, &["--sandbox", "outside", "--when-asked", setting]));
+        let clean = output(scratch.run(TASK, &["--when-asked", setting]));
         assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
+        let clean_runs = if call_1_runs { "call_1\n" } else { "" };
+        assert_eq!(ledger(&scratch), clean_runs);
         let last = scratch.lines().last().unwrap().seq;
 
         for side in ["before", "after"] {
@@ -302,7 +308,7 @@ fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_o
                 let point = format!("{setting} {side}:{seq}");
                 let server = ModelServer::start_by_turn(gated_by_turn(), 6);
                 let scratch = gated_scratch(&server);
-                let mut run = scratch.run(TASK, &["--sandbox", "outside", "--when-asked", setting]);
+                let mut run = scratch.run(TASK, &["--when-asked", setting]);
                 run.env("HALTER_CRASH_AT", format!("{side}:{seq}"));
                 assert_eq!(output(run).status.code(), None, "{point}: not stopped");
 
@@ -331,7 +337,7 @@ fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_o
 /// Checks a gated session's end: `call_2` never ran, `call_1` ran at most once and only when
 /// allowed, each call has one result, and `call_1` was asked and decided once.
 fn check_gated_end(point: &str, scratch: &Scratch, call_1_runs: bool) {
-    let ledger = fs::read_to_string(scratch.path().join("ledger")).unwrap_or_default();
+    let ledger = ledger(scratch);
     let runs: Vec<&str> = ledger.lines().collect();
     assert!(!runs.contains(&"call_2"), "{point}: a refused call ran");
     let call_1_count = runs.iter().filter(|run| **run == "call_1").count();
@@ -379,7 +385,7 @@ fn checked_by_turn() -> Vec<fn() -> Reply> {
             tool_call(
                 "call_4",
                 "shell",
-                &json!({"command": "echo call_4 >> ../ledger; grep -c days src/dates.py"}),
+                &json!({"command": "echo call_4 >> ledger; grep -c days src/dates.py"}),
             )
         }) as fn() -> Reply,
         || text("Checked: days_between counts days."),
@@ -400,7 +406,7 @@ fn checked_scratch(server: &ModelServer) -> Scratch {
 fn a_session_with_the_finish_check_stopped_at_any_line_asks_it_once_and_ends_the_same() {
     let server = ModelServer::start_by_turn(checked_by_turn(), 6);
     let scratch = checked_scratch(&server);
-    let clean = output(scratch.run(TASK, OUTSIDE));
+    let clean = output(scratch.run(TASK, &[]));
     assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
     let last = scratch.lines().last().unwrap().seq;
 
@@ -409,7 +415,7 @@ fn a_session_with_the_finish_check_stopped_at_any_line_asks_it_once_and_ends_the
             let point = format!("{side}:{seq}");
             let server = ModelServer::start_by_turn(checked_by_turn(), 12);
             let scratch = checked_scratch(&server);
-            let mut run = scratch.run(TASK, OUTSIDE);
+            let mut run = scratch.run(TASK, &[]);
             run.env("HALTER_CRASH_AT", &point);
             assert_eq!(output(run).status.code(), None, "{point}: not stopped");
 

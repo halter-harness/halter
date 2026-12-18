@@ -564,6 +564,40 @@ fn ctrl_c_cancels_the_running_command_and_the_prompt() {
 }
 
 #[test]
+fn ctrl_c_cancels_a_command_running_in_the_os_sandbox() {
+    let server = ModelServer::start(vec![tool_call(
+        "call_1",
+        "shell",
+        &json!({"command": "echo started > ready; exec sleep 30"}),
+    )]);
+    let scratch = Scratch::new(&server.base_url);
+    // The pipe is in the workspace, the one place beside the temporary folder the command can
+    // write.
+    let pipe = scratch.workspace().join("ready");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let child = scratch
+        .run(TASK, &[])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut started = String::new();
+    BufReader::new(File::open(&pipe).unwrap())
+        .read_line(&mut started)
+        .unwrap();
+
+    kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
+    let output = finish(child);
+
+    assert_eq!(started, "started\n");
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(last_error_line(&output), "halter: prompt ended: cancelled");
+    let lines = scratch.lines();
+    assert_eq!(statuses(&lines), vec![ToolStatus::Cancelled]);
+    assert_eq!(end_of(&lines), EndReason::Cancelled);
+}
+
+#[test]
 fn a_second_ctrl_c_exits_at_once() {
     // The command ignores the polite stop, so the cancel waits for the forced one.
     let (_server, scratch, mut child, group) =
