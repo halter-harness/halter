@@ -2,10 +2,12 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::fd::RawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::bare_repository::refuse_bare_repository;
+use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::tool::edit_step::EDIT_MODE;
 
@@ -13,10 +15,19 @@ use crate::tool::edit_step::EDIT_MODE;
 /// binary is reachable even when it is installed under a hidden folder.
 pub const ENTRY_INSIDE: &str = "/run/halter";
 
-/// The file number on which bubblewrap writes, as JSON, the process id of its first process
-/// inside the sandbox. Halter waits for that process to end, since everything else inside
-/// ends before it does.
-pub const INFO_PIPE: i32 = 5;
+/// The file numbers of the pipes bubblewrap and the halter binary inside are given, as Halter
+/// has them, since the started program keeps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassedPipes {
+    /// Where the halter binary inside writes how bash ended.
+    pub status: RawFd,
+    /// What Halter closes to ask for a stop.
+    pub stop: RawFd,
+    /// Where bubblewrap writes, as JSON, the process id of its first process inside the
+    /// sandbox. Halter waits for that process to end, since everything else inside ends before
+    /// it does.
+    pub info: RawFd,
+}
 
 /// Where the proxy's Unix socket is bound inside the sandbox.
 pub const PROXY_SOCKET_INSIDE: &str = "/run/halter-proxy";
@@ -163,10 +174,12 @@ impl Bubblewrap {
     /// never makes one there, and it would point Git outside the sandbox at another folder's
     /// settings and hooks, so it is left for the user to look at and remove. Fails in the same
     /// way while the workspace looks like a bare Git repository.
-    pub fn start(&self, grace_ms: u128) -> Result<BubblewrapStart, String> {
+    ///
+    /// bubblewrap and the halter binary inside are told the numbers of the `pipes`.
+    pub fn start(&self, grace_ms: u128, pipes: PassedPipes) -> Result<BubblewrapStart, String> {
         let mut start = self.start_with_rules()?;
         start.arguments.push("--info-fd".into());
-        start.arguments.push(INFO_PIPE.to_string().into());
+        start.arguments.push(pipes.info.to_string().into());
         if let Some(socket) = &self.proxy_socket {
             // A read-only socket can still be connected to, and a command cannot change its
             // mode, which keeps other users out.
@@ -179,6 +192,12 @@ impl Bubblewrap {
         start
             .arguments
             .push(format!("--grace-ms={grace_ms}").into());
+        start
+            .arguments
+            .push(format!("{STATUS_FD_FLAG}={}", pipes.status).into());
+        start
+            .arguments
+            .push(format!("{STOP_FD_FLAG}={}", pipes.stop).into());
         if self.proxy_socket.is_some() {
             start
                 .arguments
@@ -439,6 +458,42 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
 mod tests {
     use super::*;
 
+    /// Made-up file numbers for the pipes, as Halter would pass them.
+    const PIPES: PassedPipes = PassedPipes {
+        status: 17,
+        stop: 18,
+        info: 19,
+    };
+
+    #[test]
+    fn bubblewrap_and_the_binary_inside_are_told_the_pipes_numbers() {
+        let scratch = Scratch::new("numbers");
+        let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules(&scratch.0));
+
+        let start = bubblewrap.start(1, PIPES).unwrap();
+
+        let arguments = start.arguments();
+        assert!(
+            arguments
+                .windows(2)
+                .any(|two| two == [OsString::from("--info-fd"), OsString::from("19")]),
+            "{arguments:?}"
+        );
+        let entry = arguments
+            .iter()
+            .position(|argument| argument == "sandbox-entry")
+            .expect("the binary inside is started");
+        let after: Vec<&OsString> = arguments[entry..].iter().collect();
+        assert!(
+            after.contains(&&OsString::from("--status-fd=17")),
+            "{after:?}"
+        );
+        assert!(
+            after.contains(&&OsString::from("--stop-fd=18")),
+            "{after:?}"
+        );
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -623,9 +678,9 @@ mod tests {
         let mut rules = rules(&scratch.0);
         rules.protected = vec![scratch.0.join(".git/hooks")];
         let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules);
-        let before = bubblewrap.start(1).unwrap();
+        let before = bubblewrap.start(1, PIPES).unwrap();
         fs::create_dir_all(scratch.0.join(".git/hooks")).unwrap();
-        let after = bubblewrap.start(1).unwrap();
+        let after = bubblewrap.start(1, PIPES).unwrap();
         assert_eq!(before.leftovers, [scratch.0.join(".git")]);
         assert_eq!(after.leftovers, Vec::<PathBuf>::new());
     }
@@ -637,7 +692,7 @@ mod tests {
         rules.protected = vec![scratch.0.join(GIT_COMMON_FOLDER_FILE)];
         fs::create_dir_all(scratch.0.join(".git")).unwrap();
         let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules);
-        let start = bubblewrap.start(1).unwrap();
+        let start = bubblewrap.start(1, PIPES).unwrap();
         fs::write(scratch.0.join(GIT_COMMON_FOLDER_FILE), "../elsewhere\n").unwrap();
         let git = scratch.0.join(".git");
         fs::set_permissions(&git, fs::Permissions::from_mode(0o500)).unwrap();

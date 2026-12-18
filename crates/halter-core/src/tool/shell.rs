@@ -6,6 +6,7 @@ mod sandboxed_edit;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, PipeWriter, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
@@ -13,7 +14,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use command_fds::{CommandFdExt, FdMapping};
+use command_fds::CommandFdExt;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
@@ -27,7 +28,7 @@ use crate::grant::Mask;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
-use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE};
+use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::edit_step::{EditReply, EditRequest, answer};
 use crate::tool::live_output::LiveOutput;
@@ -106,7 +107,8 @@ const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt
 /// another command's `sleep`, then holds this command's output open long after it ends. Making
 /// pipes and starting processes one shell at a time closes that gap between shells. Linux makes
 /// a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs only
-/// the time of a spawn, and one rule for both is simpler to trust.
+/// the time of a spawn, and one rule for both is simpler to trust. In the bubblewrap sandbox
+/// the lock also covers working out bubblewrap's arguments, which name the pipes' numbers.
 static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
@@ -419,20 +421,35 @@ impl Shell {
                     environment: &environment,
                     outputs: self.outputs.path(),
                 };
-                match bubblewrap.start(GRACE.as_millis()) {
-                    Ok(start) => {
-                        let run = match bubblewrap_run::start(&sandboxed, &start, command) {
-                            Ok(running) => {
-                                running
-                                    .finish(limit, clock, cancel, saver, mask, &mut live)
-                                    .await
-                            }
-                            Err(ending) => (ending, Capped::default()),
-                        };
+                let started = {
+                    // The lock guards no data, so one a panicking thread left poisoned is still
+                    // sound.
+                    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+                    bubblewrap_run::Pipes::new().and_then(|pipes| {
+                        bubblewrap
+                            .start(GRACE.as_millis(), pipes.passed())
+                            .map_err(Ending::CouldNotStart)
+                            .map(|start| {
+                                (
+                                    bubblewrap_run::start(&sandboxed, &start, pipes, command),
+                                    start,
+                                )
+                            })
+                    })
+                };
+                match started {
+                    Ok((Ok(running), start)) => {
+                        let run = running
+                            .finish(limit, clock, cancel, saver, mask, &mut live)
+                            .await;
                         start.restore_protected();
                         run
                     }
-                    Err(problem) => (Ending::CouldNotStart(problem), Capped::default()),
+                    Ok((Err(ending), start)) => {
+                        start.restore_protected();
+                        (ending, Capped::default())
+                    }
+                    Err(ending) => (ending, Capped::default()),
                 }
             }
         };
@@ -543,25 +560,34 @@ impl Shell {
     }
 
     /// The command that starts bash: bash itself with Halter's environment less the hidden
-    /// variables, or `sandbox-exec` with the profile and only the clean environment.
-    fn bash(&self) -> Command {
+    /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
+    /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
+    /// writes how bash ended on.
+    fn bash(&self) -> Result<(Command, Option<Receiver>), Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
                 environment,
             } => {
+                let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
+                let (reader, writer) = io::pipe().map_err(could_not_start)?;
+                let reader = Receiver::from_owned_fd(reader.into()).map_err(could_not_start)?;
                 let mut bash = Command::new(SANDBOX_EXEC);
-                bash.args(seatbelt.arguments(GRACE.as_millis()))
+                // Passed at the number it has here, which the arguments name, so nothing is
+                // moved onto a number in the new process that the standard library may be
+                // using there.
+                bash.args(seatbelt.arguments(GRACE.as_millis(), writer.as_raw_fd()))
                     .env_clear()
-                    .envs(environment.iter().map(|(name, value)| (name, value)));
-                bash
+                    .envs(environment.iter().map(|(name, value)| (name, value)))
+                    .preserved_fds(vec![writer.into()]);
+                Ok((bash, Some(reader)))
             }
             Launch::Plain | Launch::Bubblewrap { .. } => {
                 let mut bash = Command::new("bash");
                 for name in &self.hidden_env {
                     bash.env_remove(name);
                 }
-                bash
+                Ok((bash, None))
             }
         }
     }
@@ -575,7 +601,7 @@ impl Shell {
         let writer_too = writer.try_clone().map_err(could_not_start)?;
         let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
         let (gate, mut let_go) = io::pipe().map_err(could_not_start)?;
-        let mut bash = self.bash();
+        let (mut bash, status) = self.bash()?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")
@@ -595,10 +621,6 @@ impl Shell {
         {
             bash.arg(startup);
         }
-        let status = match self.launch {
-            Launch::Seatbelt { .. } => Some(pass_status_pipe(&mut bash)?),
-            Launch::Plain | Launch::Bubblewrap { .. } => None,
-        };
         let bash_process = bash.spawn().map_err(could_not_start)?;
         // The parent's ends of the pipe go with `bash`, so the output ends when the command's
         // processes close it.
@@ -637,21 +659,6 @@ impl Shell {
             status,
         })
     }
-}
-
-/// Gives `bash`, which starts the halter binary's mode inside a Seatbelt sandbox, the write end
-/// of a pipe at [`STATUS_PIPE`], and returns the read end. The mode writes there how bash
-/// ended before it ends every process the command left, itself among them.
-fn pass_status_pipe(bash: &mut Command) -> Result<Receiver, Ending> {
-    let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
-    let (reader, writer) = io::pipe().map_err(could_not_start)?;
-    let reader = Receiver::from_owned_fd(reader.into()).map_err(could_not_start)?;
-    bash.fd_mappings(vec![FdMapping {
-        parent_fd: writer.into(),
-        child_fd: STATUS_PIPE,
-    }])
-    .map_err(|collision| Ending::CouldNotStart(collision.to_string()))?;
-    Ok(reader)
 }
 
 /// What happens to the jobs a command leaves in its group when bash exits.

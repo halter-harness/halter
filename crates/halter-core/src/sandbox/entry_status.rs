@@ -10,12 +10,17 @@
 //! are held inside only by the program, which no command can look into. A command can write
 //! to bubblewrap's standard error, so nothing on it is taken for a status.
 
-/// The file number the status pipe has in the program inside: it writes, Halter reads.
-pub const STATUS_PIPE: i32 = 3;
+/// The flag that gives the program inside the file number of its status pipe: it writes,
+/// Halter reads.
+///
+/// The pipes keep the numbers they have in Halter, and the program is told them. Moving a pipe
+/// onto a fixed number in the new process could close the pipe the standard library uses to
+/// report a program that failed to start, which then looks as though it started.
+pub(crate) const STATUS_FD_FLAG: &str = "--status-fd";
 
-/// The file number the stop pipe has in the program inside: Halter closes its end to ask for
-/// a stop, and the kernel closes it when Halter dies.
-pub const STOP_PIPE: i32 = 4;
+/// The flag that gives the program inside the file number of its stop pipe: Halter closes its
+/// end to ask for a stop, and the kernel closes it when Halter dies.
+pub(crate) const STOP_FD_FLAG: &str = "--stop-fd";
 
 /// The line written before bash starts, so a sandbox that ends with no status is known to have
 /// run its command.

@@ -1,5 +1,6 @@
 """Tests for what a batch server must build and download before it plans an experiment."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -72,6 +73,36 @@ def test_a_comparison_needs_each_key_and_halter_build_once_and_every_dataset(tmp
         "dataset made-up-bench example-org/made-up-bench-1-0 3",
         "dataset other-bench example-org/other-bench 1.2",
     ]
+
+
+def test_a_confirm_needs_the_judge_with_a_seed_from_the_plans_hash_after_the_keys(
+    tmp_path: Path,
+):
+    plan = comparison(halter(COMMIT_A), halter(COMMIT_A)).replace('"dev"', '"held-out"')
+    experiment = write_experiment(tmp_path, plan)
+    seed = int(hashlib.sha256(plan.encode()).hexdigest()[:8], 16)
+
+    assert batch_inputs(experiment) == [
+        "key EXAMPLE_API_KEY",
+        f"judge {seed}",
+        f"build {COMMIT_A}",
+        "dataset made-up-bench example-org/made-up-bench-1-0 3",
+        "dataset other-bench example-org/other-bench 1.2",
+    ]
+
+
+def test_the_judges_seed_changes_with_the_plan(tmp_path: Path):
+    plan = comparison(halter(COMMIT_A), halter(COMMIT_A)).replace('"dev"', '"held-out"')
+    first = write_experiment(tmp_path / "first", plan)
+    second = write_experiment(tmp_path / "second", plan + "# another plan\n")
+
+    judge_lines = [
+        [line for line in batch_inputs(experiment) if line.startswith("judge ")]
+        for experiment in (first, second)
+    ]
+
+    assert len(judge_lines[0]) == len(judge_lines[1]) == 1
+    assert judge_lines[0] != judge_lines[1]
 
 
 def test_two_commits_are_both_built_and_a_reference_arm_needs_no_build(tmp_path: Path):

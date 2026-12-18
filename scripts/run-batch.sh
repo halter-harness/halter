@@ -14,8 +14,12 @@
 # the trials it cancelled. A resume runs without Phoenix, which keeps only the first attempt of a
 # trial run again. Then the batch starts itself again as a systemd unit, so it keeps going when
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
-# Each job runs, then gets its one resume, and then halter-end-batch uploads every job to Harbor
-# Hub and deletes the server.
+# Each job runs, then gets its one resume. A comparison on the held-out split is a confirm: the
+# batch also asks for the judge's Anthropic key, kept apart from the arms' keys, and once the
+# confirm's jobs end, halter-judge-passes reads their passing tries. Its verdicts go to the
+# experiment's folder and, as analysis.md, into each of the confirm's job folders, since that is a
+# job file Harbor Hub uploads and the server's own copy goes when the server does. Then
+# halter-end-batch uploads every job to Harbor Hub and deletes the server.
 # Follow it with: journalctl -u halter-batch -f
 
 set -euo pipefail
@@ -23,6 +27,8 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 settings=/root/.config/halter/server.env
 model_settings=/root/.config/halter/model.env
+judge_settings=/root/.config/halter/judge.env
+judge_work="$repo/judge-work"
 end_batch="$repo/python/.venv/bin/halter-end-batch"
 jobs="$repo/jobs"
 commands_file="$repo/job-files/batch-commands.txt"
@@ -72,16 +78,16 @@ download_dataset() {
   mv "$folder.partial" "$folder"
 }
 
-# A key an arm reads, asked for without showing it when this server doesn't hold it yet, and kept
-# in model.env for later batches. An arm can't be handed the cloud's key, since only
-# halter-end-batch may read that.
+# A key, asked for without showing it when the settings file it belongs in doesn't hold it yet,
+# and kept there for later batches: model.env for an arm's key, judge.env for the judge's. Neither
+# may be the cloud's key, since only halter-end-batch may read that.
 ask_for_key() {
-  local variable="$1" value
+  local variable="$1" keep_in="$2" value
   if [ -s "$settings" ] && grep -q "^$variable=" "$settings"; then
-    echo "An arm reads its key from $variable, which holds this server's cloud key" >&2
+    echo "$variable is read by an arm or the judge, and holds this server's cloud key" >&2
     exit 1
   fi
-  if [ -s "$model_settings" ] && grep -q "^$variable=" "$model_settings"; then
+  if [ -s "$keep_in" ] && grep -q "^$variable=" "$keep_in"; then
     return
   fi
   read -rsp "$variable, kept on this server for these runs only (not shown): " value </dev/tty
@@ -92,7 +98,7 @@ ask_for_key() {
   fi
   (
     umask 077
-    printf '%s=%s\n' "$variable" "$value" >>"$model_settings"
+    printf '%s=%s\n' "$variable" "$value" >>"$keep_in"
   )
 }
 
@@ -103,7 +109,7 @@ fetch_inputs() {
   fetched_options=()
   while read -r kind first second third; do
     case "$kind" in
-      key) ;;
+      key | judge) ;;
       build)
         build_halter "$first"
         ;;
@@ -123,26 +129,55 @@ fetch_inputs() {
   fi
 }
 
+# The judge's line for a confirm: every job folder of the experiment, the verdicts file in its
+# folder, and the seed its plan gives. The keys of both settings files are searched for in the
+# jobs before any trial is sent to the judge.
+judge_line() {
+  local experiment="$1" seed="$2" run_lines="$3" words=(halter-judge-passes)
+  mapfile -t -O 1 words < <(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$run_lines" | sort -u)
+  words+=(--out "$experiment/verdicts.json" --work "$judge_work/$(basename "$experiment")")
+  if [ -s "$model_settings" ]; then
+    words+=(--secret-settings "$model_settings")
+  fi
+  words+=(--secret-settings "$judge_settings" --seed "$seed")
+  echo "${words[*]}"
+}
+
 # Each job's run line, then its resume line, as halter-plan-jobs prints them, for every
-# experiment in turn. Every experiment's keys are asked for first, so nobody is left waiting on a
-# question once the builds have started.
+# experiment in turn, with a confirm's judge line after its jobs. Every experiment's keys are
+# asked for first, so nobody is left waiting on a question once the builds have started.
 plan_batch() {
-  local experiment planned kind first
+  local experiment planned run_lines kind first seed
   local -A needs_of
   mkdir -p "$(dirname "$commands_file")"
   : >"$commands_file"
   for experiment in "$@"; do
     needs_of[$experiment]="$(cd "$repo/python" && uv run python -m halter_harness.batch_inputs "$experiment")"
     while read -r kind first _; do
-      if [ "$kind" = key ]; then
-        ask_for_key "$first"
-      fi
+      case "$kind" in
+        key) ask_for_key "$first" "$model_settings" ;;
+        judge)
+          if [ -e "$experiment/verdicts.json" ]; then
+            echo "$experiment/verdicts.json exists: this confirm has been judged before" >&2
+            exit 1
+          fi
+          ask_for_key ANTHROPIC_API_KEY "$judge_settings"
+          ;;
+      esac
     done <<<"${needs_of[$experiment]}"
   done
   for experiment in "$@"; do
     fetch_inputs "${needs_of[$experiment]}"
     planned="$(cd "$repo/python" && uv run halter-plan-jobs "$experiment" "${fetched_options[@]}")"
-    sed -n 's/^  \(run\|resume\): *//p' <<<"$planned" >>"$commands_file"
+    run_lines="$(sed -n 's/^  \(run\|resume\): *//p' <<<"$planned")"
+    if [ -z "$run_lines" ]; then
+      continue
+    fi
+    printf '%s\n' "$run_lines" >>"$commands_file"
+    seed="$(sed -n 's/^judge //p' <<<"${needs_of[$experiment]}")"
+    if [ -n "$seed" ]; then
+      judge_line "$experiment" "$seed" "$run_lines" >>"$commands_file"
+    fi
   done
   if [ ! -s "$commands_file" ]; then
     echo "halter-plan-jobs printed no job" >&2
@@ -195,12 +230,15 @@ start_phoenix() {
   fi
 }
 
-# halter-end-batch keeps the server, and uploads nothing, while any job file holds a model key.
-# Set once the keys are asked for, so a key given for this batch is searched for too.
+# halter-end-batch keeps the server, and uploads nothing, while any job file holds a model key or
+# the judge's. Set once the keys are asked for, so a key given for this batch is searched for too.
 set_key_search() {
   key_search=()
   if [ -s "$model_settings" ]; then
     key_search=(--secret-settings "$model_settings")
+  fi
+  if [ -s "$judge_settings" ]; then
+    key_search+=(--secret-settings "$judge_settings")
   fi
 }
 
@@ -227,6 +265,51 @@ start_batch() {
   echo "Batch started. Follow it with: journalctl -u halter-batch -f"
 }
 
+# A copy of the verdicts in each job folder the judge read, written whole or not at all, for the
+# upload to carry. The words before the first option are the job folders.
+file_verdicts() {
+  local verdicts="$1" word
+  shift
+  for word in "$@"; do
+    if [[ "$word" == --* ]]; then
+      return
+    fi
+    {
+      printf '# Judge verdicts\n\nhalter-judge-passes wrote this from the passing tries of every '
+      printf "job of the experiment. The JSON is the experiment's verdicts.json.\n\n"
+      printf '```json\n'
+      cat "$verdicts"
+      printf '```\n'
+    } >"$word/analysis.md.partial" || return 1
+    mv "$word/analysis.md.partial" "$word/analysis.md" || return 1
+  done
+}
+
+# The judge reads the Anthropic key from its own settings file, which no arm is handed. It runs
+# whatever happened to the jobs, since a failed job keeps the trials that did end. A judge that
+# fails, or stops on an unearned try in its draw, still lets the batch end: the jobs are uploaded,
+# the server is deleted, and the judge can run again on the jobs downloaded from Harbor Hub.
+run_judge() {
+  local verdicts status=0
+  verdicts="$(sed -n 's/.* --out \([^ ]*\) .*/\1/p' <<<"$*")"
+  echo "== $*"
+  # The key is read as data, the way halter-end-batch's key search reads it, never run as shell
+  # code, so the judge is handed exactly the value the search looks for.
+  (
+    ANTHROPIC_API_KEY="$(sed -n 's/^ANTHROPIC_API_KEY=//p' "$judge_settings")"
+    export ANTHROPIC_API_KEY
+    exec uv run "$@"
+  ) </dev/null || status=$?
+  # A copy that can't be written is named and the batch goes on, since the jobs are still worth
+  # uploading. The judge can run again on the jobs downloaded from Harbor Hub.
+  if [ -s "$verdicts" ] && ! file_verdicts "$verdicts" "${@:2}"; then
+    echo "== the verdicts were not copied into every job folder, so the upload may not hold them"
+  fi
+  if [ "$status" -ne 0 ]; then
+    echo "== the judge ended with status $status, so the confirm is not fully judged"
+  fi
+}
+
 run_batch() {
   cd "$repo/python"
   local command words job
@@ -234,6 +317,10 @@ run_batch() {
   while read -r command; do
     # Split on spaces: halter-plan-jobs writes paths without spaces.
     read -ra words <<<"$command"
+    if [ "${words[0]}" = halter-judge-passes ]; then
+      run_judge "${words[@]}"
+      continue
+    fi
     if [ "${words[1]}" = job ]; then
       job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$command")"
       uv run python -m halter_harness.unstarted_trials "$job" </dev/null || true

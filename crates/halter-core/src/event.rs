@@ -23,6 +23,14 @@ use crate::network_use::NetworkUse;
 /// action. Only a last line that is not JSON at all is cut off, as a write cut short.
 pub const SCHEMA_VERSION: u32 = 2;
 
+/// A rule that Halter's code applies during a session, when its profile switches it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Guard {
+    /// Asks the model to check its work once, when a prompt would end as completed.
+    FinishCheck,
+}
+
 /// One line of the session record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Line {
@@ -60,6 +68,17 @@ pub enum Entry {
         /// The prompt that was running.
         prompt: u32,
         /// What the user wrote.
+        text: String,
+    },
+    /// One of Halter's guards added a message for the model. It is written before the model
+    /// call that will see it, and the model sees it as a user message. It is not the user's
+    /// words, so nothing that shows what the user asked includes it.
+    GuardMessage {
+        /// The prompt that was running.
+        prompt: u32,
+        /// The guard that wrote it.
+        guard: Guard,
+        /// What the model is told.
         text: String,
     },
     /// A model call is about to be made.

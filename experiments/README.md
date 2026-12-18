@@ -4,12 +4,13 @@ Every change to Halter that claims to make it better is tested here, and every t
 
 ## One folder per experiment
 
-Name the folder with the date the plan was written and a short name, for example `2027-01-10-shorter-system-prompt/`. It holds three files, and each file has one writer:
+Name the folder with the date the plan was written and a short name, for example `2027-01-10-shorter-system-prompt/`. It holds three files, a fourth when a judge read the passing tries, and each file has one writer:
 
 | File | Written by | When | Holds |
 |---|---|---|---|
 | `plan.toml` | A person | Merged by pull request before the run | The hypothesis, the one thing changed, whether it claims a better score or a lower cost, baseline and candidate, model, split file and split, tries per task, sandbox and cost caps |
 | `result.json` | `halter-result`, never by hand | After the run | The plan's and split file's hashes, the Harbor jobs, each arm's manifest and card, the paired difference with both intervals, cost, lost tries, the decision and every try |
+| `verdicts.json` | `halter-judge-passes`, never by hand | After the run, before `halter-result` | The judge's verdict on each passing try, earned, unearned, not judged or left out of its draw, with its reason |
 | `notes.md` | A person | After the run | What happened, the hiccups and what we learned |
 
 The plan merges before the run, so GitHub's merge time shows it came first. `result.json` stores the plan's sha256, and CI fails if `plan.toml` changes after a result exists. To change a plan after that, add a dated line to `notes.md` saying what changed and why.
@@ -43,6 +44,8 @@ Changes are screened on the development split as often as needed. A held-out run
 | `halter-result` | The experiment's folder and its finished job folders | The experiment's `result.json`, never over an old one |
 
 `halter-result` refuses to count until every check passes. The plan, its split file and its profiles must be the copies on `origin/main`, so fetch first. Every trial must be a planned task with the split file's digest, run by one of the two arms, with the planned number of tries. A Halter trial's session record must name the plan's commit, a clean build and the plan's profile. A run is void when more than 1 in 20 of an arm's planned tries were lost, and then nothing is written. A grader that runs out of time counts as a failed try, not a lost one, and is not run again: on the task checks no grader came near its limit on the reference solution, so a timeout means the agent's code hangs.
+
+A run on the held-out split is counted only with a `verdicts.json` in the experiment's folder; a run on the development split uses one when it is there. The file must name exactly the run's passing tries. A pass the judge found unearned counts as a failed try and keeps the judge's reason, so a person can read the trace and disagree in `notes.md`. A try the judge gave no answer on keeps its pass, and when more than 1 in 10 of an arm's passing tries have no answer, `halter-result` warns that a keep stands only once someone has read why. When the judge could not pay for every passing try, it judged the tasks where the arms differ and a draw of the rest; the tries its draw left out keep their pass and are counted on the card. A drawn try found unearned means the draw can't stand for the rest, so `halter-result` refuses the file until every passing try is judged.
 
 ## The decision rules
 

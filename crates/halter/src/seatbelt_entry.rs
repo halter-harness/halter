@@ -16,7 +16,7 @@ use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::Duration;
 
-use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE, STATUS_PIPE};
+use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
@@ -36,9 +36,14 @@ const STARTING_PAUSE: Duration = Duration::from_millis(50);
 /// process left in the sandbox and exits as bash did, if the last kill has not ended this
 /// process already. A SIGTERM sent to this process asks for a stop: every process in the
 /// sandbox gets SIGTERM and SIGCONT, and SIGKILL half of `grace` later, so all have ended
-/// before Halter's own kill at `grace`.
-pub(crate) fn seatbelt_entry(bash_arguments: &[OsString], grace: Duration) -> ExitCode {
-    let mut status = match take_status_pipe() {
+/// before Halter's own kill at `grace`. The status pipe is the one Halter passed at file number
+/// `status_fd`.
+pub(crate) fn seatbelt_entry(
+    bash_arguments: &[OsString],
+    grace: Duration,
+    status_fd: i32,
+) -> ExitCode {
+    let mut status = match take_status_pipe(status_fd) {
         Ok(status) => status,
         Err(problem) => return could_not_run(&problem),
     };
@@ -78,14 +83,14 @@ fn could_not_run(problem: &str) -> ExitCode {
     ExitCode::from(COULD_NOT_RUN)
 }
 
-/// Opens the status pipe Halter passed at [`STATUS_PIPE`] again, as a file bash does not
+/// Opens the status pipe Halter passed at file number `number` again, as a file bash does not
 /// inherit, and closes the inherited one, so no command can write a status of its own.
-fn take_status_pipe() -> Result<File, String> {
+fn take_status_pipe(number: i32) -> Result<File, String> {
     let status = OpenOptions::new()
         .write(true)
-        .open(format!("/dev/fd/{STATUS_PIPE}"))
+        .open(format!("/dev/fd/{number}"))
         .map_err(|error| format!("cannot open the status pipe: {error}"))?;
-    nix::unistd::close(STATUS_PIPE)
+    nix::unistd::close(number)
         .map_err(|error| format!("cannot close the inherited status pipe: {error}"))?;
     Ok(status)
 }

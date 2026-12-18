@@ -12,7 +12,8 @@ use std::time::Duration;
 use halter_core::clock::ManualClock;
 use halter_core::context::{build_request, request_sha256};
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus};
+use halter_core::guards::Guards;
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, ProfileDefaults};
 use halter_core::model::{
@@ -2199,4 +2200,202 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
     assert_eq!(ended.end, EndReason::Cancelled);
     let statuses: Vec<ToolStatus> = ended.results().iter().map(|result| result.1).collect();
     assert_eq!(statuses, [ToolStatus::Cancelled]);
+}
+
+// The finish check
+
+/// Runs a headless session whose profile turns the finish check on.
+async fn run_checked(
+    script: Vec<Result<ModelReply, ModelFailure>>,
+    limits: Limits,
+) -> (Ended, ScriptedModel) {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(script);
+    let mut setup = setup(&scratch, limits, &clock());
+    setup.profile.guards = Some(Guards { finish_check: true });
+    let handle = start(
+        setup,
+        "make the failing test in tests/test_dates.py pass".to_owned(),
+        model.clone(),
+        None,
+    )
+    .expect("the session starts");
+    let ended = Running {
+        handle,
+        events: Vec::new(),
+    }
+    .end()
+    .await;
+    (ended, model)
+}
+
+/// The texts of the session's guard messages.
+fn guard_texts(ended: &Ended) -> Vec<String> {
+    ended
+        .lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::GuardMessage {
+                guard: Guard::FinishCheck,
+                text,
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn turns_of(ended: &Ended) -> u32 {
+    let Entry::PromptEnded { prompt_totals, .. } = ended.last_entry() else {
+        panic!("the last line is prompt_ended");
+    };
+    prompt_totals.turns
+}
+
+#[tokio::test]
+async fn the_finish_check_is_asked_once_and_the_next_request_holds_it() {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        done("days_between returns whole days."),
+        done("I ran the test again and it passes."),
+    ];
+    let (ended, model) = run_checked(script, limits()).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    let texts = guard_texts(&ended);
+    assert_eq!(texts.len(), 1);
+    let kinds: Vec<&Entry> = ended.entries();
+    let guard_at = kinds
+        .iter()
+        .position(|entry| matches!(entry, Entry::GuardMessage { .. }))
+        .unwrap();
+    assert!(matches!(
+        kinds[guard_at - 1],
+        Entry::AssistantMessage { turn: 2, .. }
+    ));
+    assert!(matches!(
+        kinds[guard_at + 1],
+        Entry::TurnStarted { turn: 3, .. }
+    ));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[2].messages.last(),
+        Some(&Message::User {
+            text: texts[0].clone()
+        })
+    );
+    assert_eq!(turns_of(&ended), 3);
+}
+
+#[tokio::test]
+async fn the_finish_check_is_not_asked_without_the_guard_or_a_call_that_ran() {
+    let ran_a_call = || {
+        vec![
+            reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+            done("done"),
+        ]
+    };
+    let (unguarded, _scratch) = run(ran_a_call(), limits()).await;
+    assert_eq!(unguarded.end, EndReason::Completed);
+    assert_eq!(guard_texts(&unguarded), Vec::<String>::new());
+
+    let (no_call, _) = run_checked(vec![done("nothing to change")], limits()).await;
+    assert_eq!(no_call.end, EndReason::Completed);
+    assert_eq!(guard_texts(&no_call), Vec::<String>::new());
+
+    // A call that fits no tool is rejected and never runs.
+    let rejected = vec![
+        reply(
+            StopReason::ToolUse,
+            vec![call("call_1", "browse", json!({"url": "x"}))],
+        ),
+        done("done"),
+    ];
+    let (rejected, _) = run_checked(rejected, limits()).await;
+    assert_eq!(rejected.end, EndReason::Completed);
+    assert_eq!(guard_texts(&rejected), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_finish_check_is_not_asked_after_a_reply_cut_short() {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        reply(StopReason::OutputLimit, vec![say("days_between ret")]),
+    ];
+    let (ended, _) = run_checked(script, limits()).await;
+
+    assert_eq!(ended.end, EndReason::OutputLimit);
+    assert_eq!(guard_texts(&ended), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_finish_check_is_skipped_once_a_cap_is_reached() {
+    let capped = Limits {
+        max_turns: 2,
+        ..limits()
+    };
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        done("done"),
+    ];
+    let (ended, _) = run_checked(script, capped).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(guard_texts(&ended), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_failed_call_or_a_cut_reply_after_the_check_ends_the_prompt_as_completed() {
+    let answers = [
+        Err(ModelFailure::AuthFailed),
+        reply(StopReason::OutputLimit, vec![say("Let me che")]),
+        reply(StopReason::Refused, vec![]),
+        reply(StopReason::OutputLimit, vec![shell("call_2", "touch ran")]),
+        done(""),
+    ];
+    for answer in answers {
+        let script = vec![
+            reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+            done("done"),
+            answer.clone(),
+        ];
+        let (ended, _) = run_checked(script, limits()).await;
+
+        assert_eq!(ended.end, EndReason::Completed, "{answer:?}");
+        assert_eq!(guard_texts(&ended).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn once_the_model_calls_a_tool_after_the_check_a_cap_ends_the_prompt_as_usual() {
+    let capped = Limits {
+        max_turns: 3,
+        ..limits()
+    };
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        done("done"),
+        reply(StopReason::ToolUse, vec![shell("call_2", "true")]),
+        done("never sent"),
+    ];
+    let (ended, _) = run_checked(script, capped).await;
+
+    assert_eq!(ended.end, EndReason::TurnCap);
+    assert_eq!(ended.intents(), ["call_1", "call_2"]);
+}
+
+#[tokio::test]
+async fn the_finish_check_is_asked_once_however_often_the_model_finishes() {
+    let script = vec![
+        reply(StopReason::ToolUse, vec![shell("call_1", "true")]),
+        done("done"),
+        reply(StopReason::ToolUse, vec![shell("call_2", "true")]),
+        done("checked, still done"),
+    ];
+    let (ended, model) = run_checked(script, limits()).await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(guard_texts(&ended).len(), 1);
+    assert_eq!(model.requests().len(), 4);
 }

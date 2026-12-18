@@ -830,12 +830,22 @@ mod tests {
             ),
             line(3, reviewed("call_1", ReviewAnswer::Deny)),
             line(4, reviewed("call_2", ReviewAnswer::Allow)),
+            // A guard's message is Halter's words, so the reviewer never reads it as the user's.
+            line(
+                5,
+                Entry::GuardMessage {
+                    prompt: 1,
+                    guard: crate::event::Guard::FinishCheck,
+                    text: "check the work against the task".to_owned(),
+                },
+            ),
         ];
         let text = request_text(&lines, None);
         assert!(text.starts_with(
             "What the user asked in this session, oldest first:\n1. tidy the infra folder\n\
              2. and keep the database\n"
         ));
+        assert!(!text.contains("check the work"), "{text}");
         assert!(text.contains(
             "Commands you denied earlier in this session:\n- \"terraform destroy -target=db\"\n\n"
         ));
