@@ -1,0 +1,54 @@
+schema_version = 2
+kind = "comparison"
+title = "Qwen4 35B-A3B: the same Halter build as both arms on every development task"
+hypothesis = """
+Noise belongs to a model and a task pool together, so a second model runs against itself before
+any screen on it. The same build and profile run as both arms, three tries each, on all 67
+development tasks. Two copies of one build differ only by chance, so the comparison should end
+not-proven, and the relabelling check should keep between 3% and 7% of its random deals of the two
+arms. The build is the one deepseek-flash's run against itself used, so the two runs differ only in
+the profile.
+
+The run also measures what the plans of Qwen4's screens are built from: its pass rate, its tokens,
+cost and minutes per trial, and how its sessions end, which the failure-mix measurement counts.
+Qwen4 scores 21% on Terminal-Bench 4.1 against deepseek-flash's 45% to 61%, so it is expected to
+pass well under deepseek-flash's 77.4% on this pool. If it passes more than 85% of its tries, it
+has less room left than deepseek-flash: this run still stands as Qwen4's result, and GLM-5.3-Flash
+becomes the model with headroom.
+
+It starts only after the smoke run of this model passes both its checks at the commit above. If
+the smoke run passes only at a later commit, such as one that sends DeepInfra a cache key, this
+plan is not run, and a new plan at that commit takes its place.
+
+The run cap is $35: at deepseek-flash's token counts the run costs about $13 with a working cache,
+and about $29 with the 80% of input read from the cache that the smoke run requires. A trial costs
+about $0.10 at those counts, so the trial cap of $1 stops only a session that runs away. The
+profile reads DeepInfra's key, so the run needs a batch script that asks for the key each profile
+reads.
+"""
+change = "None. The same build and profile on both arms."
+claim = "score"
+expected_effect_points = 0.0
+tries_per_task = 3
+sandbox = "docker"
+cost_cap_usd = 35.0
+trial_cost_cap_usd = 1.0
+
+[baseline]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/qwen4-35b-a3b-deepinfra.toml"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/qwen4-35b-a3b-deepinfra.toml"
+
+[model]
+id = "Qwen/Qwen4-35B-A3B"
+provider = "deepinfra"
+snapshot = "Qwen4-35B-A3B, its first and only release; DeepInfra serves no dated id"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
