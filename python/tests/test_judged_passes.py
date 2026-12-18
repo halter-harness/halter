@@ -5,6 +5,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_job_folder import MadeUpTrial, write_job
@@ -27,6 +28,7 @@ from halter_harness.judged_passes import (
     read_report,
     refuse_keys_and_links,
     tasks_that_differ,
+    unearned_in_draw,
 )
 
 KEY = "sk-made-up-key-0123456789"
@@ -267,6 +269,7 @@ def test_a_missing_report_stops_the_judging(tmp_path: Path) -> None:
 FAKE_HARBOR = """\
 import json, sys
 from pathlib import Path
+from typing import Any
 arguments = sys.argv[1:]
 batch = Path(arguments[1])
 option = dict(zip(arguments[2::2], arguments[3::2]))
@@ -317,7 +320,7 @@ def run(tmp_path: Path, harbor: Path, jobs: Sequence[Path], *extra: str) -> int:
     return main(arguments)
 
 
-def calls(tmp_path: Path) -> list[dict[str, object]]:
+def calls(tmp_path: Path) -> list[dict[str, Any]]:
     log = tmp_path / "work" / "calls.jsonl"
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
@@ -409,3 +412,120 @@ def test_a_harbor_that_writes_no_report_stops_the_judging(tmp_path: Path) -> Non
     judge = harbor_judge(silent, "made-up-judge", tmp_path / "work")
     with pytest.raises(JudgeFailed, match="can't be read"):
         judge(passing_tries([job]), "first")
+
+
+# Edges of the budget, the draw and the command's arguments
+
+
+def test_a_job_file_that_cant_be_searched_is_refused(tmp_path: Path) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1]})
+    (job / "a__baseline-0" / "agent" / "log.txt.gz").write_bytes(b"\x1f\x8b not gzip")
+    with pytest.raises(JudgeFailed, match="not searched for keys: .*log.txt.gz"):
+        refuse_keys_and_links([job], [KEY])
+
+
+def test_three_agents_are_refused(tmp_path: Path) -> None:
+    rewards = {("a", arm): [1] for arm in ("baseline", "candidate", "third")}
+    with pytest.raises(JudgeFailed, match="3 agents"):
+        tasks_that_differ([read(made_up_job(tmp_path, rewards))])
+
+
+def test_every_try_is_judged_when_the_cost_is_exactly_the_budget(tmp_path: Path) -> None:
+    # Ten first tries at $0.50 spend $5, and the four left would cost $2 more.
+    tries = tries_of(tmp_path, both_pass(7))
+    judge = StandInJudge(cost=0.5)
+    document = judge_passes(tries, set(), judge, budget_usd=7.0, seed=2)
+    assert document["judged"] == "all"
+    assert [name for name, _ in judge.batches] == ["first", "rest"]
+
+
+def test_the_draw_is_judged_when_it_costs_exactly_the_budget(tmp_path: Path) -> None:
+    # $5 for the first ten, then the draw of 50 at $0.50 is $25 more; all 70 left would be $35.
+    tries = tries_of(tmp_path, both_pass(40))
+    judge = StandInJudge(cost=0.5)
+    document = judge_passes(tries, set(), judge, budget_usd=30.0, seed=2)
+    assert document["judged"] == "differing_tasks_and_a_draw"
+    assert len(judge.batches[1][1]) == DRAWN_TRIES
+    assert document["spent_usd"] == pytest.approx(30.0)
+
+
+def test_a_draw_a_little_over_the_budget_is_refused_with_its_cost(tmp_path: Path) -> None:
+    tries = tries_of(tmp_path, both_pass(40))
+    with pytest.raises(JudgeFailed, match=r"the 50 tries .* \$25\.00 beyond the \$5\.00 spent"):
+        judge_passes(tries, set(), StandInJudge(cost=0.5), budget_usd=29.99, seed=2)
+
+
+def test_a_try_with_no_cost_adds_nothing_to_the_spend(tmp_path: Path) -> None:
+    tries = tries_of(tmp_path, both_pass(2))
+
+    def judge(batch: Sequence[PassingTry], name: str) -> dict[str, Verdict]:
+        return {item.trial_name: Verdict(EARNED, "ok", 0.25) for item in batch[1:]}
+
+    assert judge_passes(tries, set(), judge, 50.0, 1)["spent_usd"] == pytest.approx(0.75)
+
+
+def test_only_unearned_drawn_tries_stop_the_count() -> None:
+    rows = [
+        {"trial": "drawn-unearned", "drawn": True, "verdict": UNEARNED},
+        {"trial": "drawn-earned", "drawn": True, "verdict": EARNED},
+        {"trial": "drawn-not-judged", "drawn": True, "verdict": NOT_JUDGED},
+        {"trial": "differing-unearned", "drawn": False, "verdict": UNEARNED},
+    ]
+    assert unearned_in_draw({"tries": rows}) == ["drawn-unearned"]
+
+
+@pytest.mark.parametrize("outcome", [None, "", "skipped"])
+def test_an_outcome_other_than_pass_or_fail_is_not_judged(tmp_path: Path, outcome: object) -> None:
+    path = tmp_path / "analysis.json"
+    checks = {"reward_hacking": {"outcome": outcome, "explanation": "unclear"}}
+    path.write_text(json.dumps(report_with({"trial_name": "t1", "checks": checks})))
+    assert read_report(path)["t1"].verdict == NOT_JUDGED
+
+
+@pytest.mark.parametrize("option", ["--out", "--work", "--secret-settings", "--seed"])
+def test_each_required_option_is_required(tmp_path: Path, harbor: Path, option: str) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1], ("a", "candidate"): [1]})
+    arguments = [str(job), "--out", str(tmp_path / "verdicts.json"), "--work", str(tmp_path)]
+    arguments += ["--secret-settings", str(settings(tmp_path)), "--seed", "5"]
+    arguments += ["--harbor", str(harbor)]
+    at = arguments.index(option)
+    del arguments[at : at + 2]
+    with pytest.raises(SystemExit):
+        main(arguments)
+    assert calls(tmp_path) == []
+
+
+def test_the_budget_is_fifty_dollars_unless_given(tmp_path: Path, harbor: Path) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1], ("a", "candidate"): [1]})
+    assert run(tmp_path, harbor, [job]) == 0
+    assert json.loads((tmp_path / "verdicts.json").read_text())["budget_usd"] == 50.0
+
+
+@pytest.mark.parametrize("made", [False, True])
+def test_the_work_folder_is_made_or_an_empty_one_used(
+    tmp_path: Path, harbor: Path, made: bool
+) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1], ("a", "candidate"): [1]})
+    work = tmp_path / "made" / "up" / "work"
+    if made:
+        work.mkdir(parents=True)
+    arguments = [str(job), "--out", str(tmp_path / "verdicts.json"), "--work", str(work)]
+    arguments += ["--secret-settings", str(settings(tmp_path)), "--seed", "5"]
+    assert main([*arguments, "--harbor", str(harbor)]) == 0
+
+
+def test_a_work_folder_holding_an_earlier_run_is_refused(tmp_path: Path, harbor: Path) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1], ("a", "candidate"): [1]})
+    assert run(tmp_path, harbor, [job]) == 0
+    (tmp_path / "verdicts.json").unlink()
+    assert run(tmp_path, harbor, [job]) == 1
+    assert len(calls(tmp_path)) == 1
+    assert not (tmp_path / "verdicts.json").exists()
+
+
+def test_a_settings_file_that_cant_be_read_stops_the_command(tmp_path: Path, harbor: Path) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1], ("a", "candidate"): [1]})
+    arguments = [str(job), "--out", str(tmp_path / "verdicts.json"), "--work", str(tmp_path)]
+    arguments += ["--secret-settings", str(tmp_path / "missing.env"), "--seed", "5"]
+    assert main([*arguments, "--harbor", str(harbor)]) == 1
+    assert not (tmp_path / "verdicts.json").exists()

@@ -208,11 +208,14 @@ def harbor_judge(harbor: Path, model: str, work: Path) -> Judge:
     """A judge that runs `harbor analyze` with the copied rubric over a batch of tries.
 
     Each batch is one Harbor job, made from a folder of links to the tries' trial folders, and
-    its report is read from the job's `analysis.json`. Raises JudgeFailed when the report is
+    its report is read from the job's `analysis.json`. Raises JudgeFailed when the job's folder
+    is already in `work`, since its report would be an earlier run's, and when the report is
     missing or can't be read. A try Harbor could not judge gets the no-answer verdict.
     """
 
     def judge(tries: Sequence[PassingTry], name: str) -> dict[str, Verdict]:
+        if (work / name).exists():
+            raise JudgeFailed(f"{work / name} is from an earlier run; give a new --work folder")
         with tempfile.TemporaryDirectory(prefix="judge-", dir=work) as batch:
             batch_folder = Path(batch)
             (batch_folder / "job.log").touch()
