@@ -407,3 +407,39 @@ fn a_key_that_cannot_go_in_a_header_is_refused() {
     let refused = OpenaiResponsesModel::new("example-model", None, Some("a\nb"));
     assert_eq!(refused.unwrap_err(), SetupError::InvalidApiKey);
 }
+
+#[tokio::test]
+async fn a_server_that_quotes_the_key_never_gets_it_into_the_failure() {
+    let quoted = format!("Invalid header: Bearer {KEY}");
+    let hidden = "invalid_value: Invalid header: Bearer [API key]".to_owned();
+    let cases = [
+        (
+            Reply::status(
+                400,
+                json!({"error": {"message": quoted, "type": "invalid_request_error", "code": "invalid_value"}})
+                    .to_string(),
+            ),
+            ModelFailure::BadRequest {
+                message: hidden.clone(),
+            },
+        ),
+        // A body that is not JSON is cut to its start, so the key is taken out before the cut.
+        (
+            Reply::status(404, format!("{}{KEY}", "x".repeat(195))),
+            ModelFailure::ModelNotFound {
+                message: format!("{}[API ", "x".repeat(195)),
+            },
+        ),
+        (
+            Reply::stream(&format!(
+                "event: error\ndata: {}\n\n",
+                json!({"type": "error", "code": "invalid_value", "message": quoted})
+            )),
+            ModelFailure::BadRequest { message: hidden },
+        ),
+    ];
+    for (reply, failure) in cases {
+        let server = ScriptedServer::start(vec![reply]).await;
+        assert_eq!(call(&server, &request(vec![ask("hi")])).await, Err(failure));
+    }
+}

@@ -466,6 +466,13 @@ async fn a_server_that_quotes_the_key_never_gets_it_into_the_failure() {
                 message: hidden.clone(),
             },
         ),
+        // A body that is not JSON is cut to its start, so the key is taken out before the cut.
+        (
+            Reply::status(404, format!("{}{KEY}", "x".repeat(195))),
+            ModelFailure::ModelNotFound {
+                message: format!("{}[API ", "x".repeat(195)),
+            },
+        ),
         (
             Reply::stream(&format!(
                 "event: error\ndata: {}\n\n",

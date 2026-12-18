@@ -4,6 +4,7 @@ use halter_core::model::ModelFailure;
 use reqwest::Response;
 use serde_json::Value;
 
+use crate::api_key::ApiKey;
 use crate::client::{STALL_LIMIT, retry_after_ms};
 
 /// The most bytes of an error body that are read. A real error body is a few hundred bytes.
@@ -26,18 +27,18 @@ pub(crate) struct ErrorResponse {
 
 impl ErrorResponse {
     /// Reads the status, the retry-after header and the body.
-    pub(crate) async fn read(response: Response) -> Self {
+    ///
+    /// The key is taken out of a body that is not JSON before its start is cut off, since a
+    /// cut through the key would leave part of it that no later check can recognise.
+    pub(crate) async fn read(response: Response, key: &ApiKey) -> Self {
         let status = response.status().as_u16();
         let retry_after_ms = retry_after_ms(response.headers());
         let bytes = read_body(response).await;
         let (body, text) = if let Ok(body) = serde_json::from_slice::<Value>(&bytes) {
             (body, String::new())
         } else {
-            let text = String::from_utf8_lossy(&bytes);
-            (
-                Value::Null,
-                text.trim().chars().take(MAX_TEXT_CHARS).collect(),
-            )
+            let text = key.hide(String::from_utf8_lossy(&bytes).trim().to_owned());
+            (Value::Null, text.chars().take(MAX_TEXT_CHARS).collect())
         };
         Self {
             status,
@@ -132,7 +133,8 @@ mod tests {
     async fn a_body_that_stalls_part_way_still_gives_its_status_and_retry_after() {
         let started = tokio::time::Instant::now();
 
-        let error = ErrorResponse::read(stalling(429, "{\"type\":\"error\",")).await;
+        let error =
+            ErrorResponse::read(stalling(429, "{\"type\":\"error\","), &ApiKey::new("")).await;
 
         assert_eq!(error.status, 429);
         assert_eq!(error.retry_after_ms, Some(5000));

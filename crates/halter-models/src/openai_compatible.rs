@@ -63,7 +63,7 @@ impl OpenaiCompatibleModel {
         if response.status().is_success() {
             Ok(response)
         } else {
-            Err(failure::from_response(response).await)
+            Err(failure::from_response(response, &self.key_in_failures).await)
         }
     }
 

@@ -14,9 +14,10 @@ const HIDDEN: &str = "[API key]";
 pub(crate) struct ApiKey(String);
 
 impl ApiKey {
-    /// Holds `key`.
+    /// Holds `key` without the spaces at either end, which a server drops before it reads the
+    /// header, so a key it quotes back has none.
     pub(crate) fn new(key: &str) -> Self {
-        Self(key.to_owned())
+        Self(key.trim().to_owned())
     }
 
     /// `failure` with each copy of the key in its text replaced.
@@ -49,7 +50,8 @@ impl ApiKey {
         }
     }
 
-    fn hide(&self, text: String) -> String {
+    /// `text` with each copy of the key replaced.
+    pub(crate) fn hide(&self, text: String) -> String {
         // An empty key would match between every two characters of the text.
         if self.0.is_empty() {
             return text;
@@ -132,6 +134,20 @@ mod tests {
             message: "max_tokens must be at most 8192".to_owned(),
         };
         assert_eq!(ApiKey::new(KEY).hide_in(failure.clone()), failure);
+    }
+
+    #[test]
+    fn a_key_given_with_spaces_at_either_end_is_hidden_as_the_server_quotes_it() {
+        let failure = ModelFailure::BadRequest {
+            message: format!("x-api-key: {KEY} is not valid"),
+        };
+        let hidden = ApiKey::new(&format!(" {KEY}\t")).hide_in(failure);
+        assert_eq!(
+            hidden,
+            ModelFailure::BadRequest {
+                message: "x-api-key: [API key] is not valid".to_owned(),
+            }
+        );
     }
 
     #[test]
