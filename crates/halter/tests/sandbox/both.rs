@@ -248,7 +248,8 @@ async fn a_readable_halter_home_fails_the_start_up_check() {
         }
         other @ (StartupCheckError::CouldNotStart { .. }
         | StartupCheckError::CouldNotPrepare { .. }
-        | StartupCheckError::StopsEverything { .. }) => panic!("{other}"),
+        | StartupCheckError::StopsEverything { .. }
+        | StartupCheckError::DidNotFinish { .. }) => panic!("{other}"),
     }
 }
 

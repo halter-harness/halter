@@ -145,6 +145,9 @@ struct SeatbeltEntryArgs {
     /// How long, in milliseconds, the processes get between the polite stop and the kill.
     #[arg(long, value_name = "MS")]
     grace_ms: u64,
+    /// The file number of the pipe that takes how bash ended.
+    #[arg(long, value_name = "FD")]
+    status_fd: i32,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -165,6 +168,12 @@ struct SandboxEntryArgs {
     /// How long, in milliseconds, the processes get between the polite stop and the kill.
     #[arg(long, value_name = "MS")]
     grace_ms: u64,
+    /// The file number of the pipe that takes how bash ended.
+    #[arg(long, value_name = "FD")]
+    status_fd: i32,
+    /// The file number of the pipe Halter closes to ask for a stop.
+    #[arg(long, value_name = "FD")]
+    stop_fd: i32,
     /// The loopback port inside the sandbox that leads to the proxy, when there is one.
     #[arg(long, value_name = "PORT")]
     bridge_port: Option<u16>,
@@ -288,7 +297,11 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
         let grace = std::time::Duration::from_millis(args.grace_ms);
-        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port);
+        let pipes = sandbox_entry::PipeNumbers {
+            status: args.status_fd,
+            stop: args.stop_fd,
+        };
+        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
     }
     // The edit mode's output is its reply, read by Halter, so it skips that last line too.
     if let Some(Command::EditEntry) = &cli.command {
@@ -298,7 +311,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
         let grace = std::time::Duration::from_millis(args.grace_ms);
-        return seatbelt_entry::seatbelt_entry(&args.bash_arguments, grace);
+        return seatbelt_entry::seatbelt_entry(&args.bash_arguments, grace, args.status_fd);
     }
     let ready =
         inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());
