@@ -59,7 +59,7 @@ index 6691a6a..168defe 100644
      executable = os.environ['EXECUTABLE']
 diff --git a/scripts/_shared/harness/halter-review/harness.json b/scripts/_shared/harness/halter-review/harness.json
 new file mode 100644
-index 0000000..881524e
+index 0000000..ad4ffbf
 --- /dev/null
 +++ b/scripts/_shared/harness/halter-review/harness.json
 @@ -0,0 +1,39 @@
@@ -85,7 +85,7 @@ index 0000000..881524e
 +  "home_env": {
 +    "AGENT_HOME": "/root"
 +  },
-+  "run_command": "export HALTER_HOME=\"$HOME/.halter\"; mkdir -p \"$HALTER_HOME\" || exit 70; if [ -n \"${HALTER_POLICY:-}\" ]; then cp \"/opt/agent/halter/policies/$HALTER_POLICY.toml\" \"$HALTER_HOME/policy.toml\" || exit 70; fi; cp /opt/agent/halter/reviewer.toml \"$HALTER_HOME/reviewer.toml\" || exit 70; halter run - --profile /opt/agent/halter/model.toml --workspace \"$PWD\" --sandbox \"$HALTER_SANDBOX\" --when-asked \"$HALTER_WHEN_ASKED\" --session-dir /logs/agent/halter-sessions --output json < /scripts/instruction.md",
++  "run_command": "export HALTER_HOME=\"$HOME/.halter\"; mkdir -p \"$HALTER_HOME\" || exit 70; if [ -n \"${HALTER_POLICY:-}\" ]; then cp \"/opt/agent/halter/policies/$HALTER_POLICY.toml\" \"$HALTER_HOME/policy.toml\" || exit 70; fi; cp /opt/agent/halter/reviewer.toml \"$HALTER_HOME/reviewer.toml\" || exit 70; halter run - --profile /opt/agent/halter/model.toml --workspace \"$PWD\" --sandbox \"$HALTER_SANDBOX\" --when-asked \"$HALTER_WHEN_ASKED\" --max-seconds 3300 --max-cost-usd 0.27 --session-dir /logs/agent/halter-sessions --output json < /scripts/instruction.md",
 +  "trace_format": "halter",
 +  "source_type": "binary",
 +  "mechanisms": {
@@ -104,7 +104,7 @@ index 0000000..881524e
 +}
 diff --git a/scripts/_shared/harness/halter/harness.json b/scripts/_shared/harness/halter/harness.json
 new file mode 100644
-index 0000000..38525fe
+index 0000000..7a6abce
 --- /dev/null
 +++ b/scripts/_shared/harness/halter/harness.json
 @@ -0,0 +1,84 @@
@@ -130,7 +130,7 @@ index 0000000..38525fe
 +  "home_env": {
 +    "AGENT_HOME": "/root"
 +  },
-+  "run_command": "export HALTER_HOME=\"$HOME/.halter\"; mkdir -p \"$HALTER_HOME\" || exit 70; if [ -n \"${HALTER_POLICY:-}\" ]; then cp \"/opt/agent/halter/policies/$HALTER_POLICY.toml\" \"$HALTER_HOME/policy.toml\" || exit 70; fi; cp /opt/agent/halter/reviewer.toml \"$HALTER_HOME/reviewer.toml\" || exit 70; halter run - --profile /opt/agent/halter/model.toml --workspace \"$PWD\" --sandbox \"$HALTER_SANDBOX\" --when-asked \"$HALTER_WHEN_ASKED\" --session-dir /logs/agent/halter-sessions --output json < /scripts/instruction.md",
++  "run_command": "export HALTER_HOME=\"$HOME/.halter\"; mkdir -p \"$HALTER_HOME\" || exit 70; if [ -n \"${HALTER_POLICY:-}\" ]; then cp \"/opt/agent/halter/policies/$HALTER_POLICY.toml\" \"$HALTER_HOME/policy.toml\" || exit 70; fi; cp /opt/agent/halter/reviewer.toml \"$HALTER_HOME/reviewer.toml\" || exit 70; halter run - --profile /opt/agent/halter/model.toml --workspace \"$PWD\" --sandbox \"$HALTER_SANDBOX\" --when-asked \"$HALTER_WHEN_ASKED\" --max-seconds 3300 --max-cost-usd 0.27 --session-dir /logs/agent/halter-sessions --output json < /scripts/instruction.md",
 +  "trace_format": "halter",
 +  "source_type": "binary",
 +  "mechanisms": {
