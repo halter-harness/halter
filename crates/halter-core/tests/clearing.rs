@@ -2,7 +2,7 @@
 //! which results it holds.
 
 use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
-use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::event::{Entry, Guard, Line, ToolStatus};
 use halter_core::model::{Block, ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::ContextSettings;
 use serde_json::json;
@@ -170,6 +170,31 @@ fn the_estimate_counts_the_output_added_since_the_last_call() {
             bytes: 8_004,
         })
     );
+}
+
+// A guard's message goes into the next request as the user's messages do, so its text counts.
+#[test]
+fn the_estimate_counts_a_guard_message_added_since_the_last_call() {
+    let mut record = Record::new();
+    for _ in 0..4 {
+        record.result(4_000);
+    }
+    record.reply(Some(9_000));
+    record.push(Entry::GuardMessage {
+        prompt: 1,
+        guard: Guard::FinishCheck,
+        text: "z".repeat(3_996),
+    });
+    assert_eq!(record.before_turn(), None);
+
+    record.lines.pop();
+    record.push(Entry::GuardMessage {
+        prompt: 1,
+        guard: Guard::FinishCheck,
+        text: "z".repeat(4_000),
+    });
+    // 9,000 reported and 4,000 bytes since is 10,000 tokens, the threshold.
+    assert!(record.before_turn().is_some());
 }
 
 #[test]

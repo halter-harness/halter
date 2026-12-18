@@ -44,6 +44,7 @@ def try_row(
         row["end_reason"] = record.end_reason
     if record is not None:
         row["refused_calls"] = record.refused_calls
+        row["guard_messages"] = record.guard_messages
     row.update(_tokens_and_cost(trial, record, prices))
     commands = record.commands if record is not None else _trajectory_commands(trial.agent_dir)
     row["minutes"] = trial.minutes

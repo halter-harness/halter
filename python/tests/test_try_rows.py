@@ -63,7 +63,14 @@ def test_a_halter_try_takes_tokens_from_its_record_and_prices_cache_writes(
         "minutes": 12.5,
         "fetched_task_source": False,
         "refused_calls": 0,
+        "guard_messages": 0,
     }
+
+
+def test_a_halter_try_counts_the_messages_its_guards_wrote(tmp_path: Path) -> None:
+    guarded = read_record(REPO / "crates/halter-core/tests/fixtures/guard_record.jsonl")
+    assert isinstance(guarded, SessionRecord)
+    assert try_row(trial(tmp_path), guarded, PRICES, MARKS)["guard_messages"] == 1
 
 
 def test_a_halter_try_counts_the_calls_its_boundary_refused(tmp_path: Path) -> None:

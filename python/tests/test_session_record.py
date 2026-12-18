@@ -40,6 +40,13 @@ def test_the_made_up_record_gives_its_build_tokens_and_last_end_reason() -> None
     assert record.refused_calls == 0
 
 
+def test_a_guard_message_is_counted_and_its_session_still_ends_as_completed() -> None:
+    record = read_ok(FIXTURE.with_name("guard_record.jsonl"))
+    assert record.guard_messages == 1
+    assert record.end_reason == "completed"
+    assert read_ok(FIXTURE).guard_messages == 0
+
+
 def test_a_gated_record_counts_each_call_its_boundary_refused() -> None:
     record = read_ok(FIXTURE.with_name("boundary_record.jsonl"))
     # One call refused by a rule with no question, and one the reviewer refused. The call the

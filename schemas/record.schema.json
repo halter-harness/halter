@@ -91,6 +91,36 @@
       ]
     },
     {
+      "description": "One of Halter's guards added a message for the model. It is written before the model\ncall that will see it, and the model sees it as a user message. It is not the user's\nwords, so nothing that shows what the user asked includes it.",
+      "type": "object",
+      "properties": {
+        "guard": {
+          "description": "The guard that wrote it.",
+          "$ref": "#/$defs/Guard"
+        },
+        "prompt": {
+          "description": "The prompt that was running.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "text": {
+          "description": "What the model is told.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "guard_message"
+        }
+      },
+      "required": [
+        "type",
+        "prompt",
+        "guard",
+        "text"
+      ]
+    },
+    {
       "description": "A model call is about to be made.",
       "type": "object",
       "properties": {
@@ -1405,6 +1435,16 @@
             "finding",
             "reason"
           ]
+        }
+      ]
+    },
+    "Guard": {
+      "description": "A rule that Halter's code applies during a session, when its profile switches it on.",
+      "oneOf": [
+        {
+          "description": "Asks the model to check its work once, when a prompt would end as completed.",
+          "type": "string",
+          "const": "finish_check"
         }
       ]
     },

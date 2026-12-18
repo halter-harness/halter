@@ -71,16 +71,21 @@ def halter_card(tasks: Sequence[PairedTask], arm: Arm) -> dict[str, Any]:
     """Return the card numbers that only a Halter arm has, read from its records' end reasons.
 
     The false-"done" rate is the share of graded tries that Halter ended as completed and the
-    grader failed, or None when no graded try ended as completed.
+    grader failed, or None when no graded try ended as completed. The tries a guard wrote a
+    message in are counted when the rows hold that count, which rows written before guards
+    existed do not.
     """
     tries = [one_try for task in tasks for one_try in task.tries(arm)]
     completed = [t["reward"] for t in tries if t.get("end_reason") == COMPLETED and "reward" in t]
-    return {
+    card: dict[str, Any] = {
         "false_done_percent": 100 * completed.count(0) / len(completed) if completed else None,
         "end_reasons": dict(
             sorted(Counter(t["end_reason"] for t in tries if "end_reason" in t).items())
         ),
     }
+    if any("guard_messages" in one_try for one_try in tries):
+        card["tries_with_a_guard_message"] = sum(t.get("guard_messages", 0) > 0 for t in tries)
+    return card
 
 
 def _per_benchmark_percent(scored: Sequence[PairedTask], arm: Arm) -> list[tuple[str, float]]:

@@ -293,6 +293,18 @@ def test_the_false_done_share_is_not_rounded() -> None:
     assert card["false_done_percent"] == pytest.approx(100 / 3)
 
 
+def test_a_card_counts_the_tries_a_guard_wrote_in_when_its_rows_count_guard_messages() -> None:
+    guarded = [graded(0, guard_messages=1), graded(1, guard_messages=2), graded(1)]
+    rows = task_rows("t1", guarded, [graded(1, guard_messages=0)])
+    rows += task_rows("t2", [graded(1)], [graded(1)])
+    arms = result_numbers(rows, settings())["arms"]
+    assert arms["baseline"]["tries_with_a_guard_message"] == 2
+    assert arms["candidate"]["tries_with_a_guard_message"] == 0
+    # Rows written before guards existed hold no count, and their card stays as it was.
+    plain = result_numbers(card_rows(), settings())["arms"]["baseline"]
+    assert "tries_with_a_guard_message" not in plain
+
+
 def test_a_reference_arm_has_no_halter_only_numbers() -> None:
     numbers = result_numbers(card_rows(), settings(halter_arms=(Arm.CANDIDATE,)))
     assert "false_done_percent" not in numbers["arms"]["baseline"]

@@ -11,6 +11,8 @@ const RECORD: &str = include_str!("fixtures/record.jsonl");
 /// A session in the os setting, with a command refused by a rule, a refused host the person
 /// allowed, a resume, and a command the reviewer refused.
 const BOUNDARY_RECORD: &str = include_str!("fixtures/boundary_record.jsonl");
+/// A headless session in which the finish check asked the model to check its work.
+const GUARD_RECORD: &str = include_str!("fixtures/guard_record.jsonl");
 
 fn parse(text: &str) -> Line {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("{error} in line {text}"))
@@ -20,7 +22,11 @@ fn parse(text: &str) -> Line {
 // because that is the order a `serde_json::Value` writes them in.
 #[test]
 fn every_line_is_written_back_byte_for_byte() {
-    for text in RECORD.lines().chain(BOUNDARY_RECORD.lines()) {
+    for text in RECORD
+        .lines()
+        .chain(BOUNDARY_RECORD.lines())
+        .chain(GUARD_RECORD.lines())
+    {
         let line = parse(text);
         assert_eq!(serde_json::to_string(&line).unwrap(), text);
     }
