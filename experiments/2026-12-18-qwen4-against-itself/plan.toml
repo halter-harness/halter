@@ -16,14 +16,22 @@ pass well under deepseek-flash's 77.4% on this pool. If it passes more than 85% 
 has less room left than deepseek-flash: this run still stands as Qwen4's result, and GLM-5.3-Flash
 becomes the model with headroom.
 
-It starts only after the smoke run of this model passes both its checks.
+It starts only after the smoke run of this model passes both its checks at the commit above. If
+the smoke run passes only at a later commit, such as one that sends DeepInfra a cache key, this
+plan is not run, and a new plan at that commit takes its place.
+
+The run cap is $35: at deepseek-flash's token counts the run costs about $13 with a working cache,
+and about $29 with the 80% of input read from the cache that the smoke run requires. A trial costs
+about $0.10 at those counts, so the trial cap of $1 stops only a session that runs away. The
+profile reads DeepInfra's key, so the run needs a batch script that asks for the key each profile
+reads.
 """
 change = "None. The same build and profile on both arms."
 claim = "score"
 expected_effect_points = 0.0
 tries_per_task = 3
 sandbox = "docker"
-cost_cap_usd = 30.0
+cost_cap_usd = 35.0
 trial_cost_cap_usd = 1.0
 
 [baseline]

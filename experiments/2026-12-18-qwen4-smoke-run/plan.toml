@@ -9,13 +9,17 @@ build is the one the run of Halter against itself used.
 
 The smoke run passes when both checks hold, and the run of Qwen4 against itself waits for it.
 - The cache: over the model calls of all sessions from each session's third call on, cache reads
-  are at least half of the input. DeepInfra routes a request to a warm cache by a prompt_cache_key, which Halter
-  doesn't send, so this can fail. If it does, the adapter gains that key in its own change and
-  this run is repeated.
+  are at least 80% of the input. DeepInfra routes a request to a warm cache by a prompt_cache_key,
+  which Halter doesn't send, so this can fail. If it does, the adapter gains that key in its own
+  change and this run is repeated at that commit. The bar is 80% because at the token counts of
+  deepseek-flash's run against itself, Qwen4's run against itself costs about $29 with 80% of its
+  input read from the cache and about $55 with half.
 - Tool calls: every session makes at least one well-formed tool call, and fewer than 1 in 10 of
   all calls are malformed. If this fails, GLM-5.3-Flash is tried in Qwen4's place.
 
 The notes give each session's turns, tokens and cost, and the model names the replies recorded.
+The profile reads DeepInfra's key, so the run needs a batch script that asks for the key each
+profile reads.
 """
 change = "None. The same build and profile on both arms."
 claim = "score"
