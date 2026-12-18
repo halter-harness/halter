@@ -1009,6 +1009,14 @@ async fn the_finish_check_is_asked_by_a_resume_but_never_at_the_terminal() {
     let requests = model.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].messages.last(), Some(&user(&texts[0])));
+    let turns: Vec<u32> = lines
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::TurnStarted { turn, .. } => Some(turn),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turns, [1, 2, 3]);
     let Some(Entry::PromptEnded { prompt_totals, .. }) = lines.last().map(|line| &line.entry)
     else {
         panic!("the prompt ended");
