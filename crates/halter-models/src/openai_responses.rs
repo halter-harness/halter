@@ -11,6 +11,7 @@ use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, Model
 use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
+use crate::api_key::ApiKey;
 use crate::client::{self, STALL_LIMIT, bearer, endpoint, http_client, transport_failure};
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
@@ -24,6 +25,8 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Each call streams the reply and returns it whole. Nothing is kept on the server: every
 /// request carries the whole conversation, so the session record stays the only copy and a
 /// resume works after any gap.
+///
+/// A failure's text never holds the API key, even when the server quotes it back.
 #[derive(Debug)]
 pub struct OpenaiResponsesModel {
     client: reqwest::Client,
@@ -31,6 +34,7 @@ pub struct OpenaiResponsesModel {
     model: String,
     // Marked sensitive, so the key never shows in `Debug` output.
     authorization: Option<HeaderValue>,
+    key_in_failures: ApiKey,
 }
 
 impl OpenaiResponsesModel {
@@ -48,6 +52,8 @@ impl OpenaiResponsesModel {
             url: endpoint(base_url.unwrap_or(DEFAULT_BASE_URL), "responses")?,
             model: model.to_owned(),
             authorization,
+            // A server that takes no key gets none, so an empty one hides nothing.
+            key_in_failures: ApiKey::new(api_key.unwrap_or_default()),
         })
     }
 
@@ -64,13 +70,11 @@ impl OpenaiResponsesModel {
         if response.status().is_success() {
             Ok(response)
         } else {
-            Err(failure::from_response(response).await)
+            Err(failure::from_response(response, &self.key_in_failures).await)
         }
     }
-}
 
-impl ModelClient for OpenaiResponsesModel {
-    async fn call(
+    async fn stream(
         &self,
         request: &ModelRequest,
         deltas: &DeltaSink,
@@ -83,6 +87,18 @@ impl ModelClient for OpenaiResponsesModel {
         );
         let mut events = EventStream::new(chunks, STALL_LIMIT);
         reply::read(&mut events, deltas).await
+    }
+}
+
+impl ModelClient for OpenaiResponsesModel {
+    async fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        self.stream(request, deltas)
+            .await
+            .map_err(|failure| self.key_in_failures.hide_in(failure))
     }
 }
 
