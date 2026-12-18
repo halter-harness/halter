@@ -1,0 +1,53 @@
+schema_version = 2
+kind = "comparison"
+title = "Screen: deepseek-flash with the finish check against without it"
+hypothesis = """
+In deepseek-flash's run against itself, 83 of 402 sessions ended as completed and then failed the
+grader, 20.6%: 19 of 162 on Terminal-Bench and 64 of 240 on DeepSWE. Each of them stopped on a
+reply that called the work done. The candidate profile turns the finish check on. The first time a
+prompt would end as completed after at least one tool call ran, Halter sends one fixed message: read
+the task again, run the checks or tests that apply, fix what is missing or failing, and give the
+final answer again. Harbor runs `halter run`, which is headless, so the check applies in every
+candidate trial. Terminus 2, Harbor's own agent, asks a similar question before a task is graded.
+If the model finds some of its own mistakes when asked, the candidate passes more tries.
+
+The claim is a higher score, so the score rule decides. Both arms run the same build, the first
+commit on main that holds the finish check, and differ only in the profile's guards table. The run
+against itself used an older build, so its 77.4% pass rate shows how much room is left, not what
+this baseline will score. Only failing tries can turn into passes, and the 83 sessions above are
+the share of those the check aims at.
+
+The check costs each candidate session at least one more model call, and more when the model finds
+something to fix. The run against itself made 44 calls a session on average, mostly read from the
+cache, so the run cap stays at $45 of peak prices, the same as the effort screen. The notes give
+each arm's cost per solve and, from halter-failure-mix, what the model did after the message:
+ended at once, read more, or changed files.
+
+A keep sends the check to a confirm on the held-out tasks, planned separately, where the judge
+reads every passing try.
+"""
+change = "The profile turns the finish check on, where the baseline has no guards table and the check is off."
+claim = "score"
+tries_per_task = 3
+sandbox = "docker"
+cost_cap_usd = 45.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "halter"
+commit = "a917c6b2fa2d4d7e5856937fa8467509a33ad1e6"
+profile = "harbor/deepseek-flash.toml"
+
+[candidate]
+kind = "halter"
+commit = "a917c6b2fa2d4d7e5856937fa8467509a33ad1e6"
+profile = "harbor/deepseek-flash-finish-check.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
