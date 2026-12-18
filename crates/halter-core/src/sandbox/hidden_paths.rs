@@ -60,6 +60,15 @@ const BROWSER_FOLDERS: [&str; 12] = [
     "Library/Keychains",
 ];
 
+/// Whether `relative`, a path inside a folder that may be the user's home, is or lies in one
+/// of the credential folders or files of the built-in list.
+pub(crate) fn in_credential_place(relative: &Path) -> bool {
+    CREDENTIAL_FOLDERS
+        .iter()
+        .chain(&CREDENTIAL_FILES)
+        .any(|place| relative.starts_with(place))
+}
+
 /// The built-in hidden paths under the user's `home` folder, credentials first. A path that
 /// does not exist on this machine is in the list all the same; the sandbox skips it.
 pub fn built_in_hidden(home: &Path) -> Vec<PathBuf> {
@@ -87,5 +96,25 @@ mod tests {
             );
         }
         assert!(hidden.iter().all(|path| path.starts_with("/home/someone/")));
+    }
+
+    #[test]
+    fn a_path_in_a_credential_folder_or_file_is_a_credential_place() {
+        for path in [
+            ".aws/credentials",
+            ".kube/config",
+            ".config/gh/hosts.yml",
+            ".pgpass",
+        ] {
+            assert!(in_credential_place(Path::new(path)), "{path}");
+        }
+        for path in [
+            "deploy.sh",
+            "scripts/.aws.sh",
+            ".awsome/run.sh",
+            "src/.aws/x",
+        ] {
+            assert!(!in_credential_place(Path::new(path)), "{path}");
+        }
     }
 }
