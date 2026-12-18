@@ -912,7 +912,13 @@ fn a_read_only_session_outside_the_sandbox_does_not_open() {
     let profile = scratch.path().join("profile.toml");
     let halter = OnTerminal::start_with(
         &scratch,
-        &["--profile", profile.to_str().unwrap(), "--read-only"],
+        &[
+            "--profile",
+            profile.to_str().unwrap(),
+            "--sandbox",
+            "outside",
+            "--read-only",
+        ],
     );
 
     let (ended, written) = halter.end_with(Last::Keys(""));

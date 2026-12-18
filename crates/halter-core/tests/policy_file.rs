@@ -110,6 +110,38 @@ hidden = ["~/notes/private"]
     assert_eq!(policy.sources[0].sha256, sha256_hex(text.as_bytes()));
 }
 
+/// The README's example policy, between the line that names the file and the end of its block.
+fn readme_policy() -> String {
+    let readme = include_str!("../../../README.md");
+    let after = readme
+        .split_once("so the agent can't loosen its own rules:\n\n```toml\n")
+        .expect("the README shows the policy file")
+        .1;
+    after.split_once("```").unwrap().0.to_owned()
+}
+
+#[test]
+fn the_readme_example_reads_and_its_project_table_applies_to_its_folder() {
+    let scratch = Scratch::new();
+    scratch.write_user(&readme_policy());
+
+    let policy = scratch.read().unwrap();
+
+    assert_eq!(policy.when_asked, Some(WhenAsked::Ask));
+    assert_eq!(
+        policy.allowed_hosts,
+        [
+            "pypi.org",
+            "files.pythonhosted.org",
+            "*.githubusercontent.com",
+            "staging.shop.example"
+        ]
+    );
+    assert_eq!(policy.writable, [scratch.home().join(".cache/shop")]);
+    assert!(policy.loopback);
+    assert_eq!(policy.rules.len(), 3);
+}
+
 #[test]
 fn an_unknown_key_stops_and_the_message_names_the_file_and_the_key() {
     let scratch = Scratch::new();

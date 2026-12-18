@@ -17,7 +17,7 @@ const TASK: &str = "make days_between count days";
 /// What `src/dates.py` holds once the session has done its work.
 const FIXED: &str = "def days_between(start, end):\n    return (end - start).days\n";
 
-/// The session's replies by turn. Each command adds its call id to a ledger outside the
+/// The session's replies by turn. Each command adds its call id to a ledger in the
 /// workspace when it really runs, so a command run twice shows.
 fn by_turn() -> Vec<fn() -> Reply> {
     vec![
@@ -25,7 +25,7 @@ fn by_turn() -> Vec<fn() -> Reply> {
             tool_call(
                 "call_1",
                 "shell",
-                &json!({"command": "echo call_1 >> ../ledger; cat src/dates.py"}),
+                &json!({"command": "echo call_1 >> ledger; cat src/dates.py"}),
             )
         },
         || {
@@ -43,7 +43,7 @@ fn by_turn() -> Vec<fn() -> Reply> {
             tool_call(
                 "call_3",
                 "shell",
-                &json!({"command": "echo call_3 >> ../ledger; grep -c days src/dates.py"}),
+                &json!({"command": "echo call_3 >> ledger; grep -c days src/dates.py"}),
             )
         },
         || text("days_between counts days now."),
@@ -64,6 +64,12 @@ fn results(lines: &[Line]) -> BTreeMap<String, Vec<ToolStatus>> {
     results
 }
 
+/// The call ids the commands wrote to the ledger in the workspace, one per line, in the order
+/// they ran.
+fn ledger(scratch: &Scratch) -> String {
+    fs::read_to_string(scratch.workspace().join("ledger")).unwrap_or_default()
+}
+
 /// The record's lines from a run that was not stopped.
 fn uninterrupted() -> Vec<Line> {
     let server = ModelServer::start_by_turn(by_turn(), 4);
@@ -71,6 +77,8 @@ fn uninterrupted() -> Vec<Line> {
     scratch.clear_old_output();
     let run = output(scratch.run(TASK, &[]));
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    // The sandbox lets the commands write their ledger, so a command run twice would show.
+    assert_eq!(ledger(&scratch), "call_1\ncall_3\n");
     let lines = scratch.lines();
     let clears = lines
         .iter()
@@ -219,7 +227,7 @@ fn check_session_end(point: &str, scratch: &Scratch) {
         FIXED,
         "{point}"
     );
-    let ledger = fs::read_to_string(scratch.path().join("ledger")).unwrap_or_default();
+    let ledger = ledger(scratch);
     let mut runs: Vec<&str> = ledger.lines().collect();
     let count = runs.len();
     runs.dedup();
@@ -249,21 +257,21 @@ fn check_session_end(point: &str, scratch: &Scratch) {
 }
 
 /// A session whose first command asks first and whose second a rule refuses. Each command adds
-/// its call id to a ledger outside the workspace when it really runs.
+/// its call id to the ledger in the workspace when it really runs.
 fn gated_by_turn() -> Vec<fn() -> Reply> {
     vec![
         || {
             tool_call(
                 "call_1",
                 "shell",
-                &json!({"command": "echo call_1 >> ../ledger"}),
+                &json!({"command": "echo call_1 >> ledger"}),
             )
         },
         || {
             tool_call(
                 "call_2",
                 "shell",
-                &json!({"command": "echo call_2 >> ../ledger"}),
+                &json!({"command": "echo call_2 >> ledger"}),
             )
         },
         || text("Both handled."),
@@ -291,6 +299,8 @@ fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_o
         let scratch = gated_scratch(&server);
         let clean = output(scratch.run(TASK, &["--when-asked", setting]));
         assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
+        let clean_runs = if call_1_runs { "call_1\n" } else { "" };
+        assert_eq!(ledger(&scratch), clean_runs);
         let last = scratch.lines().last().unwrap().seq;
 
         for side in ["before", "after"] {
@@ -327,7 +337,7 @@ fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_o
 /// Checks a gated session's end: `call_2` never ran, `call_1` ran at most once and only when
 /// allowed, each call has one result, and `call_1` was asked and decided once.
 fn check_gated_end(point: &str, scratch: &Scratch, call_1_runs: bool) {
-    let ledger = fs::read_to_string(scratch.path().join("ledger")).unwrap_or_default();
+    let ledger = ledger(scratch);
     let runs: Vec<&str> = ledger.lines().collect();
     assert!(!runs.contains(&"call_2"), "{point}: a refused call ran");
     let call_1_count = runs.iter().filter(|run| **run == "call_1").count();
@@ -375,7 +385,7 @@ fn checked_by_turn() -> Vec<fn() -> Reply> {
             tool_call(
                 "call_4",
                 "shell",
-                &json!({"command": "echo call_4 >> ../ledger; grep -c days src/dates.py"}),
+                &json!({"command": "echo call_4 >> ledger; grep -c days src/dates.py"}),
             )
         }) as fn() -> Reply,
         || text("Checked: days_between counts days."),
