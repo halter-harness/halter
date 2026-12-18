@@ -107,7 +107,8 @@ const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt
 /// another command's `sleep`, then holds this command's output open long after it ends. Making
 /// pipes and starting processes one shell at a time closes that gap between shells. Linux makes
 /// a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs only
-/// the time of a spawn, and one rule for both is simpler to trust.
+/// the time of a spawn, and one rule for both is simpler to trust. In the bubblewrap sandbox
+/// the lock also covers working out bubblewrap's arguments, which name the pipes' numbers.
 static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
@@ -556,9 +557,9 @@ impl Shell {
     }
 
     /// The command that starts bash: bash itself with Halter's environment less the hidden
-    /// variables, or `sandbox-exec` with the profile and only the clean environment.
-    /// The command that starts bash, and in the Seatbelt sandbox the read end of the status
-    /// pipe its hidden mode writes how bash ended on.
+    /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
+    /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
+    /// writes how bash ended on.
     fn bash(&self) -> Result<(Command, Option<Receiver>), Ending> {
         match &self.launch {
             Launch::Seatbelt {

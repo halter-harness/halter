@@ -16,11 +16,11 @@
 /// The pipes keep the numbers they have in Halter, and the program is told them. Moving a pipe
 /// onto a fixed number in the new process could close the pipe the standard library uses to
 /// report a program that failed to start, which then looks as though it started.
-pub const STATUS_FD_FLAG: &str = "--status-fd";
+pub(crate) const STATUS_FD_FLAG: &str = "--status-fd";
 
 /// The flag that gives the program inside the file number of its stop pipe: Halter closes its
 /// end to ask for a stop, and the kernel closes it when Halter dies.
-pub const STOP_FD_FLAG: &str = "--stop-fd";
+pub(crate) const STOP_FD_FLAG: &str = "--stop-fd";
 
 /// The line written before bash starts, so a sandbox that ends with no status is known to have
 /// run its command.
