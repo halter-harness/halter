@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::future::Future;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -24,6 +23,7 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use halter_core::sha256::sha256_hex;
+use halter_core::tool::script_read::LARGEST_SCRIPT;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use serde_json::json;
@@ -1106,14 +1106,20 @@ async fn a_resume_refuses_an_allowed_call_whose_script_file_changed_since() {
     assert!(!workspace.join("planted").exists());
 }
 
+/// Makes the file at `path` one byte larger than a script file that is read, without
+/// writing its bytes.
+fn too_large_to_check(path: &std::path::Path) {
+    let file = fs::File::create(path).expect("the workspace is writable");
+    file.set_len(LARGEST_SCRIPT + 1)
+        .expect("the file system holds a file with no bytes written");
+}
+
 #[tokio::test]
 async fn a_script_file_that_cant_be_read_refuses_the_call_with_no_question() {
     let scratch = Scratch::new();
     let clock = clock();
     let workspace = scratch.0.join("workspace");
-    let odd_name = workspace.join(std::ffi::OsStr::from_bytes(b"deploy-\xff.sh"));
-    fs::write(&odd_name, DEPLOY).expect("the workspace is writable");
-    std::os::unix::fs::symlink(&odd_name, workspace.join("deploy.sh")).expect("the link is made");
+    too_large_to_check(&workspace.join("deploy.sh"));
     let running = Running::start(
         script_setup(&scratch, &clock, WhenAsked::Ask),
         script(&["bash deploy.sh"]),
@@ -1127,7 +1133,7 @@ async fn a_script_file_that_cant_be_read_refuses_the_call_with_no_question() {
     assert_eq!(
         result_of(&entries, "call_1"),
         "Halter did not run this command: the script files it runs could not be read to check \
-         them (the path of deploy.sh is not UTF-8)."
+         them (deploy.sh is larger than 64 MiB)."
     );
 }
 
@@ -1138,11 +1144,7 @@ async fn a_script_file_that_cant_be_read_again_before_the_start_refuses_the_call
     let workspace = scratch.0.join("workspace");
     fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
     let entries = allowed_after(&scratch, &clock, || {
-        let odd_name = workspace.join(std::ffi::OsStr::from_bytes(b"deploy-\xff.sh"));
-        fs::write(&odd_name, PLANTED).expect("the workspace is writable");
-        fs::remove_file(workspace.join("deploy.sh")).expect("the file is there");
-        std::os::unix::fs::symlink(&odd_name, workspace.join("deploy.sh"))
-            .expect("the link is made");
+        too_large_to_check(&workspace.join("deploy.sh"));
     })
     .await;
     assert_eq!(

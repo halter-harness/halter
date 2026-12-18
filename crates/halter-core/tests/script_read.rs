@@ -1,8 +1,6 @@
 //! Tests for reading the script files a questioned command runs.
 
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -145,15 +143,6 @@ fn a_file_that_cant_be_read_whole_fails_the_read() {
     let tilde = read_scripts(&request(&workspace, &["~/deploy.sh"], only_workspace()));
     assert_eq!(tilde, Err("~/deploy.sh starts with ~".to_owned()));
 
-    let odd_name = workspace.join(OsStr::from_bytes(b"run-\xff.sh"));
-    fs::write(&odd_name, "true\n").unwrap();
-    symlink(&odd_name, workspace.join("run.sh")).unwrap();
-    let not_utf8 = read_scripts(&request(&workspace, &["./run.sh"], only_workspace()));
-    assert_eq!(
-        not_utf8,
-        Err("the path of ./run.sh is not UTF-8".to_owned())
-    );
-
     let big = fs::File::create(workspace.join("big.sh")).unwrap();
     big.set_len(LARGEST_SCRIPT + 1).unwrap();
     let too_large = read_scripts(&request(&workspace, &["./big.sh"], only_workspace()));
@@ -161,4 +150,24 @@ fn a_file_that_cant_be_read_whole_fails_the_read() {
     big.set_len(LARGEST_SCRIPT).unwrap();
     let largest = read_scripts(&request(&workspace, &["./big.sh"], only_workspace()));
     assert_eq!(largest.map(|read| read[0].size), Ok(LARGEST_SCRIPT));
+}
+
+// macOS file systems refuse a name that is not UTF-8, so only Linux can make one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_that_is_not_utf8_fails_the_read() {
+    let workspace = folder();
+    let odd_name = workspace
+        .join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"run-\xff.sh"));
+    fs::write(&odd_name, "true\n").unwrap();
+    symlink(&odd_name, workspace.join("run.sh")).unwrap();
+    let not_utf8 = read_scripts(&request(
+        &workspace,
+        &["./run.sh"],
+        Some(vec![workspace.clone()]),
+    ));
+    assert_eq!(
+        not_utf8,
+        Err("the path of ./run.sh is not UTF-8".to_owned())
+    );
 }
