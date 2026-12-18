@@ -248,6 +248,7 @@ impl SessionSandbox {
         shell
             .keeping_open(Arc::clone(&self.proxy))
             .masking(self.grants.mask())
+            .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
@@ -365,6 +366,34 @@ mod tests {
         let shown = format!("{sandbox:?}");
         assert!(shown.contains("\"PATH\""), "{shown}");
         assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+
+    #[test]
+    fn the_shell_reads_script_files_against_the_sandboxs_writable_folders() {
+        let paths = paths();
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let sandbox = SessionSandbox::new(
+            program,
+            &paths,
+            &Policy::default(),
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
+        let outputs = OutputFolder::new(&paths.outputs, OutputLimits::DEFAULT);
+        let shown = format!("{:?}", sandbox.shell(paths.workspace.clone(), outputs));
+        let writable: Vec<&Path> = sandbox.rules.all_writable().collect();
+        assert!(
+            writable.contains(&paths.workspace.as_path()),
+            "{writable:?}"
+        );
+        assert!(
+            shown.contains(&format!("writable: Some({writable:?})")),
+            "{shown}"
+        );
     }
 
     #[test]

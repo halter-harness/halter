@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::approval::{Effect, Finding, UnreadableReason};
+use crate::approval::{Effect, Finding, ScriptFile, UnreadableReason};
 use crate::gate::{Verdict, read_command};
 use crate::gate_environment::GateEnvironment;
 use crate::grant_use::GrantUse;
@@ -39,6 +39,25 @@ way to get it; tell the user what you need it for.";
 
 /// The result of a call whose question was open when the prompt was stopped.
 pub(crate) const REFUSED_BY_A_STOP: &str = "Halter did not run this command: the prompt was stopped while it waited for the user's answer.";
+
+/// The result of an allowed call whose script file changed before it started. `{path}`,
+/// `{before}` and `{after}` are filled in.
+pub(crate) const REFUSED_SCRIPT_CHANGED: &str = "Halter did not run this command. The script \
+file {path} it runs changed after the question about it: its SHA-256 was {before} and is now \
+{after}, so the answer does not cover it. Do not try another way to do the same thing; tell \
+the user what changed.";
+
+/// The result of an allowed call whose script files are not those the question showed: one
+/// is gone, leads elsewhere or is new. `{path}` is filled in.
+pub(crate) const REFUSED_SCRIPT_NOT_SHOWN: &str = "Halter did not run this command. The \
+script file {path} is not as the question about it showed: it is gone, leads to another file \
+or was not there, so the answer does not cover it. Do not try another way to do the same \
+thing; tell the user what changed.";
+
+/// The result of a call whose script files could not be read to ask about it or to check
+/// them before it starts. `{problem}` is filled in.
+pub(crate) const REFUSED_SCRIPTS_UNREAD: &str = "Halter did not run this command: the script \
+files it runs could not be read to check them ({problem}).";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
 pub(crate) const FINDING_PHRASES: [&str; 13] = [
@@ -123,6 +142,28 @@ impl CallGate {
             GateStep::Ask(asked)
         }
     }
+}
+
+/// The result of an allowed call whose script files `now` are not those the question showed,
+/// `shown`, or none when each file is as it was. Only the path and the bytes count.
+pub(crate) fn scripts_changed(shown: &[ScriptFile], now: &[ScriptFile]) -> Option<String> {
+    for before in shown {
+        match now.iter().find(|file| file.path == before.path) {
+            None => return Some(REFUSED_SCRIPT_NOT_SHOWN.replace("{path}", &before.path)),
+            Some(after) if after.sha256 != before.sha256 => {
+                return Some(
+                    REFUSED_SCRIPT_CHANGED
+                        .replace("{path}", &before.path)
+                        .replace("{before}", &before.sha256)
+                        .replace("{after}", &after.sha256),
+                );
+            }
+            Some(_) => {}
+        }
+    }
+    now.iter()
+        .find(|after| !shown.iter().any(|before| before.path == after.path))
+        .map(|new| REFUSED_SCRIPT_NOT_SHOWN.replace("{path}", &new.path))
 }
 
 /// The result of a call refused for `findings`, from a template with a `{finding}` part.

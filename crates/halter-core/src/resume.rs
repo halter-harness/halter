@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+
 use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
@@ -192,7 +194,12 @@ where
         limits: setup.limits,
         boundary,
     };
+    let started = reopened
+        .lines
+        .first()
+        .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
     let parts = Parts {
+        started,
         record: reopened.record,
         lines: reopened.lines,
         id: manifest.session_id,
@@ -228,10 +235,18 @@ fn answer_open_question(
         .iter_mut()
         .find_map(|StartingCall { call, asked }| match asked {
             Asked::Open {
-                findings, asked_at, ..
-            } => Some((call.id.clone(), findings.clone(), *asked_at, asked)),
+                findings,
+                script_files,
+                asked_at,
+                ..
+            } => Some((
+                call.id.clone(),
+                (findings.clone(), script_files.clone()),
+                *asked_at,
+                asked,
+            )),
             Asked::Nothing
-            | Asked::Allowed
+            | Asked::Allowed { .. }
             | Asked::Refused { .. }
             | Asked::AnsweredOnResume { .. } => None,
         });
@@ -243,7 +258,7 @@ fn answer_open_question(
                 given.call_id
             ),
         }),
-        (Some((call_id, findings, asked_at, asked)), None) => {
+        (Some((call_id, (findings, script_files), asked_at, asked)), None) => {
             let decided = match when_asked {
                 WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
                 WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
@@ -258,6 +273,7 @@ fn answer_open_question(
             };
             *asked = Asked::AnsweredOnResume {
                 findings,
+                script_files,
                 asked_at,
                 decided,
             };
@@ -271,9 +287,10 @@ fn answer_open_question(
                 ),
             })
         }
-        (Some((_, findings, asked_at, asked)), Some(given)) => {
+        (Some((_, (findings, script_files), asked_at, asked)), Some(given)) => {
             *asked = Asked::AnsweredOnResume {
                 findings,
+                script_files,
                 asked_at,
                 decided: (given.decision, DecidedBy::ResumeFlag),
             };
@@ -551,7 +568,9 @@ fn pair_calls(
                 before_sha256,
                 after_sha256,
                 ..
-            }) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed) => {
+            }) if *call_id == call.id
+                && matches!(asked, Asked::Nothing | Asked::Allowed { .. }) =>
+            {
                 // A question about the hosts the command reached changes nothing about whether
                 // the command ran.
                 take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
@@ -590,7 +609,7 @@ fn take_approval<'a>(
     call_id: &str,
 ) -> Result<Asked, &'static str> {
     let ours = |id: &String| id == call_id;
-    let (findings, asked_at) = match rest.peek() {
+    let (findings, script_files, asked_at) = match rest.peek() {
         Some(Line {
             entry: Entry::ApprovalRequested {
                 call_id, question, ..
@@ -598,11 +617,14 @@ fn take_approval<'a>(
             ts,
             ..
         }) if ours(call_id) => {
-            let findings = match question {
-                Question::Command { findings, .. } => findings.clone(),
-                Question::Hosts { .. } => Vec::new(),
+            let (findings, script_files) = match question {
+                Question::Command {
+                    findings,
+                    script_files,
+                } => (findings.clone(), script_files.clone()),
+                Question::Hosts { .. } => (Vec::new(), Vec::new()),
             };
-            (findings, *ts)
+            (findings, script_files, *ts)
         }
         _ => return Ok(Asked::Nothing),
     };
@@ -626,7 +648,7 @@ fn take_approval<'a>(
             decided_by,
             ..
         }) if ours(call_id) => match decision {
-            Decision::Allowed => Asked::Allowed,
+            Decision::Allowed => Asked::Allowed { script_files },
             Decision::Refused => Asked::Refused {
                 findings,
                 decided_by: *decided_by,
@@ -635,6 +657,7 @@ fn take_approval<'a>(
         None => {
             return Ok(Asked::Open {
                 findings,
+                script_files,
                 asked_at,
                 reviewed,
             });
@@ -1370,6 +1393,15 @@ mod tests {
     }
 
     /// The findings of the fixture's question about `call_3`.
+    fn call_3_script_files() -> Vec<crate::approval::ScriptFile> {
+        vec![crate::approval::ScriptFile {
+            path: "Makefile".to_owned(),
+            size: 412,
+            sha256: "9".repeat(64),
+            changed_in_session: false,
+        }]
+    }
+
     fn call_3_findings() -> Vec<Finding> {
         vec![
             Finding::AskRule {
@@ -1408,6 +1440,7 @@ mod tests {
                 asked_after(&record),
                 Asked::Open {
                     findings: call_3_findings(),
+                    script_files: call_3_script_files(),
                     asked_at: record[12].ts,
                     reviewed: (last_seq == 13).then_some(crate::approval::ReviewAnswer::Deny),
                 },
@@ -1452,6 +1485,7 @@ mod tests {
             not_started[0].asked,
             Asked::AnsweredOnResume {
                 findings: call_3_findings(),
+                script_files: call_3_script_files(),
                 asked_at: boundary_record_through(12)[12].ts,
                 decided: (Decision::Refused, DecidedBy::ResumeFlag),
             }
@@ -1499,6 +1533,7 @@ mod tests {
                 not_started[0].asked,
                 Asked::AnsweredOnResume {
                     findings: call_3_findings(),
+                    script_files: call_3_script_files(),
                     asked_at: record[12].ts,
                     decided,
                 }
@@ -1541,7 +1576,12 @@ mod tests {
         };
         assert_eq!(not_started.len(), 1);
         assert_eq!(not_started[0].call.id, "call_3");
-        assert_eq!(not_started[0].asked, Asked::Allowed);
+        assert_eq!(
+            not_started[0].asked,
+            Asked::Allowed {
+                script_files: call_3_script_files()
+            }
+        );
 
         let step = next_step(&boundary_record_through(15), None).unwrap();
         assert!(

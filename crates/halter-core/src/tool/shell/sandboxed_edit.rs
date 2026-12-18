@@ -1,4 +1,5 @@
-//! Runs one step of an edit in the session's sandbox, through the halter binary's edit mode.
+//! Runs one step of an edit, or a read of script files, in the session's sandbox, through the
+//! halter binary's edit mode.
 //!
 //! The edit mode reads the request on standard input and writes its reply on standard output.
 //! The operating system applies the sandbox's file rules to every read and write it makes, so
@@ -8,11 +9,21 @@
 use std::process::Stdio;
 use std::sync::PoisonError;
 
+use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{Group, STARTING, Watchdog, group_of};
-use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
+use crate::tool::edit_step::{EditReply, EditRequest, EditStep, EntryRequest};
+use crate::tool::script_read::{ReadScript, ScriptRequest};
+
+/// Why the edit mode gave no reply.
+enum NoAnswer {
+    /// It never started, so it did nothing.
+    NotStarted(String),
+    /// It started and gave no reply that could be read.
+    NoReply(String),
+}
 
 /// Takes the step `request` asks for with `program`, a command that starts the edit mode in
 /// the sandbox.
@@ -20,7 +31,33 @@ use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
 /// A program that cannot start has changed nothing, so a plan or a write is refused. Once it
 /// has started, a plan that gives no reply is refused too, since planning writes nothing, but
 /// a write or a landing check that gives none leaves the file's state unknown.
-pub(super) async fn take_step(mut program: Command, request: &EditRequest) -> EditReply {
+pub(super) async fn take_step(program: Command, request: &EditRequest) -> EditReply {
+    match ask(program, &EntryRequest::Edit(request.clone())).await {
+        Ok(reply) => reply,
+        Err(NoAnswer::NotStarted(problem)) => not_started(request, &problem),
+        Err(NoAnswer::NoReply(problem)) => no_reply(request, &problem),
+    }
+}
+
+/// Reads the script files `request` names with `program`, a command that starts the edit mode
+/// in the sandbox. Fails with the reason when a file could not be read or no list came back.
+pub(super) async fn read_scripts(
+    program: Command,
+    request: &ScriptRequest,
+) -> Result<Vec<ReadScript>, String> {
+    match ask::<Result<Vec<ReadScript>, String>>(program, &EntryRequest::Scripts(request.clone()))
+        .await
+    {
+        Ok(read) => read,
+        Err(NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) => Err(problem),
+    }
+}
+
+/// Sends `request` to the edit mode `program` starts and reads its reply.
+async fn ask<R: DeserializeOwned>(
+    mut program: Command,
+    request: &EntryRequest,
+) -> Result<R, NoAnswer> {
     program
         .env_clear()
         .stdin(Stdio::piped())
@@ -36,7 +73,11 @@ pub(super) async fn take_step(mut program: Command, request: &EditRequest) -> Ed
     };
     let mut child = match spawned {
         Ok(child) => child,
-        Err(error) => return not_started(request, &format!("cannot start the sandbox: {error}")),
+        Err(error) => {
+            return Err(NoAnswer::NotStarted(format!(
+                "cannot start the sandbox: {error}"
+            )));
+        }
     };
     // The watchdog ends the edit if Halter dies part way, so a resume never races a write
     // still going on.
@@ -49,7 +90,9 @@ pub(super) async fn take_step(mut program: Command, request: &EditRequest) -> Ed
         Err(error) => {
             // The edit mode is still waiting for its request, so nothing has been done.
             group.kill();
-            return not_started(request, &format!("its watchdog could not start: {error}"));
+            return Err(NoAnswer::NotStarted(format!(
+                "its watchdog could not start: {error}"
+            )));
         }
     }
     let sent = match serde_json::to_vec(request) {
@@ -68,8 +111,8 @@ pub(super) async fn take_step(mut program: Command, request: &EditRequest) -> Ed
         (Err(problem), _) => problem,
         (Ok(()), Err(error)) => error.to_string(),
         (Ok(()), Ok(output)) => {
-            if let Ok(reply) = serde_json::from_slice::<EditReply>(&output.stdout) {
-                return reply;
+            if let Ok(reply) = serde_json::from_slice::<R>(&output.stdout) {
+                return Ok(reply);
             }
             let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             if said.is_empty() {
@@ -79,7 +122,7 @@ pub(super) async fn take_step(mut program: Command, request: &EditRequest) -> Ed
             }
         }
     };
-    no_reply(request, &problem)
+    Err(NoAnswer::NoReply(problem))
 }
 
 /// The reply for a step whose program never started.

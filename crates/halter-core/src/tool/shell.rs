@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, PipeWriter, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,6 +34,7 @@ use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
 };
+use crate::tool::script_read::{ReadScript, ScriptRequest, read_scripts};
 
 /// How much of the start and of the end of a command's output is kept.
 const KEPT_BYTES: usize = 8 * 1024;
@@ -201,6 +202,9 @@ pub struct Shell {
     mask: Mask,
     /// The granted credentials the next command gets, and only that one.
     granted_next: Vec<(OsString, OsString)>,
+    /// The folders a command may write in, or none when the operating system's own
+    /// permissions say where.
+    writable: Option<Vec<PathBuf>>,
 }
 
 // The granted values are secrets, so `Debug` names the variables and leaves the values out.
@@ -217,6 +221,7 @@ impl fmt::Debug for Shell {
             .field("proxy", &self.proxy)
             .field("mask", &self.mask)
             .field("granted_next", &granted_next)
+            .field("writable", &self.writable)
             .finish()
     }
 }
@@ -256,6 +261,7 @@ impl Shell {
             proxy: None,
             mask: Mask::default(),
             granted_next: Vec::new(),
+            writable: None,
         }
     }
 
@@ -280,6 +286,7 @@ impl Shell {
             proxy: None,
             mask: Mask::default(),
             granted_next: Vec::new(),
+            writable: None,
         }
     }
 
@@ -294,6 +301,13 @@ impl Shell {
     /// starts and to no later one.
     pub(crate) fn grant_next(&mut self, variables: Vec<(OsString, OsString)>) {
         self.granted_next = variables;
+    }
+
+    /// This shell, whose commands may write only in `folders`.
+    #[must_use]
+    pub fn writing_only_in(mut self, folders: Vec<PathBuf>) -> Shell {
+        self.writable = Some(folders);
+        self
     }
 
     /// This shell, holding `proxy` open until the shell is dropped, since its commands are
@@ -327,6 +341,7 @@ impl Shell {
             proxy: None,
             mask: Mask::default(),
             granted_next: Vec::new(),
+            writable: None,
         }
     }
 
@@ -482,6 +497,45 @@ impl Shell {
                 }
                 Err(problem) => sandboxed_edit::not_started(request, &problem),
             },
+        }
+    }
+
+    /// Reads the script files at `paths`, as a command would name them from `workspace`, where
+    /// this shell's commands run: in this process for a plain shell, and in the sandbox
+    /// otherwise, so a link to a file a command could not read gives nothing.
+    ///
+    /// A caller can rely on what `read_scripts` promises, judged against the folders this
+    /// shell's commands may write in. Fails with the reason when a file could not be read, or
+    /// when the sandbox could not start or gave no list back.
+    pub async fn read_scripts(
+        &self,
+        workspace: &Path,
+        paths: Vec<String>,
+    ) -> Result<Vec<ReadScript>, String> {
+        let request = ScriptRequest {
+            workspace: workspace.to_path_buf(),
+            paths,
+            writable: self.writable.clone(),
+        };
+        match &self.launch {
+            Launch::Plain => tokio::task::spawn_blocking(move || read_scripts(&request))
+                .await
+                .map_err(|error| error.to_string())?,
+            Launch::Seatbelt { seatbelt, .. } => {
+                let mut program = Command::new(SANDBOX_EXEC);
+                program
+                    .args(seatbelt.edit_arguments())
+                    .current_dir(&self.workspace);
+                sandboxed_edit::read_scripts(program, &request).await
+            }
+            Launch::Bubblewrap { bubblewrap, .. } => {
+                let start = bubblewrap.start_edit()?;
+                let mut program = Command::new(bubblewrap.program());
+                program.args(start.arguments());
+                let read = sandboxed_edit::read_scripts(program, &request).await;
+                start.restore_protected();
+                read
+            }
         }
     }
 

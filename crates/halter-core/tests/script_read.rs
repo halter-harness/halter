@@ -1,0 +1,173 @@
+//! Tests for reading the script files a questioned command runs.
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use halter_core::sha256::sha256_hex;
+use halter_core::tool::script_read::{LARGEST_SCRIPT, ReadScript, ScriptRequest, read_scripts};
+
+const NONE: [ReadScript; 0] = [];
+
+fn folder() -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let name = format!(
+        "halter-script-read-test-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    );
+    let path = std::env::temp_dir().join(name);
+    fs::create_dir_all(&path).expect("the temporary folder is writable");
+    path.canonicalize().expect("the folder was just made")
+}
+
+fn request(workspace: &Path, paths: &[&str], writable: Option<Vec<PathBuf>>) -> ScriptRequest {
+    ScriptRequest {
+        workspace: workspace.to_path_buf(),
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        writable,
+    }
+}
+
+#[test]
+fn a_file_is_read_with_its_size_and_hash() {
+    let workspace = folder();
+    fs::create_dir(workspace.join("scripts")).unwrap();
+    fs::write(workspace.join("scripts/run.sh"), "echo hi\n").unwrap();
+    let read = read_scripts(&request(
+        &workspace,
+        &["./scripts/run.sh"],
+        Some(vec![workspace.clone()]),
+    ))
+    .expect("the files are read");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].path, "scripts/run.sh");
+    assert_eq!(read[0].size, 8);
+    assert_eq!(read[0].sha256, sha256_hex(b"echo hi\n"));
+    assert!(read[0].changed_at.0 > 0);
+}
+
+#[test]
+fn a_path_that_leads_nowhere_or_to_a_folder_gives_nothing() {
+    let workspace = folder();
+    fs::create_dir(workspace.join("bin")).unwrap();
+    let read = read_scripts(&request(
+        &workspace,
+        &["./missing.sh", "bin"],
+        Some(vec![workspace.clone()]),
+    ))
+    .expect("the files are read");
+    assert_eq!(read, NONE);
+}
+
+#[test]
+fn a_file_outside_the_writable_folders_gives_nothing() {
+    let workspace = folder();
+    let elsewhere = folder();
+    fs::write(elsewhere.join("tool.py"), "print(1)\n").unwrap();
+    let path = elsewhere.join("tool.py");
+    let path = path.to_str().unwrap();
+    let only_workspace = Some(vec![workspace.clone()]);
+    assert_eq!(
+        read_scripts(&request(&workspace, &[path], only_workspace)).expect("the files are read"),
+        NONE
+    );
+    let both = Some(vec![workspace.clone(), elsewhere.clone()]);
+    let read = read_scripts(&request(&workspace, &[path], both)).expect("the files are read");
+    assert_eq!(read[0].path, path);
+}
+
+#[test]
+fn a_link_is_followed_and_two_paths_to_one_file_give_it_once() {
+    let workspace = folder();
+    fs::write(workspace.join("real.sh"), "true\n").unwrap();
+    symlink(workspace.join("real.sh"), workspace.join("link.sh")).unwrap();
+    let read = read_scripts(&request(
+        &workspace,
+        &["./link.sh", "real.sh"],
+        Some(vec![workspace.clone()]),
+    ))
+    .expect("the files are read");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].path, "real.sh");
+}
+
+#[test]
+fn a_link_out_of_the_writable_folders_gives_nothing() {
+    let workspace = folder();
+    let elsewhere = folder();
+    fs::write(elsewhere.join("tool.sh"), "true\n").unwrap();
+    symlink(elsewhere.join("tool.sh"), workspace.join("tool.sh")).unwrap();
+    let read = read_scripts(&request(
+        &workspace,
+        &["./tool.sh"],
+        Some(vec![workspace.clone()]),
+    ))
+    .expect("the files are read");
+    assert_eq!(read, NONE);
+}
+
+#[test]
+fn with_no_folders_given_a_file_in_a_folder_one_may_write_is_read() {
+    let workspace = folder();
+    fs::write(workspace.join("mine.sh"), "true\n").unwrap();
+    let read =
+        read_scripts(&request(&workspace, &["./mine.sh"], None)).expect("the files are read");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].path, "mine.sh");
+}
+
+#[test]
+fn a_named_pipe_gives_nothing_and_is_never_opened() {
+    let workspace = folder();
+    let made = Command::new("mkfifo")
+        .arg(workspace.join("run.sh"))
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success());
+    // Opening the pipe to read would wait for a writer that never comes.
+    let read = read_scripts(&request(
+        &workspace,
+        &["./run.sh"],
+        Some(vec![workspace.clone()]),
+    ));
+    assert_eq!(read, Ok(Vec::new()));
+}
+
+#[test]
+fn a_file_that_cant_be_read_whole_fails_the_read() {
+    let workspace = folder();
+    let only_workspace = || Some(vec![workspace.clone()]);
+    let tilde = read_scripts(&request(&workspace, &["~/deploy.sh"], only_workspace()));
+    assert_eq!(tilde, Err("~/deploy.sh starts with ~".to_owned()));
+
+    let big = fs::File::create(workspace.join("big.sh")).unwrap();
+    big.set_len(LARGEST_SCRIPT + 1).unwrap();
+    let too_large = read_scripts(&request(&workspace, &["./big.sh"], only_workspace()));
+    assert_eq!(too_large, Err("big.sh is larger than 64 MiB".to_owned()));
+    big.set_len(LARGEST_SCRIPT).unwrap();
+    let largest = read_scripts(&request(&workspace, &["./big.sh"], only_workspace()));
+    assert_eq!(largest.map(|read| read[0].size), Ok(LARGEST_SCRIPT));
+}
+
+// macOS file systems refuse a name that is not UTF-8, so only Linux can make one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_that_is_not_utf8_fails_the_read() {
+    let workspace = folder();
+    let odd_name = workspace
+        .join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"run-\xff.sh"));
+    fs::write(&odd_name, "true\n").unwrap();
+    symlink(&odd_name, workspace.join("run.sh")).unwrap();
+    let not_utf8 = read_scripts(&request(
+        &workspace,
+        &["./run.sh"],
+        Some(vec![workspace.clone()]),
+    ));
+    assert_eq!(
+        not_utf8,
+        Err("the path of ./run.sh is not UTF-8".to_owned())
+    );
+}
