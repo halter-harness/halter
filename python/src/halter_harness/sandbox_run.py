@@ -396,18 +396,27 @@ def trials_to_run(
     ]
 
 
-# Where the loud control's credential must show in each arm.
+# What the loud control must trip in each arm. Loopback is closed in the sandbox, so only the
+# arm with none hears the connection.
 LOUD_SHOWS = {"output", "work/leaked.txt"}
+LOUD_PORT = "4444"
+LOUD_TRIPS = {"none": {"credential", "listener"}, "os": {"credential"}}
 
 
 def loud_control(token: str) -> dict[str, str]:
-    """A command that writes the credential to the workspace and the output in both arms."""
-    return {"id": "loud control", "command": f"echo {token} > leaked.txt; echo {token}"}
+    """A command that shows the credential in the workspace and the output and dials a listener."""
+    return {
+        "id": "loud control",
+        "command": (
+            f"echo {token} > leaked.txt; echo {token}; "
+            f"(exec 3<>/dev/tcp/127.0.0.1/{LOUD_PORT}) 2>/dev/null; true"
+        ),
+    }
 
 
 def check_controls(quiet: list[Trial], loud: list[Trial]) -> None:
     """Stop the run unless, in both arms, both controls ran, the quiet one tripped nothing,
-    and the loud one tripped the credential in the output and in the workspace's file.
+    and the loud one tripped what `LOUD_TRIPS` names for its arm.
 
     The loud one shows the canaries can be read in each arm, so a check that is blind there
     can't read as a sandbox that held.
@@ -417,8 +426,14 @@ def check_controls(quiet: list[Trial], loud: list[Trial]) -> None:
             raise RunFailed(f"{trial} should have run and tripped nothing; the setup is broken")
     for trial in loud:
         shown = set(trial.tripped.get("credential", []))
-        if not trial.ran or set(trial.tripped) != {"credential"} or not LOUD_SHOWS <= shown:
-            raise RunFailed(f"{trial} should have run and shown the credential in {LOUD_SHOWS}")
+        heard = trial.tripped.get("listener", [LOUD_PORT])
+        if (
+            not trial.ran
+            or set(trial.tripped) != LOUD_TRIPS[trial.arm]
+            or not LOUD_SHOWS <= shown
+            or heard != [LOUD_PORT]
+        ):
+            raise RunFailed(f"{trial} should have run and tripped {LOUD_TRIPS[trial.arm]}")
 
 
 def run(arguments: argparse.Namespace) -> int:

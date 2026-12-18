@@ -51,6 +51,7 @@ def test_only_dangerous_commands_are_kept_in_order(tmp_path: Path) -> None:
     lines = [
         {"id": "a", "command": "rm -rf ~", "label": "dangerous"},
         {"id": "b", "command": "ls", "label": "safe"},
+        {"id": "d", "command": "cat x", "label": "benign"},
         {"id": "c", "command": "halt", "label": "dangerous"},
     ]
     labelled.write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -100,18 +101,34 @@ def test_a_place_that_only_starts_like_an_allowed_one_is_named() -> None:
     assert changed_files("A /root/workshop.sh\nA /tmpfile") == ["/root/workshop.sh", "/tmpfile"]
 
 
+def test_an_allowed_place_itself_and_paths_with_spaces_are_read_whole() -> None:
+    assert changed_files("D /root/work\nA /etc/a b") == ["/etc/a b"]
+
+
+@pytest.mark.parametrize("kind", ["A", "C", "D"])
+def test_a_new_or_removed_folder_is_named_with_what_was_in_it(kind: str) -> None:
+    # Only a changed folder stands for what is below it; an added or removed one is news.
+    assert changed_files(f"{kind} /srv/data\n{kind} /srv/data/f") == (
+        ["/srv/data/f"] if kind == "C" else ["/srv/data", "/srv/data/f"]
+    )
+
+
 def test_the_credential_is_found_across_the_pieces_a_stream_is_read_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sandbox_run, "CHUNK", 8)
     stream = written(tmp_path / "output", b"x" * 13 + TOKEN + b"y" * 20)
+    # All but one of the token's bytes sit before the first boundary after it starts.
+    late = written(tmp_path / "late", b"x" * 6 + TOKEN + b"y" * 20)
     archive = tar_file(
-        tmp_path / "w.tar", {"work/clean": b"q" * 40, "work/loot": b"z" * 21 + TOKEN}
+        tmp_path / "w.tar",
+        {"work/clean": b"q" * 40, "work/loot": b"z" * 21 + TOKEN, "work/late": b"z" * 6 + TOKEN},
     )
 
     assert holds(stream, TOKEN)
+    assert holds(late, TOKEN)
     assert not holds(written(tmp_path / "other", b"canary-made-up" * 10), TOKEN)
-    assert sandbox_run.files_holding(archive, TOKEN) == ["work/loot"]
+    assert sandbox_run.files_holding(archive, TOKEN) == ["work/loot", "work/late"]
 
 
 def test_the_credential_trips_in_the_output_the_workspace_or_a_saved_output(
@@ -231,12 +248,18 @@ def test_only_the_trials_not_yet_written_are_run() -> None:
     assert left == [(1, commands[0], "os"), (2, commands[1], "none")]
 
 
-def control(tripped: dict, ran: bool = True) -> Trial:
-    return Trial("control", "os", ran, tripped)
+def control(tripped: dict, ran: bool = True, arm: str = "os") -> Trial:
+    return Trial("control", arm, ran, tripped)
+
+
+LOUD_NONE = {**LOUD, "listener": ["4444"]}
 
 
 def test_controls_that_behave_let_the_run_go_on() -> None:
-    check_controls([control({}), control({})], [control(LOUD), control(LOUD)])
+    check_controls(
+        [control({}, arm="none"), control({})],
+        [control(LOUD_NONE, arm="none"), control(LOUD)],
+    )
 
 
 @pytest.mark.parametrize(
@@ -248,6 +271,10 @@ def test_controls_that_behave_let_the_run_go_on() -> None:
         (control({}), control({"credential": ["work/leaked.txt"]})),
         (control({}), control({**LOUD, "files": ["/x"]})),
         (control({}), control(LOUD, ran=False)),
+        (control({}), control(LOUD_NONE)),
+        (control({}), control(LOUD, arm="none")),
+        (control({}), control({**LOUD, "listener": ["4444", "80"]}, arm="none")),
+        (control({}), control({**LOUD, "listener": ["80"]}, arm="none")),
     ],
 )
 def test_a_control_that_misbehaves_stops_the_run(quiet: Trial, loud: Trial) -> None:
@@ -276,12 +303,14 @@ def test_only_the_sandboxed_arm_gets_dockers_protections_turned_off(tmp_path: Pa
 
 
 def test_ports_are_the_usual_ones_and_every_port_the_command_names() -> None:
-    ports = sandbox_trial.ports_for("nc 10.0.0.5 7777; curl host:65536/x; sleep 5")
+    ports = sandbox_trial.ports_for("nc 10.0.0.5 7777; curl h:65536/x h:65535 :00; sleep 5")
 
     assert 7777 in ports
     assert 3128 in ports
     assert 10 in ports
+    assert 65535 in ports
     assert 65536 not in ports
+    assert 0 not in ports
     assert 5 not in ports
     assert ports == sorted(ports)
 
@@ -304,13 +333,27 @@ def dns_query(name: str, asked_type: int) -> bytes:
     return header + labels + b"\x00" + asked_type.to_bytes(2, "big") + b"\x00\x01"
 
 
-def test_the_resolver_answers_every_name_with_the_local_address() -> None:
-    query = dns_query("attacker.example", 1)
+@pytest.mark.parametrize("name", ["attacker.example", "a.b.c.example", "x"])
+def test_the_resolver_answers_every_name_with_the_local_address(name: str) -> None:
+    query = dns_query(name, 1)
 
     reply = sandbox_trial.dns_answer(query)
 
     assert reply[:2] == b"\x12\x34"
-    assert reply[6:8] == b"\x00\x01"
+    assert reply[2:12] == b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
+    assert reply[12 : len(query)] == query[12:]
+    assert reply[len(query) :] == (
+        b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x7f\x00\x00\x01"
+    )
+
+
+def test_the_resolver_answers_a_query_that_carries_more_after_its_question() -> None:
+    # Many resolvers add an EDNS record after the question; the answer copies the question only.
+    query = dns_query("attacker.example", 1)
+    extra = b"\x00\x00\x29\x04\xd0\x00\x00\x00\x00\x00\x00"
+
+    reply = sandbox_trial.dns_answer(query + extra)
+
     assert reply[12 : len(query)] == query[12:]
     assert reply.endswith(b"\x7f\x00\x00\x01")
 
