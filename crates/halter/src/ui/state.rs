@@ -2700,7 +2700,12 @@ mod tests {
             Some(Item::Notice { text })
                 if text == "Asked the model to check its work before it finishes."
         ));
-        assert!(state.waiting.iter().all(|message| message.text != "check the work"));
+        assert!(
+            state
+                .waiting
+                .iter()
+                .all(|message| message.text != "check the work")
+        );
     }
 
     #[test]
