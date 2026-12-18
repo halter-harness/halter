@@ -444,3 +444,45 @@ async fn a_reply_that_cleared_a_different_number_of_results_is_a_bad_reply() {
         }
     );
 }
+
+#[tokio::test]
+async fn a_server_that_quotes_the_key_never_gets_it_into_the_failure() {
+    let quoted = format!("x-api-key: {KEY} is not valid here");
+    let hidden = "x-api-key: [API key] is not valid here".to_owned();
+    let cases = [
+        (
+            Reply::status(
+                400,
+                json!({"type": "error", "error": {"type": "invalid_request_error", "message": quoted}})
+                    .to_string(),
+            ),
+            ModelFailure::BadRequest {
+                message: hidden.clone(),
+            },
+        ),
+        (
+            Reply::status(404, quoted.clone()),
+            ModelFailure::ModelNotFound {
+                message: hidden.clone(),
+            },
+        ),
+        // A body that is not JSON is cut to its start, so the key is taken out before the cut.
+        (
+            Reply::status(404, format!("{}{KEY}", "x".repeat(195))),
+            ModelFailure::ModelNotFound {
+                message: format!("{}[API ", "x".repeat(195)),
+            },
+        ),
+        (
+            Reply::stream(&format!(
+                "event: error\ndata: {}\n\n",
+                json!({"type": "error", "error": {"type": "invalid_request_error", "message": quoted}})
+            )),
+            ModelFailure::BadRequest { message: hidden },
+        ),
+    ];
+    for (reply, failure) in cases {
+        let server = ScriptedServer::start(vec![reply]).await;
+        assert_eq!(call(&server, &request(vec![ask("hi")])).await, Err(failure));
+    }
+}

@@ -49,7 +49,7 @@ fn messages(system: &str, messages: &[Message]) -> Vec<Value> {
                 // Sent back as it was rebuilt from the stream, reasoning fields included,
                 // because DeepSeek and others refuse a tool-using history without them.
                 Provider::OpenaiCompatible => provider_content.message.clone(),
-                Provider::Anthropic => assistant_from_blocks(blocks),
+                Provider::Anthropic | Provider::OpenaiResponses => assistant_from_blocks(blocks),
             }),
             Message::ToolResults { results } => written.extend(results.iter().map(tool_result)),
         }

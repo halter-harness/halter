@@ -339,9 +339,11 @@ def _reasoning_sources(provider_content: dict[str, Any]) -> list[str]:
     """Each readable source of a reply's reasoning, in the shape of the API it came from.
 
     The record keeps each reply in its provider's own shape, so this is the one place outside
-    the Rust adapters that knows those two shapes.
+    the Rust adapters that knows those shapes.
     """
     message = provider_content["message"]
+    if provider_content["provider"] == "openai-responses":
+        return _responses_reasoning(message)
     if not isinstance(message, dict):
         return []
     if provider_content["provider"] == "openai-compatible":
@@ -372,3 +374,30 @@ def _openai_compatible_sources(message: dict[str, Any]) -> list[str]:
     readable = [piece for piece in pieces if isinstance(piece, str) and piece]
     sources = [message.get("reasoning_content"), message.get("reasoning"), "\n\n".join(readable)]
     return [source for source in sources if isinstance(source, str) and source]
+
+
+def _responses_reasoning(items: Any) -> list[str]:
+    """The reasoning of a Responses reply, which the record keeps as its list of output items.
+
+    A reasoning item holds readable text in `content`, as DeepSeek sends it, or a readable
+    summary of that text, or both. Each item gives the longer of the two, and the items join
+    into one source. The encrypted copy is not readable.
+    """
+    if not isinstance(items, list):
+        return []
+    texts = [
+        max(_item_text(item, "content"), _item_text(item, "summary"), key=len)
+        for item in items
+        if isinstance(item, dict) and item.get("type") == "reasoning"
+    ]
+    joined = "\n\n".join(text for text in texts if text)
+    return [joined] if joined else []
+
+
+def _item_text(item: dict[str, Any], name: str) -> str:
+    """The readable text of one list of parts in a reasoning item, joined."""
+    parts = item.get(name)
+    if not isinstance(parts, list):
+        return ""
+    pieces = [part.get("text") for part in parts if isinstance(part, dict)]
+    return "\n\n".join(piece for piece in pieces if isinstance(piece, str) and piece)

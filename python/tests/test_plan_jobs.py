@@ -518,6 +518,7 @@ def test_the_models_host_comes_from_the_profile():
     # Read from a file, as a profile is, so the provider is not the same string object.
     anthropic = tomllib.loads('[model]\nprovider = "anthro' + 'pic"\n')
     assert model_host(anthropic) == "api.anthropic.com"
+    assert model_host({"model": {"provider": "openai-responses"}}) == "api.openai.com"
     assert model_host({"model": {"provider": "openai-compatible"}}) is None
 
 

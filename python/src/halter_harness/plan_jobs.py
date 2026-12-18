@@ -48,8 +48,8 @@ SPLIT_SCHEMA = "split.schema.json"
 # other tasks too.
 GLOB_CHARACTERS = frozenset("*?[")
 
-# Where an Anthropic profile that names no endpoint sends its requests.
-ANTHROPIC_HOST = "api.anthropic.com"
+# Where a profile that names no endpoint sends its requests, by provider.
+DEFAULT_HOSTS = {"anthropic": "api.anthropic.com", "openai-responses": "api.openai.com"}
 
 
 class Refused(Exception):
@@ -191,7 +191,7 @@ def model_host(profile: dict[str, Any]) -> str | None:
     model = profile.get("model", {})
     base_url = model.get("base_url")
     if base_url is None:
-        return ANTHROPIC_HOST if model.get("provider") == "anthropic" else None
+        return DEFAULT_HOSTS.get(model.get("provider"))
     return urlsplit(base_url).hostname
 
 

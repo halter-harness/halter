@@ -3,10 +3,12 @@
 //! No provider's types, errors or field names leave this crate.
 
 mod anthropic;
+mod api_key;
 mod client;
 mod download;
 mod error_response;
 mod openai_compatible;
+mod openai_responses;
 mod setup_error;
 mod sse;
 mod tool_call_ids;
@@ -16,4 +18,5 @@ mod turn_requests;
 pub use anthropic::AnthropicModel;
 pub use download::{DownloadError, download_text};
 pub use openai_compatible::OpenaiCompatibleModel;
+pub use openai_responses::OpenaiResponsesModel;
 pub use setup_error::SetupError;

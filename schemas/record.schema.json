@@ -1826,7 +1826,7 @@
           ]
         },
         "base_url": {
-          "description": "The endpoint. An Anthropic profile may leave it out to use Anthropic's own, and an\nOpenAI-compatible profile must name one.",
+          "description": "The endpoint. An Anthropic profile may leave it out to use Anthropic's own, an\nOpenAI Responses profile to use OpenAI's own, and an OpenAI-compatible profile must\nname one.",
           "type": [
             "string",
             "null"
@@ -2125,6 +2125,11 @@
           "description": "Any server that speaks OpenAI's chat completions format.",
           "type": "string",
           "const": "openai-compatible"
+        },
+        {
+          "description": "Any server that speaks OpenAI's Responses format, OpenAI's own API included.",
+          "type": "string",
+          "const": "openai-responses"
         }
       ]
     },
