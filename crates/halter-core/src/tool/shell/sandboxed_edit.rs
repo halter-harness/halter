@@ -15,7 +15,7 @@ use tokio::process::Command;
 
 use super::{Group, STARTING, Watchdog, group_of};
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep, EntryRequest};
-use crate::tool::script_read::{ReadScript, ScriptRequest};
+use crate::tool::script_read::{ReadScripts, ScriptRequest};
 
 /// Why the edit mode gave no reply.
 enum NoAnswer {
@@ -39,14 +39,13 @@ pub(super) async fn take_step(program: Command, request: &EditRequest) -> EditRe
     }
 }
 
-/// Reads the script files `request` names with `program`, a command that starts the edit mode
-/// in the sandbox. Fails with the reason when a file could not be read or no list came back.
+/// Reads the script files `request` names, and lists the files changed beside them, with
+/// `program`, a command that starts the edit mode in the sandbox. Fails with the reason when a file could not be read or no list came back.
 pub(super) async fn read_scripts(
     program: Command,
     request: &ScriptRequest,
-) -> Result<Vec<ReadScript>, String> {
-    match ask::<Result<Vec<ReadScript>, String>>(program, &EntryRequest::Scripts(request.clone()))
-        .await
+) -> Result<ReadScripts, String> {
+    match ask::<Result<ReadScripts, String>>(program, &EntryRequest::Scripts(request.clone())).await
     {
         Ok(read) => read,
         Err(NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) => Err(problem),

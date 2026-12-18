@@ -138,16 +138,13 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     if let Some(sandbox) = &os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }
-    let mouse = if args.no_mouse {
-        Mouse::LeftToTerminal
-    } else {
-        Mouse::Taken
-    };
+    let mouse = mouse(args.no_mouse);
     let facts = Facts {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         model: profile.model.id.clone(),
         profile: with_home_as_tilde(&profile_file, home.as_deref()),
         folder: with_home_as_tilde(&workspace, home.as_deref()),
+        workspace: workspace.clone(),
         branch: git_branch::branch(&workspace),
         session_id: session_id.clone(),
         meter_command: meter_command(&session_id, session_dir.as_deref()),
@@ -362,6 +359,15 @@ fn close_screen(
         }
         outcome
     })
+}
+
+/// Who gets the mouse: the terminal when `--no-mouse` was given, the screen otherwise.
+fn mouse(no_mouse: bool) -> Mouse {
+    if no_mouse {
+        Mouse::LeftToTerminal
+    } else {
+        Mouse::Taken
+    }
 }
 
 /// Halter's outcome, from what the screen showed last or the failure that ended it.

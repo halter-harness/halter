@@ -1,10 +1,14 @@
 //! The question the screen shows in place of the writing area when the gate stops a command:
 //! what was stopped, why, and what the command could reach.
 
+use std::fmt::Write;
+use std::path::Path;
+
 use halter_core::approval::{Question, ScriptFile};
 use halter_core::boundary::Boundary;
 use halter_core::call_gate::findings_text;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::tool::script_read::read_as_shown;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::text_log::shown;
@@ -23,6 +27,13 @@ pub(crate) const DONT_RUN_KEY: &str = "n don't run it";
 /// The keys that answer, said on the question's last line once the whole command has been shown.
 pub(crate) const ANSWER_KEYS: &str = "y run it once · n don't run it";
 
+/// The key that shows the script files' bytes in the pager, said on the last line when the
+/// command runs any.
+pub(crate) const READ_KEY: &str = "v read the scripts";
+
+/// The most script files the question names one by one. The rest are counted.
+const FILES_NAMED: usize = 3;
+
 /// A command the gate stopped, waiting for the person's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GateQuestion {
@@ -34,8 +45,12 @@ pub(crate) struct GateQuestion {
     pub(crate) finding: String,
     /// What the command can reach if it runs.
     pub(crate) reach: String,
-    /// One line for each script file the command runs.
+    /// The lines about the code the command runs: one for each script file, three at most,
+    /// then the files that changed beside them and any project code it runs that Halter can't
+    /// show.
     pub(crate) script_files: Vec<String>,
+    /// The script files as the question showed them, whose bytes `v` shows.
+    pub(crate) files: Vec<ScriptFile>,
     /// The first row of the command shown, for a command longer than its rows.
     pub(crate) command_top: usize,
     /// When the screen first drew it, which keys are timed from: a question that waited behind
@@ -58,6 +73,9 @@ impl GateQuestion {
         let Question::Command {
             findings,
             script_files,
+            changed_beside,
+            more_changed_beside,
+            runs_unshown_code,
         } = question
         else {
             return None;
@@ -67,7 +85,13 @@ impl GateQuestion {
             command: shown_in_order(command),
             finding: format!("It {}.", shown_in_order(&findings_text(findings))),
             reach: reach(boundary),
-            script_files: script_files.iter().map(script_file_line).collect(),
+            script_files: code_lines(
+                script_files,
+                changed_beside,
+                *more_changed_beside,
+                *runs_unshown_code,
+            ),
+            files: script_files.clone(),
             command_top: 0,
             shown_at: None,
             seen_all: false,
@@ -81,6 +105,38 @@ impl GateQuestion {
             .and_then(|shown| shown.checked_add(SETTLE).ok())
             .is_some_and(|from| now >= from)
     }
+}
+
+/// The bytes of `files`, read from `workspace`, for the pager: each file under a line that
+/// names it with its size and SHA-256, with control characters and the characters that hide or
+/// reorder text made visible. A file no longer as the question showed it says so in place of
+/// its bytes, since an answer covers only the bytes shown.
+pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
+    let mut text = String::new();
+    for file in files {
+        // Writing to a String cannot fail.
+        let _ = writeln!(
+            text,
+            "── {} · {} bytes · SHA-256 {} ──",
+            shown_in_order(&file.path),
+            file.size,
+            file.sha256
+        );
+        match read_as_shown(workspace, file) {
+            Some(bytes) => {
+                text.push_str(&shown_in_order(&String::from_utf8_lossy(&bytes)));
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            }
+            None => text.push_str(
+                "It is no longer as the question showed it, so its bytes are not shown. The \
+                 command will not run as it is.\n",
+            ),
+        }
+        text.push('\n');
+    }
+    text
 }
 
 /// What the command can reach if it runs: in the sandbox, the folders it can write, the hosts
@@ -114,19 +170,72 @@ fn reach(boundary: Option<&Boundary>) -> String {
     }
 }
 
+/// Whether `c` is invisible or changes the order text is drawn in: the format characters
+/// a terminal draws as nothing, and the line and paragraph separators.
+fn hides_or_reorders(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
 /// `text` as `shown` gives it, with the characters that hide text or change its order also
 /// escaped, so the command read is the command that runs.
 fn shown_in_order(text: &str) -> String {
     shown(text)
         .chars()
         .map(|c| {
-            if matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}') {
+            if hides_or_reorders(c) {
                 format!("\\u{{{:x}}}", u32::from(c))
             } else {
                 c.to_string()
             }
         })
         .collect()
+}
+
+/// The lines about the code a command runs.
+fn code_lines(
+    files: &[ScriptFile],
+    changed_beside: &[String],
+    more_beside: u64,
+    unshown: bool,
+) -> Vec<String> {
+    let mut lines: Vec<String> = files
+        .iter()
+        .take(FILES_NAMED)
+        .map(script_file_line)
+        .collect();
+    match files.len().saturating_sub(FILES_NAMED) {
+        0 => {}
+        1 => lines.push("It runs 1 more script file.".to_owned()),
+        more => lines.push(format!("It runs {more} more script files.")),
+    }
+    if !changed_beside.is_empty() {
+        let mut beside: Vec<String> = changed_beside
+            .iter()
+            .map(|path| shown_in_order(path))
+            .collect();
+        if more_beside > 0 {
+            beside.push(format!("{more_beside} more"));
+        }
+        lines.push(format!(
+            "Changed in this session beside them: {}.",
+            beside.join(", ")
+        ));
+    }
+    if unshown {
+        lines.push("It runs project code that Halter can't show.".to_owned());
+    }
+    lines
 }
 
 fn script_file_line(file: &ScriptFile) -> String {
@@ -137,7 +246,7 @@ fn script_file_line(file: &ScriptFile) -> String {
     };
     format!(
         "It runs {} ({} bytes{changed}).",
-        shown(&file.path),
+        shown_in_order(&file.path),
         file.size
     )
 }
@@ -159,6 +268,9 @@ mod tests {
                 words: vec!["terraform".to_owned(), "destroy".to_owned()],
             }],
             script_files: Vec::new(),
+            changed_beside: Vec::new(),
+            more_changed_beside: 0,
+            runs_unshown_code: false,
         }
     }
 
@@ -220,6 +332,9 @@ mod tests {
                 sha256: "9".repeat(64),
                 changed_in_session: true,
             }],
+            changed_beside: Vec::new(),
+            more_changed_beside: 0,
+            runs_unshown_code: false,
         };
         let question =
             GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None).unwrap();
@@ -241,6 +356,102 @@ mod tests {
         );
     }
 
+    fn script(path: &str) -> ScriptFile {
+        ScriptFile {
+            path: path.to_owned(),
+            size: 10,
+            sha256: "a".repeat(64),
+            changed_in_session: false,
+        }
+    }
+
+    #[test]
+    fn three_script_files_are_named_and_the_rest_counted_then_what_else_runs() {
+        let question = |files: Vec<ScriptFile>, beside: &[&str], unshown: bool| {
+            let question = Question::Command {
+                findings: vec![Finding::Grant {
+                    name: "DEPLOY_TOKEN".to_owned(),
+                }],
+                script_files: files,
+                changed_beside: beside.iter().map(|path| (*path).to_owned()).collect(),
+                more_changed_beside: if unshown { 3 } else { 0 },
+                runs_unshown_code: unshown,
+            };
+            GateQuestion::new("call_1", &question, "./a.sh", None).unwrap()
+        };
+        let four = vec![
+            script("a.sh"),
+            script("b.sh"),
+            script("c.sh"),
+            script("d.sh"),
+        ];
+        let asked = question(four.clone(), &["lib/util.py", "x\u{1b}"], true);
+        assert_eq!(
+            asked.script_files,
+            [
+                "It runs a.sh (10 bytes).",
+                "It runs b.sh (10 bytes).",
+                "It runs c.sh (10 bytes).",
+                "It runs 1 more script file.",
+                "Changed in this session beside them: lib/util.py, x\\u{1b}, 3 more.",
+                "It runs project code that Halter can't show.",
+            ]
+        );
+        assert_eq!(asked.files, four);
+
+        let five = [four.clone(), vec![script("e.sh")]].concat();
+        assert_eq!(
+            question(five, &[], false).script_files[3],
+            "It runs 2 more script files."
+        );
+        assert_eq!(
+            question(four[..3].to_vec(), &[], false).script_files.len(),
+            3
+        );
+        assert_eq!(
+            question(Vec::new(), &["lib/util.py"], false).script_files,
+            ["Changed in this session beside them: lib/util.py."]
+        );
+    }
+
+    #[test]
+    fn the_pager_shows_each_script_as_hashed_with_hidden_characters_visible() {
+        let workspace =
+            std::env::temp_dir().join(format!("halter-scripts-text-{}", std::process::id()));
+        std::fs::create_dir_all(workspace.join("scripts")).unwrap();
+        let bytes = b"echo ok\x1b[2J # \xe2\x80\xae hidden\nrm -rf build";
+        std::fs::write(workspace.join("scripts/clean.sh"), bytes).unwrap();
+        std::fs::write(workspace.join("run.sh"), "echo new\n").unwrap();
+        let clean = ScriptFile {
+            path: "scripts/clean.sh".to_owned(),
+            size: bytes.len() as u64,
+            sha256: halter_core::sha256::sha256_hex(bytes),
+            changed_in_session: true,
+        };
+        let changed = ScriptFile {
+            path: "run.sh".to_owned(),
+            size: 9,
+            sha256: "0".repeat(64),
+            changed_in_session: false,
+        };
+
+        let text = scripts_text(&workspace, &[clean.clone(), changed]);
+
+        assert_eq!(
+            text,
+            format!(
+                "── scripts/clean.sh · 37 bytes · SHA-256 {} ──\n\
+                 echo ok\\u{{1b}}[2J # \\u{{202e}} hidden\nrm -rf build\n\n\
+                 ── run.sh · 9 bytes · SHA-256 {} ──\n\
+                 It is no longer as the question showed it, so its bytes are not shown. The \
+                 command will not run as it is.\n\n",
+                clean.sha256,
+                "0".repeat(64)
+            )
+        );
+        std::fs::remove_dir_all(&workspace).unwrap();
+    }
+
     #[test]
     fn characters_that_hide_or_reorder_text_are_escaped_in_the_command() {
         let question = asked(
@@ -251,10 +462,14 @@ mod tests {
             question.command,
             "rm -rf build\\u{202e}\\u{200b}\\u{2066}\\u{feff} # x\\u{200f}y\\u{2069}"
         );
+        assert_eq!(
+            asked("prod\u{e0020}\u{ad}\u{61c}\u{180e}\u{2028}\u{fffa}x", None).command,
+            "prod\\u{e0020}\\u{ad}\\u{61c}\\u{180e}\\u{2028}\\u{fffa}x"
+        );
         // Neighbours of the escaped ranges are ordinary text and stay as they are.
         assert_eq!(
-            asked("a\u{2010}b\u{2070}", None).command,
-            "a\u{2010}b\u{2070}"
+            asked("a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e0080}", None).command,
+            "a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e0080}"
         );
     }
 

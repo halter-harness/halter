@@ -2,6 +2,7 @@
 //! the status line.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -14,7 +15,7 @@ use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
 use crate::text_log::shown;
-use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, GateQuestion, STOPPED};
+use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, GateQuestion, READ_KEY, STOPPED};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
 };
@@ -58,6 +59,8 @@ pub(crate) struct Facts {
     pub(crate) profile: String,
     /// The workspace, with the home folder written as `~`.
     pub(crate) folder: String,
+    /// The workspace, where the path of a script file the gate's question names starts.
+    pub(crate) workspace: PathBuf,
     /// The workspace's git branch, if it is in a repository.
     pub(crate) branch: Option<String>,
     /// The session's id.
@@ -589,13 +592,28 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     {
         after.extend(wrap(text, width));
     }
+    let read = if question.files.is_empty() {
+        String::new()
+    } else {
+        format!(" · {READ_KEY}")
+    };
+    let answer_keys = format!("{ANSWER_KEYS}{read}");
+    let bigger_keys = format!("make the window bigger to answer y · {DONT_RUN_KEY}{read}");
+    let scroll_keys = format!("↓ to the last row to answer y · {DONT_RUN_KEY}{read}");
+    // The rows the keys take are set aside first, whichever keys end up shown, so wrapped keys
+    // never push the last line about the command out of sight.
+    let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
+        .iter()
+        .map(|keys| wrap(keys, width).len())
+        .max()
+        .unwrap_or(1);
     let command_rows = room
-        .saturating_sub(2 + after.len())
+        .saturating_sub(1 + key_rows + after.len())
         .clamp(1, command.len().max(1));
     let top = question
         .command_top
         .min(command.len().saturating_sub(command_rows));
-    let cut = 2 + command_rows + after.len() > room;
+    let cut = 1 + key_rows + command_rows + after.len() > room;
     let shows_the_end = !cut && top + command_rows >= command.len();
     let first = if command_rows < command.len() {
         format!(
@@ -609,11 +627,11 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
         STOPPED.to_owned()
     };
     let keys = if question.seen_all || shows_the_end {
-        ANSWER_KEYS.to_owned()
+        answer_keys
     } else if cut {
-        format!("make the window bigger to answer y · {DONT_RUN_KEY}")
+        bigger_keys
     } else {
-        format!("↓ to the last row to answer y · {DONT_RUN_KEY}")
+        scroll_keys
     };
     let mut lines = vec![first];
     lines.extend(command.into_iter().skip(top).take(command_rows));
@@ -987,6 +1005,7 @@ mod tests {
             model: "deepseek-flash".to_owned(),
             profile: "~/.halter/profile.toml".to_owned(),
             folder: "~/code/dates".to_owned(),
+            workspace: PathBuf::from("/home/dev/code/dates"),
             branch: Some("main".to_owned()),
             session_id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
@@ -2633,6 +2652,44 @@ mod tests {
     }
 
     #[test]
+    fn keys_that_wrap_never_push_the_last_line_about_the_command_out_of_sight() {
+        let file = halter_core::approval::ScriptFile {
+            path: "deploy.sh".to_owned(),
+            size: 412,
+            sha256: "9".repeat(64),
+            changed_in_session: true,
+        };
+        let question = GateQuestion {
+            call_id: "call_7".to_owned(),
+            command: "bash deploy.sh".to_owned(),
+            finding: "It matches an ask rule.".to_owned(),
+            reach: "No sandbox holds it.".to_owned(),
+            script_files: vec![
+                "It runs deploy.sh (412 bytes).".to_owned(),
+                "It runs project code that Halter can't show.".to_owned(),
+            ],
+            files: vec![file],
+            command_top: 0,
+            shown_at: None,
+            seen_all: false,
+        };
+        let last = "It runs project code that Halter can't show.";
+        for room in 4..12 {
+            let view = question_lines(&question, 45, room);
+            let text = view.lines.join("\n");
+            assert!(view.lines.len() <= room, "{room}: {text}");
+            if view.shows_the_end {
+                assert!(text.contains(last), "room {room}:\n{text}");
+                assert!(text.contains("y run it once"), "room {room}:\n{text}");
+            }
+            assert!(
+                view.lines.join(" ").contains(DONT_RUN_KEY),
+                "room {room}:\n{text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_gate_question_takes_the_writing_area_with_a_red_bar() {
         let mut state = questioned("terraform destroy -auto-approve");
 
@@ -2650,7 +2707,10 @@ mod tests {
             screen.contains("deploy.sh (412 bytes, changed in this session)"),
             "{screen}"
         );
-        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+        assert!(
+            screen.contains(&format!("{ANSWER_KEYS} · {READ_KEY}")),
+            "{screen}"
+        );
         let first = writing_rows(&buffer)[0];
         let rows: Vec<u16> = (0..38)
             .filter(|y| colour_at(&buffer, 3, *y) == (DARK.red, DARK.writing_fill))

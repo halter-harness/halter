@@ -1237,8 +1237,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         command: &str,
         findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
-        let script_files = match self.script_files(command).await {
-            Ok(files) => files,
+        let ScriptsSeen {
+            files: script_files,
+            changed_beside,
+            more_changed_beside,
+            runs_unshown_code,
+        } = match self.script_files(command).await {
+            Ok(seen) => seen,
             Err(problem) => {
                 let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);
                 let line = finished(call_id.to_owned(), ToolStatus::RefusedByBoundary, text);
@@ -1253,6 +1258,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             question: Question::Command {
                 findings: findings.clone(),
                 script_files: script_files.clone(),
+                changed_beside,
+                more_changed_beside,
+                runs_unshown_code,
             },
         })
         .await?;
@@ -1281,15 +1289,27 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .await
     }
 
-    /// The script files `command` runs, as they are now, read where its commands run.
-    /// Fails with the reason when they could not be read.
-    async fn script_files(&self, command: &str) -> Result<Vec<ScriptFile>, String> {
+    /// The script files `command` runs, as they are now, read where its commands run, with
+    /// what else the question shows about the code it runs. Fails with the reason when they
+    /// could not be read.
+    async fn script_files(&self, command: &str) -> Result<ScriptsSeen, String> {
         let named = named_script_files(command);
-        if named.is_empty() {
-            return Ok(Vec::new());
+        if named.paths.is_empty() {
+            return Ok(ScriptsSeen {
+                runs_unshown_code: named.runs_unshown_code,
+                ..ScriptsSeen::default()
+            });
         }
-        let read = self.shell.read_scripts(&self.workspace, named).await?;
-        Ok(read
+        let since = (
+            self.started.as_second(),
+            i64::from(self.started.subsec_nanosecond()),
+        );
+        let read = self
+            .shell
+            .read_scripts(&self.workspace, named.paths, since)
+            .await?;
+        let files = read
+            .files
             .into_iter()
             .map(|script| {
                 let (seconds, nanoseconds) = script.changed_at;
@@ -1306,14 +1326,20 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     changed_in_session,
                 }
             })
-            .collect())
+            .collect();
+        Ok(ScriptsSeen {
+            files,
+            changed_beside: read.changed_beside,
+            more_changed_beside: read.more_changed_beside,
+            runs_unshown_code: named.runs_unshown_code,
+        })
     }
 
     /// The result of a call whose script files are no longer as the question showed them,
     /// `shown`, or none when each is as it was.
     async fn scripts_not_as_shown(&self, command: &str, shown: &[ScriptFile]) -> Option<String> {
         match self.script_files(command).await {
-            Ok(now) => scripts_changed(shown, &now),
+            Ok(now) => scripts_changed(shown, &now.files),
             Err(problem) => Some(REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem)),
         }
     }
@@ -2041,6 +2067,19 @@ pub(crate) enum Asked {
         asked_at: Timestamp,
         decided: (Decision, DecidedBy),
     },
+}
+
+/// What a question shows about the code a command runs.
+#[derive(Debug, Default)]
+struct ScriptsSeen {
+    /// The script files it runs, which the answer is tied to.
+    files: Vec<ScriptFile>,
+    /// The files that changed in this session beside them, the first five.
+    changed_beside: Vec<String>,
+    /// How many more changed beside them.
+    more_changed_beside: u64,
+    /// Whether it runs project code no word of it points at.
+    runs_unshown_code: bool,
 }
 
 /// How a call's question came out.

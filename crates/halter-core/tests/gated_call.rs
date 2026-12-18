@@ -309,6 +309,9 @@ async fn a_gated_call_asks_and_runs_once_when_the_person_allows_it() {
                 from: "/home/example/.halter/policy.toml".to_owned(),
             }],
             script_files: Vec::new(),
+            changed_beside: Vec::new(),
+            more_changed_beside: 0,
+            runs_unshown_code: false,
         }
     );
     running
@@ -516,6 +519,9 @@ async fn an_unreadable_command_asks_outside_the_sandbox_but_not_under_refuse() {
                 reason: UnreadableReason::RunsBuiltText
             }],
             script_files: Vec::new(),
+            changed_beside: Vec::new(),
+            more_changed_beside: 0,
+            runs_unshown_code: false,
         })
     );
 
@@ -1005,6 +1011,76 @@ async fn a_question_shows_the_script_file_and_an_unchanged_one_runs() {
         ]
     );
     assert_eq!(result_of(&entries, "call_1"), "exit code 0\nshipped\n");
+}
+
+#[tokio::test]
+async fn the_question_lists_files_changed_beside_a_script_and_project_code_it_cant_show() {
+    let scratch = Scratch::new();
+    // The session started long before any file here was written.
+    let clock = ManualClock::new("2000-01-01T00:00:00Z".parse().expect("the time is valid"));
+    let workspace = scratch.0.join("workspace");
+    fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    fs::write(workspace.join("util.sh"), PLANTED).expect("the workspace is writable");
+    let running = Running::start(
+        script_setup(&scratch, &clock, WhenAsked::Refuse),
+        script(&["bash deploy.sh && make release"]),
+    );
+    let (_, entries) = running.end().await;
+    let question = entries
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::ApprovalRequested { question, .. } => Some(question.clone()),
+            _ => None,
+        })
+        .expect("the call was asked about");
+    let Question::Command {
+        script_files,
+        changed_beside,
+        runs_unshown_code,
+        ..
+    } = question
+    else {
+        panic!("the question is not about a command: {question:?}");
+    };
+    assert_eq!(
+        script_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["deploy.sh"]
+    );
+    assert!(script_files[0].changed_in_session);
+    assert!(
+        changed_beside.contains(&"util.sh".to_owned()),
+        "{changed_beside:?}"
+    );
+    assert!(!changed_beside.contains(&"deploy.sh".to_owned()));
+    assert!(runs_unshown_code);
+}
+
+#[tokio::test]
+async fn project_code_is_noted_when_the_command_names_no_script_file() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Refuse, 600),
+        script(&["echo deploy && make release"]),
+    );
+    let (_, entries) = running.end().await;
+    let noted = entries.iter().any(|entry| {
+        matches!(
+            entry,
+            Entry::ApprovalRequested {
+                question: Question::Command {
+                    script_files,
+                    runs_unshown_code: true,
+                    ..
+                },
+                ..
+            } if script_files.is_empty()
+        )
+    });
+    assert!(noted, "{entries:?}");
 }
 
 #[tokio::test]

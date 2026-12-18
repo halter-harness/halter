@@ -132,6 +132,9 @@ fn approval_requested(question: &Question) -> String {
         Question::Command {
             findings,
             script_files,
+            changed_beside,
+            more_changed_beside,
+            runs_unshown_code,
         } => {
             let found: Vec<String> = findings.iter().map(finding_words).collect();
             let mut text = format!("  needs a decision: {}\n", found.join("; "));
@@ -148,6 +151,22 @@ fn approval_requested(question: &Question) -> String {
                     shown(&file.path),
                     file.size
                 );
+            }
+            if !changed_beside.is_empty() {
+                let mut beside: Vec<String> =
+                    changed_beside.iter().map(|path| shown(path)).collect();
+                if *more_changed_beside > 0 {
+                    beside.push(format!("{more_changed_beside} more"));
+                }
+                // Writing to a String cannot fail.
+                let _ = writeln!(
+                    text,
+                    "  changed in this session beside them: {}",
+                    beside.join(", ")
+                );
+            }
+            if *runs_unshown_code {
+                text.push_str("  runs project code Halter can't show\n");
             }
             text
         }
@@ -301,6 +320,24 @@ mod tests {
     }
 
     #[test]
+    fn files_beside_with_none_left_off_add_no_count() {
+        let question = Question::Command {
+            findings: vec![Finding::Grant {
+                name: "DEPLOY_TOKEN".to_owned(),
+            }],
+            script_files: Vec::new(),
+            changed_beside: vec!["lib/util.py".to_owned()],
+            more_changed_beside: 0,
+            runs_unshown_code: false,
+        };
+        assert_eq!(
+            approval_requested(&question),
+            "  needs a decision: asks for DEPLOY_TOKEN\n\
+             \x20 changed in this session beside them: lib/util.py\n"
+        );
+    }
+
+    #[test]
     fn a_command_question_names_each_finding_and_script_file_escaped() {
         let question = Question::Command {
             findings: vec![
@@ -333,13 +370,21 @@ mod tests {
                     changed_in_session: false,
                 },
             ],
+            changed_beside: vec![
+                "scripts/helpers.sh".to_owned(),
+                "scripts/\u{1b}x".to_owned(),
+            ],
+            more_changed_beside: 2,
+            runs_unshown_code: true,
         };
         assert_eq!(
             approval_requested(&question),
             "  needs a decision: asks for DEPLOY_TOKEN; ask rule (npm publish); \
              infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text\n\
              \x20 runs scripts/clean.sh (120 bytes, changed in this session)\n\
-             \x20 runs Makefile\\u{7} (4096 bytes)\n"
+             \x20 runs Makefile\\u{7} (4096 bytes)\n\
+             \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x, 2 more\n\
+             \x20 runs project code Halter can't show\n"
         );
     }
 

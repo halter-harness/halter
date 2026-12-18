@@ -2172,6 +2172,13 @@
           "description": "Whether to run a command the gate stopped. Asked before the call starts.",
           "type": "object",
           "properties": {
+            "changed_beside": {
+              "description": "Up to five other files and folders in the script files' folders that changed in\nthis session, which an import could load, a folder's path ending in `/`. Shown, not\ntied to the answer.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "findings": {
               "description": "What the gate found, at least one finding.",
               "type": "array",
@@ -2182,6 +2189,16 @@
             "kind": {
               "type": "string",
               "const": "command"
+            },
+            "more_changed_beside": {
+              "description": "How many more changed beside them than are listed.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "runs_unshown_code": {
+              "description": "Whether the command also runs project code no word of it points at, such as a\nMakefile's recipes, a package's scripts or a Python module.",
+              "type": "boolean"
             },
             "script_files": {
               "description": "The script files the command runs, as they were when the question was asked.",

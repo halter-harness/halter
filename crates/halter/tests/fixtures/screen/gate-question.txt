@@ -32,7 +32,7 @@
    ┃  CLOUD_TOKEN.
    ┃  No sandbox holds it: it can do what you can on this machine.
    ┃  It runs deploy.sh (412 bytes, changed in this session).
-   ┃  y run it once · n don't run it
+   ┃  y run it once · n don't run it · v read the scripts
    ┃
 
    ↑ ↓ show more of the command · esc esc stop          context ━━━━━━━━ 2%   cache 96%   $0.0041
