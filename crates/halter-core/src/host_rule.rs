@@ -5,7 +5,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 
 use crate::network_use::HostRefusal;
-use crate::public_address::{is_public, reached_address};
+use crate::public_address::{is_on_a_private_network, is_public, reached_address};
 use crate::request_target::{Target, TargetHost, read_host, split_port};
 
 /// The allowed and refused hosts of a session's policy, read once when the proxy starts.
@@ -21,6 +21,17 @@ pub struct HostRule {
 struct HostEntry {
     pattern: Pattern,
     port: Option<u16>,
+    reach: Reach,
+}
+
+/// Which addresses a name an allowed host matches may lead to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Public addresses only.
+    Public,
+    /// Also this machine and private networks, since the user wrote this exact name in the
+    /// policy. A company's own registry or a service beside the session lives there.
+    PrivateNetwork,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +70,8 @@ impl HostRule {
 
     /// Adds `host`, one host written as a policy's allowed host, to the allowed hosts. A
     /// refused host still wins over it. Every name under a domain, `*.` and the domain, is not
-    /// one host: only the policy file can allow that.
+    /// one host, and a name that leads to this machine or a private network is not let through:
+    /// only the policy file can allow those.
     ///
     /// # Errors
     ///
@@ -69,7 +81,8 @@ impl HostRule {
         let bad = || BadHost {
             key: "the host allowed for the session".to_owned(),
         };
-        let entry = HostEntry::read(host).ok_or_else(bad)?;
+        let mut entry = HostEntry::read(host).ok_or_else(bad)?;
+        entry.reach = Reach::Public;
         match entry.pattern {
             Pattern::Exact(_) => {}
             Pattern::Under(_) => return Err(bad()),
@@ -87,7 +100,9 @@ impl HostRule {
     /// reached only when an allowed host names that very address, and then it skips the
     /// address check. Every other target is looked up with `lookup`, and is refused when any
     /// of its addresses is not public or is a refused address, so a name cannot lead to a
-    /// loopback, private or metadata address. The machine's own public addresses are not
+    /// loopback, private or metadata address. The exception is a name the policy's allowed hosts
+    /// name exactly: it may also lead to this machine or a private network, though never to a
+    /// link-local or metadata address. The machine's own public addresses are not
     /// known here and are not refused. The address returned is one of the checked ones, which the proxy connects to
     /// without a second lookup.
     pub async fn check<F, Fut>(&self, target: &Target, lookup: F) -> Result<SocketAddr, HostRefusal>
@@ -125,7 +140,13 @@ impl HostRule {
         let Some(&first) = addresses.first() else {
             return Err(HostRefusal::LookupFailed);
         };
-        if !addresses.iter().all(|&address| is_public(address)) {
+        let reaches_private_networks = named
+            .iter()
+            .any(|entry| entry.allows_port(target) && entry.reach == Reach::PrivateNetwork);
+        let reachable = |&address: &IpAddr| {
+            is_public(address) || (reaches_private_networks && is_on_a_private_network(address))
+        };
+        if !addresses.iter().all(reachable) {
             return Err(HostRefusal::PrivateAddress);
         }
         let refused_address = |&address: &IpAddr| {
@@ -166,7 +187,15 @@ impl HostEntry {
             },
             None => Pattern::Exact(read_host(host)?),
         };
-        Some(HostEntry { pattern, port })
+        let reach = match pattern {
+            Pattern::Exact(_) => Reach::PrivateNetwork,
+            Pattern::Under(_) => Reach::Public,
+        };
+        Some(HostEntry {
+            pattern,
+            port,
+            reach,
+        })
     }
 
     /// A refused host refuses every port, unless it names one.
