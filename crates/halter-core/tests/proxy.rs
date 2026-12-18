@@ -224,12 +224,12 @@ async fn a_host_not_on_the_list_gets_a_403_that_names_it() {
 }
 
 #[tokio::test]
-async fn an_allowed_name_that_leads_to_this_machine_is_refused_and_not_reached() {
+async fn a_name_under_an_allowed_domain_that_leads_to_this_machine_is_refused_and_not_reached() {
     within_3_seconds(async {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let proxy = Running::start(
-            &[format!("files.example:{port}")],
+            &[format!("*.example:{port}")],
             clock(),
             resolving_to(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             8,

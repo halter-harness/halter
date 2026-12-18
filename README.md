@@ -92,6 +92,8 @@ ask = [["kubectl", "apply"]]          # always stop for a decision
 refused_hosts = ["uploads.example"]
 ```
 
+The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports set `loopback = "open"` for the project.
+
 A project can keep rules of its own in `.halter/policy.toml` in its workspace. That file may only add rules under `[rules]`, so it can tighten the boundary and never widen it.
 
 The gate reads each command before it runs. A command with a destructive effect outside the machine, such as `terraform destroy`, `kubectl delete` or a forced `git push`, or one your rules ask about stops for a decision. In the `outside` setting, so does one whose words Halter can't read before it runs. In the terminal UI you answer it with `y` or `n`, and `v` shows the script files it runs. `--when-asked` says who answers instead: `wait` stops a headless run with exit status 5 until `halter resume --allow` or `--refuse` answers, `refuse` refuses every such command, `review` asks a reviewer model, and `allow` answers yes to all of them with a warning, leaving only your refuse rules and the sandbox.
