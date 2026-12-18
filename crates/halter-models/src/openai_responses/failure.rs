@@ -8,6 +8,7 @@ use halter_core::model::ModelFailure;
 use reqwest::Response;
 use serde_json::Value;
 
+use crate::api_key::ApiKey;
 use crate::error_response::{ErrorResponse, failure_for_status};
 
 /// The wording OpenAI and DeepSeek use for a prompt longer than the context window, for a host
@@ -16,8 +17,8 @@ const CONTEXT_TOO_LONG_WORDING: &str = "maximum context length";
 
 /// The failure for a response whose status is not a success. A known code or wording decides,
 /// and the status decides the rest.
-pub(super) async fn from_response(response: Response) -> ModelFailure {
-    let error = ErrorResponse::read(response).await;
+pub(super) async fn from_response(response: Response, key: &ApiKey) -> ModelFailure {
+    let error = ErrorResponse::read(response, key).await;
     let details = &error.body["error"];
     let code = details["code"].as_str();
     let message = details["message"].as_str().unwrap_or_default();

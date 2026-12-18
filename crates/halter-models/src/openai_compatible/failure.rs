@@ -10,11 +10,12 @@ use halter_core::model::ModelFailure;
 use reqwest::Response;
 use serde_json::Value;
 
+use crate::api_key::ApiKey;
 use crate::error_response::{ErrorResponse, failure_for_status};
 
 /// The failure for a response whose status is not a success.
-pub(super) async fn from_response(response: Response) -> ModelFailure {
-    let error = ErrorResponse::read(response).await;
+pub(super) async fn from_response(response: Response, key: &ApiKey) -> ModelFailure {
+    let error = ErrorResponse::read(response, key).await;
     error.explain(from_error(
         Some(error.status),
         &error.body,
