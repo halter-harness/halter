@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
-use crate::ui::gate_question::GateQuestion;
+use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::selection::{ScreenText, Selection, Spot};
@@ -817,8 +817,9 @@ impl State {
         }
     }
 
-    /// Shows the gate's `question` about a call of the latest reply. An open page closes, since
-    /// it would hide the question that now takes the keys.
+    /// Shows the `question` about a call of the latest reply, from the gate or about hosts the
+    /// proxy refused. An open page closes, since it would hide the question that now takes the
+    /// keys.
     fn ask(&mut self, call_id: &str, question: &Question) {
         let command = self
             .calls
@@ -827,10 +828,13 @@ impl State {
             .map_or_else(String::new, |call| {
                 call.command.clone().unwrap_or_else(|| call.input.clone())
             });
-        self.question = GateQuestion::new(call_id, question, &command, self.boundary.as_ref());
-        if self.question.is_some() {
-            self.page = None;
-        }
+        self.question = Some(GateQuestion::new(
+            call_id,
+            question,
+            &command,
+            self.boundary.as_ref(),
+        ));
+        self.page = None;
     }
 
     /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
@@ -882,6 +886,15 @@ impl State {
             _ => return None,
         };
         let question = self.question.take()?;
+        // Later questions say what a command can reach, which now takes in these hosts.
+        if question.asking == Asking::Hosts
+            && decision == Decision::Allowed
+            && let Some(boundary) = &mut self.boundary
+        {
+            boundary
+                .allowed_hosts
+                .extend(question.command.split('\n').map(str::to_owned));
+        }
         Some(Action::Decide {
             call_id: question.call_id,
             decision,
@@ -3403,9 +3416,27 @@ mod tests {
         );
     }
 
+    /// A boundary in the sandbox that lets commands reach no host.
+    fn os_boundary() -> Boundary {
+        serde_json::from_value(serde_json::json!({
+            "sandbox": "os",
+            "sandbox_tool": null,
+            "writable": [],
+            "protected": [],
+            "hidden": [],
+            "allowed_hosts": [],
+            "loopback": false,
+            "rules": [],
+            "policy_files": [],
+            "environment": {"passed": [], "held_back": [], "granted": []}
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn a_hosts_question_is_not_shown_in_place_of_the_writing() {
+    fn a_hosts_question_takes_the_keys_and_yes_widens_what_later_questions_name() {
         let mut state = working();
+        state.boundary = Some(os_boundary());
 
         state.take_event(line(
             3,
@@ -3417,7 +3448,47 @@ mod tests {
                 "question": {"kind": "hosts", "hosts": ["metrics.example.org"]}
             }),
         ));
+        let question = state.question.as_mut().unwrap();
+        assert_eq!(question.asking, Asking::Hosts);
+        question.shown_at = Some(at("00:02.000"));
+        question.seen_all = true;
 
-        assert_eq!(state.question, None);
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('y')), at("00:03.000")),
+            Some(Action::Decide {
+                call_id: "call_7".to_owned(),
+                decision: Decision::Allowed,
+            })
+        );
+        assert_eq!(
+            state.boundary.unwrap().allowed_hosts,
+            ["metrics.example.org"]
+        );
+    }
+
+    #[test]
+    fn no_to_a_hosts_question_leaves_what_later_questions_name() {
+        let mut state = working();
+        state.boundary = Some(os_boundary());
+        state.take_event(line(
+            3,
+            "00:02.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {"kind": "hosts", "hosts": ["metrics.example.org"]}
+            }),
+        ));
+        state.question.as_mut().unwrap().shown_at = Some(at("00:02.000"));
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('n')), at("00:03.000")),
+            Some(Action::Decide {
+                call_id: "call_7".to_owned(),
+                decision: Decision::Refused,
+            })
+        );
+        assert_eq!(state.boundary.unwrap().allowed_hosts, Vec::<String>::new());
     }
 }

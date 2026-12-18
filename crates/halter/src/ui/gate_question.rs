@@ -1,5 +1,6 @@
-//! The question the screen shows in place of the writing area when the gate stops a command:
-//! what was stopped, why, and what the command could reach.
+//! The question the screen shows in place of the writing area when the gate stops a command,
+//! saying what was stopped, why, and what the command could reach, or when the proxy refused
+//! hosts a command asked for.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -27,6 +28,20 @@ pub(crate) const DONT_RUN_KEY: &str = "n don't run it";
 /// The keys that answer, said on the question's last line once the whole command has been shown.
 pub(crate) const ANSWER_KEYS: &str = "y run it once · n don't run it";
 
+/// The first line of a question about hosts, in words that carry the meaning in a theme
+/// without colour.
+pub(crate) const HOSTS_REFUSED: &str = "Halter's proxy refused these hosts while the command ran:";
+
+/// What allowing the hosts does.
+const HOSTS_FINDING: &str = "Allow them for the rest of this session? Every later command \
+    could reach them. This command does not run again.";
+
+/// The key that keeps refusing the hosts.
+pub(crate) const KEEP_REFUSING_KEY: &str = "n keep refusing";
+
+/// The keys that answer a question about hosts.
+pub(crate) const HOST_KEYS: &str = "y allow for this session · n keep refusing";
+
 /// The key that shows the script files' bytes in the pager, said on the last line when the
 /// command runs any.
 pub(crate) const READ_KEY: &str = "v read the scripts";
@@ -34,12 +49,23 @@ pub(crate) const READ_KEY: &str = "v read the scripts";
 /// The most script files the question names one by one. The rest are counted.
 const FILES_NAMED: usize = 3;
 
-/// A command the gate stopped, waiting for the person's answer.
+/// What a question asks the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asking {
+    /// Whether a command the gate stopped may run once.
+    Command,
+    /// Whether the hosts the proxy refused may be reached for the rest of the session.
+    Hosts,
+}
+
+/// A command the gate stopped, or hosts the proxy refused, waiting for the person's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GateQuestion {
     /// The call the question is about.
     pub(crate) call_id: String,
-    /// The command in full, with control characters escaped.
+    /// What the question asks.
+    pub(crate) asking: Asking,
+    /// The command in full, or the hosts one to a line, with control characters escaped.
     pub(crate) command: String,
     /// Why it stopped, in plain words with the command's words that matched.
     pub(crate) finding: String,
@@ -47,7 +73,7 @@ pub(crate) struct GateQuestion {
     pub(crate) reach: String,
     /// The lines about the code the command runs: one for each script file, three at most,
     /// then the files that changed beside them and any project code it runs that Halter can't
-    /// show.
+    /// show. For hosts, the policy line that allows them.
     pub(crate) script_files: Vec<String>,
     /// The script files as the question showed them, whose bytes `v` shows.
     pub(crate) files: Vec<ScriptFile>,
@@ -62,26 +88,34 @@ pub(crate) struct GateQuestion {
 }
 
 impl GateQuestion {
-    /// The question an `approval_requested` line asks about `command`, under the session's
-    /// `boundary`. A question about hosts is not one the gate asks.
+    /// The question an `approval_requested` line asks about the call of `command`, under the
+    /// session's `boundary`.
     pub(crate) fn new(
         call_id: &str,
         question: &Question,
         command: &str,
         boundary: Option<&Boundary>,
-    ) -> Option<GateQuestion> {
-        let Question::Command {
-            findings,
-            script_files,
-            changed_beside,
-            more_changed_beside,
-            runs_unshown_code,
-        } = question
-        else {
-            return None;
-        };
-        Some(GateQuestion {
+    ) -> GateQuestion {
+        let (findings, script_files, changed_beside, more_changed_beside, runs_unshown_code) =
+            match question {
+                Question::Command {
+                    findings,
+                    script_files,
+                    changed_beside,
+                    more_changed_beside,
+                    runs_unshown_code,
+                } => (
+                    findings,
+                    script_files,
+                    changed_beside,
+                    more_changed_beside,
+                    runs_unshown_code,
+                ),
+                Question::Hosts { hosts } => return hosts_question(call_id, hosts),
+            };
+        GateQuestion {
             call_id: call_id.to_owned(),
+            asking: Asking::Command,
             command: shown_in_order(command),
             finding: format!("It {}.", shown_in_order(&findings_text(findings))),
             reach: reach(boundary),
@@ -95,7 +129,31 @@ impl GateQuestion {
             command_top: 0,
             shown_at: None,
             seen_all: false,
-        })
+        }
+    }
+
+    /// The first line, which says what Halter stopped.
+    pub(crate) fn first_line(&self) -> &'static str {
+        match self.asking {
+            Asking::Command => STOPPED,
+            Asking::Hosts => HOSTS_REFUSED,
+        }
+    }
+
+    /// The keys that answer, once everything the question shows has been in sight.
+    pub(crate) fn answer_keys(&self) -> &'static str {
+        match self.asking {
+            Asking::Command => ANSWER_KEYS,
+            Asking::Hosts => HOST_KEYS,
+        }
+    }
+
+    /// The key that refuses, which answers whatever the question shows.
+    pub(crate) fn refuse_key(&self) -> &'static str {
+        match self.asking {
+            Asking::Command => DONT_RUN_KEY,
+            Asking::Hosts => KEEP_REFUSING_KEY,
+        }
     }
 
     /// Whether a key pressed at `now` answers: not before the question has been drawn, nor
@@ -104,6 +162,29 @@ impl GateQuestion {
         self.shown_at
             .and_then(|shown| shown.checked_add(SETTLE).ok())
             .is_some_and(|from| now >= from)
+    }
+}
+
+/// The question about `hosts`, which the proxy refused while the command of `call_id` ran. It
+/// also gives the line that allows them in every session, since Halter never writes the
+/// policy file.
+fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
+    let shown_hosts: Vec<String> = hosts.iter().map(|host| shown_in_order(host)).collect();
+    let listed: Vec<String> = shown_hosts
+        .iter()
+        .map(|host| format!("\"{host}\""))
+        .collect();
+    GateQuestion {
+        call_id: call_id.to_owned(),
+        asking: Asking::Hosts,
+        command: shown_hosts.join("\n"),
+        finding: HOSTS_FINDING.to_owned(),
+        reach: "To allow them in every session, add them to your policy file:".to_owned(),
+        script_files: vec![format!("allowed_hosts = [{}]", listed.join(", "))],
+        files: Vec::new(),
+        command_top: 0,
+        shown_at: None,
+        seen_all: false,
     }
 }
 
@@ -276,7 +357,7 @@ mod tests {
     }
 
     fn asked(command: &str, boundary: Option<&Boundary>) -> GateQuestion {
-        GateQuestion::new("call_1", &teardown(), command, boundary).unwrap()
+        GateQuestion::new("call_1", &teardown(), command, boundary)
     }
 
     #[test]
@@ -305,14 +386,22 @@ mod tests {
     }
 
     #[test]
-    fn a_host_question_is_not_the_gates() {
+    fn a_host_question_lists_the_hosts_and_the_line_that_allows_them_always() {
         let hosts = Question::Hosts {
-            hosts: vec!["example.com".to_owned()],
+            hosts: vec!["pypi.org".to_owned(), "files.example:8443".to_owned()],
         };
+        let question = GateQuestion::new("call_1", &hosts, "pip install x", None);
+        assert_eq!(question.asking, Asking::Hosts);
+        assert_eq!(question.first_line(), HOSTS_REFUSED);
+        assert_eq!(question.command, "pypi.org\nfiles.example:8443");
         assert_eq!(
-            GateQuestion::new("call_1", &hosts, "curl example.com", None),
-            None
+            question.script_files,
+            ["allowed_hosts = [\"pypi.org\", \"files.example:8443\"]"]
         );
+        assert_eq!(question.answer_keys(), HOST_KEYS);
+        assert_eq!(question.refuse_key(), KEEP_REFUSING_KEY);
+        assert_eq!(asked("terraform destroy", None).answer_keys(), ANSWER_KEYS);
+        assert_eq!(asked("terraform destroy", None).refuse_key(), DONT_RUN_KEY);
     }
 
     #[test]
@@ -337,8 +426,7 @@ mod tests {
             more_changed_beside: 0,
             runs_unshown_code: false,
         };
-        let question =
-            GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None).unwrap();
+        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None);
         assert!(!question.command.contains('\u{1b}'));
         assert!(!question.finding.contains('\u{1b}'));
         assert!(
@@ -378,7 +466,7 @@ mod tests {
                 more_changed_beside: if unshown { 3 } else { 0 },
                 runs_unshown_code: unshown,
             };
-            GateQuestion::new("call_1", &question, "./a.sh", None).unwrap()
+            GateQuestion::new("call_1", &question, "./a.sh", None)
         };
         let four = vec![
             script("a.sh"),

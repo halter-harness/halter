@@ -1,7 +1,8 @@
-//! The line a result gains when the proxy refused hosts while the call ran, so the model can
-//! say what it needs.
+//! The lines a result gains when the proxy refused hosts while the call ran, so the model can
+//! say what it needs, and when the user then allowed them.
 
-use crate::network_use::RefusedHost;
+use crate::host_rule::check_host;
+use crate::network_use::{HostRefusal, NetworkUse, RefusedHost};
 use crate::proxy::refusal_text;
 
 /// The line added to a call's result when the proxy refused hosts. `{hosts}` is filled in with
@@ -17,6 +18,40 @@ pub(crate) fn refused_hosts_line(refused: &[RefusedHost]) -> String {
         .map(|refused| format!("{} ({})", refused.host, refusal_text(refused.reason)))
         .collect();
     REFUSED_HOSTS_LINE.replace("{hosts}", &hosts.join(", "))
+}
+
+/// The line added to a call's result when the user allowed hosts the proxy had refused it.
+/// `{hosts}` is filled in with the hosts.
+pub(crate) const ALLOWED_HOSTS_LINE: &str = "The user then allowed {hosts} for the rest of this \
+    session, so a command can reach them now.";
+
+/// [`ALLOWED_HOSTS_LINE`] for `allowed`.
+pub(crate) fn allowed_hosts_line(allowed: &[String]) -> String {
+    ALLOWED_HOSTS_LINE.replace("{hosts}", &allowed.join(", "))
+}
+
+/// The hosts of `network` that the user can allow for the rest of the session: each refused
+/// for not being on the allowed hosts, and written as the policy could hold it. A host that
+/// holds a masked value can't be written so.
+pub(crate) fn hosts_to_ask_about(network: Option<&NetworkUse>) -> Vec<String> {
+    let Some(network) = network else {
+        return Vec::new();
+    };
+    network
+        .refused
+        .iter()
+        .filter(|refused| allowing_would_help(refused.reason) && check_host(&refused.host))
+        .map(|refused| refused.host.clone())
+        .collect()
+}
+
+/// Whether adding a host to the allowed hosts would let it through. A refuse rule or a
+/// private address refuses it anyway, and a lookup that failed would fail again.
+fn allowing_would_help(reason: HostRefusal) -> bool {
+    match reason {
+        HostRefusal::NotAllowed | HostRefusal::BadForm => true,
+        HostRefusal::Rule | HostRefusal::PrivateAddress | HostRefusal::LookupFailed => false,
+    }
 }
 
 #[cfg(test)]
@@ -41,6 +76,40 @@ mod tests {
             "Halter's proxy refused evil.example (it is not on the policy's allowed hosts), \
              metadata.example:8080 (its name leads to this machine, a private network or a \
              metadata address). A command reaches a host only when the user's policy allows it."
+        );
+    }
+
+    #[test]
+    fn only_a_host_the_allowed_hosts_could_let_through_is_asked_about() {
+        let refused = |host: &str, reason| RefusedHost {
+            host: host.to_owned(),
+            reason,
+        };
+        let network = NetworkUse {
+            refused: vec![
+                refused("pypi.org", HostRefusal::NotAllowed),
+                refused("files.example:8443", HostRefusal::BadForm),
+                refused("[2001:db8::1]", HostRefusal::BadForm),
+                refused("[CI_TOKEN].example", HostRefusal::NotAllowed),
+                refused("blocked.example", HostRefusal::Rule),
+                refused("inside.example", HostRefusal::PrivateAddress),
+                refused("slow.example", HostRefusal::LookupFailed),
+            ],
+            ..NetworkUse::default()
+        };
+        assert_eq!(
+            hosts_to_ask_about(Some(&network)),
+            ["pypi.org", "files.example:8443", "[2001:db8::1]"]
+        );
+        assert_eq!(hosts_to_ask_about(None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_allowed_line_names_each_host() {
+        assert_eq!(
+            allowed_hosts_line(&["pypi.org".to_owned(), "files.example:8443".to_owned()]),
+            "The user then allowed pypi.org, files.example:8443 for the rest of this session, \
+             so a command can reach them now."
         );
     }
 }

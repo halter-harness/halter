@@ -2,11 +2,12 @@
 //! never holds up the session.
 
 use std::fs;
+use std::future::Future;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
 use crate::clock::SystemClock;
-use crate::host_rule::HostRule;
+use crate::host_rule::{BadHost, HostRule};
 use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::listener::ProxyListener;
@@ -29,6 +30,7 @@ const SHUTDOWN_TIME_LIMIT: Duration = Duration::from_millis(100);
 #[derive(Debug)]
 pub struct RunningProxy {
     log: Arc<NetworkLog>,
+    rule: Arc<RwLock<HostRule>>,
     socket: Option<MadeSocket>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -51,9 +53,18 @@ impl RunningProxy {
             tokio::net::TcpListener::from_std(listener)?
         };
         let log = Arc::new(NetworkLog::default());
-        let (stop, thread) = serve_on_thread(runtime, rule, Arc::clone(&log), listener)?;
+        let proxy = Proxy::new(
+            rule,
+            SystemClock,
+            system_lookup,
+            MOST_CONNECTIONS,
+            Arc::clone(&log),
+        );
+        let rule = proxy.rule();
+        let (stop, thread) = serve_on_thread(runtime, proxy, listener)?;
         let proxy = RunningProxy {
             log,
+            rule,
             socket: None,
             stop: Some(stop),
             thread: Some(thread),
@@ -94,9 +105,18 @@ impl RunningProxy {
             tokio::net::UnixListener::from_std(listener)?
         };
         let log = Arc::new(NetworkLog::default());
-        let (stop, thread) = serve_on_thread(runtime, rule, Arc::clone(&log), listener)?;
+        let proxy = Proxy::new(
+            rule,
+            SystemClock,
+            system_lookup,
+            MOST_CONNECTIONS,
+            Arc::clone(&log),
+        );
+        let rule = proxy.rule();
+        let (stop, thread) = serve_on_thread(runtime, proxy, listener)?;
         Ok(RunningProxy {
             log,
+            rule,
             socket: Some(MadeSocket {
                 path: socket.to_owned(),
                 device: made.dev(),
@@ -152,18 +172,20 @@ fn runtime() -> io::Result<Runtime> {
 }
 
 /// Serves `listener` on a thread of its own until the returned sender is used or dropped.
-fn serve_on_thread(
+fn serve_on_thread<L, F>(
     runtime: Runtime,
-    rule: HostRule,
-    log: Arc<NetworkLog>,
-    listener: impl ProxyListener,
-) -> io::Result<(oneshot::Sender<()>, JoinHandle<()>)> {
+    proxy: Proxy<SystemClock, L>,
+    listener: impl ProxyListener + 'static,
+) -> io::Result<(oneshot::Sender<()>, JoinHandle<()>)>
+where
+    L: Fn(String, u16) -> F + Clone + Send + Sync + 'static,
+    F: Future<Output = io::Result<Vec<IpAddr>>> + Send + 'static,
+{
     let (stop, stopped) = oneshot::channel::<()>();
     let thread = std::thread::Builder::new()
         .name("halter-proxy".to_owned())
         .spawn(move || {
             runtime.block_on(async move {
-                let proxy = Proxy::new(rule, SystemClock, system_lookup, MOST_CONNECTIONS, log);
                 // A dropped sender stops the proxy as a sent stop does.
                 let stop = async {
                     let _ = stopped.await;
@@ -188,6 +210,19 @@ impl RunningProxy {
     /// count is empty afterwards.
     pub fn take_network_use(&self) -> NetworkUse {
         self.log.take()
+    }
+
+    /// Lets later requests through to `host`, written as a policy's allowed host, for the
+    /// rest of the session. A refused host of the policy still wins over it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `host` does not read as an allowed host does.
+    pub fn allow_host(&self, host: &str) -> Result<(), BadHost> {
+        self.rule
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allow(host)
     }
 }
 

@@ -214,6 +214,8 @@ where
         review,
         // `halter resume` runs headless, whatever mode line 0 names.
         finish_check: checks_finish(&manifest.profile),
+        // Nobody is at a terminal to answer a question about a host.
+        asks_about_hosts: false,
     };
     Ok(spawn(parts, move |mut session| async move {
         session.resume(resumed, step).await

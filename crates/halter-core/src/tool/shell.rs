@@ -25,6 +25,7 @@ use tokio::task::JoinSet;
 use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
+use crate::host_rule::BadHost;
 use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
@@ -333,6 +334,21 @@ impl Shell {
             refused.host = self.mask.host(&refused.host);
         }
         Some(seen)
+    }
+
+    /// Lets later commands reach `host`, written as a policy's allowed host, for the rest of
+    /// the session. A shell with no proxy has no network to widen and allows nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `host` does not read as an allowed host does, or the shell has no proxy.
+    pub(crate) fn allow_host(&self, host: &str) -> Result<(), BadHost> {
+        match &self.proxy {
+            Some(proxy) => proxy.allow_host(host),
+            None => Err(BadHost {
+                key: "a host for a shell with no proxy".to_owned(),
+            }),
+        }
     }
 
     /// This shell, holding `proxy` open until the shell is dropped, since its commands are

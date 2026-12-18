@@ -6,7 +6,7 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional};
@@ -47,7 +47,7 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// lines, the function that looks a name up, and the log of the hosts it let through and
 /// turned away.
 pub struct Proxy<C, L> {
-    rule: HostRule,
+    rule: Arc<RwLock<HostRule>>,
     clock: C,
     lookup: L,
     room: Arc<Semaphore>,
@@ -81,12 +81,18 @@ where
         log: Arc<NetworkLog>,
     ) -> Proxy<C, L> {
         Proxy {
-            rule,
+            rule: Arc::new(RwLock::new(rule)),
             clock,
             lookup,
             room: Arc::new(Semaphore::new(most_connections)),
             log,
         }
+    }
+
+    /// The proxy's rule, which a host allowed during the session is added to. A request
+    /// checks the rule as it is when the request's first lines have been read.
+    pub fn rule(&self) -> Arc<RwLock<HostRule>> {
+        Arc::clone(&self.rule)
     }
 
     /// Answers the connections `listener` takes until `stop` ends, then drops every connection
@@ -152,8 +158,14 @@ where
         };
         let host = host_text(&target);
         let lookup = self.lookup.clone();
+        // A copy, so no lock is held while the name is looked up.
+        let rule = self
+            .rule
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let checked = tokio::select! {
-            checked = self.rule.check(&target, lookup) => checked,
+            checked = rule.check(&target, lookup) => checked,
             () = self.clock.sleep(LOOKUP_TIME_LIMIT) => {
                 self.log.refused(command, logged_host(&target), HostRefusal::LookupFailed);
                 reply(&mut client, Reply::LookupTooSlow(host)).await;

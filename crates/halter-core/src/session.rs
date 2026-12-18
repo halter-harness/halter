@@ -38,6 +38,7 @@ use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
 use crate::record::{Record, RecordError};
+use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
 use crate::resume::{InDoubt, Step};
 use crate::retry::{retry_wait, spread_permille};
 use crate::reviewer::{
@@ -479,6 +480,7 @@ fn create<C: Clock, M>(
         model,
         review,
         finish_check,
+        asks_about_hosts: mode == Mode::Interactive,
         started: first_line.ts,
     };
     Ok((parts, first_line))
@@ -584,6 +586,8 @@ pub(crate) struct Parts<C, M> {
     /// Whether the model is asked to check its work before a prompt ends as completed: the
     /// profile turns the guard on and nobody is at the terminal.
     pub(crate) finish_check: bool,
+    /// Whether a person at the terminal is asked about a host the proxy refused.
+    pub(crate) asks_about_hosts: bool,
     /// When line 0 was written.
     pub(crate) started: Timestamp,
 }
@@ -628,7 +632,7 @@ where
     let (events, events_receiver) = mpsc::channel(EVENT_BUFFER);
     let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let outputs = OutputFolder::new(parts.record.folder(), OutputLimits::DEFAULT);
-    let session = Session {
+    let mut session = Session {
         log: Log {
             record: parts.record,
             lines: parts.lines,
@@ -652,6 +656,7 @@ where
         model: parts.model,
         review: parts.review,
         finish_check: parts.finish_check,
+        asks_about_hosts: parts.asks_about_hosts,
         inbox: Inbox {
             commands,
             open: true,
@@ -662,8 +667,37 @@ where
         prompt_started: Timestamp::UNIX_EPOCH,
         started: parts.started,
     };
+    session.allow_recorded_hosts();
     let task = tokio::spawn(body(session));
     (events_receiver, commands_sender, task)
+}
+
+/// The hosts the person allowed for the session in `lines`: those of each question about hosts
+/// whose decision allowed them, in the order they were asked about.
+fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
+    let mut asked: Vec<(&str, &[String])> = Vec::new();
+    let mut allowed = Vec::new();
+    for line in lines {
+        if let Entry::ApprovalRequested {
+            call_id,
+            question: Question::Hosts { hosts },
+            ..
+        } = &line.entry
+        {
+            asked.push((call_id, hosts));
+        }
+        if let Entry::ApprovalDecided {
+            call_id,
+            decision: Decision::Allowed,
+            ..
+        } = &line.entry
+            && let Some(index) = asked.iter().position(|(asked_id, _)| asked_id == call_id)
+        {
+            let (_, hosts) = asked.remove(index);
+            allowed.extend(hosts.iter().cloned());
+        }
+    }
+    allowed
 }
 
 /// The workspace as an absolute path with no links in it, once it is known to be a folder.
@@ -697,6 +731,8 @@ pub(crate) struct Session<C, M> {
     model: M,
     review: Option<Review<M>>,
     finish_check: bool,
+    /// Whether a person at the terminal is asked about a host the proxy refused.
+    asks_about_hosts: bool,
     inbox: Inbox,
     prompt: u32,
     prompt_started: Timestamp,
@@ -1212,10 +1248,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         .await?;
                     return Ok(None);
                 }
+                let input_bytes =
+                    serde_json::to_vec(&input).expect("a JSON value converts to JSON");
+                let input_sha256 = sha256_hex(&input_bytes);
                 self.write(started(&call.id, call.name, input, None, None))
                     .await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
-                self.run_shell(call.id, &command, limit).await
+                self.run_shell(call.id, input_sha256, &command, limit).await
             }
             Checked::Edit { input, edit } => {
                 self.run_edit(call.id, call.name, input, &edit).await?;
@@ -1579,6 +1618,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn run_shell(
         &mut self,
         call_id: String,
+        input_sha256: String,
         command: &str,
         limit: Duration,
     ) -> Result<Option<EndReason>, SessionError> {
@@ -1590,8 +1630,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         } else {
             TimeLimit::Command(limit)
         };
-        let run = self.run_command(command, limit).await?;
-        let ends = match run.ending {
+        let mut run = self.run_command(command, limit).await?;
+        let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),
             Ending::TimedOut(TimeLimit::Command(_))
@@ -1600,6 +1640,17 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_) => None,
         };
+        let hosts = hosts_to_ask_about(run.network.as_ref());
+        if self.asks_about_hosts && ends.is_none() && !hosts.is_empty() {
+            let (allowed, cancelled) = self.ask_about_hosts(&call_id, input_sha256, hosts).await?;
+            if !allowed.is_empty() {
+                run.output.push('\n');
+                run.output.push_str(&allowed_hosts_line(&allowed));
+            }
+            if cancelled {
+                ends = Some(EndReason::Cancelled);
+            }
+        }
         self.write(Entry::ToolCallFinished {
             call_id,
             status: run.status(),
@@ -1612,6 +1663,79 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
         .await?;
         Ok(ends)
+    }
+
+    /// Asks the person whether the proxy may let later commands through to `hosts`, which it
+    /// refused while the command of `call_id` ran, and writes the question and the answer.
+    /// The prompt's time does not run while the question is open. Returns the hosts allowed,
+    /// and whether the person stopped the prompt instead of answering.
+    async fn ask_about_hosts(
+        &mut self,
+        call_id: &str,
+        input_sha256: String,
+        hosts: Vec<String>,
+    ) -> Result<(Vec<String>, bool), SessionError> {
+        self.write(Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256,
+            question: Question::Hosts {
+                hosts: hosts.clone(),
+            },
+        })
+        .await?;
+        let asked_at = self.clock.now();
+        let (decision, decided_by) = self.wait_for_person(call_id).await?;
+        let waited = self.since(asked_at);
+        self.prompt_started = self
+            .prompt_started
+            .checked_add(waited)
+            .unwrap_or(self.prompt_started);
+        let allowed = match decision {
+            Decision::Allowed => self.allow_hosts(hosts),
+            Decision::Refused => Vec::new(),
+        };
+        self.write(Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by,
+            waited_ms: millis(waited),
+        })
+        .await?;
+        let cancelled = match decided_by {
+            DecidedBy::Cancel => true,
+            DecidedBy::Person
+            | DecidedBy::Reviewer
+            | DecidedBy::RefuseSetting
+            | DecidedBy::AllowSetting
+            | DecidedBy::ResumeFlag => false,
+        };
+        Ok((allowed, cancelled))
+    }
+
+    /// Lets later commands reach each of `hosts` for the rest of the session, and tells the
+    /// reviewer so. Returns the hosts the proxy took.
+    fn allow_hosts(&mut self, hosts: Vec<String>) -> Vec<String> {
+        let allowed: Vec<String> = hosts
+            .into_iter()
+            .filter(|host| self.shell.allow_host(host).is_ok())
+            .collect();
+        if let Some(review) = &mut self.review
+            && let Some(reviewer_hosts) = &mut review.allowed_hosts
+        {
+            for host in &allowed {
+                if !reviewer_hosts.contains(host) {
+                    reviewer_hosts.push(host.clone());
+                }
+            }
+        }
+        allowed
+    }
+
+    /// Lets commands reach again each host the person allowed earlier in the session, as the
+    /// record shows. A refuse rule of the policy read now still wins over it.
+    fn allow_recorded_hosts(&mut self) {
+        let hosts = recorded_allowed_hosts(&self.log.lines);
+        self.allow_hosts(hosts);
     }
 
     /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
