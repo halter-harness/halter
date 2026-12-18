@@ -1,0 +1,46 @@
+schema_version = 2
+kind = "comparison"
+title = "Screen: deepseek-flash at low reasoning effort against its default"
+hypothesis = """
+Output is most of deepseek-flash's bill and most of the output is reasoning. In the pilot run of
+Halter against itself, output was 66% of a DeepSWE trial's cost and 78% of a Terminal-Bench
+trial's, and 72% of the text the model wrote was reasoning. The benchmark profile names no effort,
+so DeepSeek thinks at its default, high. The candidate profile is the same file with
+effort = "low". If low about halves the reasoning and holds the score, a trial costs about a
+quarter less.
+
+The claim is a lower cost, so the cost rule decides: keep-for-cost when the 90% bootstrap interval
+of the difference in cost per solve lies below zero and the score estimate is no more than 2
+points down. Both arms are priced from the baseline profile's prices, so a difference in cost per
+solve comes from the tokens alone. The build is the one deepseek-flash's run against itself used,
+so the baseline arm repeats that run's arms. The best effort differs by model, so nothing here
+carries over to another model.
+
+A keep sends the setting to a confirm on the held-out tasks, planned separately. The notes give
+each arm's output tokens and the share that was reasoning.
+"""
+change = "The profile asks for low reasoning effort, where the baseline names none and gets DeepSeek's default, high."
+claim = "cost"
+tries_per_task = 3
+sandbox = "docker"
+cost_cap_usd = 45.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash-low-effort.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
