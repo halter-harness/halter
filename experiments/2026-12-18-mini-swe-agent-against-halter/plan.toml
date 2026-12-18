@@ -1,0 +1,40 @@
+schema_version = 2
+kind = "comparison"
+title = "mini-swe-agent against Halter on every development task"
+hypothesis = """
+Halter solves more of the development tasks than mini-swe-agent on the same model, so the score
+rule keeps Halter. In the pilot Halter solved 4 of 4 tasks and mini-swe-agent 2 of 4, and
+mini-swe-agent read about 7 times as many tokens. The run also measures the cost per solve of each
+harness, which the score rule does not decide. Both arms call the same model alias on DeepSeek's
+own API, with each task's own limits, and Halter is the build that ran against itself. At the
+peak price result.json uses, the pilots predict about $80: about $20 for Halter's 201 trials and
+three times that for mini-swe-agent's. The cost cap is that with half again for retries and long
+trials. No code stops the batch at it, and mini-swe-agent has no cap per trial, so the model
+account's balance is the hard limit.
+"""
+change = "The harness: mini-swe-agent as the baseline, Halter as the candidate."
+claim = "score"
+tries_per_task = 3
+sandbox = "docker"
+cost_cap_usd = 120.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "reference"
+agent = "mini-swe-agent"
+version = "2.4.6"
+model = "deepseek/deepseek-flash"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
