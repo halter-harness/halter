@@ -13,9 +13,10 @@ use crate::when_asked::WhenAsked;
 /// The boundary for `sandbox`, `when_asked` and `policy`, when Halter's own environment holds the variables
 /// named in `environment` and the session takes those in `hidden_env` out of every command's.
 ///
-/// In the `outside` setting Halter applies none of the policy's limits, so the boundary lists no
-/// folder, host or rule, only the policy files that were read, and a command starts with Halter's
-/// environment less the held-back names.
+/// In the `outside` setting Halter adds no sandbox and no proxy, so the boundary lists no folder,
+/// host, frozen path or refused host. It still lists the refuse and ask rules, since the gate reads
+/// every command in both settings, and a command starts with Halter's environment less the
+/// held-back names.
 pub(crate) fn session_boundary(
     sandbox: SandboxSetting,
     when_asked: WhenAsked,
@@ -29,7 +30,16 @@ pub(crate) fn session_boundary(
             policy.loopback,
             policy.rules.iter().map(boundary_rule).collect(),
         ),
-        SandboxSetting::Outside => (Vec::new(), false, Vec::new()),
+        SandboxSetting::Outside => (
+            Vec::new(),
+            false,
+            policy
+                .rules
+                .iter()
+                .filter(|sourced| gate_rule(&sourced.rule))
+                .map(boundary_rule)
+                .collect(),
+        ),
     };
     Boundary {
         sandbox,
@@ -75,6 +85,15 @@ fn environment_names(hidden_env: &[String], environment: &[String]) -> Environme
         passed,
         held_back,
         granted: Vec::new(),
+    }
+}
+
+/// Whether the gate applies `rule`, which it does in both settings. The other rules need the
+/// sandbox or the proxy.
+fn gate_rule(rule: &PolicyRule) -> bool {
+    match rule {
+        PolicyRule::Refuse(_) | PolicyRule::Ask(_) => true,
+        PolicyRule::Frozen(_) | PolicyRule::RefusedHost(_) => false,
     }
 }
 
@@ -133,12 +152,37 @@ mod tests {
         Policy {
             allowed_hosts: vec!["pypi.org".to_owned()],
             loopback: true,
-            rules: vec![SourcedRule {
-                rule: PolicyRule::Refuse(vec!["terraform".to_owned(), "destroy".to_owned()]),
-                from: "/home/example/.halter/policy.toml".into(),
-            }],
+            rules: vec![
+                SourcedRule {
+                    rule: PolicyRule::Refuse(vec!["terraform".to_owned(), "destroy".to_owned()]),
+                    from: "/home/example/.halter/policy.toml".into(),
+                },
+                SourcedRule {
+                    rule: PolicyRule::Ask(vec!["kubectl".to_owned(), "apply".to_owned()]),
+                    from: "/home/example/.halter/policy.toml".into(),
+                },
+                SourcedRule {
+                    rule: PolicyRule::Frozen("deploy".into()),
+                    from: "/home/example/.halter/policy.toml".into(),
+                },
+                SourcedRule {
+                    rule: PolicyRule::RefusedHost("uploads.example".to_owned()),
+                    from: "/home/example/.halter/policy.toml".into(),
+                },
+            ],
             ..Policy::default()
         }
+    }
+
+    fn rule(rule: Rule) -> BoundaryRule {
+        BoundaryRule {
+            rule,
+            from: "/home/example/.halter/policy.toml".to_owned(),
+        }
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        names(list)
     }
 
     #[test]
@@ -155,17 +199,25 @@ mod tests {
         assert!(boundary.loopback);
         assert_eq!(
             boundary.rules,
-            [BoundaryRule {
-                rule: Rule::Refuse {
-                    words: vec!["terraform".to_owned(), "destroy".to_owned()]
-                },
-                from: "/home/example/.halter/policy.toml".to_owned(),
-            }]
+            [
+                rule(Rule::Refuse {
+                    words: words(&["terraform", "destroy"])
+                }),
+                rule(Rule::Ask {
+                    words: words(&["kubectl", "apply"])
+                }),
+                rule(Rule::Frozen {
+                    path: "deploy".to_owned()
+                }),
+                rule(Rule::RefusedHost {
+                    host: "uploads.example".to_owned()
+                }),
+            ]
         );
     }
 
     #[test]
-    fn the_outside_sandbox_records_no_host_port_or_rule() {
+    fn the_outside_sandbox_records_only_the_rules_the_gate_applies() {
         let boundary = session_boundary(
             SandboxSetting::Outside,
             WhenAsked::Ask,
@@ -176,7 +228,17 @@ mod tests {
 
         assert_eq!(boundary.allowed_hosts, Vec::<String>::new());
         assert!(!boundary.loopback);
-        assert_eq!(boundary.rules, []);
+        assert_eq!(
+            boundary.rules,
+            [
+                rule(Rule::Refuse {
+                    words: words(&["terraform", "destroy"])
+                }),
+                rule(Rule::Ask {
+                    words: words(&["kubectl", "apply"])
+                }),
+            ]
+        );
     }
 
     #[test]

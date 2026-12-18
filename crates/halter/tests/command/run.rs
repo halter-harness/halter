@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::model_server::{ModelServer, Reply, said_then_tool_call, text, tool_call};
 use crate::scratch::{KEY, RUN_TEST, Scratch, end_of, finish, last_error_line, output, statuses};
-use halter_core::boundary::{Boundary, EnvironmentNames, PolicyFile};
+use halter_core::boundary::{Boundary, BoundaryRule, EnvironmentNames, PolicyFile, Rule};
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::sandbox_setting::SandboxSetting;
@@ -289,7 +289,7 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
     assert!(
         stderr.contains(
             "halter: the sandbox is outside, so Halter does not apply the policy's \
-             network.allowed_hosts, rules\n"
+             network.allowed_hosts\n"
         ),
         "{stderr}"
     );
@@ -312,7 +312,12 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
             hidden: Vec::new(),
             allowed_hosts: Vec::new(),
             loopback: false,
-            rules: Vec::new(),
+            rules: vec![BoundaryRule {
+                rule: Rule::Refuse {
+                    words: vec!["terraform".to_owned(), "destroy".to_owned()],
+                },
+                from: policy.to_str().unwrap().to_owned(),
+            }],
             policy_files: vec![PolicyFile {
                 path: policy.to_str().unwrap().to_owned(),
                 sha256: sha256_hex(policy_text.as_bytes()),
@@ -387,6 +392,8 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
     let workspace = scratch.workspace().canonicalize().unwrap();
     let policy_text = format!(
         "[environment]\npass = [\"LANG\"]\n[files]\nhidden = [\"~/notes\"]\n\
+         [rules]\nask = [[\"kubectl\", \"apply\"]]\nfrozen = [\"deploy\"]\n\
+         refused_hosts = [\"uploads.example\"]\n\
          [[project]]\npath = {:?}\nwritable = [\"~/cache\"]\nloopback = \"open\"\n",
         workspace.to_str().unwrap()
     );
@@ -404,7 +411,8 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
     assert!(
         stderr.contains(
             "halter: the sandbox is outside, so Halter does not apply the policy's \
-             environment.pass, files.hidden, project.writable, project.loopback\n"
+             environment.pass, files.hidden, project.writable, project.loopback, rules.frozen, \
+             rules.refused_hosts\n"
         ),
         "{stderr}"
     );
