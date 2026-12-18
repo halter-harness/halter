@@ -248,6 +248,8 @@ def test_an_anthropic_reply_gives_its_thinking_as_reasoning():
         {"provider": "openai-compatible", "message": {"reasoning_details": [{"data": "x"}]}},
         {"provider": "anthropic", "message": {"content": "plain text"}},
         {"provider": "anthropic", "message": None},
+        {"provider": "openai-responses", "message": [{"type": "reasoning", "summary": []}]},
+        {"provider": "openai-responses", "message": {"content": "plain text"}},
     ],
 )
 def test_a_reply_without_reasoning_has_none(content: dict[str, Any]):
@@ -370,6 +372,27 @@ def test_openai_compatible_reasoning_is_read_under_each_name(
         reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
     ]
     assert trace_from_record(lines)["steps"][1]["reasoning_content"] == reasoning
+
+
+def test_responses_reasoning_is_read_from_its_reasoning_items():
+    items = [
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Look first."}]},
+        {"type": "message", "content": [{"type": "output_text", "text": "Not reasoning."}]},
+        {
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "Checked the tests."}],
+            "encrypted_content": "bWFkZS11cA==",
+        },
+    ]
+    content = {"provider": "openai-responses", "message": items}
+    lines = [
+        fixture_lines()[0],
+        reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
+    ]
+    assert (
+        trace_from_record(lines)["steps"][1]["reasoning_content"]
+        == "Look first.\n\nChecked the tests."
+    )
 
 
 def test_a_reply_keeps_its_backend_and_request_hash():

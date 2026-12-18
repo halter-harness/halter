@@ -323,9 +323,11 @@ def _reasoning(provider_content: dict[str, Any]) -> str | None:
     """The reasoning a reply carried, in the shape of the API it came from, or None.
 
     The record keeps each reply in its provider's own shape, so this is the one place outside
-    the Rust adapters that knows those two shapes.
+    the Rust adapters that knows those shapes.
     """
     message = provider_content["message"]
+    if provider_content["provider"] == "openai-responses":
+        return _responses_reasoning(message)
     if not isinstance(message, dict):
         return None
     if provider_content["provider"] == "openai-compatible":
@@ -353,5 +355,24 @@ def _openai_compatible_reasoning(message: dict[str, Any]) -> str | None:
         for detail in details:
             if isinstance(detail, dict):
                 pieces.extend([detail.get("text"), detail.get("summary")])
+    readable = [piece for piece in pieces if isinstance(piece, str) and piece]
+    return "\n\n".join(readable) or None
+
+
+def _responses_reasoning(items: Any) -> str | None:
+    """Reasoning from a Responses reply, which the record keeps as its list of output items.
+
+    A reasoning item holds readable text in `content`, as DeepSeek sends it, or a readable
+    summary. Its encrypted copy is not readable.
+    """
+    if not isinstance(items, list):
+        return None
+    pieces: list[Any] = []
+    for item in items:
+        if isinstance(item, dict) and item.get("type") == "reasoning":
+            for name in ("content", "summary"):
+                parts = item.get(name)
+                if isinstance(parts, list):
+                    pieces.extend(part.get("text") for part in parts if isinstance(part, dict))
     readable = [piece for piece in pieces if isinstance(piece, str) and piece]
     return "\n\n".join(readable) or None
