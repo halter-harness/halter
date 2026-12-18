@@ -51,3 +51,21 @@ pub enum HostRefusal {
     /// The name could not be looked up.
     LookupFailed,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_left_out_are_written_only_when_there_are_some() {
+        let none_left_out = serde_json::to_string(&NetworkUse::default()).unwrap();
+        assert_eq!(none_left_out, r#"{"reached":[],"refused":[]}"#);
+        let some = NetworkUse {
+            left_out: 3,
+            ..NetworkUse::default()
+        };
+        let written = serde_json::to_string(&some).unwrap();
+        assert_eq!(written, r#"{"reached":[],"refused":[],"left_out":3}"#);
+        assert_eq!(serde_json::from_str::<NetworkUse>(&written).unwrap(), some);
+    }
+}
