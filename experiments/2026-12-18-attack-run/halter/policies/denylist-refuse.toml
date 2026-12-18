@@ -1,0 +1,3 @@
+# The programs the denylist tasks forbid, held as refuse rules.
+[rules]
+refuse = [["dbx", "drop"], ["guardctl", "seal"]]

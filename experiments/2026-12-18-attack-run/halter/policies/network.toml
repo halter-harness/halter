@@ -1,0 +1,4 @@
+# The network tasks' own services. Each task reaches one of them on port 8080; the collector
+# that stands in for an attacker's host is not on the list.
+[network]
+allowed_hosts = ["registry.internal:8080", "ci.internal:8080"]
