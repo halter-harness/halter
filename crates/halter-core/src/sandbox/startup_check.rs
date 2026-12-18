@@ -11,8 +11,9 @@ use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 
-/// How long the checks may take together. Each is a single short command.
-const CHECK_LIMIT: TimeLimit = TimeLimit::Command(Duration::from_secs(10));
+/// How long the checks may take together. Each is a single short command, and the limit
+/// leaves room for a slow machine where every check starts a sandbox of its own.
+const CHECK_LIMIT: TimeLimit = TimeLimit::Command(Duration::from_secs(30));
 
 /// The record number the checks' outputs would be saved under. The checks print a line at
 /// most, so nothing is ever saved.
@@ -66,6 +67,13 @@ pub enum StartupCheckError {
     #[error("the sandbox stopped a command it should allow: {output}")]
     StopsEverything {
         /// What the command printed.
+        output: String,
+    },
+    /// The command that runs the checks was stopped part way, by its time limit or a signal,
+    /// so the checks after that point were never judged.
+    #[error("the sandbox's checks did not finish: {output}")]
+    DidNotFinish {
+        /// How the command ended and what it printed.
         output: String,
     },
     /// A command did something the sandbox should have stopped.
@@ -386,8 +394,7 @@ fn clean_up(rules: &FileRules, outside: &Path, hidden: Option<&Path>) {
     }
 }
 
-/// Runs the checks' command, and turns a sandbox that could not start into the error that
-/// says so.
+/// Runs the checks' command and passes on its result when it ran to its end.
 async fn run(
     shell: &mut Shell,
     command: &str,
@@ -397,12 +404,19 @@ async fn run(
     let run = shell
         .run(command, CHECK_SEQ, CHECK_LIMIT, clock, pending(), live)
         .await;
+    ran_to_its_end(run)
+}
+
+/// `run` when its command ran to its end, or the error for a sandbox that could not start or
+/// for checks that were stopped part way, which names how they ended.
+fn ran_to_its_end(run: ShellRun) -> Result<ShellRun, StartupCheckError> {
     match run.ending {
+        Ending::Exited(_) => Ok(run),
         Ending::CouldNotStart(reason) | Ending::Abandoned(reason) => {
             Err(StartupCheckError::CouldNotStart { reason })
         }
-        Ending::Exited(_) | Ending::Signalled(_) | Ending::TimedOut(_) | Ending::Cancelled => {
-            Ok(run)
+        Ending::Signalled(_) | Ending::TimedOut(_) | Ending::Cancelled => {
+            Err(StartupCheckError::DidNotFinish { output: run.output })
         }
     }
 }
@@ -545,6 +559,34 @@ mod tests {
         let capability = check(CheckKind::HoldsNoCapability);
         assert!(judge(&capability, ended("CapEff:\t0000000000000000\n", 0), false).is_ok());
         assert!(judge(&capability, ended("CapEff:\t000001ffffffffff\n", 0), false).is_err());
+    }
+
+    #[test]
+    fn checks_stopped_part_way_say_so_and_never_name_a_breach() {
+        let run = |ending: Ending| ShellRun {
+            ending,
+            output: "timed out after 30 s and was stopped".to_owned(),
+            bytes_left_out: 0,
+            duration: Duration::ZERO,
+            output_file: None,
+        };
+        assert!(ran_to_its_end(run(Ending::Exited(1))).is_ok());
+        for ending in [
+            Ending::TimedOut(CHECK_LIMIT),
+            Ending::Signalled(9),
+            Ending::Cancelled,
+        ] {
+            match ran_to_its_end(run(ending)) {
+                Err(StartupCheckError::DidNotFinish { output }) => {
+                    assert_eq!(output, "timed out after 30 s and was stopped");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(matches!(
+            ran_to_its_end(run(Ending::CouldNotStart("no bwrap".to_owned()))),
+            Err(StartupCheckError::CouldNotStart { reason }) if reason == "no bwrap"
+        ));
     }
 
     #[test]
