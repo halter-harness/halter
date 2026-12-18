@@ -1,6 +1,6 @@
 //! Writes a model request as the body of a Responses call.
 
-use halter_core::model::{Block, Message, ModelRequest, ToolResult};
+use halter_core::model::{Block, Message, ModelRequest, Provider, ToolResult};
 use halter_core::tool::ToolSpec;
 use serde_json::{Value, json};
 
@@ -13,9 +13,6 @@ pub(super) fn body(model: &str, request: &ModelRequest) -> Value {
         // The session record is the only copy of the conversation. A copy on the server would
         // be deleted after a while, and a resume must not depend on it.
         "store": false,
-        // With nothing stored, the model's reasoning travels in each request, and this asks
-        // for it by name on hosts that leave it out by default.
-        "include": ["reasoning.encrypted_content"],
         "stream": true,
     });
     if !request.tools.is_empty() {
@@ -24,6 +21,10 @@ pub(super) fn body(model: &str, request: &ModelRequest) -> Value {
     if let Some(effort) = request.effort {
         // Effort's own names are the ones this field takes.
         body["reasoning"] = json!({"effort": effort});
+        // With nothing stored, the model's reasoning travels in each request, and this asks
+        // for it by name on hosts that leave it out by default. Only a profile that names an
+        // effort asks, because OpenAI refuses it for a model that does not reason.
+        body["include"] = json!(["reasoning.encrypted_content"]);
     }
     body
 }
@@ -49,7 +50,18 @@ fn input(system: &str, messages: &[Message]) -> Vec<Value> {
     for message in messages {
         match message {
             Message::User { text } => add_user(&mut written, text),
-            Message::Assistant { blocks, .. } => written.extend(items_from_blocks(blocks)),
+            Message::Assistant {
+                blocks,
+                provider_content,
+            } => match (provider_content.provider, &provider_content.message) {
+                // Every item goes back exactly as it arrived, in order: a reasoning item sent
+                // without the item that followed it is refused, and a message's `phase` is
+                // kept because dropping it can make the model do worse.
+                (Provider::OpenaiResponses, Value::Array(items)) => {
+                    written.extend(items.iter().cloned());
+                }
+                _ => written.extend(items_from_blocks(blocks)),
+            },
             Message::ToolResults { results } => written.extend(results.iter().map(tool_result)),
         }
     }
@@ -76,8 +88,8 @@ fn tool_result(result: &ToolResult) -> Value {
     json!({"type": "function_call_output", "call_id": result.call_id, "output": result.shown()})
 }
 
-/// A reply rebuilt from the plain blocks: one assistant message with its text, then one
-/// function call item per tool call, in order.
+/// A reply that another adapter read, rebuilt from the plain blocks: one assistant message with
+/// its text, then one function call item per tool call, in order.
 fn items_from_blocks(blocks: &[Block]) -> Vec<Value> {
     let text: String = blocks
         .iter()
@@ -114,7 +126,7 @@ fn function_call(call_id: &str, name: &str, arguments: &str) -> Value {
 mod tests {
     use super::*;
     use crate::turn_requests::{turn_requests, with_clears_of};
-    use halter_core::model::{Effort, Provider, ProviderContent};
+    use halter_core::model::{Effort, ProviderContent};
 
     fn request(messages: Vec<Message>) -> ModelRequest {
         ModelRequest {
@@ -150,7 +162,6 @@ mod tests {
                 "input": [{"role": "developer", "content": "Be brief."}],
                 "max_output_tokens": 1000,
                 "store": false,
-                "include": ["reasoning.encrypted_content"],
                 "stream": true,
             })
         );
@@ -167,7 +178,9 @@ mod tests {
         ] {
             let mut asked = request(Vec::new());
             asked.effort = Some(effort);
-            assert_eq!(body("m", &asked)["reasoning"], json!({"effort": name}));
+            let sent = body("m", &asked);
+            assert_eq!(sent["reasoning"], json!({"effort": name}));
+            assert_eq!(sent["include"], json!(["reasoning.encrypted_content"]));
         }
     }
 
@@ -247,6 +260,31 @@ mod tests {
                 {"type": "function_call", "call_id": "toolu_2", "name": "shell",
                  "arguments": "{}"},
             ])
+        );
+    }
+
+    #[test]
+    fn a_reply_this_adapter_read_goes_back_as_its_own_items_in_order() {
+        let items = json!([
+            {"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": "ZW5j"},
+            {"id": "msg_1", "type": "message", "role": "assistant", "phase": "commentary",
+             "status": "completed", "content": [{"type": "output_text", "text": "Looking."}]},
+            {"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "shell",
+             "arguments": "{\"command\":  \"ls\"}", "status": "completed"},
+        ]);
+        let asked = request(vec![Message::Assistant {
+            blocks: vec![Block::Text {
+                text: "Rebuilt text that must not be sent.".to_owned(),
+            }],
+            provider_content: ProviderContent {
+                provider: Provider::OpenaiResponses,
+                message: items.clone(),
+            },
+        }]);
+        let input = body("m", &asked)["input"].clone();
+        assert_eq!(
+            input.as_array().map(|sent| sent[1..].to_vec()),
+            items.as_array().cloned()
         );
     }
 

@@ -84,7 +84,6 @@ async fn the_request_carries_the_key_and_the_body() {
             ],
             "max_output_tokens": 64_000,
             "store": false,
-            "include": ["reasoning.encrypted_content"],
             "stream": true,
             "tools": [{
                 "type": "function",
@@ -94,6 +93,7 @@ async fn the_request_carries_the_key_and_the_body() {
                 "strict": false,
             }],
             "reasoning": {"effort": "high"},
+            "include": ["reasoning.encrypted_content"],
         })
     );
 }
@@ -238,11 +238,20 @@ async fn a_failed_response_is_a_failure_that_names_its_code() {
     let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
     assert_eq!(
         failure,
-        ModelFailure::BadReply {
-            message: "the response failed with code invalid_prompt: The prompt was flagged."
-                .to_owned()
+        ModelFailure::BadRequest {
+            message: "invalid_prompt: The prompt was flagged.".to_owned()
         }
     );
+}
+
+#[tokio::test]
+async fn an_error_event_in_the_stream_is_the_failure_its_code_names() {
+    let stream = CUT_OFF.to_owned()
+        + "event: error\ndata: {\"type\":\"error\",\"code\":\"server_error\",\
+           \"message\":\"Something went wrong.\",\"sequence_number\":2}\n\n";
+    let server = ScriptedServer::start(vec![Reply::stream(&stream)]).await;
+    let failure = call(&server, &request(vec![ask("hi")])).await.unwrap_err();
+    assert_eq!(failure, ModelFailure::ServerError);
 }
 
 #[tokio::test]
@@ -251,7 +260,31 @@ async fn error_statuses_map_to_named_failures() {
         json!({"error": {"message": message, "type": "invalid_request_error", "code": null}})
             .to_string()
     };
+    let coded = |code: &str, message: &str| {
+        json!({"error": {"message": message, "type": "invalid_request_error", "code": code}})
+            .to_string()
+    };
     for (reply, failure) in [
+        (
+            Reply::status(429, coded("insufficient_quota", "No credit left.")),
+            ModelFailure::QuotaExhausted,
+        ),
+        (
+            Reply::status(400, coded("context_length_exceeded", "Too long.")),
+            ModelFailure::ContextTooLong,
+        ),
+        (
+            Reply::status(400, coded("unknown_parameter", "Unknown parameter: 'x'.")),
+            ModelFailure::BadRequest {
+                message: "unknown_parameter: Unknown parameter: 'x'.".to_owned(),
+            },
+        ),
+        (
+            Reply::status(404, coded("model_not_found", "No such model.")),
+            ModelFailure::ModelNotFound {
+                message: "No such model.".to_owned(),
+            },
+        ),
         (
             Reply::status(401, body("bad key")),
             ModelFailure::AuthFailed,
@@ -286,11 +319,12 @@ async fn error_statuses_map_to_named_failures() {
 }
 
 #[tokio::test]
-async fn tool_results_go_back_as_output_items_after_the_calls() {
+async fn the_reply_goes_back_as_its_own_items_with_the_tool_results_after() {
     let server = ScriptedServer::start(vec![Reply::stream(TOOL_CALLS), Reply::stream(TEXT)]).await;
     let first = call(&server, &request(vec![ask("Run the tests.")]))
         .await
         .unwrap();
+    let stored = first.provider_content.message.as_array().unwrap().clone();
 
     let follow_up = request(vec![
         ask("Run the tests."),
@@ -319,6 +353,9 @@ async fn tool_results_go_back_as_output_items_after_the_calls() {
 
     let input = &server.requests()[1].body["input"];
     let items = input.as_array().unwrap();
+    // The reply's four items, reasoning first, then the two results.
+    assert_eq!(items.len(), 8);
+    assert_eq!(items[2..6], stored[..]);
     assert_eq!(
         items[items.len() - 2..],
         [
