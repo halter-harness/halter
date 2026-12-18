@@ -151,8 +151,8 @@ mod tests {
     }
 
     #[test]
-    fn the_key_never_shows_in_debug_output() {
+    fn debug_output_says_a_key_is_held_without_showing_it() {
         let shown = format!("{:?}", ApiKey::new(KEY));
-        assert!(!shown.contains(KEY), "{shown}");
+        assert_eq!(shown, "ApiKey(hidden)");
     }
 }
