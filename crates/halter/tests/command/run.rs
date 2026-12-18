@@ -392,7 +392,7 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
     );
     std::fs::write(&policy, policy_text).unwrap();
 
-    let output = output(scratch.run(TASK, &[]));
+    let output = output(scratch.run(TASK, &["--sandbox", "outside"]));
 
     assert_eq!(
         output.status.code(),
@@ -411,15 +411,20 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
 }
 
 #[test]
-fn a_run_with_no_policy_file_records_the_outside_sandbox_and_no_rules() {
+fn a_run_with_no_policy_file_or_flag_records_the_os_sandbox_and_no_rules() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
     let scratch = Scratch::new(&server.base_url);
 
     let output = output(scratch.run(TASK, &[]));
 
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
     let boundary = first_boundary(&scratch);
-    assert_eq!(boundary.sandbox, SandboxSetting::Outside);
+    assert_eq!(boundary.sandbox, SandboxSetting::Os);
     // With nobody at a terminal, a question would wait for a resume.
     assert_eq!(boundary.when_asked, Some(WhenAsked::Wait));
     assert_eq!(boundary.rules, Vec::new());
@@ -529,7 +534,7 @@ fn run_with_a_waiting_command_after(
     let pipe = scratch.path().join("ready");
     nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
     let child = scratch
-        .run(TASK, &["--output", "json"])
+        .run(TASK, &["--output", "json", "--sandbox", "outside"])
         .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()

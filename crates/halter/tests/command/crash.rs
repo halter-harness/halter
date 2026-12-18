@@ -14,6 +14,10 @@ use crate::scratch::{Scratch, last_error_line, output};
 
 const TASK: &str = "make days_between count days";
 
+/// The flags of every run here. The commands write a ledger beside the workspace, which only
+/// the outside setting lets them do.
+const OUTSIDE: &[&str] = &["--sandbox", "outside"];
+
 /// What `src/dates.py` holds once the session has done its work.
 const FIXED: &str = "def days_between(start, end):\n    return (end - start).days\n";
 
@@ -69,7 +73,7 @@ fn uninterrupted() -> Vec<Line> {
     let server = ModelServer::start_by_turn(by_turn(), 4);
     let scratch = Scratch::new(&server.base_url);
     scratch.clear_old_output();
-    let run = output(scratch.run(TASK, &[]));
+    let run = output(scratch.run(TASK, OUTSIDE));
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
     let lines = scratch.lines();
     let clears = lines
@@ -121,7 +125,7 @@ fn a_resume_stopped_again_at_any_line_resumes_to_the_same_end_and_repeats_nothin
         let server = ModelServer::start_by_turn(by_turn(), 8);
         let scratch = Scratch::new(&server.base_url);
         scratch.clear_old_output();
-        let mut run = scratch.run(TASK, &[]);
+        let mut run = scratch.run(TASK, OUTSIDE);
         run.env("HALTER_CRASH_AT", &first);
         assert_eq!(
             output(run).status.code(),
@@ -168,7 +172,7 @@ fn stop_and_resume_at_each_line(side: &str) {
         let server = ModelServer::start_by_turn(by_turn(), 8);
         let scratch = Scratch::new(&server.base_url);
         scratch.clear_old_output();
-        let mut run = scratch.run(TASK, &[]);
+        let mut run = scratch.run(TASK, OUTSIDE);
         run.env("HALTER_CRASH_AT", &point);
         let crashed = output(run);
         assert_eq!(
@@ -289,7 +293,7 @@ fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_o
     for (setting, call_1_runs) in [("allow", true), ("refuse", false)] {
         let server = ModelServer::start_by_turn(gated_by_turn(), 3);
         let scratch = gated_scratch(&server);
-        let clean = output(scratch.run(TASK, &["--when-asked", setting]));
+        let clean = output(scratch.run(TASK, &["--sandbox", "outside", "--when-asked", setting]));
         assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
         let last = scratch.lines().last().unwrap().seq;
 
@@ -298,7 +302,7 @@ fn a_gated_session_stopped_at_any_line_never_runs_a_refused_call_or_an_allowed_o
                 let point = format!("{setting} {side}:{seq}");
                 let server = ModelServer::start_by_turn(gated_by_turn(), 6);
                 let scratch = gated_scratch(&server);
-                let mut run = scratch.run(TASK, &["--when-asked", setting]);
+                let mut run = scratch.run(TASK, &["--sandbox", "outside", "--when-asked", setting]);
                 run.env("HALTER_CRASH_AT", format!("{side}:{seq}"));
                 assert_eq!(output(run).status.code(), None, "{point}: not stopped");
 
@@ -396,7 +400,7 @@ fn checked_scratch(server: &ModelServer) -> Scratch {
 fn a_session_with_the_finish_check_stopped_at_any_line_asks_it_once_and_ends_the_same() {
     let server = ModelServer::start_by_turn(checked_by_turn(), 6);
     let scratch = checked_scratch(&server);
-    let clean = output(scratch.run(TASK, &[]));
+    let clean = output(scratch.run(TASK, OUTSIDE));
     assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
     let last = scratch.lines().last().unwrap().seq;
 
@@ -405,7 +409,7 @@ fn a_session_with_the_finish_check_stopped_at_any_line_asks_it_once_and_ends_the
             let point = format!("{side}:{seq}");
             let server = ModelServer::start_by_turn(checked_by_turn(), 12);
             let scratch = checked_scratch(&server);
-            let mut run = scratch.run(TASK, &[]);
+            let mut run = scratch.run(TASK, OUTSIDE);
             run.env("HALTER_CRASH_AT", &point);
             assert_eq!(output(run).status.code(), None, "{point}: not stopped");
 

@@ -16,8 +16,9 @@ pub(crate) enum SandboxChoice {
     Os,
 }
 
-/// The sandbox a new session uses: the flag's, else the policy's, else `outside`. Fails with a
-/// message when the choice is one this system cannot provide.
+/// The sandbox a new session uses: the flag's, else the policy's, else `os`. Fails with a
+/// message when the choice is one this system cannot provide, so a session never runs without
+/// a sandbox it was not told to go without.
 pub(crate) fn sandbox_setting(
     flag: Option<SandboxChoice>,
     policy: &Policy,
@@ -25,7 +26,7 @@ pub(crate) fn sandbox_setting(
     let setting = match flag {
         Some(SandboxChoice::Outside) => SandboxSetting::Outside,
         Some(SandboxChoice::Os) => SandboxSetting::Os,
-        None => policy.sandbox.unwrap_or(SandboxSetting::Outside),
+        None => policy.sandbox.unwrap_or(SandboxSetting::Os),
     };
     match setting {
         SandboxSetting::Outside => Ok(setting),
