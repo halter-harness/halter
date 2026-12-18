@@ -34,7 +34,7 @@ use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
 };
-use crate::tool::script_read::{ReadScript, ScriptRequest, read_scripts};
+use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
 
 /// How much of the start and of the end of a command's output is kept.
 const KEPT_BYTES: usize = 8 * 1024;
@@ -500,9 +500,10 @@ impl Shell {
         }
     }
 
-    /// Reads the script files at `paths`, as a command would name them from `workspace`, where
-    /// this shell's commands run: in this process for a plain shell, and in the sandbox
-    /// otherwise, so a link to a file a command could not read gives nothing.
+    /// Reads the script files at `paths`, as a command would name them from `workspace`, and
+    /// lists the files beside them that changed at or after `changed_since`, where this
+    /// shell's commands run: in this process for a plain shell, and in the sandbox otherwise,
+    /// so a link to a file a command could not read gives nothing.
     ///
     /// A caller can rely on what `read_scripts` promises, judged against the folders this
     /// shell's commands may write in. Fails with the reason when a file could not be read, or
@@ -511,11 +512,13 @@ impl Shell {
         &self,
         workspace: &Path,
         paths: Vec<String>,
-    ) -> Result<Vec<ReadScript>, String> {
+        changed_since: (i64, i64),
+    ) -> Result<ReadScripts, String> {
         let request = ScriptRequest {
             workspace: workspace.to_path_buf(),
             paths,
             writable: self.writable.clone(),
+            changed_since,
         };
         match &self.launch {
             Launch::Plain => tokio::task::spawn_blocking(move || read_scripts(&request))

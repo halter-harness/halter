@@ -22,6 +22,7 @@ use tokio::sync::mpsc::Sender;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::foreground::OpenProgram;
+use crate::ui::gate_question::scripts_text;
 use crate::ui::item_lines::conversation_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
@@ -163,18 +164,11 @@ fn do_screen_action(
                 &theme,
             );
             let text = state.glyphs.text(ansi_text(&conversation.lines, &theme));
-            terminal::give_back();
-            let shown = pager::show(
-                &handover.pager,
-                &text,
-                io::stdin().as_fd(),
-                &handover.open_program,
-            );
-            terminal::take_back(handover.mouse)?;
-            redraw_everything(screen)?;
-            if let Err(error) = shown {
-                state.note = Some(format!("the pager could not start: {error}"));
-            }
+            show_in_pager(screen, state, handover, &text)?;
+        }
+        ScreenAction::ReadScripts(files) => {
+            let text = scripts_text(&facts.workspace, &files);
+            show_in_pager(screen, state, handover, &text)?;
         }
         ScreenAction::Copy(text) => {
             state.take_copied(handover.clipboard.copy(&text, screen.backend_mut())?);
@@ -215,6 +209,29 @@ fn do_screen_action(
             out.write_all(BELL)?;
             out.flush()?;
         }
+    }
+    Ok(())
+}
+
+/// Hands the terminal to the user's pager showing `text`, and takes it back once the pager
+/// closes. A pager that could not start leaves a note.
+fn show_in_pager(
+    screen: &mut Screen,
+    state: &mut State,
+    handover: &Handover,
+    text: &str,
+) -> io::Result<()> {
+    terminal::give_back();
+    let shown = pager::show(
+        &handover.pager,
+        text,
+        io::stdin().as_fd(),
+        &handover.open_program,
+    );
+    terminal::take_back(handover.mouse)?;
+    redraw_everything(screen)?;
+    if let Err(error) = shown {
+        state.note = Some(format!("the pager could not start: {error}"));
     }
     Ok(())
 }

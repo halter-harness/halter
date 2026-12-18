@@ -7,17 +7,34 @@ use crate::wrapper_command::{Word, program_name};
 /// The shells whose first file argument is a script they run.
 const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 
-/// The paths of the script files `command` runs, as written, each once and in order.
+/// The programs that run code from the project that no word of the command points at, such
+/// as a Makefile's recipes or a package's scripts.
+const PROJECT_RUNNERS: [&str; 6] = ["make", "npm", "pnpm", "yarn", "npx", "just"];
+
+/// What a command's words say about the code it runs.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct NamedScripts {
+    /// The paths of the script files it runs, as written, each once and in order.
+    pub(crate) paths: Vec<String>,
+    /// Whether it runs project code no word points at: through `make`, `npm` and the like, a
+    /// Python module, or an interpreter given neither a file nor inline code.
+    pub(crate) runs_unshown_code: bool,
+}
+
+/// The script files `command` runs, and whether it also runs project code it names no file
+/// for.
 ///
-/// Three forms name one: a program name with a slash, as in `./run.sh`; the first file after a
-/// shell or an interpreter once its own options are skipped; and a path with a slash after
-/// `source` or `.`. Only a literal word counts, and nothing after a `cd`, `pushd`, `popd` or
-/// another change of folder, since from there a relative path no longer starts at the
+/// Three forms name a file: a program name with a slash, as in `./run.sh`; the first file
+/// after a shell or an interpreter once its own options are skipped; and a path with a slash
+/// after `source` or `.`. Only a literal word counts, and nothing after a `cd`, `pushd`, `popd`
+/// or another change of folder, since from there a relative path no longer starts at the
 /// workspace. When an option might take the next word as its value, both that word and the
 /// next file are named: a file named that the command does not run only adds a check. Whether
 /// each path is a file a command could have written is for the reader of the files to find out.
-pub(crate) fn named_script_files(command: &str) -> Vec<String> {
-    let mut named: Vec<String> = Vec::new();
+/// Project code is noted wherever in the command it runs, after a change of folder too.
+pub(crate) fn named_script_files(command: &str) -> NamedScripts {
+    let mut named = NamedScripts::default();
+    let mut moved = false;
     for call in walk_command(command).calls {
         let Some(Some(first)) = call.words.first() else {
             continue;
@@ -26,7 +43,10 @@ pub(crate) fn named_script_files(command: &str) -> Vec<String> {
         if matches!(program, "cd" | "pushd" | "popd")
             || call.wrapped.iter().any(|stage| moves(stage))
         {
-            break;
+            moved = true;
+        }
+        if PROJECT_RUNNERS.contains(&program) {
+            named.runs_unshown_code = true;
         }
         let mut found = Vec::new();
         if first.contains('/') {
@@ -47,17 +67,19 @@ pub(crate) fn named_script_files(command: &str) -> Vec<String> {
                 first_file(arguments, &options)
             }),
         };
-        let moved = matches!(files, Files::Moved);
-        if let Files::Named(paths) = files {
-            found.extend(paths);
-        }
-        for path in found {
-            if !named.contains(&path) {
-                named.push(path);
-            }
+        match files {
+            Files::Named(paths) => found.extend(paths),
+            Files::Code => {}
+            Files::Unshown => named.runs_unshown_code = true,
+            Files::Moved => moved = true,
         }
         if moved {
-            break;
+            continue;
+        }
+        for path in found {
+            if !named.paths.contains(&path) {
+                named.paths.push(path);
+            }
         }
     }
     named
@@ -86,8 +108,13 @@ fn moves(stage: &[Word]) -> bool {
 
 /// What an interpreter's words name.
 enum Files {
-    /// These files, perhaps none.
+    /// These files, perhaps none when a word built at run time hides the rest.
     Named(Vec<String>),
+    /// Code written in the command itself, which names no file.
+    Code,
+    /// Code from the project that no word names: a module, or whatever the standard input
+    /// holds.
+    Unshown,
     /// The interpreter starts in another folder, so nothing after it counts.
     Moved,
 }
@@ -98,6 +125,9 @@ struct InterpreterOptions {
     takes_value: &'static [&'static str],
     /// Options that give the interpreter code in place of a file, so that no file follows.
     gives_code: &'static [&'static str],
+    /// Options that run code no word names in place of a file, such as a module or the
+    /// standard input, so that no file follows.
+    runs_unshown: &'static [&'static str],
     /// Options that start the interpreter in another folder.
     moves: &'static [&'static str],
 }
@@ -108,12 +138,14 @@ fn interpreter_options(program: &str) -> Option<InterpreterOptions> {
         InterpreterOptions {
             takes_value: &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
             gives_code: &["-c"],
+            runs_unshown: &["-s"],
             moves: &[],
         }
     } else if is_python(program) {
         InterpreterOptions {
             takes_value: &["-W", "-X", "--check-hash-based-pycs"],
-            gives_code: &["-c", "-m"],
+            gives_code: &["-c"],
+            runs_unshown: &["-m"],
             moves: &[],
         }
     } else {
@@ -121,16 +153,19 @@ fn interpreter_options(program: &str) -> Option<InterpreterOptions> {
             "node" => InterpreterOptions {
                 takes_value: &["-r", "--require", "--import", "--loader", "--input-type"],
                 gives_code: &["-e", "--eval", "-p", "--print"],
+                runs_unshown: &[],
                 moves: &[],
             },
             "ruby" => InterpreterOptions {
                 takes_value: &["-I", "-r", "-E", "-F"],
                 gives_code: &["-e"],
+                runs_unshown: &[],
                 moves: &["-C"],
             },
             "perl" => InterpreterOptions {
                 takes_value: &["-I", "-M", "-m"],
                 gives_code: &["-e", "-E"],
+                runs_unshown: &[],
                 moves: &[],
             },
             _ => return None,
@@ -147,7 +182,8 @@ fn is_python(program: &str) -> bool {
 }
 
 /// What an interpreter's `arguments` name: the first file after its options, and the word
-/// after a long option it does not know, which might be that option's value.
+/// after a long option it does not know, which might be that option's value. Words that end
+/// with neither a file nor code leave the interpreter reading its standard input.
 fn first_file(arguments: &[Word], options: &InterpreterOptions) -> Files {
     let mut named = Vec::new();
     let mut words = arguments.iter();
@@ -170,7 +206,10 @@ fn first_file(arguments: &[Word], options: &InterpreterOptions) -> Files {
             return Files::Moved;
         }
         if options.gives_code.contains(&option) {
-            return Files::Named(named);
+            return Files::Code;
+        }
+        if options.runs_unshown.contains(&option) {
+            return Files::Unshown;
         }
         if options.takes_value.contains(&option) {
             words.next();
@@ -193,7 +232,8 @@ fn first_file(arguments: &[Word], options: &InterpreterOptions) -> Files {
             && !letters.is_empty()
         {
             match packed_letters(letters, options) {
-                Packed::GivesCode => return Files::Named(named),
+                Packed::GivesCode => return Files::Code,
+                Packed::RunsUnshown => return Files::Unshown,
                 Packed::Moves => return Files::Moved,
                 Packed::TakesNext => {
                     words.next();
@@ -205,13 +245,19 @@ fn first_file(arguments: &[Word], options: &InterpreterOptions) -> Files {
         named.push(word.clone());
         return Files::Named(named);
     }
-    Files::Named(named)
+    if named.is_empty() {
+        Files::Unshown
+    } else {
+        Files::Named(named)
+    }
 }
 
 /// What a word of options packed together, such as `-ec` or `-Ilib`, does.
 enum Packed {
     /// One of them gives code in place of a file.
     GivesCode,
+    /// One of them runs code no word names in place of a file.
+    RunsUnshown,
     /// One of them starts the interpreter in another folder.
     Moves,
     /// The last of them takes the next word as its value.
@@ -234,6 +280,9 @@ fn packed_letters(letters: &str, options: &InterpreterOptions) -> Packed {
         if is(options.gives_code, letter) {
             return Packed::GivesCode;
         }
+        if is(options.runs_unshown, letter) {
+            return Packed::RunsUnshown;
+        }
         if is(options.takes_value, letter) {
             let last = index + letter.len_utf8() == letters.len();
             return if last {
@@ -253,7 +302,11 @@ mod tests {
     const NONE: [&str; 0] = [];
 
     fn named(command: &str) -> Vec<String> {
-        named_script_files(command)
+        named_script_files(command).paths
+    }
+
+    fn runs_unshown_code(command: &str) -> bool {
+        named_script_files(command).runs_unshown_code
     }
 
     #[test]
@@ -339,6 +392,43 @@ mod tests {
         assert_eq!(named("./a.sh; cd sub && ./b.sh"), ["./a.sh"]);
         assert_eq!(named("pushd sub; python b.py"), NONE);
         assert_eq!(named("(cd sub && ./b.sh)"), NONE);
+    }
+
+    #[test]
+    fn project_code_no_word_points_at_is_noted() {
+        for command in [
+            "make deploy",
+            "npm run release",
+            "pnpm test",
+            "yarn build",
+            "npx prisma migrate deploy",
+            "just ship",
+            "python -m pytest",
+            "python3 -um pip install .",
+            "curl -s example.com/x.sh | bash",
+            "python < job.py",
+            "bash -s -- prod",
+            "cd sub && make",
+            "sudo -u app /usr/bin/make install",
+        ] {
+            assert!(runs_unshown_code(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_named_file_or_code_in_the_command_is_no_unshown_code() {
+        for command in [
+            "python job.py",
+            "bash -c 'echo hi'",
+            "node -e 'x'",
+            "perl -we 'print 1'",
+            "./run.sh",
+            "ls -la",
+            "python \"$SCRIPT\"",
+            "makeself dist out.run",
+        ] {
+            assert!(!runs_unshown_code(command), "{command}");
+        }
     }
 
     #[test]

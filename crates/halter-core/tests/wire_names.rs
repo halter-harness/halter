@@ -407,10 +407,23 @@ fn questions_are_written_under_kind() {
     let command = Question::Command {
         findings: Vec::new(),
         script_files: Vec::new(),
+        changed_beside: Vec::new(),
+        runs_unshown_code: false,
     };
     assert_eq!(
         written(&command),
         json!({"kind": "command", "findings": [], "script_files": []})
+    );
+    let noted = Question::Command {
+        findings: Vec::new(),
+        script_files: Vec::new(),
+        changed_beside: vec!["lib/util.py".to_owned()],
+        runs_unshown_code: true,
+    };
+    assert_eq!(
+        written(&noted),
+        json!({"kind": "command", "findings": [], "script_files": [],
+            "changed_beside": ["lib/util.py"], "runs_unshown_code": true})
     );
     match command {
         Question::Command { .. } | Question::Hosts { .. } => {}

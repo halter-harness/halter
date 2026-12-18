@@ -129,6 +129,8 @@ fn approval_requested(question: &Question) -> String {
         Question::Command {
             findings,
             script_files,
+            changed_beside,
+            runs_unshown_code,
         } => {
             let found: Vec<String> = findings.iter().map(finding_words).collect();
             let mut text = format!("  needs a decision: {}\n", found.join("; "));
@@ -145,6 +147,18 @@ fn approval_requested(question: &Question) -> String {
                     shown(&file.path),
                     file.size
                 );
+            }
+            if !changed_beside.is_empty() {
+                let beside: Vec<String> = changed_beside.iter().map(|path| shown(path)).collect();
+                // Writing to a String cannot fail.
+                let _ = writeln!(
+                    text,
+                    "  changed in this session beside them: {}",
+                    beside.join(", ")
+                );
+            }
+            if *runs_unshown_code {
+                text.push_str("  runs project code Halter can't show\n");
             }
             text
         }
@@ -323,13 +337,20 @@ mod tests {
                     changed_in_session: false,
                 },
             ],
+            changed_beside: vec![
+                "scripts/helpers.sh".to_owned(),
+                "scripts/\u{1b}x".to_owned(),
+            ],
+            runs_unshown_code: true,
         };
         assert_eq!(
             approval_requested(&question),
             "  needs a decision: asks for DEPLOY_TOKEN; ask rule (npm publish); \
              infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text\n\
              \x20 runs scripts/clean.sh (120 bytes, changed in this session)\n\
-             \x20 runs Makefile\\u{7} (4096 bytes)\n"
+             \x20 runs Makefile\\u{7} (4096 bytes)\n\
+             \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x\n\
+             \x20 runs project code Halter can't show\n"
         );
     }
 

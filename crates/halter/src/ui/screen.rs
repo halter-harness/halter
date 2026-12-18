@@ -2,6 +2,7 @@
 //! the status line.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -14,7 +15,7 @@ use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
 use crate::text_log::shown;
-use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, GateQuestion, STOPPED};
+use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, GateQuestion, READ_KEY, STOPPED};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
 };
@@ -58,6 +59,8 @@ pub(crate) struct Facts {
     pub(crate) profile: String,
     /// The workspace, with the home folder written as `~`.
     pub(crate) folder: String,
+    /// The workspace, where the path of a script file the gate's question names starts.
+    pub(crate) workspace: PathBuf,
     /// The workspace's git branch, if it is in a repository.
     pub(crate) branch: Option<String>,
     /// The session's id.
@@ -608,13 +611,17 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     } else {
         STOPPED.to_owned()
     };
-    let keys = if question.seen_all || shows_the_end {
+    let mut keys = if question.seen_all || shows_the_end {
         ANSWER_KEYS.to_owned()
     } else if cut {
         format!("make the window bigger to answer y · {DONT_RUN_KEY}")
     } else {
         format!("↓ to the last row to answer y · {DONT_RUN_KEY}")
     };
+    if !question.files.is_empty() {
+        keys.push_str(" · ");
+        keys.push_str(READ_KEY);
+    }
     let mut lines = vec![first];
     lines.extend(command.into_iter().skip(top).take(command_rows));
     lines.extend(after);
@@ -987,6 +994,7 @@ mod tests {
             model: "deepseek-flash".to_owned(),
             profile: "~/.halter/profile.toml".to_owned(),
             folder: "~/code/dates".to_owned(),
+            workspace: PathBuf::from("/home/dev/code/dates"),
             branch: Some("main".to_owned()),
             session_id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
@@ -2650,7 +2658,10 @@ mod tests {
             screen.contains("deploy.sh (412 bytes, changed in this session)"),
             "{screen}"
         );
-        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+        assert!(
+            screen.contains(&format!("{ANSWER_KEYS} · {READ_KEY}")),
+            "{screen}"
+        );
         let first = writing_rows(&buffer)[0];
         let rows: Vec<u16> = (0..38)
             .filter(|y| colour_at(&buffer, 3, *y) == (DARK.red, DARK.writing_fill))

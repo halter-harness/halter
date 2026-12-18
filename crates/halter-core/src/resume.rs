@@ -621,6 +621,7 @@ fn take_approval<'a>(
                 Question::Command {
                     findings,
                     script_files,
+                    ..
                 } => (findings.clone(), script_files.clone()),
                 Question::Hosts { .. } => (Vec::new(), Vec::new()),
             };

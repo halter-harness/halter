@@ -10,7 +10,8 @@ use nix::fcntl::OFlag;
 use nix::unistd::{AccessFlags, access};
 use serde::{Deserialize, Serialize};
 
-use crate::sha256::sha256_hex_read;
+use crate::approval::ScriptFile;
+use crate::sha256::{sha256_hex, sha256_hex_read};
 
 /// The script files to read, with what every read needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,19 @@ pub struct ScriptRequest {
     /// The folders a command may write in, or none when the operating system's own
     /// permissions say where it may write.
     pub writable: Option<Vec<PathBuf>>,
+    /// The session's start, in seconds and nanoseconds since 1970: a file beside a script
+    /// that changed at or after it is listed.
+    pub changed_since: (i64, i64),
+}
+
+/// The script files read, and the files beside them that changed in the session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadScripts {
+    /// Each script file, once, in the order the paths named it.
+    pub files: Vec<ReadScript>,
+    /// Up to [`CHANGED_BESIDE`] other files in the script files' folders that changed in the
+    /// session, shown as a script's path is, in order of path.
+    pub changed_beside: Vec<String>,
 }
 
 /// A script file as it was read.
@@ -39,6 +53,10 @@ pub struct ReadScript {
     pub changed_at: (i64, i64),
 }
 
+/// The most files beside the script files listed. An ordinary import loads a module from the
+/// script's own folder, so one planted there runs too.
+pub const CHANGED_BESIDE: usize = 5;
+
 /// The largest script file read, in bytes. A larger one is not checked, so its call is not
 /// run.
 pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
@@ -50,7 +68,11 @@ pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
 /// Fails with the reason when a file that may count can't be read whole: it can't be opened,
 /// its path is not UTF-8, it is larger than [`LARGEST_SCRIPT`], or its path starts with `~`,
 /// which bash would expand to a home folder this read does not know.
-pub fn read_scripts(request: &ScriptRequest) -> Result<Vec<ReadScript>, String> {
+///
+/// A file beside a script counts when it is a regular file, not itself a link, that a command
+/// could have written. A folder that can't be listed lists nothing, since what it holds is
+/// shown, not checked.
+pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     let workspace = fs::canonicalize(&request.workspace).unwrap_or(request.workspace.clone());
     let writable: Option<Vec<PathBuf>> = request.writable.as_ref().map(|folders| {
         folders
@@ -58,23 +80,56 @@ pub fn read_scripts(request: &ScriptRequest) -> Result<Vec<ReadScript>, String> 
             .map(|folder| fs::canonicalize(folder).unwrap_or(folder.clone()))
             .collect()
     });
-    let mut read: Vec<ReadScript> = Vec::new();
+    let mut files: Vec<ReadScript> = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
     for named in &request.paths {
-        let Some(script) = read_one(&workspace, named, writable.as_deref())? else {
+        let Some((script, folder)) = read_one(&workspace, named, writable.as_deref())? else {
             continue;
         };
-        if !read.iter().any(|known| known.path == script.path) {
-            read.push(script);
+        if !files.iter().any(|known| known.path == script.path) {
+            files.push(script);
+        }
+        if !folders.contains(&folder) {
+            folders.push(folder);
         }
     }
-    Ok(read)
+    let mut changed_beside: Vec<String> = folders
+        .iter()
+        .flat_map(|folder| changed_in(folder, request.changed_since, writable.as_deref()))
+        .filter_map(|path| shown_path(&workspace, &path))
+        .filter(|path| !files.iter().any(|script| &script.path == path))
+        .collect();
+    changed_beside.sort();
+    changed_beside.dedup();
+    changed_beside.truncate(CHANGED_BESIDE);
+    Ok(ReadScripts {
+        files,
+        changed_beside,
+    })
+}
+
+/// The regular files in `folder`, not links, that changed at or after `since` and that a
+/// command could have written.
+fn changed_in(folder: &Path, since: (i64, i64), writable: Option<&[PathBuf]>) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            fs::symlink_metadata(path).is_ok_and(|details| {
+                details.is_file() && (details.ctime(), details.ctime_nsec()) >= since
+            }) && may_write(path, writable)
+        })
+        .collect()
 }
 
 fn read_one(
     workspace: &Path,
     named: &str,
     writable: Option<&[PathBuf]>,
-) -> Result<Option<ReadScript>, String> {
+) -> Result<Option<(ReadScript, PathBuf)>, String> {
     if named.starts_with('~') {
         return Err(format!("{named} starts with ~"));
     }
@@ -117,12 +172,35 @@ fn read_one(
     if size > LARGEST_SCRIPT {
         return Err(format!("{shown} is larger than 64 MiB"));
     }
-    Ok(Some(ReadScript {
+    let folder = path.parent().map_or(path.clone(), Path::to_path_buf);
+    let script = ReadScript {
         path: shown,
         size,
         sha256,
         changed_at: (details.ctime(), details.ctime_nsec()),
-    }))
+    };
+    Ok(Some((script, folder)))
+}
+
+/// The bytes of `file`, at its path from `workspace`, when they are still those the question
+/// showed: the same size and the same SHA-256. Anything else gives none: a file that changed,
+/// is gone, is no longer a regular file or can't be read.
+///
+/// This reads in the calling process, outside any sandbox. Bytes that match the hash are the
+/// bytes the sandboxed read saw, so a link swapped in to a file the sandbox hides gives none.
+pub fn read_as_shown(workspace: &Path, file: &ScriptFile) -> Option<Vec<u8>> {
+    let opened = File::options()
+        .read(true)
+        .custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits())
+        .open(workspace.join(&file.path))
+        .ok()?;
+    let details = opened.metadata().ok()?;
+    if !details.is_file() || details.len() != file.size {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    opened.take(file.size + 1).read_to_end(&mut bytes).ok()?;
+    (sha256_hex(&bytes) == file.sha256).then_some(bytes)
 }
 
 /// Whether a command could write the file at `path`: inside one of `writable`, or with no

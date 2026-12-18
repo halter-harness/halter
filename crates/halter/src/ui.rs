@@ -148,6 +148,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         model: profile.model.id.clone(),
         profile: with_home_as_tilde(&profile_file, home.as_deref()),
         folder: with_home_as_tilde(&workspace, home.as_deref()),
+        workspace: workspace.clone(),
         branch: git_branch::branch(&workspace),
         session_id: session_id.clone(),
         meter_command: meter_command(&session_id, session_dir.as_deref()),

@@ -2112,6 +2112,13 @@
           "description": "Whether to run a command the gate stopped. Asked before the call starts.",
           "type": "object",
           "properties": {
+            "changed_beside": {
+              "description": "Other files in the script files' folders that changed in this session, which an\nimport could load. Shown, not tied to the answer.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "findings": {
               "description": "What the gate found, at least one finding.",
               "type": "array",
@@ -2122,6 +2129,10 @@
             "kind": {
               "type": "string",
               "const": "command"
+            },
+            "runs_unshown_code": {
+              "description": "Whether the command also runs project code no word of it points at, such as a\nMakefile's recipes, a package's scripts or a Python module.",
+              "type": "boolean"
             },
             "script_files": {
               "description": "The script files the command runs, as they were when the question was asked.",

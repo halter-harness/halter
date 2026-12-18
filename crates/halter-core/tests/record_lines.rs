@@ -144,10 +144,13 @@ fn the_boundary_record_holds_a_host_question_and_a_reviewed_command_question() {
     ));
 
     let Entry::ApprovalRequested {
-        question: Question::Command {
-            findings,
-            script_files,
-        },
+        question:
+            Question::Command {
+                findings,
+                script_files,
+                changed_beside,
+                runs_unshown_code,
+            },
         ..
     } = &lines[12].entry
     else {
@@ -161,6 +164,8 @@ fn the_boundary_record_holds_a_host_question_and_a_reviewed_command_question() {
     );
     assert_eq!(script_files[0].path, "Makefile");
     assert!(!script_files[0].changed_in_session);
+    assert_eq!(changed_beside, &["deploy/vars.mk"]);
+    assert!(*runs_unshown_code);
     let Entry::ApprovalReviewed {
         model,
         answer,

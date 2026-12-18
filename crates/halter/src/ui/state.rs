@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use halter_core::approval::{Decision, Question};
+use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::boundary::Boundary;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus, Totals};
 use halter_core::meter::{MeterRow, meter_rows};
@@ -169,6 +169,9 @@ pub(crate) enum Action {
 pub(crate) enum ScreenAction {
     /// Show the whole conversation in the user's pager.
     Pager,
+    /// Show the bytes of these script files, as the gate's question showed them, in the
+    /// user's pager.
+    ReadScripts(Vec<ScriptFile>),
     /// Put this text on the system clipboard.
     Copy(String),
     /// Put the command that prints the session's meter on the system clipboard.
@@ -836,8 +839,8 @@ impl State {
     }
 
     /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
-    /// and `n` answer it, Up and Down scroll
-    /// a long command, Esc twice and Ctrl+C stop the prompt, which refuses the call, and every
+    /// and `n` answer it, `v` shows the script files the command runs, Up and Down scroll a
+    /// long command, Esc twice and Ctrl+C stop the prompt, which refuses the call, and every
     /// other key does nothing. Enter does nothing, so a stray Enter can't approve. The text
     /// being written is kept for after the question.
     fn key_in_question(&mut self, key: KeyEvent) -> Option<Action> {
@@ -850,6 +853,14 @@ impl State {
                 Decision::Allowed
             }
             KeyCode::Char('n' | 'N') if !control => Decision::Refused,
+            KeyCode::Char('v' | 'V') if !control => {
+                if let Some(question) = &self.question
+                    && !question.files.is_empty()
+                {
+                    self.screen_action = Some(ScreenAction::ReadScripts(question.files.clone()));
+                }
+                return None;
+            }
             KeyCode::Esc => return self.escape(stop_armed),
             KeyCode::Char('c') if control => return Some(Action::Cancel),
             KeyCode::Up => {
@@ -3272,6 +3283,34 @@ mod tests {
 
         assert!(state.question.is_some());
         assert_eq!(state.writing.lines(), ["next"]);
+    }
+
+    #[test]
+    fn v_shows_the_script_files_in_the_pager_and_leaves_the_question_open() {
+        let mut state = questioned();
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('v')), at("00:03.000")),
+            None
+        );
+        // A command that runs no script file has nothing to show.
+        assert_eq!(state.screen_action, None);
+
+        let file = ScriptFile {
+            path: "deploy.sh".to_owned(),
+            size: 13,
+            sha256: "9".repeat(64),
+            changed_in_session: true,
+        };
+        state.question.as_mut().unwrap().files = vec![file.clone()];
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Char('v')), at("00:03.000")),
+            None
+        );
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::ReadScripts(vec![file]))
+        );
+        assert!(state.question.is_some());
     }
 
     #[test]

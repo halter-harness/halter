@@ -14,6 +14,14 @@ pub enum Question {
         findings: Vec<Finding>,
         /// The script files the command runs, as they were when the question was asked.
         script_files: Vec<ScriptFile>,
+        /// Other files in the script files' folders that changed in this session, which an
+        /// import could load. Shown, not tied to the answer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed_beside: Vec<String>,
+        /// Whether the command also runs project code no word of it points at, such as a
+        /// Makefile's recipes, a package's scripts or a Python module.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        runs_unshown_code: bool,
     },
     /// Whether to allow, for the rest of the session, hosts the proxy refused while the call
     /// ran. Asked after the command ended and before its result is written.
