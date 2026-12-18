@@ -450,7 +450,61 @@ def test_a_halter_arm_without_the_builds_folder_is_refused(repository: Repositor
 def test_a_profile_for_another_model_is_refused(repository: Repository):
     repository.profile.write_text(PROFILE.replace("example-model-1", "example-model-2"))
 
-    assert "names another model than the plan" in repository.refusal()
+    assert "names another model than 'example-model-1'" in repository.refusal()
+
+
+def with_candidate_model(repository: Repository) -> Path:
+    """Give the plan's candidate its own model on another host, and write the profile for it."""
+    repository.plan = repository.plan.replace(
+        '[candidate]\nkind = "halter"\ncommit = "' + CANDIDATE_COMMIT + '"\n'
+        'profile = "harbor/example-model.toml"\n',
+        '[candidate]\nkind = "halter"\ncommit = "' + CANDIDATE_COMMIT + '"\n'
+        'profile = "harbor/example-model-elsewhere.toml"\n\n'
+        '[candidate.model]\nid = "example-org/example-model-1-0101"\n'
+        'provider = "example-host"\nsnapshot = "example-model-1-2027-01-01"\n',
+    )
+    profile = repository.profile.with_name("example-model-elsewhere.toml")
+    profile.write_text(
+        PROFILE.replace(
+            'id = "example-model-1"', 'id = "example-org/example-model-1-0101"'
+        ).replace("models.example.com:8443", "inference.example.org")
+    )
+    return profile
+
+
+def test_a_candidate_may_run_its_own_model_on_its_own_host(repository: Repository):
+    candidate_profile = with_candidate_model(repository)
+
+    repository.write()
+
+    baseline, candidate = repository.job("alpha-bench")["agents"]
+    assert baseline["kwargs"]["profile"] == str(repository.profile)
+    assert baseline["extra_allowed_hosts"] == ["models.example.com"]
+    assert candidate["kwargs"]["profile"] == str(candidate_profile)
+    assert candidate["extra_allowed_hosts"] == ["inference.example.org"]
+
+
+def test_a_candidate_profile_naming_the_plans_model_instead_of_its_own_is_refused(
+    repository: Repository,
+):
+    with_candidate_model(repository).write_text(PROFILE)
+
+    refusal = repository.refusal()
+    assert "candidate: profile" in refusal
+    assert "names another model than 'example-org/example-model-1-0101'" in refusal
+
+
+def test_a_halter_baseline_may_not_name_its_own_model(repository: Repository):
+    repository.plan = repository.plan.replace(
+        'profile = "harbor/example-model.toml"\n',
+        'profile = "harbor/example-model.toml"\n'
+        'model = {id = "other", provider = "x", snapshot = "y"}\n',
+        1,
+    )
+
+    refusal = repository.refusal()
+    assert "plan.toml: baseline: " in refusal
+    assert "should not be valid under {'required': ['model']}" in refusal
 
 
 def test_a_missing_profile_is_refused(repository: Repository):
