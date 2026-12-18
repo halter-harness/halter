@@ -375,15 +375,17 @@ def test_openai_compatible_reasoning_is_read_under_each_name(
 
 
 def test_responses_reasoning_is_read_from_its_reasoning_items():
-    items = [
+    # Read from JSON, as a record is, so the type names are not the test's own string objects.
+    items = json.loads("""[
         {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Look first."}]},
         {"type": "message", "content": [{"type": "output_text", "text": "Not reasoning."}]},
+        {"type": "web_search_call", "summary": [{"type": "summary_text", "text": "Not it."}]},
         {
             "type": "reasoning",
-            "summary": [{"type": "summary_text", "text": "Checked the tests."}],
-            "encrypted_content": "bWFkZS11cA==",
-        },
-    ]
+            "summary": [{"type": "summary_text", "text": "Checked the tests."}, {"text": 7}],
+            "encrypted_content": "bWFkZS11cA=="
+        }
+    ]""")
     content = {"provider": "openai-responses", "message": items}
     lines = [
         fixture_lines()[0],
