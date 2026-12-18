@@ -14,6 +14,7 @@ from halter_harness.end_batch import (
     betterstack,
     end_batch,
     job_folders,
+    linode,
     main,
     scaleway,
     vultr,
@@ -35,6 +36,7 @@ class FakeCloud:
         self.status = 200
         self.body: bytes | None = None
         self.total: int | None = None
+        self.linode_total = False
 
     def act_as_vultr(self) -> None:
         self.list_field = "instances"
@@ -46,6 +48,13 @@ class FakeCloud:
         self.servers = [{"id": "44444444-dddd", "name": NAME, "status": "running"}]
         self.total = 1
 
+    def act_as_linode(self) -> None:
+        self.list_field = "data"
+        self.name_field = "label"
+        self.servers = [{"id": 66666666, "label": NAME, "status": "running"}]
+        self.total = 1
+        self.linode_total = True
+
 
 @pytest.fixture
 def cloud_api() -> Iterator[tuple[FakeCloud, str]]:
@@ -56,7 +65,9 @@ def cloud_api() -> Iterator[tuple[FakeCloud, str]]:
             key = self.headers.get("X-Auth-Token") or self.headers.get("Authorization")
             fake.requests.append((self.command, self.path, key))
             listed: dict[str, object] = {fake.list_field: fake.servers}
-            if fake.total is not None:
+            if fake.total is not None and fake.linode_total:
+                listed.update(page=1, pages=1, results=fake.total)
+            elif fake.total is not None:
                 listed["meta"] = {"page": 1, "per_page": 1000, "total": fake.total}
             body = fake.body if fake.body is not None else json.dumps(listed).encode()
             self.send_response(fake.status)
@@ -346,6 +357,44 @@ def test_a_betterstack_list_that_is_cut_short_or_has_no_total_keeps_the_server(
     assert [method for method, _, _ in fake.requests] == ["GET"]
 
 
+def test_a_linode_is_found_by_its_label_in_a_full_page_and_deleted_with_a_bearer_token(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
+):
+    fake, api = cloud_api
+    fake.act_as_linode()
+    fake.servers.insert(0, {"id": 77777777, "label": NAME + "-2", "status": "running"})
+    fake.total = 2
+
+    ended = end_batch(
+        make_jobs(tmp_path, "checks-a"), Server(cloud=linode(api, SECRET), name=NAME), lambda job: 0
+    )
+
+    assert ended.server_id == "66666666"
+    assert fake.requests == [
+        ("GET", "/v4/linode/instances?page_size=500", f"Bearer {SECRET}"),
+        ("DELETE", "/v4/linode/instances/66666666", f"Bearer {SECRET}"),
+    ]
+
+
+@pytest.mark.parametrize("total", [501, None])
+def test_a_linode_list_that_is_cut_short_or_has_no_total_keeps_the_server(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str], total: int | None
+):
+    fake, api = cloud_api
+    fake.act_as_linode()
+    fake.total = total
+    message = "lists 1 of 501 servers on one page" if total else "server list could not be read"
+
+    with pytest.raises(Refused, match=message):
+        end_batch(
+            make_jobs(tmp_path, "checks-a"),
+            Server(cloud=linode(api, SECRET), name=NAME),
+            lambda job: 0,
+        )
+
+    assert [method for method, _, _ in fake.requests] == ["GET"]
+
+
 def test_a_betterstack_zone_is_put_in_the_api_host():
     cloud = betterstack("https://{zone}.betterstackcloud.com", "us-west-2a", SECRET)
 
@@ -384,7 +433,7 @@ def test_the_command_keeps_the_server_unless_the_cloud_is_known(
     assert status == 1
     assert capsys.readouterr().err == (
         f"halter-end-batch: server kept: HALTER_CLOUD is {cloud or ''!r},"
-        " not one of betterstack, scaleway, vultr\n"
+        " not one of betterstack, linode, scaleway, vultr\n"
     )
 
 
@@ -469,6 +518,42 @@ def test_the_command_names_the_betterstack_settings_that_are_missing(
     assert capsys.readouterr().err == (
         "halter-end-batch: server kept: not set: BETTERSTACK_API_TOKEN, BETTERSTACK_ZONE\n"
     )
+
+
+def test_the_command_deletes_a_linode_with_the_linode_token(
+    tmp_path: Path,
+    cloud_api: tuple[FakeCloud, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = cloud_api
+    fake.act_as_linode()
+    fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
+    monkeypatch.setattr("halter_harness.end_batch.LINODE_API", api)
+    monkeypatch.setenv("HALTER_CLOUD", "linode")
+    monkeypatch.setenv("LINODE_TOKEN", "made-up-linode-token")
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 0
+    assert capsys.readouterr().out == "halter-end-batch: jobs uploaded, server 66666666 deleted\n"
+    assert fake.requests == [
+        ("GET", "/v4/linode/instances?page_size=500", "Bearer made-up-linode-token"),
+        ("DELETE", "/v4/linode/instances/66666666", "Bearer made-up-linode-token"),
+    ]
+
+
+def test_the_command_names_the_linode_token_when_it_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("HALTER_CLOUD", "linode")
+    monkeypatch.setenv("HALTER_SERVER_NAME", NAME)
+    monkeypatch.delenv("LINODE_TOKEN", raising=False)
+
+    status = main([str(make_jobs(tmp_path, "checks-a"))])
+
+    assert status == 1
+    assert capsys.readouterr().err == "halter-end-batch: server kept: not set: LINODE_TOKEN\n"
 
 
 def test_the_command_names_the_vultr_key_when_it_is_missing(

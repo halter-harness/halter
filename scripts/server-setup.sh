@@ -48,12 +48,13 @@ export PATH="/root/.local/bin:/root/.cargo/bin:$PATH"
 if [ ! -s "$settings" ]; then
   mkdir -p "$settings_folder"
   chmod 700 "$settings_folder"
-  read -rp "Cloud this server runs on, vultr, scaleway or betterstack: " cloud
-  read -rp "This server's name (Vultr: its label) in the cloud's console: " name
+  read -rp "Cloud this server runs on, vultr, scaleway, betterstack or linode: " cloud
+  read -rp "This server's name (Vultr and Linode: its label) in the cloud's console: " name
   # Sandboxes run commands a model wrote on this machine, so the key kept here gets the fewest
   # rights each cloud allows: on Vultr a user whose only policy lists, reads and deletes
   # instances, and on Scaleway an application with only Elastic Metal rights. Better Stack has
-  # no token for servers alone, so its key is a team token, which reaches only one team.
+  # no token for servers alone, so its key is a team token, which reaches only one team. On
+  # Linode it is a personal access token with only Linodes read and write.
   case "$cloud" in
     vultr)
       read -rsp "API key of the Vultr user that only lists, reads and deletes instances (not shown): " key
@@ -73,6 +74,11 @@ SCW_SECRET_KEY=$key"
       echo
       settings_lines="BETTERSTACK_ZONE=$zone
 BETTERSTACK_API_TOKEN=$key"
+      ;;
+    linode)
+      read -rsp "Linode personal access token with only Linodes read/write (not shown): " key
+      echo
+      settings_lines="LINODE_TOKEN=$key"
       ;;
     *)
       echo "Unknown cloud: $cloud" >&2
