@@ -237,7 +237,7 @@ def _comparison_jobs(
     repository = experiments_dir.parent
     problems: list[str] = []
     arms = [
-        _arm(plan[name], name, plan["model"]["id"], repository, builds, problems)
+        _arm(plan[name], name, _arm_model_id(plan, name), repository, builds, problems)
         for name in ("baseline", "candidate")
     ]
     baseline, candidate = arms
@@ -299,6 +299,16 @@ def _benchmark_tasks(
     return found
 
 
+def _arm_model_id(plan: dict[str, Any], name: str) -> str:
+    """The model id an arm runs: a Halter candidate's own model when it names one, else the plan's.
+
+    The schema refuses a model table on a Halter baseline, so the plan's model is the
+    baseline's.
+    """
+    own = plan[name].get("model")
+    return own["id"] if isinstance(own, dict) else plan["model"]["id"]
+
+
 def _arm(
     arm: dict[str, Any],
     name: str,
@@ -347,7 +357,7 @@ def _halter_arm(
         problems.append(f"{name}: profile {profile_path} names no host for its model")
         return None
     if profile.get("model", {}).get("id") != model_id:
-        problems.append(f"{name}: profile {profile_path} names another model than the plan")
+        problems.append(f"{name}: profile {profile_path} names another model than {model_id!r}")
         return None
     return HalterArm(binaries=binaries, profile=profile_path, model_host=host)
 
