@@ -310,6 +310,24 @@ mod tests {
     }
 
     #[test]
+    fn files_beside_with_none_left_off_add_no_count() {
+        let question = Question::Command {
+            findings: vec![Finding::Grant {
+                name: "DEPLOY_TOKEN".to_owned(),
+            }],
+            script_files: Vec::new(),
+            changed_beside: vec!["lib/util.py".to_owned()],
+            more_changed_beside: 0,
+            runs_unshown_code: false,
+        };
+        assert_eq!(
+            approval_requested(&question),
+            "  needs a decision: asks for DEPLOY_TOKEN\n\
+             \x20 changed in this session beside them: lib/util.py\n"
+        );
+    }
+
+    #[test]
     fn a_command_question_names_each_finding_and_script_file_escaped() {
         let question = Question::Command {
             findings: vec![

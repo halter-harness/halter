@@ -408,6 +408,10 @@ mod tests {
             question(four[..3].to_vec(), &[], false).script_files.len(),
             3
         );
+        assert_eq!(
+            question(Vec::new(), &["lib/util.py"], false).script_files,
+            ["Changed in this session beside them: lib/util.py."]
+        );
     }
 
     #[test]

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use halter_core::approval::ScriptFile;
 use halter_core::sha256::sha256_hex;
 use halter_core::tool::script_read::{
-    CHANGED_BESIDE, LARGEST_SCRIPT, ReadScript, ScriptRequest, read_scripts,
+    CHANGED_BESIDE, LARGEST_SCRIPT, ReadScript, ScriptRequest, read_as_shown, read_scripts,
 };
 
 const NONE: [ReadScript; 0] = [];
@@ -247,4 +248,57 @@ fn at_most_five_files_beside_are_listed_in_order_and_none_outside_the_writable_f
     asked.writable = Some(vec![workspace.clone(), tool.clone()]);
     let read = read_scripts(&asked).expect("the files are read");
     assert_eq!(read.changed_beside, Vec::<String>::new());
+}
+
+/// The script file at `path` as a question about `bytes` would show it.
+fn shown(path: &str, bytes: &[u8]) -> ScriptFile {
+    ScriptFile {
+        path: path.to_owned(),
+        size: bytes.len() as u64,
+        sha256: sha256_hex(bytes),
+        changed_in_session: true,
+    }
+}
+
+#[test]
+fn a_script_is_read_back_only_while_it_holds_the_bytes_shown() {
+    let workspace = folder();
+    fs::write(workspace.join("run.sh"), "echo hi\n").unwrap();
+    assert_eq!(
+        read_as_shown(&workspace, &shown("run.sh", b"echo hi\n")),
+        Some(b"echo hi\n".to_vec())
+    );
+    // The same size with other bytes, and another size.
+    assert_eq!(
+        read_as_shown(&workspace, &shown("run.sh", b"echo no\n")),
+        None
+    );
+    assert_eq!(
+        read_as_shown(&workspace, &shown("run.sh", b"echo hi")),
+        None
+    );
+    assert_eq!(
+        read_as_shown(&workspace, &shown("gone.sh", b"echo hi\n")),
+        None
+    );
+}
+
+#[test]
+fn a_link_a_folder_or_a_named_pipe_is_never_read_back() {
+    let workspace = folder();
+    fs::write(workspace.join("real.sh"), "true\n").unwrap();
+    symlink(workspace.join("real.sh"), workspace.join("link.sh")).unwrap();
+    fs::create_dir(workspace.join("bin")).unwrap();
+    let made = Command::new("mkfifo")
+        .arg(workspace.join("pipe.sh"))
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success());
+    assert_eq!(
+        read_as_shown(&workspace, &shown("link.sh", b"true\n")),
+        None
+    );
+    assert_eq!(read_as_shown(&workspace, &shown("bin", b"")), None);
+    // Opening the pipe to read would wait for a writer that never comes.
+    assert_eq!(read_as_shown(&workspace, &shown("pipe.sh", b"")), None);
 }
