@@ -295,6 +295,7 @@ mod tests {
         assert_eq!(named("python3 -Xfrozen_modules=off job.py"), ["job.py"]);
         assert_eq!(named("bash -ei deploy.sh"), ["deploy.sh"]);
         assert_eq!(named("bash -o pipefail -x deploy.sh"), ["deploy.sh"]);
+        assert_eq!(named("bash -eo pipefail deploy.sh"), ["deploy.sh"]);
         assert_eq!(named("perl -we 'print 1' fix.pl"), NONE);
     }
 
