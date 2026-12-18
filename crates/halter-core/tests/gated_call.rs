@@ -1059,6 +1059,31 @@ async fn the_question_lists_files_changed_beside_a_script_and_project_code_it_ca
 }
 
 #[tokio::test]
+async fn project_code_is_noted_when_the_command_names_no_script_file() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Refuse, 600),
+        script(&["echo deploy && make release"]),
+    );
+    let (_, entries) = running.end().await;
+    let noted = entries.iter().any(|entry| {
+        matches!(
+            entry,
+            Entry::ApprovalRequested {
+                question: Question::Command {
+                    script_files,
+                    runs_unshown_code: true,
+                    ..
+                },
+                ..
+            } if script_files.is_empty()
+        )
+    });
+    assert!(noted, "{entries:?}");
+}
+
+#[tokio::test]
 async fn a_script_file_changed_after_the_question_refuses_the_call_before_it_starts() {
     let scratch = Scratch::new();
     let clock = clock();

@@ -452,6 +452,7 @@ mod tests {
             "ls -la",
             "python \"$SCRIPT\"",
             "makeself dist out.run",
+            "cd sub && ls -la",
         ] {
             assert!(!runs_unshown_code(command), "{command}");
         }
