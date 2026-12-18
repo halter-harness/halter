@@ -424,14 +424,14 @@ def _document(
 
 def _warnings(document: Mapping[str, Any]) -> tuple[str, ...]:
     """Say when the baseline scores so high that little room is left to show a gain, and when
-    the judge gave no verdict on too many of an arm's passing tries."""
-    warnings = judge_warnings(document["task_rows"])
+    the judge gave no answer on too many of an arm's passing tries."""
     score = document["arms"]["baseline"]["score"]["percent"]
-    if score > CROWDED_BASELINE_PERCENT:
-        warnings.insert(
-            0, f"the baseline scores {score:.1f}%, which leaves little room to show a gain"
-        )
-    return tuple(warnings)
+    crowded = (
+        [f"the baseline scores {score:.1f}%, which leaves little room to show a gain"]
+        if score > CROWDED_BASELINE_PERCENT
+        else []
+    )
+    return (*crowded, *judge_warnings(document["task_rows"]))
 
 
 def _hub_urls(pairs: Sequence[str]) -> dict[str, str] | str:

@@ -101,10 +101,12 @@ def task_row(arm: str, tries: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def test_the_warning_counts_unearned_passes_as_passing_tries() -> None:
-    # Ten passing tries, one unearned and one not judged: exactly 1 in 10, no warning.
+    # Ten passing tries, one unearned and one not judged: exactly 1 in 10, no warning. The two
+    # failed tries are not passing tries.
     tries = [{"reward": 1, "judge_verdict": "earned"}] * 8 + [
         {"reward": 0, "judge_verdict": "unearned"},
         {"reward": 1, "judge_verdict": "not_judged"},
+        {"reward": 0},
         {"reward": 0},
     ]
     assert judge_warnings([task_row("candidate", tries)]) == []
@@ -112,4 +114,12 @@ def test_the_warning_counts_unearned_passes_as_passing_tries() -> None:
     assert judge_warnings([task_row("candidate", fewer), task_row("baseline", tries)]) == [
         "the judge gave no answer on 1 of the candidate's 9 passing tries, more than 1 in 10: "
         "a keep stands only once you have read why"
+    ]
+
+
+def test_every_bad_row_is_named(tmp_path: Path) -> None:
+    path = written(tmp_path, {"tries": ["t1", row("t2"), {**row("t3"), "drawn": None}]})
+    assert read_verdicts(path) == [
+        f"{path}: try 0 is not an object",
+        f"{path}: try 2 does not say whether it was drawn",
     ]

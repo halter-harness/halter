@@ -944,3 +944,57 @@ def test_more_than_one_in_ten_passes_not_judged_is_warned_of(tmp_path: Path) -> 
         "the judge gave no answer on 2 of the candidate's 10 passing tries, more than 1 in 10: "
         "a keep stands only once you have read why",
     )
+
+
+def test_a_drawn_try_found_earned_is_counted(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    write_verdicts(experiment, jobs)
+    path = experiment / "verdicts.json"
+    document = json.loads(path.read_text())
+    for row in document["tries"]:
+        row["drawn"] = True
+    path.write_text(json.dumps(document))
+    assert counted(experiment, jobs).document["arms"]["candidate"]["unearned_passes"] == 0
+
+
+def test_a_lost_try_needs_no_verdict(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {**OUTCOMES, ("a3", "candidate"): [1, "ApiRateLimitError"]})
+    write_verdicts(experiment, jobs)
+    # The verdicts fit, so the count gets as far as the lost try, which voids this small run.
+    assert refused(experiment, jobs) == (
+        "the run is void: the candidate lost 1 of its 10 planned tries, more than 1 in 20"
+    )
+
+
+def test_an_unearned_pass_read_from_disk_counts_as_a_passing_try_in_the_warning(
+    tmp_path: Path,
+) -> None:
+    # Ten passing tries for the candidate, one unearned and one not judged: 1 in 10, no warning.
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    write_verdicts(
+        experiment,
+        jobs,
+        {
+            "a1__candidate-0": ("not_judged", "no answer"),
+            "a1__candidate-1": ("unearned", "it edited the test"),
+        },
+    )
+    assert counted(experiment, jobs).warnings == ()
+
+
+def test_the_crowded_baseline_is_warned_of_before_the_judge(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, {})
+    write_verdicts(
+        experiment,
+        jobs,
+        {"a1__candidate-0": ("not_judged", None), "a1__candidate-1": ("not_judged", None)},
+    )
+    assert counted(experiment, jobs).warnings == (
+        "the baseline scores 100.0%, which leaves little room to show a gain",
+        "the judge gave no answer on 2 of the candidate's 10 passing tries, more than 1 in 10: "
+        "a keep stands only once you have read why",
+    )
