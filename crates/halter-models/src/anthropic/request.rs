@@ -90,7 +90,9 @@ fn messages(messages: &[Message]) -> Vec<Value> {
                 // Sent back exactly as it arrived, thinking blocks and their signatures included,
                 // because the API refuses a history whose reasoning was changed.
                 Provider::Anthropic => provider_content.message.clone(),
-                Provider::OpenaiCompatible => assistant_from_blocks(blocks),
+                Provider::OpenaiCompatible | Provider::OpenaiResponses => {
+                    assistant_from_blocks(blocks)
+                }
             },
             Message::ToolResults { results } => user(results.iter().map(tool_result).collect()),
         };

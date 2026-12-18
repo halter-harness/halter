@@ -47,6 +47,8 @@ base_url = "https://api.deepseek.com"
 api_key_env = "DEEPSEEK_API_KEY"
 ```
 
+For an OpenAI model, use `provider = "openai-responses"`, which leaves `base_url` out to reach OpenAI's own API. Other hosts of that format, such as DeepSeek, name theirs.
+
 ```sh
 halter run "make the failing test pass" --profile profile.toml
 halter run - --profile profile.toml --output json < task.txt   # JSON lines, one per event

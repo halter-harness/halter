@@ -26,6 +26,8 @@ A measurement compares no two versions of Halter. It counts something over input
 cd python && uv run halter-check-experiments ../experiments
 ```
 
+A comparison names one model, and both arms run it. When the change is the model or the host that serves it, a Halter candidate names its own in a `[candidate.model]` table, and its profile must name that id. The baseline always runs the plan's model, and its profile's prices price both arms, so a cost difference comes from the tokens and the cache alone. The notes give each arm's real bill.
+
 ## The two splits
 
 A split file divides a task pool into a development split and a held-out split, drawn once with a recorded seed. The tasks of one project, or of one family of near-copies, always land in the same split, so a lesson learned on one can't reach a held-out twin. A task whose grader fails its own solution, or passes work left undone, is removed with its reason.

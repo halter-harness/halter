@@ -40,18 +40,14 @@
           "description": "What the change claims: a better score or a lower cost. Only that claim's keep rule can keep it."
         },
         "expected_effect_points": { "type": "number", "description": "Expected score change in percentage points, if there is a guess." },
-        "baseline": { "$ref": "#/$defs/arm" },
-        "candidate": { "$ref": "#/$defs/arm" },
-        "model": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["id", "provider", "snapshot"],
-          "properties": {
-            "id": { "type": "string", "minLength": 1, "description": "The model id exactly as sent to the provider." },
-            "provider": { "type": "string", "minLength": 1 },
-            "snapshot": { "type": "string", "minLength": 1, "description": "The snapshot the provider's own page named behind the id on the day the plan was written, since an alias can move." }
-          }
+        "baseline": {
+          "$ref": "#/$defs/arm",
+          "description": "The arm the candidate is measured against. A Halter baseline runs the plan's model, so it names none of its own.",
+          "if": { "properties": { "kind": { "const": "halter" } }, "required": ["kind"] },
+          "then": { "not": { "required": ["model"] } }
         },
+        "candidate": { "$ref": "#/$defs/arm" },
+        "model": { "$ref": "#/$defs/model", "description": "The model both arms run, unless a Halter candidate names its own." },
         "tasks": {
           "type": "object",
           "additionalProperties": false,
@@ -70,6 +66,16 @@
         "trial_cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most one trial may spend, given to Halter as its cost cap." }
       }
     },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "provider", "snapshot"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "The model id exactly as sent to the provider." },
+        "provider": { "type": "string", "minLength": 1 },
+        "snapshot": { "type": "string", "minLength": 1, "description": "The snapshot the provider's own page named behind the id on the day the plan was written, since an alias can move." }
+      }
+    },
     "arm": {
       "description": "A Halter build named by a full commit id and a profile, or another harness that Harbor ships an adapter for.",
       "type": "object",
@@ -84,7 +90,8 @@
             "properties": {
               "kind": { "const": "halter" },
               "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "A full commit id, since a branch name moves." },
-              "profile": { "type": "string", "minLength": 1, "description": "The profile file, relative to the repository's root." }
+              "profile": { "type": "string", "minLength": 1, "description": "The profile file, relative to the repository's root." },
+              "model": { "$ref": "#/$defs/model", "description": "A candidate's own model, when the change is the model or its host. Its profile must name this id." }
             }
           }
         },
