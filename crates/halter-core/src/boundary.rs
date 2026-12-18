@@ -37,7 +37,8 @@ pub struct Boundary {
     pub hidden: Vec<String>,
     /// The hosts a command may reach through the proxy, as the policy wrote them.
     pub allowed_hosts: Vec<String>,
-    /// Whether commands may reach the machine's own local ports, as a project table can allow.
+    /// Whether commands may reach the machine's own local ports directly, as a project table
+    /// can allow. An allowed host named exactly may still lead there through the proxy.
     pub loopback: bool,
     /// The user's and the project's rules, each with the file it came from.
     pub rules: Vec<BoundaryRule>,

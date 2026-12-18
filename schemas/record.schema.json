@@ -938,7 +938,7 @@
           }
         },
         "loopback": {
-          "description": "Whether commands may reach the machine's own local ports, as a project table can allow.",
+          "description": "Whether commands may reach the machine's own local ports directly, as a project table\ncan allow. An allowed host named exactly may still lead there through the proxy.",
           "type": "boolean"
         },
         "policy_files": {

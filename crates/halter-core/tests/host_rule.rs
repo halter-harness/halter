@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use halter_core::host_rule::{BadHost, HostRule};
 use halter_core::network_use::HostRefusal;
-use halter_core::public_address::is_public;
+use halter_core::public_address::{is_on_a_private_network, is_public};
 use halter_core::request_target::{
     CONNECT_PORT, PLAIN_PORT, Target, TargetError, TargetHost, connect_target, plain_target,
 };
@@ -164,16 +164,67 @@ async fn an_address_in_an_odd_form_is_still_an_address() {
 }
 
 #[tokio::test]
-async fn a_name_with_any_address_that_is_not_public_is_refused() {
-    let rule = rule(&["example.com"], &[]);
+async fn a_name_under_an_allowed_domain_with_any_address_that_is_not_public_is_refused() {
+    let rule = rule(&["*.example.com"], &[]);
     for answer in [
         &["127.0.0.1"][..],
         &[PUBLIC, "10.1.2.3"],
         &["::ffff:169.254.169.254"],
     ] {
-        let (result, _) = check(&rule, &connect("example.com:443"), answer).await;
+        let (result, _) = check(&rule, &connect("api.example.com:443"), answer).await;
         assert_eq!(result, Err(HostRefusal::PrivateAddress), "{answer:?}");
     }
+}
+
+#[tokio::test]
+async fn a_name_allowed_exactly_may_lead_to_this_machine_or_a_private_network() {
+    let rule = rule(&["registry.internal:8080", "localhost:3000"], &[]);
+    for (target, answer) in [
+        ("registry.internal:8080", &["172.18.0.3"][..]),
+        ("registry.internal:8080", &["10.1.2.3", PUBLIC]),
+        ("registry.internal:8080", &["100.64.0.9"]),
+        ("registry.internal:8080", &["fd12:3456::7"]),
+        ("registry.internal:8080", &["::ffff:192.168.1.5"]),
+        ("localhost:3000", &["127.0.0.1", "::1"]),
+    ] {
+        let (result, _) = check(&rule, &connect(target), answer).await;
+        assert_eq!(
+            result,
+            Ok(SocketAddr::new(address(answer[0]), connect(target).port)),
+            "{target} {answer:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_name_allowed_exactly_never_leads_to_a_link_local_metadata_or_odd_address() {
+    let rule = rule(&["registry.internal"], &[]);
+    for answer in [
+        &["169.254.169.254"][..],
+        &["172.18.0.3", "100.100.100.200"],
+        &["fd00:ec2::254"],
+        &["fd00:ec2::23"],
+        &["fd20:ce::254"],
+        &["::ffff:100.100.100.200"],
+        &["fe80::1"],
+        &["0.0.0.0"],
+        &["224.0.0.1"],
+        &["168.63.129.16"],
+    ] {
+        let (result, _) = check(&rule, &connect("registry.internal:443"), answer).await;
+        assert_eq!(result, Err(HostRefusal::PrivateAddress), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_allowed_exactly_on_one_port_reaches_a_private_address_only_there() {
+    let rule = rule(&["registry.internal:8080", "*.internal"], &[]);
+
+    let (other_port, _) = check(&rule, &connect("registry.internal:443"), &["10.0.0.5"]).await;
+    let (named_port, _) = check(&rule, &connect("registry.internal:8080"), &["10.0.0.5"]).await;
+
+    assert_eq!(other_port, Err(HostRefusal::PrivateAddress));
+    assert_eq!(named_port, Ok(SocketAddr::new(address("10.0.0.5"), 8080)));
 }
 
 #[tokio::test]
@@ -402,6 +453,61 @@ async fn a_host_allowed_later_is_let_through_unless_a_refused_host_names_it() {
 
     assert_eq!(allowed, Ok(SocketAddr::new(address(PUBLIC), 443)));
     assert_eq!(blocked, Err(HostRefusal::Rule));
+}
+
+#[tokio::test]
+async fn a_host_allowed_later_never_leads_to_a_private_network() {
+    let mut rule = rule(&[], &[]);
+    rule.allow("registry.internal").unwrap();
+
+    let (result, _) = check(&rule, &connect("registry.internal:443"), &["10.0.0.5"]).await;
+
+    assert_eq!(result, Err(HostRefusal::PrivateAddress));
+}
+
+#[test]
+fn this_machine_and_private_networks_are_told_apart_from_other_addresses() {
+    for text in [
+        "127.0.0.1",
+        "127.8.8.8",
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.1.1",
+        "100.64.0.1",
+        "100.127.255.255",
+        "::1",
+        "fc00::1",
+        "fdff::1",
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+    ] {
+        assert!(is_on_a_private_network(address(text)), "{text}");
+    }
+    for text in [
+        "100.100.100.200",
+        "::ffff:100.100.100.200",
+        "fd00:ec2::254",
+        "fd00:ec2::23",
+        "fd20:ce::254",
+        "169.254.169.254",
+        "fe80::1",
+        "0.0.0.0",
+        "::",
+        "0.1.2.3",
+        "224.0.0.1",
+        "240.0.0.1",
+        "100.63.255.255",
+        "100.128.0.1",
+        "172.32.0.1",
+        "168.63.129.16",
+        "192.0.0.192",
+        "8.8.8.8",
+        "fe00::1",
+        "ff02::1",
+    ] {
+        assert!(!is_on_a_private_network(address(text)), "{text}");
+    }
 }
 
 #[tokio::test]
