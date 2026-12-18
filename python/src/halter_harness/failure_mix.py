@@ -170,7 +170,8 @@ def count_session(lines: Sequence[dict[str, Any]], failed: bool) -> Counter[str]
 
 def _after_guards(lines: Sequence[dict[str, Any]]) -> Counter[str]:
     """Count each guard message by what the model did after it, until its prompt ended: no
-    further call, only calls that write no file, or at least one call that writes one."""
+    further call, only calls that changed no file, or at least one call that wrote one and
+    completed. A write that failed, or that the boundary refused, changed nothing."""
     counts: Counter[str] = Counter()
     for at, line in enumerate(lines):
         if line.get("type") != "guard_message":
@@ -192,7 +193,10 @@ def _after_guards(lines: Sequence[dict[str, Any]]) -> Counter[str]:
 
 
 def _writes(call: _Call) -> bool:
-    """Whether a call writes a file: any edit call, or a shell command with a write route."""
+    """Whether a call wrote a file: an edit, or a shell command with a write route, that
+    completed."""
+    if _status(call) != "completed":
+        return False
     if call.name == "edit":
         return True
     command = call.input.get("command") if isinstance(call.input, dict) else None

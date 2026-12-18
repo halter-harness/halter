@@ -600,6 +600,15 @@ def test_each_guard_message_is_counted_by_what_the_model_did_until_its_prompt_en
     assert edited["after_guard_changes"] == 1
 
 
+@pytest.mark.parametrize("status", ["failed", "rejected", "refused", None])
+def test_a_write_that_did_not_complete_after_a_guard_message_changed_nothing(
+    status: str | None,
+) -> None:
+    result = [finished("a", status=status, output="old_text was not found in a.py")]
+    after = counted(reply(text("done")), guard(), reply(edit("a")), *(result if status else []))
+    assert (after["after_guard_changes"], after["after_guard_reading_only"]) == (0, 1)
+
+
 def test_calls_before_a_guard_message_or_after_its_prompt_ended_are_not_its() -> None:
     lines = [
         started(),
