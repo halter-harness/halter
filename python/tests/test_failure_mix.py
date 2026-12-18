@@ -612,6 +612,7 @@ def test_a_write_that_did_not_complete_after_a_guard_message_changed_nothing(
 def test_calls_before_a_guard_message_or_after_its_prompt_ended_are_not_its() -> None:
     lines = [
         started(),
+        reply(text("reading the task")),
         reply(edit("a")),
         finished("a"),
         reply(text("done")),
@@ -631,3 +632,29 @@ def test_a_session_with_no_guard_message_counts_none() -> None:
     counts = counted(reply(text("done")))
     assert counts["guard_messages"] == 0
     assert counts["after_guard_no_call"] == 0
+
+
+def test_guard_messages_read_from_disk_are_counted(tmp_path: Path) -> None:
+    done = reply(text("done"))
+    after_guard = {
+        "t1": [reply(edit("a")), finished("a"), done, ended()],
+        "t2": [reply(shell("a", "cat > a.py <<EOF\nx = 1\nEOF")), finished("a"), done, ended()],
+        "t3": [
+            done,
+            ended(),
+            {"type": "prompt_started", "prompt": 2, "text": "now tidy"},
+            reply(edit("b")),
+            finished("b"),
+            ended(),
+        ],
+    }
+    job = job_with(tmp_path, dict.fromkeys(after_guard, 0))
+    for name, rest in after_guard.items():
+        (record,) = (job / name / "agent").glob("halter/*/record.jsonl")
+        lines = [started("model-a"), done, guard(), *rest]
+        record.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    found = [
+        (item.counts["after_guard_changes"], item.counts["after_guard_no_call"])
+        for item in read_sessions([job])
+    ]
+    assert found == [(1, 0), (1, 0), (0, 1)]
