@@ -6,7 +6,8 @@
 #   scripts/run-batch.sh experiments/<experiment folder> [more experiment folders]
 #
 # The experiments run one after another, in the order given. For a comparison it first builds each Halter commit the plan names as a static binary, downloads
-# the datasets of its split file, and starts Phoenix, which files every trial as it ends. The jobs
+# the datasets of its split file, asks for each model key its profiles read that this server
+# doesn't hold yet, and starts Phoenix, which files every trial as it ends. The jobs
 # are planned here, so a plan that can't run is refused before anything starts. Phoenix listens
 # only on this machine: see it with `ssh -L 6006:localhost:6006 root@<server>`, then open
 # http://localhost:6006. Harbor stops a job when Phoenix fails part way, and the job's resume runs
@@ -71,18 +72,38 @@ download_dataset() {
   mv "$folder.partial" "$folder"
 }
 
-# The builds and task folders a comparison needs, as halter-plan-jobs options in fetched_options.
-fetch_inputs() {
-  local needs kind first second third
-  fetched_options=()
-  needs="$(cd "$repo/python" && uv run python -m halter_harness.batch_inputs "$1")"
-  # Only a comparison calls a model, and with no key every one of its trials would fail.
-  if [ -n "$needs" ] && [ ! -s "$model_settings" ]; then
-    echo "No model key in $model_settings: run scripts/server-setup.sh again" >&2
+# A key an arm reads, asked for without showing it when this server doesn't hold it yet, and kept
+# in model.env for later batches. An arm can't be handed the cloud's key, since only
+# halter-end-batch may read that.
+ask_for_key() {
+  local variable="$1" value
+  if [ -s "$settings" ] && grep -q "^$variable=" "$settings"; then
+    echo "An arm reads its key from $variable, which holds this server's cloud key" >&2
     exit 1
   fi
+  if [ -s "$model_settings" ] && grep -q "^$variable=" "$model_settings"; then
+    return
+  fi
+  read -rsp "$variable, kept on this server for these runs only (not shown): " value </dev/tty
+  echo
+  if [ -z "$value" ]; then
+    echo "No value given for $variable" >&2
+    exit 1
+  fi
+  (
+    umask 077
+    printf '%s=%s\n' "$variable" "$value" >>"$model_settings"
+  )
+}
+
+# The builds and task folders one experiment's needs name, made or downloaded, as
+# halter-plan-jobs options in fetched_options. Its keys were asked for before.
+fetch_inputs() {
+  local needs="$1" kind first second third
+  fetched_options=()
   while read -r kind first second third; do
     case "$kind" in
+      key) ;;
       build)
         build_halter "$first"
         ;;
@@ -103,13 +124,23 @@ fetch_inputs() {
 }
 
 # Each job's run line, then its resume line, as halter-plan-jobs prints them, for every
-# experiment in turn.
+# experiment in turn. Every experiment's keys are asked for first, so nobody is left waiting on a
+# question once the builds have started.
 plan_batch() {
-  local experiment planned
+  local experiment planned kind first
+  local -A needs_of
   mkdir -p "$(dirname "$commands_file")"
   : >"$commands_file"
   for experiment in "$@"; do
-    fetch_inputs "$experiment"
+    needs_of[$experiment]="$(cd "$repo/python" && uv run python -m halter_harness.batch_inputs "$experiment")"
+    while read -r kind first _; do
+      if [ "$kind" = key ]; then
+        ask_for_key "$first"
+      fi
+    done <<<"${needs_of[$experiment]}"
+  done
+  for experiment in "$@"; do
+    fetch_inputs "${needs_of[$experiment]}"
     planned="$(cd "$repo/python" && uv run halter-plan-jobs "$experiment" "${fetched_options[@]}")"
     sed -n 's/^  \(run\|resume\): *//p' <<<"$planned" >>"$commands_file"
   done
@@ -164,11 +195,14 @@ start_phoenix() {
   fi
 }
 
-# halter-end-batch keeps the server, and uploads nothing, while any job file holds the model key.
-key_search=()
-if [ -s "$model_settings" ]; then
-  key_search=(--secret-settings "$model_settings")
-fi
+# halter-end-batch keeps the server, and uploads nothing, while any job file holds a model key.
+# Set once the keys are asked for, so a key given for this batch is searched for too.
+set_key_search() {
+  key_search=()
+  if [ -s "$model_settings" ]; then
+    key_search=(--secret-settings "$model_settings")
+  fi
+}
 
 # At the deadline the batch may still be writing job files. It and every trial's sandbox are
 # stopped first, so nothing changes between halter-end-batch's key search and its uploads. The
@@ -222,6 +256,7 @@ run_batch() {
 }
 
 if [ "${HALTER_BATCH_UNIT:-}" = 1 ]; then
+  set_key_search
   run_batch
   exit
 fi
@@ -238,5 +273,6 @@ if [ "${#experiments[@]}" -eq 0 ]; then
   exit 1
 fi
 plan_batch "${experiments[@]}"
+set_key_search
 start_phoenix
 start_batch "${experiments[@]}"
