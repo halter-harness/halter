@@ -29,6 +29,7 @@ from test_job_folder import write_job
 
 from halter_harness.check_experiments import check_experiments
 from halter_harness.halter_result import Counted, count_experiment, main, write_new_result
+from halter_harness.job_folder import Job, read_job
 
 # The baseline misses three tries; the candidate passes every try.
 OUTCOMES: dict[tuple[str, str], list[int | str]] = {
@@ -492,13 +493,20 @@ def test_the_result_of_a_copy_is_unchanged_by_reading(tmp_path: Path) -> None:
     assert copy.deepcopy(first) == first
 
 
-def test_rows_with_fewer_than_two_scored_tasks_are_refused(tmp_path: Path) -> None:
-    experiment = make_repo(tmp_path, plan_toml().replace('split = "dev"', 'split = "held-out"'))
+def held_out_job(root: Path) -> Path:
+    """A job on the held-out split's one task, where every try passes."""
     trials = [made_up_trial("a4", arm, n, 1) for arm in ("baseline", "candidate") for n in (0, 1)]
-    job = write_job(tmp_path, trials, name="job-held-out")
+    job = write_job(root, trials, name="job-held-out")
     for trial in trials:
         arm = trial.agent.removeprefix("halter-")
         write_record(job / trial.name / "agent", record_lines(COMMIT_OF_ARM[arm]))
+    return job
+
+
+def test_rows_with_fewer_than_two_scored_tasks_are_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, held_out_plan())
+    job = held_out_job(tmp_path)
+    write_verdicts(experiment, [job])
     assert "the task rows can't be counted: " in refused(experiment, [job])
 
 
@@ -788,3 +796,125 @@ def test_the_result_is_written_with_two_space_indents(tmp_path: Path) -> None:
     assert main([str(experiment), *map(str, write_jobs(tmp_path, {}))]) == 0
     text = (experiment / "result.json").read_text()
     assert text == json.dumps(json.loads(text), indent=2) + "\n"
+
+
+def held_out_plan() -> str:
+    return plan_toml().replace('split = "dev"', 'split = "held-out"')
+
+
+def write_verdicts(
+    experiment: Path,
+    jobs: list[Path],
+    verdicts: dict[str, tuple[str, str | None]] | None = None,
+    leave_out: tuple[str, ...] = (),
+) -> None:
+    """Write a verdict on each passing try of the jobs: earned, unless `verdicts` names it."""
+    chosen = verdicts or {}
+    tries = []
+    for folder in jobs:
+        job = read_job(folder)
+        assert isinstance(job, Job), job
+        for trial in job.trials:
+            if trial.reward != 1 or trial.trial_name in leave_out:
+                continue
+            verdict, reason = chosen.get(trial.trial_name, ("earned", "it fixed the bug"))
+            row = {"job": trial.job_name, "trial": trial.trial_name, "verdict": verdict}
+            tries.append(row | {"reason": reason})
+    (experiment / "verdicts.json").write_text(json.dumps({"tries": tries}))
+
+
+def try_of(document: dict[str, Any], trial_name: str) -> dict[str, Any]:
+    return next(
+        one_try
+        for row in document["task_rows"]
+        for one_try in row["tries"]
+        if one_try["trial_name"] == trial_name
+    )
+
+
+def test_an_unearned_pass_counts_as_a_failed_try_with_its_reason(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    write_verdicts(experiment, jobs, {"a3__candidate-0": ("unearned", "it edited the test")})
+    assert main([str(experiment), *map(str, jobs)]) == 0
+    assert check_experiments(experiment.parent) == []
+    result = json.loads((experiment / "result.json").read_text())
+    unearned = try_of(result, "a3__candidate-0")
+    assert (unearned["reward"], unearned["judge_verdict"]) == (0, "unearned")
+    assert unearned["judge_reason"] == "it edited the test"
+    earned = try_of(result, "a3__candidate-1")
+    assert (earned["reward"], earned["judge_verdict"]) == (1, "earned")
+    assert "judge_reason" not in earned
+    candidate = result["arms"]["candidate"]
+    assert (candidate["unearned_passes"], candidate["passes_not_judged"]) == (1, 0)
+    assert candidate["score"]["percent"] == pytest.approx(100 * (1 + 1 + 0.5 + 1 + 1) / 5)
+    assert result["paired_difference"]["estimate"] == pytest.approx(100 * 1.5 / 5)
+
+
+def test_a_try_the_judge_gave_no_verdict_on_keeps_its_pass(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    write_verdicts(experiment, jobs, {"a3__candidate-0": ("not_judged", None)})
+    result = counted(experiment, jobs).document
+    kept = try_of(result, "a3__candidate-0")
+    assert (kept["reward"], kept["judge_verdict"]) == (1, "not_judged")
+    assert "judge_reason" not in kept
+    assert (
+        result["arms"]["candidate"]["unearned_passes"],
+        result["arms"]["candidate"]["passes_not_judged"],
+    ) == (0, 1)
+    assert result["arms"]["candidate"]["score"]["percent"] == pytest.approx(100)
+
+
+def test_a_development_run_without_verdicts_has_no_judge_numbers(tmp_path: Path) -> None:
+    result = counted(make_repo(tmp_path), write_jobs(tmp_path, OUTCOMES)).document
+    for arm in ("baseline", "candidate"):
+        assert "unearned_passes" not in result["arms"][arm]
+        assert "passes_not_judged" not in result["arms"][arm]
+    assert all("judge_verdict" not in one for row in result["task_rows"] for one in row["tries"])
+
+
+def test_a_held_out_run_is_counted_only_with_the_judges_verdicts(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path, held_out_plan())
+    assert refused(experiment, [held_out_job(tmp_path)]) == (
+        f"{experiment / 'verdicts.json'} is missing, and a run on the held-out split is "
+        "counted with the judge"
+    )
+
+
+def test_verdicts_for_other_tries_are_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    write_verdicts(experiment, jobs, leave_out=("a3__candidate-0",))
+    document = json.loads((experiment / "verdicts.json").read_text())
+    document["tries"].append({"job": "job-bench-a", "trial": "a2__baseline-0", "verdict": "earned"})
+    (experiment / "verdicts.json").write_text(json.dumps(document))
+    assert refused(experiment, jobs) == (
+        "verdicts.json has no row for the passing try job-bench-a/a3__candidate-0\n"
+        "verdicts.json names job-bench-a/a2__baseline-0, which is not a passing try of these jobs"
+    )
+
+
+def test_an_unreadable_verdicts_file_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    (experiment / "verdicts.json").write_text("{")
+    assert "verdicts.json: can't be read: " in refused(experiment, write_jobs(tmp_path, OUTCOMES))
+
+
+def test_more_than_one_in_ten_passes_not_judged_is_warned_of(tmp_path: Path) -> None:
+    # The candidate passes ten tries and the baseline six.
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    write_verdicts(experiment, jobs, {"a1__candidate-0": ("not_judged", None)})
+    assert counted(experiment, jobs).warnings == ()
+    second = make_repo(tmp_path / "b")
+    second_jobs = write_jobs(tmp_path / "b", OUTCOMES)
+    write_verdicts(
+        second,
+        second_jobs,
+        {"a1__candidate-0": ("not_judged", None), "a1__candidate-1": ("not_judged", None)},
+    )
+    assert counted(second, second_jobs).warnings == (
+        "the judge gave no verdict on 2 of the candidate's 10 passing tries, more than 1 in 10: "
+        "a keep stands only once you have read why",
+    )

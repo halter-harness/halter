@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from halter_harness.cost_per_solve import cost_per_solve
+from halter_harness.judged_passes import NOT_JUDGED, UNEARNED
 from halter_harness.paired_tasks import Arm, PairedTask, pass_rate, rewards
 from halter_harness.student_t import t_interval
 
@@ -94,3 +95,13 @@ def _share_percent(
 ) -> float:
     """Return the percent of scored tasks whose graded rewards pass the test `solved`."""
     return 100 * sum(solved(rewards(task.tries(arm))) for task in scored) / len(scored)
+
+
+def judge_card(tasks: Sequence[PairedTask], arm: Arm) -> dict[str, Any]:
+    """Return the judge's counts for an arm: the passes it found unearned, which count as failed
+    tries, and the passing tries it gave no verdict on. Empty when no try holds a verdict."""
+    tries = [one_try for task in tasks for one_try in task.tries(arm)]
+    verdicts = Counter(one_try["judge_verdict"] for one_try in tries if "judge_verdict" in one_try)
+    if not verdicts:
+        return {}
+    return {"unearned_passes": verdicts[UNEARNED], "passes_not_judged": verdicts[NOT_JUDGED]}

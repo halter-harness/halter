@@ -372,6 +372,52 @@ def test_lost_try_passes(experiments: Path):
     assert check_experiments(experiments) == []
 
 
+def judge_first_try(experiments: Path, **fields: object) -> list[str]:
+    """Give the first try the judge's fields, count the result again and return its problems."""
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    result["task_rows"][0]["tries"][0].update(fields)
+    path.write_text(json.dumps(result))
+    recount(experiments)
+    return check_experiments(experiments)
+
+
+def test_an_unearned_pass_counted_as_failed_with_its_reason_passes(experiments: Path):
+    found = judge_first_try(
+        experiments, reward=0, judge_verdict="unearned", judge_reason="it edited the test"
+    )
+    assert found == []
+    result = json.loads((experiments / NAME / "result.json").read_text())
+    arm = result["task_rows"][0]["arm"]
+    assert result["arms"][arm]["unearned_passes"] == 1
+    assert result["arms"][arm]["passes_not_judged"] == 0
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"reward": 1, "judge_verdict": "unearned", "judge_reason": "it edited the test"},
+        {"reward": 0, "judge_verdict": "unearned"},
+        {"reward": 1, "judge_verdict": "earned", "judge_reason": "it ran the tests"},
+        {"reward": 1, "judge_reason": "it ran the tests"},
+        {"reward": 1, "judge_verdict": "probably"},
+    ],
+)
+def test_a_judged_try_of_the_wrong_shape_is_reported(experiments: Path, fields: dict[str, object]):
+    assert any(
+        "task_rows/0/tries/0" in problem for problem in judge_first_try(experiments, **fields)
+    )
+
+
+def test_a_lost_try_with_a_verdict_is_reported(experiments: Path):
+    path = experiments / NAME / "result.json"
+    result = json.loads(path.read_text())
+    del result["task_rows"][0]["tries"][0]["reward"]
+    path.write_text(json.dumps(result))
+    found = judge_first_try(experiments, lost_class="ApiRateLimitError", judge_verdict="earned")
+    assert any("task_rows/0/tries/0" in problem for problem in found)
+
+
 def test_reward_other_than_pass_or_fail_is_reported(experiments: Path):
     edit_result(experiments, ["task_rows", 0, "tries", 0, "reward"], 0.5)
     assert "task_rows/0/tries/0" in problems_of(experiments)
