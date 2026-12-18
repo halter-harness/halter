@@ -26,8 +26,17 @@ from halter_harness.check_experiments import (
     load_validators,
     schema_errors,
 )
+from halter_harness.decision import Split
 from halter_harness.job_folder import Job, read_job
 from halter_harness.job_trials import SortedTrials, sorted_trials
+from halter_harness.judge_verdicts import (
+    VERDICTS_NAME,
+    JudgedTry,
+    judge_warnings,
+    judged_row,
+    read_verdicts,
+    verdict_problems,
+)
 from halter_harness.merged_plan import MAIN_BRANCH, merged_copy
 from halter_harness.paired_tasks import Arm
 from halter_harness.planned_tasks import planned_tasks
@@ -95,10 +104,13 @@ def count_experiment(
     trials = sorted_trials(jobs, tasks, _agent_arms(read.plan), read.plan["tries_per_task"])
     if isinstance(trials, list):
         return trials
+    verdicts = _read_verdicts(experiment, read.plan, trials)
+    if isinstance(verdicts, list):
+        return verdicts
     readings = _read_arms(trials, read)
     if isinstance(readings, list):
         return readings
-    rows = _task_rows(trials, readings, read)
+    rows = _task_rows(trials, readings, read, verdicts)
     void = _void_reasons(rows)
     if void:
         return void
@@ -288,16 +300,43 @@ def _read_arms(trials: SortedTrials, read: _Plan) -> dict[Arm, ArmReading] | lis
     return problems or readings
 
 
+def _read_verdicts(
+    experiment: Path, plan: Mapping[str, Any], trials: SortedTrials
+) -> dict[tuple[str, str], JudgedTry] | list[str]:
+    """Read the judge's verdicts on the run's passing tries, or say why they can't be used.
+
+    A run on the held-out split needs them, since the judge runs at each confirm. A run on the
+    development split is counted without them when the folder holds none.
+    """
+    path = experiment / VERDICTS_NAME
+    if not path.exists():
+        if plan["tasks"]["split"] == Split.HELD_OUT:
+            return [f"{path} is missing, and a run on the held-out split is counted with the judge"]
+        return {}
+    verdicts = read_verdicts(path)
+    if isinstance(verdicts, list):
+        return verdicts
+    every_trial = [trial for found in trials.by_task_and_arm.values() for trial in found]
+    return verdict_problems(every_trial, verdicts) or verdicts
+
+
 def _task_rows(
-    trials: SortedTrials, readings: Mapping[Arm, ArmReading], read: _Plan
+    trials: SortedTrials,
+    readings: Mapping[Arm, ArmReading],
+    read: _Plan,
+    verdicts: Mapping[tuple[str, str], JudgedTry],
 ) -> list[dict[str, Any]]:
-    """Return a row for each task and arm, its tries in Harbor's trial-name order."""
+    """Return a row for each task and arm, its tries in Harbor's trial-name order, with the
+    judge's verdict on each passing try that has one."""
     rows = []
     for (task, arm), found in trials.by_task_and_arm.items():
         marks = (*HARBOR_SOURCE_MARKS, *_dataset_names(read.split_file, task.benchmark))
         records = readings[arm].records
         tries = [
-            try_row(trial, records.get(trial.trial_name), read.prices, marks)
+            judged_row(
+                try_row(trial, records.get(trial.trial_name), read.prices, marks),
+                verdicts.get((trial.job_name, trial.trial_name)),
+            )
             for trial in sorted(found, key=lambda trial: trial.trial_name)
         ]
         rows.append(
@@ -384,11 +423,15 @@ def _document(
 
 
 def _warnings(document: Mapping[str, Any]) -> tuple[str, ...]:
-    """Say when the baseline scores so high that little room is left to show a gain."""
+    """Say when the baseline scores so high that little room is left to show a gain, and when
+    the judge gave no answer on too many of an arm's passing tries."""
     score = document["arms"]["baseline"]["score"]["percent"]
-    if score > CROWDED_BASELINE_PERCENT:
-        return (f"the baseline scores {score:.1f}%, which leaves little room to show a gain",)
-    return ()
+    crowded = (
+        [f"the baseline scores {score:.1f}%, which leaves little room to show a gain"]
+        if score > CROWDED_BASELINE_PERCENT
+        else []
+    )
+    return (*crowded, *judge_warnings(document["task_rows"]))
 
 
 def _hub_urls(pairs: Sequence[str]) -> dict[str, str] | str:

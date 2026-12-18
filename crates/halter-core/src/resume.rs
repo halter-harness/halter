@@ -25,8 +25,8 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, Parts, Review, SessionError, SessionHandle, StartingCall, boundary_with_sandbox,
-    end_after, gate_environment, granted_uses, hidden_keys, os_sandbox, review_setup, spawn,
-    workspace_folder,
+    checks_finish, end_after, gate_environment, granted_uses, hidden_keys, os_sandbox,
+    review_setup, spawn, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -212,6 +212,8 @@ where
         clock: setup.clock,
         model,
         review,
+        // `halter resume` runs headless, whatever mode line 0 names.
+        finish_check: checks_finish(&manifest.profile),
     };
     Ok(spawn(parts, move |mut session| async move {
         session.resume(resumed, step).await
@@ -393,6 +395,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                 line.entry,
                 Entry::SessionResumed { .. }
                     | Entry::UserMessage { .. }
+                    | Entry::GuardMessage { .. }
                     | Entry::ContextCleared { .. }
             )
         })
@@ -426,14 +429,19 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     step_in_prompt(number, &lines[start..], message_unseen, can_clear)
 }
 
-/// Whether a user's message was written after the last model call started, so the model has
-/// not seen it.
+/// Whether a user's or a guard's message was written after the last model call started, so the
+/// model has not seen it.
 fn message_unseen(lines: &[Line]) -> bool {
     lines
         .iter()
         .rev()
         .take_while(|line| !matches!(line.entry, Entry::TurnStarted { .. }))
-        .any(|line| matches!(line.entry, Entry::UserMessage { .. }))
+        .any(|line| {
+            matches!(
+                line.entry,
+                Entry::UserMessage { .. } | Entry::GuardMessage { .. }
+            )
+        })
 }
 
 /// The next step inside an unfinished prompt, from its lines, `prompt_started` first.
@@ -511,6 +519,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }
         | Entry::UserMessage { .. }
+        | Entry::GuardMessage { .. }
         | Entry::TurnStarted { .. }
         | Entry::AssistantMessage { .. }
         | Entry::ToolCallStarted { .. }
@@ -1171,6 +1180,52 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn guard_message() -> Entry {
+        Entry::GuardMessage {
+            prompt: 1,
+            guard: crate::event::Guard::FinishCheck,
+            text: "check the work against the task".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_record_that_ends_right_after_a_guard_message_resumes_with_the_call_it_was_due() {
+        let answer = || reply(StopReason::EndTurn, &[]);
+        assert!(matches!(
+            step(vec![prompt(1), turn(1), answer(), guard_message()]),
+            Step::CallModel { prompt: 1, turn: 2 }
+        ));
+        // Once the call after it started, the model has seen it, and an answer ends the prompt.
+        assert!(matches!(
+            step(vec![
+                prompt(1),
+                turn(1),
+                answer(),
+                guard_message(),
+                turn(2),
+                answer()
+            ]),
+            Step::EndPrompt {
+                end: EndReason::Completed,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_guard_message_between_a_call_and_its_result_does_not_upset_the_pairing() {
+        let entries = vec![
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["a", "b"]),
+            intent("a"),
+            guard_message(),
+            result("a"),
+            intent("b"),
+        ];
+        assert_eq!(open_calls(step(entries)), (Some("b".to_owned()), vec![]));
     }
 
     #[test]

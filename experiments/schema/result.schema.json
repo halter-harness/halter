@@ -328,10 +328,14 @@
           "description": "Halter only: trials by the end reason of their record.",
           "additionalProperties": { "$ref": "#/$defs/count" }
         },
+        "tries_with_a_guard_message": { "$ref": "#/$defs/count", "description": "Halter only: tries in which a guard wrote a message. Left out when the rows don't count guard messages." },
         "ended_at_task_time_limit": { "$ref": "#/$defs/count" },
         "source_fetches": { "$ref": "#/$defs/count", "description": "Trials whose commands name the benchmark's repository or Harbor Hub." },
         "patches_not_applied": { "$ref": "#/$defs/count", "description": "Tries whose commits the grader could not apply." },
-        "median_minutes": { "type": "number", "minimum": 0 }
+        "median_minutes": { "type": "number", "minimum": 0 },
+        "unearned_passes": { "$ref": "#/$defs/count", "description": "Only when the judge ran: the passes it found unearned, which count as failed tries." },
+        "passes_not_judged": { "$ref": "#/$defs/count", "description": "Only when the judge ran: the passing tries it gave no answer on." },
+        "passes_not_chosen": { "$ref": "#/$defs/count", "description": "Only when the judge ran: the passing tries its draw left out, when it could not pay for all." }
       }
     },
     "task_row": {
@@ -359,16 +363,23 @@
         "error_class": { "type": "string", "minLength": 1, "description": "The Harbor error class of a graded try that ended in one, such as a crash." },
         "end_reason": { "type": "string", "minLength": 1, "description": "Halter only: the end reason of the record's last prompt." },
         "refused_calls": { "$ref": "#/$defs/count", "description": "Halter only: the calls the session's boundary refused, by a rule, a setting or a no." },
+        "guard_messages": { "$ref": "#/$defs/count", "description": "Halter only: the messages a guard wrote in the session." },
         "tokens": { "$ref": "#/$defs/tokens", "description": "Left out when the trial has no token counts." },
         "cost_usd": { "type": "number", "minimum": 0 },
         "minutes": { "type": "number", "minimum": 0 },
         "fetched_task_source": { "type": "boolean" },
-        "patch_applied": { "type": "boolean", "description": "Only for a benchmark that grades the agent's commits as a patch." }
+        "patch_applied": { "type": "boolean", "description": "Only for a benchmark that grades the agent's commits as a patch." },
+        "judge_verdict": { "enum": ["earned", "unearned", "not_judged", "not_chosen"], "description": "The judge's verdict on a try the grader passed: not_judged when it gave no answer, not_chosen when its draw left the try out. An unearned pass counts as a failed try." },
+        "judge_reason": { "type": "string", "minLength": 1, "description": "Why the judge found the pass unearned." }
       },
       "oneOf": [
         { "required": ["reward"], "not": { "required": ["lost_class"] } },
         { "required": ["lost_class"], "not": { "required": ["reward"] } }
-      ]
+      ],
+      "dependentRequired": { "judge_verdict": ["reward"], "judge_reason": ["judge_verdict"] },
+      "if": { "required": ["judge_verdict"], "properties": { "judge_verdict": { "const": "unearned" } } },
+      "then": { "required": ["judge_reason"], "properties": { "reward": { "const": 0 } } },
+      "else": { "not": { "required": ["judge_reason"] } }
     }
   }
 }

@@ -765,3 +765,38 @@ fn a_clear_on_another_branch_clears_nothing() {
 
     assert!(cleared_flags(&lines).iter().all(|(_, cleared)| !cleared));
 }
+
+/// A headless session in which the finish check asked the model to check its work.
+const GUARD_RECORD: &str = include_str!("fixtures/guard_record.jsonl");
+
+#[test]
+fn a_guard_message_reaches_the_model_as_a_user_message_after_the_reply_it_follows() {
+    let lines: Vec<Line> = GUARD_RECORD
+        .lines()
+        .map(|text| serde_json::from_str(text).expect("the fixture's lines are valid"))
+        .collect();
+    let at = lines
+        .iter()
+        .position(|line| matches!(line.entry, Entry::GuardMessage { .. }))
+        .expect("the fixture holds a guard message");
+    let Entry::GuardMessage { text, .. } = &lines[at].entry else {
+        unreachable!("found above");
+    };
+
+    let request = build_request(&lines[..=at]).unwrap();
+    let last_two = &request.messages[request.messages.len() - 2..];
+    assert_eq!(last_two, [assistant_of(&lines[at - 1].entry), user(text)]);
+
+    // Every request the session recorded, the one after the guard message included, is the one
+    // the record rebuilds.
+    for (index, line) in lines.iter().enumerate() {
+        if let Entry::TurnStarted {
+            request_sha256: recorded,
+            ..
+        } = &line.entry
+        {
+            let rebuilt = build_request(&lines[..index]).unwrap();
+            assert_eq!(&request_sha256(&rebuilt), recorded, "line {index}");
+        }
+    }
+}

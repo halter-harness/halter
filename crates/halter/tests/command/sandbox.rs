@@ -274,7 +274,7 @@ fn run_granted(scratch: &Scratch, extra: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn a_granted_credential_reaches_only_the_call_that_lists_it_and_never_the_record() {
+fn a_granted_credential_reaches_only_the_call_that_lists_it() {
     let print = "echo \"token=$CI_TOKEN\"";
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": print})),
@@ -284,23 +284,6 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it_and_never_the_record
             &json!({"command": print, "grants": ["CI_TOKEN"]}),
         ),
         tool_call("call_3", "shell", &json!({"command": print})),
-        tool_call(
-            "call_4",
-            "edit",
-            &json!({"path": format!("{TOKEN}.txt"), "old_text": "", "new_text": "x\n"}),
-        ),
-        // Output that ends part way into the value is held back until the command ends.
-        tool_call(
-            "call_5",
-            "shell",
-            &json!({"command": "printf made-up-ci", "grants": ["CI_TOKEN"]}),
-        ),
-        // Refused when it is planned, with the path in the refusal.
-        tool_call(
-            "call_6",
-            "edit",
-            &json!({"path": format!("{TOKEN}.txt"), "old_text": "absent", "new_text": "y"}),
-        ),
         text("Done."),
     ]);
     let scratch = scratch_with_key(&server.base_url);
@@ -312,10 +295,6 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it_and_never_the_record
     assert_eq!(results[0], "exit code 0\ntoken=\n");
     assert_eq!(results[1], "exit code 0\ntoken=[CI_TOKEN]\n");
     assert_eq!(results[2], "exit code 0\ntoken=\n");
-    assert_eq!(results[3], "created [CI_TOKEN].txt with 1 line");
-    assert_eq!(results[4], "exit code 0\nmade-up-ci");
-    assert!(!results[5].contains(TOKEN), "{}", results[5]);
-    assert!(results[5].contains("[CI_TOKEN].txt"), "{}", results[5]);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
         stderr.contains("This session is granted CI_TOKEN"),
@@ -333,6 +312,40 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it_and_never_the_record
         panic!("line 0 is not the manifest");
     };
     assert!(manifest.prompt.text.contains("this session: CI_TOKEN."));
+}
+
+#[test]
+fn a_granted_value_is_masked_in_every_result() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "edit",
+            &json!({"path": format!("{TOKEN}.txt"), "old_text": "", "new_text": "x\n"}),
+        ),
+        // Output that ends part way into the value is held back until the command ends.
+        tool_call(
+            "call_2",
+            "shell",
+            &json!({"command": "printf made-up-ci", "grants": ["CI_TOKEN"]}),
+        ),
+        // Refused when it is planned, with the path in the refusal.
+        tool_call(
+            "call_3",
+            "edit",
+            &json!({"path": format!("{TOKEN}.txt"), "old_text": "absent", "new_text": "y"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let run = run_granted(&scratch, &["--when-asked", "allow"]);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let results = outputs(&scratch);
+    assert_eq!(results[0], "created [CI_TOKEN].txt with 1 line");
+    assert_eq!(results[1], "exit code 0\nmade-up-ci");
+    assert!(!results[2].contains(TOKEN), "{}", results[2]);
+    assert!(results[2].contains("[CI_TOKEN].txt"), "{}", results[2]);
 }
 
 #[test]
@@ -426,7 +439,7 @@ fn a_resume_may_not_grant_a_credential_the_session_did_not_start_with() {
 }
 
 #[test]
-fn a_read_only_session_changes_nothing_in_the_workspace_and_writes_its_temporary_folder() {
+fn a_read_only_session_changes_nothing_in_the_workspace() {
     let server = ModelServer::start(vec![
         tool_call(
             "call_1",
@@ -437,11 +450,6 @@ fn a_read_only_session_changes_nothing_in_the_workspace_and_writes_its_temporary
             "call_2",
             "edit",
             &json!({"path": "notes.txt", "old_text": "", "new_text": "kept\n"}),
-        ),
-        tool_call(
-            "call_3",
-            "shell",
-            &json!({"command": "echo scratch > \"$TMPDIR/n.txt\" && cat \"$TMPDIR/n.txt\""}),
         ),
         text("Done."),
     ]);
@@ -459,7 +467,6 @@ fn a_read_only_session_changes_nothing_in_the_workspace_and_writes_its_temporary
     let results = outputs(&scratch);
     assert!(!results[0].starts_with("exit code 0"), "{}", results[0]);
     assert!(!results[1].starts_with("created"), "{}", results[1]);
-    assert_eq!(results[2], "exit code 0\nscratch\n");
     let boundary = first_boundary(&scratch);
     assert!(boundary.read_only);
     let workspace = scratch.workspace().canonicalize().unwrap();
@@ -474,6 +481,24 @@ fn a_read_only_session_changes_nothing_in_the_workspace_and_writes_its_temporary
         panic!("line 0 is not the manifest");
     };
     assert!(manifest.prompt.text.contains("this session is read-only"));
+}
+
+#[test]
+fn a_read_only_session_writes_its_temporary_folder() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo scratch > \"$TMPDIR/n.txt\" && cat \"$TMPDIR/n.txt\""}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os", "--read-only"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    assert_eq!(outputs(&scratch)[0], "exit code 0\nscratch\n");
 }
 
 #[test]

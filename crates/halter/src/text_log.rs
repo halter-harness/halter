@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
-use halter_core::event::{EndReason, Entry, Line, Totals};
+use halter_core::event::{EndReason, Entry, Guard, Line, Totals};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use serde::Serialize;
@@ -25,6 +25,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         ),
         Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
+        Entry::GuardMessage { guard, text, .. } => {
+            format!("{}: {}\n", guard_name(*guard), shown(text))
+        }
         Entry::TurnStarted { turn, .. } => format!("turn {turn}\n"),
         Entry::ModelCallFailed {
             attempt,
@@ -224,6 +227,13 @@ fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
             + totals.usage.cache_write_tokens,
         totals.usage.output_tokens
     )
+}
+
+/// A guard's name as the log shows it.
+fn guard_name(guard: Guard) -> &'static str {
+    match guard {
+        Guard::FinishCheck => "finish check",
+    }
 }
 
 /// Text from a command or the model as it is safe to print to a terminal: control characters
@@ -477,6 +487,24 @@ mod tests {
         assert_eq!(
             render(&line).unwrap(),
             "message: also check leap years\\u{1b}[2J\n"
+        );
+    }
+
+    #[test]
+    fn a_guard_message_is_shown_under_the_guards_name() {
+        let line = Line {
+            seq: 8,
+            parent: Some(7),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry: Entry::GuardMessage {
+                prompt: 1,
+                guard: Guard::FinishCheck,
+                text: "Check the work.\u{1b}[2J".to_owned(),
+            },
+        };
+        assert_eq!(
+            render(&line).unwrap(),
+            "finish check: Check the work.\\u{1b}[2J\n"
         );
     }
 

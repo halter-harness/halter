@@ -77,6 +77,7 @@ pub(crate) fn prompt_and_session_totals(
             }
             Entry::SessionStarted(_)
             | Entry::UserMessage { .. }
+            | Entry::GuardMessage { .. }
             | Entry::TurnStarted { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
