@@ -5,25 +5,22 @@
 //! halter binary inside stops everything when Halter closes the stop pipe.
 
 use std::ffi::OsString;
-use std::io::{self, PipeWriter};
-use std::os::fd::OwnedFd;
+use std::io::{self, PipeReader, PipeWriter};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::pin::pin;
 use std::process::{ExitStatus, Stdio};
-use std::sync::PoisonError;
 
-use command_fds::{CommandFdExt, FdMapping};
+use command_fds::CommandFdExt;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
-use super::{
-    Capped, DRAIN, Ending, GRACE, OutputCap, Reading, STARTING, TimeLimit, drain, read_into,
-};
+use super::{Capped, DRAIN, Ending, GRACE, OutputCap, Reading, TimeLimit, drain, read_into};
 use crate::clock::Clock;
 use crate::grant::Mask;
-use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, INFO_PIPE};
-use crate::sandbox::entry_status::{EntryReport, EntryStatus, STATUS_PIPE, STOP_PIPE};
+use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
+use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputSaver};
 
@@ -54,44 +51,88 @@ struct Sandbox {
     stop: Option<PipeWriter>,
 }
 
+/// The pipes for one sandbox, made before bubblewrap's arguments, which name the file numbers
+/// of those passed on.
+pub(super) struct Pipes {
+    output: Receiver,
+    output_writer: PipeWriter,
+    messages: Receiver,
+    messages_writer: PipeWriter,
+    status: Receiver,
+    status_writer: PipeWriter,
+    stop_reader: PipeReader,
+    stop: PipeWriter,
+    info: Receiver,
+    info_writer: PipeWriter,
+}
+
+impl Pipes {
+    /// Makes the pipes, or says why the command could not start.
+    pub(super) fn new() -> Result<Pipes, Ending> {
+        let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
+        let receiver = |reader: io::PipeReader| {
+            Receiver::from_owned_fd(reader.into()).map_err(could_not_start)
+        };
+        let (output, output_writer) = io::pipe().map_err(could_not_start)?;
+        let (messages, messages_writer) = io::pipe().map_err(could_not_start)?;
+        let (status, status_writer) = io::pipe().map_err(could_not_start)?;
+        let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
+        let (info, info_writer) = io::pipe().map_err(could_not_start)?;
+        Ok(Pipes {
+            output: receiver(output)?,
+            output_writer,
+            messages: receiver(messages)?,
+            messages_writer,
+            status: receiver(status)?,
+            status_writer,
+            stop_reader,
+            stop,
+            info: receiver(info)?,
+            info_writer,
+        })
+    }
+
+    /// The file numbers bubblewrap and the halter binary inside are told.
+    pub(super) fn passed(&self) -> PassedPipes {
+        PassedPipes {
+            status: self.status_writer.as_raw_fd(),
+            stop: self.stop_reader.as_raw_fd(),
+            info: self.info_writer.as_raw_fd(),
+        }
+    }
+}
+
 /// Starts bubblewrap with `start`'s arguments for `command`, or says why it could not start.
+/// `start` must name the file numbers `pipes` has.
 ///
 /// bubblewrap starts with only the clean environment, since the halter binary inside starts
 /// with bubblewrap's environment. The halter binary inside closes every file bubblewrap
 /// passed on but the status and stop pipes before bash starts. bubblewrap is killed when the
 /// returned value is dropped, and when the thread that called this ends.
+///
+/// The caller holds the lock on starting processes from the pipes' making to here.
 pub(super) fn start(
     sandboxed: &Sandboxed<'_>,
     start: &BubblewrapStart,
+    pipes: Pipes,
     command: &str,
 ) -> Result<Running, Ending> {
-    // The lock guards no data, so one a panicking thread left poisoned is still sound.
-    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
-    let (output, output_writer) = io::pipe().map_err(could_not_start)?;
-    let (messages, messages_writer) = io::pipe().map_err(could_not_start)?;
-    let (status, status_writer) = io::pipe().map_err(could_not_start)?;
-    let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
-    let (info, info_writer) = io::pipe().map_err(could_not_start)?;
-    let receiver = |reader: io::PipeReader| Receiver::from_owned_fd(reader.into());
-    let output = receiver(output).map_err(could_not_start)?;
-    let messages = receiver(messages).map_err(could_not_start)?;
-    let status = receiver(status).map_err(could_not_start)?;
-    let info = receiver(info).map_err(could_not_start)?;
-    let mappings = vec![
-        FdMapping {
-            parent_fd: OwnedFd::from(status_writer),
-            child_fd: STATUS_PIPE,
-        },
-        FdMapping {
-            parent_fd: OwnedFd::from(stop_reader),
-            child_fd: STOP_PIPE,
-        },
-        FdMapping {
-            parent_fd: OwnedFd::from(info_writer),
-            child_fd: INFO_PIPE,
-        },
-    ];
+    let Pipes {
+        output,
+        output_writer,
+        messages,
+        messages_writer,
+        status,
+        status_writer,
+        stop_reader,
+        stop,
+        info,
+        info_writer,
+    } = pipes;
+    // Passed at the numbers they have here, which `start` names, so nothing is moved onto a
+    // number in the new process that the standard library may be using there.
+    let passed: Vec<OwnedFd> = vec![status_writer.into(), stop_reader.into(), info_writer.into()];
     let mut bubblewrap = Command::new(sandboxed.bubblewrap.program());
     bubblewrap
         .args(start.arguments())
@@ -108,8 +149,7 @@ pub(super) fn start(
         .stdin(Stdio::null())
         .stdout(output_writer)
         .stderr(messages_writer)
-        .fd_mappings(mappings)
-        .map_err(|collision| Ending::CouldNotStart(collision.to_string()))?
+        .preserved_fds(passed)
         // Keeps a Ctrl-C in the terminal from reaching the sandbox, as with a plain command.
         .process_group(0)
         .kill_on_drop(true);

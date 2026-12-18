@@ -22,9 +22,7 @@ use std::time::Duration;
 use crate::inherited_files::close_inherited;
 use crate::proxy_bridge::start_bridge;
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
-use halter_core::sandbox::entry_status::{
-    EntryReport, EntryStatus, STARTED_LINE, STATUS_PIPE, STOP_PIPE,
-};
+use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
@@ -32,12 +30,26 @@ use nix::unistd::{Pid, getppid};
 /// The process id of bubblewrap's first process inside a sandbox, which starts this mode.
 const FIRST_IN_SANDBOX: i32 = 1;
 
+/// The file numbers of the pipes Halter passed, as bubblewrap's arguments name them.
+#[derive(Clone, Copy)]
+pub(crate) struct PipeNumbers {
+    /// Where how bash ended is written.
+    pub(crate) status: i32,
+    /// What Halter closes to ask for a stop.
+    pub(crate) stop: i32,
+}
+
 /// Runs `command` with bash and writes how it ended on the status pipe. A stop asked for
 /// through the stop pipe sends SIGTERM and SIGCONT to every other process in the sandbox, and
 /// SIGKILL `grace` later. A problem before bash starts goes to standard error, which is
 /// bubblewrap's. With a `bridge_port`, connections to that loopback port go on to the proxy.
-pub(crate) fn sandbox_entry(command: &str, grace: Duration, bridge_port: Option<u16>) -> ExitCode {
-    let (mut status, stop) = match prepare() {
+pub(crate) fn sandbox_entry(
+    command: &str,
+    grace: Duration,
+    bridge_port: Option<u16>,
+    pipes: PipeNumbers,
+) -> ExitCode {
+    let (mut status, stop) = match prepare(pipes) {
         Ok(pipes) => pipes,
         Err(problem) => {
             // Nothing is left to tell if Halter has gone.
@@ -55,7 +67,7 @@ pub(crate) fn sandbox_entry(command: &str, grace: Duration, bridge_port: Option<
 }
 
 /// Makes this process safe to run commands under, and takes the status and stop pipes.
-fn prepare() -> Result<(File, File), String> {
+fn prepare(pipes: PipeNumbers) -> Result<(File, File), String> {
     // A signal to every process is only safe inside a sandbox's own list of processes. Run by
     // hand outside one, this mode would stop all of the user's processes.
     if getppid() != Pid::from_raw(FIRST_IN_SANDBOX) {
@@ -65,8 +77,8 @@ fn prepare() -> Result<(File, File), String> {
     // through /proc.
     nix::sys::prctl::set_dumpable(false)
         .map_err(|error| format!("cannot hide the pipes: {error}"))?;
-    let status = open_pipe(STATUS_PIPE, OpenOptions::new().write(true))?;
-    let stop = open_pipe(STOP_PIPE, OpenOptions::new().read(true))?;
+    let status = open_pipe(pipes.status, OpenOptions::new().write(true))?;
+    let stop = open_pipe(pipes.stop, OpenOptions::new().read(true))?;
     // bubblewrap passes on every file it was given open, and bash must get none of them.
     close_inherited(&[status.as_raw_fd(), stop.as_raw_fd()])?;
     Ok((status, stop))
