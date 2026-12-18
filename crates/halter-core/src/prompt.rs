@@ -75,7 +75,8 @@ mod tests {
     use super::*;
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
+        REFUSED_BY_THE_USER, REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN,
+        REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
     };
     use crate::model::CLEARED_LINE;
     use crate::project_instructions::{
@@ -93,7 +94,7 @@ mod tests {
 
     /// The fixed texts the changelog tracks, by the name it gives each, as bytes.
     fn fixed_texts() -> Vec<(&'static str, Vec<u8>)> {
-        vec![
+        let mut texts = vec![
             ("System prompt", TEXT.as_bytes().to_vec()),
             (
                 "Tool specs",
@@ -152,6 +153,24 @@ mod tests {
                 serde_json::to_vec(&tool_specs(SandboxSetting::Os))
                     .expect("the specs convert to JSON"),
             ),
+        ];
+        texts.extend(refusal_texts());
+        texts.extend([
+            (
+                "Gate finding phrases, one per line",
+                FINDING_PHRASES.join("\n").into_bytes(),
+            ),
+            (
+                "Reviewer instructions",
+                REVIEWER_INSTRUCTIONS.as_bytes().to_vec(),
+            ),
+        ]);
+        texts
+    }
+
+    /// The results of refused calls, as `fixed_texts` lists them.
+    fn refusal_texts() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
             ("Refusal by a rule", REFUSED_BY_RULE.as_bytes().to_vec()),
             (
                 "Refusal with nobody to ask",
@@ -174,12 +193,16 @@ mod tests {
                 REFUSED_BY_A_STOP.as_bytes().to_vec(),
             ),
             (
-                "Gate finding phrases, one per line",
-                FINDING_PHRASES.join("\n").into_bytes(),
+                "Refusal after a script file changed",
+                REFUSED_SCRIPT_CHANGED.as_bytes().to_vec(),
             ),
             (
-                "Reviewer instructions",
-                REVIEWER_INSTRUCTIONS.as_bytes().to_vec(),
+                "Refusal when a script file is not as shown",
+                REFUSED_SCRIPT_NOT_SHOWN.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal when script files can't be read",
+                REFUSED_SCRIPTS_UNREAD.as_bytes().to_vec(),
             ),
         ]
     }

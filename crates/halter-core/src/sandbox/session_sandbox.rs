@@ -248,6 +248,7 @@ impl SessionSandbox {
         shell
             .keeping_open(Arc::clone(&self.proxy))
             .masking(self.grants.mask())
+            .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
