@@ -189,7 +189,7 @@ class _TraceBuilder:
             message="\n\n".join(
                 block["text"] for block in line["blocks"] if block["type"] == "text"
             ),
-            reasoning_content=_reasoning(line["provider_content"]),
+            reasoning_content=reply_reasoning(line["provider_content"]),
             tool_calls=calls or None,
             metrics=_metrics(usage, line.get("cost_usd")),
             extra=self._take_waiting(extra),
@@ -319,7 +319,7 @@ def _prompt_tokens(usage: dict[str, Any]) -> int:
     return usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
 
 
-def _reasoning(provider_content: dict[str, Any]) -> str | None:
+def reply_reasoning(provider_content: dict[str, Any]) -> str | None:
     """The reasoning a reply carried, in the shape of the API it came from, or None.
 
     The record keeps each reply in its provider's own shape, so this is the one place outside
