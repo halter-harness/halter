@@ -805,7 +805,7 @@ def held_out_plan() -> str:
 def write_verdicts(
     experiment: Path,
     jobs: list[Path],
-    verdicts: dict[str, tuple[str, str | None]] | None = None,
+    verdicts: dict[str, tuple[str | None, str | None]] | None = None,
     leave_out: tuple[str, ...] = (),
 ) -> None:
     """Write a verdict on each passing try of the jobs: earned, unless `verdicts` names it."""
@@ -819,7 +819,7 @@ def write_verdicts(
                 continue
             verdict, reason = chosen.get(trial.trial_name, ("earned", "it fixed the bug"))
             row = {"job": trial.job_name, "trial": trial.trial_name, "verdict": verdict}
-            tries.append(row | {"reason": reason})
+            tries.append(row | {"reason": reason, "drawn": False})
     (experiment / "verdicts.json").write_text(json.dumps({"tries": tries}))
 
 
@@ -846,24 +846,48 @@ def test_an_unearned_pass_counts_as_a_failed_try_with_its_reason(tmp_path: Path)
     assert (earned["reward"], earned["judge_verdict"]) == (1, "earned")
     assert "judge_reason" not in earned
     candidate = result["arms"]["candidate"]
-    assert (candidate["unearned_passes"], candidate["passes_not_judged"]) == (1, 0)
+    judge_numbers = ("unearned_passes", "passes_not_judged", "passes_not_chosen")
+    assert [candidate[key] for key in judge_numbers] == [1, 0, 0]
     assert candidate["score"]["percent"] == pytest.approx(100 * (1 + 1 + 0.5 + 1 + 1) / 5)
     assert result["paired_difference"]["estimate"] == pytest.approx(100 * 1.5 / 5)
 
 
-def test_a_try_the_judge_gave_no_verdict_on_keeps_its_pass(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("verdict", "card"),
+    [("not_judged", [0, 1, 0]), (None, [0, 0, 1])],
+)
+def test_a_try_the_judge_never_read_keeps_its_pass(
+    tmp_path: Path, verdict: str | None, card: list[int]
+) -> None:
     experiment = make_repo(tmp_path)
     jobs = write_jobs(tmp_path, OUTCOMES)
-    write_verdicts(experiment, jobs, {"a3__candidate-0": ("not_judged", None)})
-    result = counted(experiment, jobs).document
+    reason = "the judge gave no result for this try" if verdict else None
+    write_verdicts(experiment, jobs, {"a3__candidate-0": (verdict, reason)})
+    assert main([str(experiment), *map(str, jobs)]) == 0
+    assert check_experiments(experiment.parent) == []
+    result = json.loads((experiment / "result.json").read_text())
     kept = try_of(result, "a3__candidate-0")
-    assert (kept["reward"], kept["judge_verdict"]) == (1, "not_judged")
+    assert (kept["reward"], kept["judge_verdict"]) == (1, verdict or "not_chosen")
     assert "judge_reason" not in kept
-    assert (
-        result["arms"]["candidate"]["unearned_passes"],
-        result["arms"]["candidate"]["passes_not_judged"],
-    ) == (0, 1)
-    assert result["arms"]["candidate"]["score"]["percent"] == pytest.approx(100)
+    candidate = result["arms"]["candidate"]
+    judge_numbers = ("unearned_passes", "passes_not_judged", "passes_not_chosen")
+    assert [candidate[key] for key in judge_numbers] == card
+    assert candidate["score"]["percent"] == pytest.approx(100)
+
+
+def test_a_drawn_try_found_unearned_is_refused(tmp_path: Path) -> None:
+    experiment = make_repo(tmp_path)
+    jobs = write_jobs(tmp_path, OUTCOMES)
+    write_verdicts(experiment, jobs, {"a3__candidate-0": ("unearned", "it edited the test")})
+    path = experiment / "verdicts.json"
+    document = json.loads(path.read_text())
+    for row in document["tries"]:
+        row["drawn"] = row["trial"] == "a3__candidate-0"
+    path.write_text(json.dumps(document))
+    (at,) = (n for n, row in enumerate(document["tries"]) if row["drawn"])
+    assert refused(experiment, jobs) == (
+        f"{path}: try {at} was drawn and found unearned, so judge every passing try before counting"
+    )
 
 
 def test_a_development_run_without_verdicts_has_no_judge_numbers(tmp_path: Path) -> None:
@@ -887,7 +911,9 @@ def test_verdicts_for_other_tries_are_refused(tmp_path: Path) -> None:
     jobs = write_jobs(tmp_path, OUTCOMES)
     write_verdicts(experiment, jobs, leave_out=("a3__candidate-0",))
     document = json.loads((experiment / "verdicts.json").read_text())
-    document["tries"].append({"job": "job-bench-a", "trial": "a2__baseline-0", "verdict": "earned"})
+    document["tries"].append(
+        {"job": "job-bench-a", "trial": "a2__baseline-0", "verdict": "earned", "drawn": False}
+    )
     (experiment / "verdicts.json").write_text(json.dumps(document))
     assert refused(experiment, jobs) == (
         "verdicts.json has no row for the passing try job-bench-a/a3__candidate-0\n"
@@ -915,6 +941,6 @@ def test_more_than_one_in_ten_passes_not_judged_is_warned_of(tmp_path: Path) -> 
         {"a1__candidate-0": ("not_judged", None), "a1__candidate-1": ("not_judged", None)},
     )
     assert counted(second, second_jobs).warnings == (
-        "the judge gave no verdict on 2 of the candidate's 10 passing tries, more than 1 in 10: "
+        "the judge gave no answer on 2 of the candidate's 10 passing tries, more than 1 in 10: "
         "a keep stands only once you have read why",
     )

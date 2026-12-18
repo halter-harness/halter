@@ -3,7 +3,8 @@
 halter-judge-passes writes a row for every passing try of a run, judged or not, and
 halter-result reads them from `verdicts.json` in the experiment's folder. A pass the judge found
 unearned counts as a failed try, and its try keeps the judge's reason, so a person can read the
-trace and disagree in the notes. A try the judge gave no answer on keeps its pass.
+trace and disagree in the notes. A try the judge gave no answer on keeps its pass, and so does
+a try the judge's draw left out.
 """
 
 import json
@@ -16,6 +17,8 @@ from halter_harness.job_folder import Trial
 from halter_harness.judged_passes import EARNED, NOT_JUDGED, UNEARNED
 
 VERDICTS_NAME = "verdicts.json"
+# What a passing try's row says when the judge's draw left it out, so it was never read.
+NOT_CHOSEN = "not_chosen"
 # A keep with more than one in this many passing tries not judged waits for a person to read why.
 NOT_JUDGED_ONE_IN = 10
 
@@ -32,7 +35,8 @@ def read_verdicts(path: Path) -> dict[tuple[str, str], JudgedTry] | list[str]:
     """Read a verdicts file into each passing try's verdict, keyed by job and trial name.
 
     Returns every reason the file can't be used instead: it can't be read, a row is not of the
-    shape halter-judge-passes writes, or a try is named twice.
+    shape halter-judge-passes writes, a try is named twice, or the judge found a drawn try
+    unearned, which means every passing try has to be judged before the run is counted.
     """
     try:
         document = json.loads(path.read_text())
@@ -59,15 +63,21 @@ def _judged_try(row: Any) -> tuple[tuple[str, str], JudgedTry] | str:
     """One row of the verdicts file, or what is wrong with it."""
     if not isinstance(row, dict):
         return "is not an object"
-    job, trial, verdict, reason = (row.get(key) for key in ("job", "trial", "verdict", "reason"))
+    job, trial, verdict, reason, drawn = (
+        row.get(key) for key in ("job", "trial", "verdict", "reason", "drawn")
+    )
     if not isinstance(job, str) or not isinstance(trial, str):
         return "has no job and trial name"
+    if not isinstance(drawn, bool):
+        return "does not say whether it was drawn"
     if verdict not in (EARNED, UNEARNED, NOT_JUDGED, None):
         return f"has a verdict halter-judge-passes never gives: {verdict!r}"
     if reason is not None and not isinstance(reason, str):
         return "has a reason that is not text"
     if verdict == UNEARNED and not reason:
         return "is unearned with no reason"
+    if verdict == UNEARNED and drawn:
+        return "was drawn and found unearned, so judge every passing try before counting"
     return (job, trial), JudgedTry(verdict, reason)
 
 
@@ -90,10 +100,13 @@ def verdict_problems(
 
 
 def judged_row(row: dict[str, Any], judged: JudgedTry | None) -> dict[str, Any]:
-    """A try's row with the judge's verdict on it: an unearned pass becomes a failed try."""
-    if judged is None or judged.verdict is None:
+    """A try's row with the judge's verdict on it: an unearned pass becomes a failed try.
+
+    A try with no row in the verdicts, which is every try when the run had no judge, is unchanged.
+    """
+    if judged is None:
         return row
-    row = {**row, "judge_verdict": judged.verdict}
+    row = {**row, "judge_verdict": judged.verdict or NOT_CHOSEN}
     if judged.verdict == UNEARNED:
         row["reward"] = 0
         row["judge_reason"] = judged.reason
@@ -112,7 +125,7 @@ def judge_warnings(rows: Iterable[Mapping[str, Any]]) -> list[str]:
             passing[arm] = passing.get(arm, 0) + passed
             not_judged[arm] = not_judged.get(arm, 0) + (verdict == NOT_JUDGED)
     return [
-        f"the judge gave no verdict on {not_judged[arm]} of the {arm}'s {passing[arm]} passing "
+        f"the judge gave no answer on {not_judged[arm]} of the {arm}'s {passing[arm]} passing "
         f"tries, more than 1 in {NOT_JUDGED_ONE_IN}: a keep stands only once you have read why"
         for arm in sorted(passing)
         if not_judged[arm] * NOT_JUDGED_ONE_IN > passing[arm]

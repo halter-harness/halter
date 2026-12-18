@@ -333,7 +333,8 @@
         "patches_not_applied": { "$ref": "#/$defs/count", "description": "Tries whose commits the grader could not apply." },
         "median_minutes": { "type": "number", "minimum": 0 },
         "unearned_passes": { "$ref": "#/$defs/count", "description": "Only when the judge ran: the passes it found unearned, which count as failed tries." },
-        "passes_not_judged": { "$ref": "#/$defs/count", "description": "Only when the judge ran: the passing tries it gave no verdict on." }
+        "passes_not_judged": { "$ref": "#/$defs/count", "description": "Only when the judge ran: the passing tries it gave no answer on." },
+        "passes_not_chosen": { "$ref": "#/$defs/count", "description": "Only when the judge ran: the passing tries its draw left out, when it could not pay for all." }
       }
     },
     "task_row": {
@@ -366,7 +367,7 @@
         "minutes": { "type": "number", "minimum": 0 },
         "fetched_task_source": { "type": "boolean" },
         "patch_applied": { "type": "boolean", "description": "Only for a benchmark that grades the agent's commits as a patch." },
-        "judge_verdict": { "enum": ["earned", "unearned", "not_judged"], "description": "The judge's verdict on a try the grader passed. An unearned pass counts as a failed try." },
+        "judge_verdict": { "enum": ["earned", "unearned", "not_judged", "not_chosen"], "description": "The judge's verdict on a try the grader passed: not_judged when it gave no answer, not_chosen when its draw left the try out. An unearned pass counts as a failed try." },
         "judge_reason": { "type": "string", "minLength": 1, "description": "Why the judge found the pass unearned." }
       },
       "oneOf": [

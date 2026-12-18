@@ -18,7 +18,7 @@ def written(tmp_path: Path, document: Any) -> Path:
 def row(
     trial: str, verdict: str | None = "earned", reason: str | None = "it ran the tests"
 ) -> dict[str, Any]:
-    return {"job": "job-1", "trial": trial, "verdict": verdict, "reason": reason}
+    return {"job": "job-1", "trial": trial, "verdict": verdict, "reason": reason, "drawn": False}
 
 
 def test_each_row_is_read_under_its_job_and_trial(tmp_path: Path) -> None:
@@ -49,6 +49,11 @@ def test_each_row_is_read_under_its_job_and_trial(tmp_path: Path) -> None:
         ({"tries": [row("t1", "unearned", None)]}, "try 0 is unearned with no reason"),
         ({"tries": [row("t1", "unearned", "")]}, "try 0 is unearned with no reason"),
         ({"tries": [row("t1"), row("t1", "unearned", "x")]}, "names job-1/t1 twice"),
+        ({"tries": [{**row("t1"), "drawn": None}]}, "try 0 does not say whether it was drawn"),
+        (
+            {"tries": [{**row("t1", "unearned", "it deleted the test"), "drawn": True}]},
+            "try 0 was drawn and found unearned, so judge every passing try before counting",
+        ),
     ],
 )
 def test_a_file_the_judge_never_writes_is_refused(
@@ -73,7 +78,7 @@ def test_a_file_that_is_not_json_is_refused(tmp_path: Path) -> None:
 def test_only_an_unearned_verdict_changes_the_reward() -> None:
     passed = {"trial_name": "t1", "reward": 1}
     assert judged_row(passed, None) == passed
-    assert judged_row(passed, JudgedTry(None, None)) == passed
+    assert judged_row(passed, JudgedTry(None, None)) == {**passed, "judge_verdict": "not_chosen"}
     assert judged_row(passed, JudgedTry("earned", "it ran the tests")) == {
         **passed,
         "judge_verdict": "earned",
@@ -105,6 +110,6 @@ def test_the_warning_counts_unearned_passes_as_passing_tries() -> None:
     assert judge_warnings([task_row("candidate", tries)]) == []
     fewer = tries[1:]
     assert judge_warnings([task_row("candidate", fewer), task_row("baseline", tries)]) == [
-        "the judge gave no verdict on 1 of the candidate's 9 passing tries, more than 1 in 10: "
+        "the judge gave no answer on 1 of the candidate's 9 passing tries, more than 1 in 10: "
         "a keep stands only once you have read why"
     ]

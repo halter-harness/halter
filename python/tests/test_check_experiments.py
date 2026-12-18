@@ -389,8 +389,8 @@ def test_an_unearned_pass_counted_as_failed_with_its_reason_passes(experiments: 
     assert found == []
     result = json.loads((experiments / NAME / "result.json").read_text())
     arm = result["task_rows"][0]["arm"]
-    assert result["arms"][arm]["unearned_passes"] == 1
-    assert result["arms"][arm]["passes_not_judged"] == 0
+    judge_numbers = ("unearned_passes", "passes_not_judged", "passes_not_chosen")
+    assert [result["arms"][arm][key] for key in judge_numbers] == [1, 0, 0]
 
 
 @pytest.mark.parametrize(
@@ -401,6 +401,7 @@ def test_an_unearned_pass_counted_as_failed_with_its_reason_passes(experiments: 
         {"reward": 1, "judge_verdict": "earned", "judge_reason": "it ran the tests"},
         {"reward": 1, "judge_reason": "it ran the tests"},
         {"reward": 1, "judge_verdict": "probably"},
+        {"reward": 1, "judge_verdict": "not_chosen", "judge_reason": "it was not drawn"},
     ],
 )
 def test_a_judged_try_of_the_wrong_shape_is_reported(experiments: Path, fields: dict[str, object]):
