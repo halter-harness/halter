@@ -4,7 +4,8 @@ Each graded trial's session record is read with its grade. The counts are the on
 failure-mix measurement fixes thresholds for: sessions that said they were done and failed,
 failed sessions with an empty last reply or a call repeated three times in a row, tool calls that
 went wrong, edit failures by cause, file writes by route, write commands that stopped on a syntax
-error, and how much of the output was reasoning.
+error, and how much of the output was reasoning. Each guard message is counted too, by what the
+model did after it.
 
 Tool calls are taken from the model's replies and paired with their result lines by id, because
 a call the boundary refused never writes a start line. A record that can't be read stops the
@@ -65,6 +66,10 @@ COUNTS = (
     "replies_with_reasoning",
     "reasoning_characters",
     "written_characters",
+    "guard_messages",
+    "after_guard_no_call",
+    "after_guard_reading_only",
+    "after_guard_changes",
 )
 
 
@@ -159,7 +164,39 @@ def count_session(lines: Sequence[dict[str, Any]], failed: bool) -> Counter[str]
     counts["replies"] = len(replies)
     counts.update(_call_counts(calls))
     counts.update(_output_counts(lines, replies))
+    counts.update(_after_guards(lines))
     return counts
+
+
+def _after_guards(lines: Sequence[dict[str, Any]]) -> Counter[str]:
+    """Count each guard message by what the model did after it, until its prompt ended: no
+    further call, only calls that write no file, or at least one call that writes one."""
+    counts: Counter[str] = Counter()
+    for at, line in enumerate(lines):
+        if line.get("type") != "guard_message":
+            continue
+        counts["guard_messages"] += 1
+        rest = lines[at + 1 :]
+        end = next(
+            (index for index, later in enumerate(rest) if later.get("type") == "prompt_ended"),
+            len(rest),
+        )
+        calls = _calls(rest[:end])
+        if not calls:
+            counts["after_guard_no_call"] += 1
+        elif any(_writes(call) for call in calls):
+            counts["after_guard_changes"] += 1
+        else:
+            counts["after_guard_reading_only"] += 1
+    return counts
+
+
+def _writes(call: _Call) -> bool:
+    """Whether a call writes a file: any edit call, or a shell command with a write route."""
+    if call.name == "edit":
+        return True
+    command = call.input.get("command") if isinstance(call.input, dict) else None
+    return call.name == "shell" and isinstance(command, str) and write_route(command) is not None
 
 
 def _calls(lines: Sequence[dict[str, Any]]) -> list[_Call]:

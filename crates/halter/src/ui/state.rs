@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::approval::{Decision, Question};
 use halter_core::boundary::Boundary;
-use halter_core::event::{EndReason, Entry, Line, ToolStatus, Totals};
+use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::ProjectInstructions;
@@ -515,6 +515,10 @@ impl State {
                 text: cleared_words(*results),
             }),
             Entry::UserMessage { text, .. } => self.message_recorded(text),
+            // A guard's message is Halter's, not the person's, so it shows as a notice.
+            Entry::GuardMessage { guard, .. } => self.items.push(Item::Notice {
+                text: guard_words(*guard),
+            }),
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => self.ask(call_id, question),
@@ -1487,6 +1491,13 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
 }
 
 /// What a clear of old results says.
+/// What a guard's notice says it did.
+fn guard_words(guard: Guard) -> String {
+    match guard {
+        Guard::FinishCheck => "Asked the model to check its work before it finishes.".to_owned(),
+    }
+}
+
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
     format!("Cleared {results} old tool {noun} to make room.")
@@ -2673,6 +2684,23 @@ mod tests {
             state.items.last(),
             Some(Item::Notice { text }) if text == "Cleared 2 old tool results to make room."
         ));
+    }
+
+    #[test]
+    fn a_guard_message_shows_as_halters_notice_and_never_as_the_persons_message() {
+        let mut state = working();
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "guard_message",
+            serde_json::json!({"prompt": 1, "guard": "finish_check", "text": "check the work"}),
+        ));
+        assert!(matches!(
+            state.items.last(),
+            Some(Item::Notice { text })
+                if text == "Asked the model to check its work before it finishes."
+        ));
+        assert!(state.waiting.is_empty());
     }
 
     #[test]

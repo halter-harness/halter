@@ -177,7 +177,8 @@ impl Messages {
                 self.end_turn();
                 self.push_user(text);
             }
-            Entry::UserMessage { text, .. } => {
+            // A guard's message reaches the model the way a user's message does.
+            Entry::UserMessage { text, .. } | Entry::GuardMessage { text, .. } => {
                 if self.in_turn {
                     self.waiting.push(text.clone());
                 } else {

@@ -575,3 +575,50 @@ def test_a_wrong_field_in_a_record_names_its_trial(tmp_path: Path) -> None:
     record.write_text(json.dumps(started()) + "\n" + json.dumps({"type": "prompt_ended"}) + "\n")
     with pytest.raises(CountFailed, match="t1: a line's reason is missing"):
         list(read_sessions([job]))
+
+
+# What the model did after a guard's message
+
+
+def guard() -> dict[str, Any]:
+    return {"type": "guard_message", "guard": "finish_check", "text": "check the work"}
+
+
+def test_each_guard_message_is_counted_by_what_the_model_did_until_its_prompt_ended() -> None:
+    done = reply(text("done"))
+    no_call = counted(done, guard(), done)
+    assert (no_call["guard_messages"], no_call["after_guard_no_call"]) == (1, 1)
+
+    reading = counted(done, guard(), reply(shell("a", "pytest -q")), finished("a"), done)
+    assert reading["after_guard_reading_only"] == 1
+
+    writing = counted(
+        done, guard(), reply(shell("a", "cat > a.py <<EOF\nx = 1\nEOF")), finished("a"), done
+    )
+    assert writing["after_guard_changes"] == 1
+    edited = counted(done, guard(), reply(edit("a")), finished("a"), done)
+    assert edited["after_guard_changes"] == 1
+
+
+def test_calls_before_a_guard_message_or_after_its_prompt_ended_are_not_its() -> None:
+    lines = [
+        started(),
+        reply(edit("a")),
+        finished("a"),
+        reply(text("done")),
+        guard(),
+        reply(text("still done")),
+        ended(),
+        {"type": "prompt_started", "prompt": 2, "text": "now tidy"},
+        reply(edit("b")),
+        finished("b"),
+        ended(),
+    ]
+    counts = count_session(lines, failed=True)
+    assert (counts["after_guard_no_call"], counts["after_guard_changes"]) == (1, 0)
+
+
+def test_a_session_with_no_guard_message_counts_none() -> None:
+    counts = counted(reply(text("done")))
+    assert counts["guard_messages"] == 0
+    assert counts["after_guard_no_call"] == 0

@@ -90,6 +90,17 @@ def test_steps_follow_the_record_numbered_from_one():
     ]
 
 
+def test_a_guard_message_is_a_user_step_marked_with_its_guard():
+    guarded = trace_from_record(read_record(RECORD.with_name("guard_record.jsonl")))
+    users = [step for step in guarded["steps"] if step["source"] == "user"]
+    assert [step["extra"].get("guard") for step in users] == [None, "finish_check"]
+    assert users[1]["message"].startswith("Before this counts as finished")
+    # The guard's step sits between the reply it follows and the reply it asked for.
+    sources = [step["source"] for step in guarded["steps"]]
+    at = guarded["steps"].index(users[1])
+    assert sources[at - 1 : at + 2] == ["agent", "user", "agent"]
+
+
 def test_a_prompt_and_a_message_mid_run_are_user_steps():
     users = steps_by_source("user")
     assert [step["message"] for step in users] == [

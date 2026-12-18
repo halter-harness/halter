@@ -94,7 +94,7 @@ class _TraceBuilder:
     def add(self, line: dict[str, Any]) -> None:
         """Fold one record line into the trace."""
         kind = line["type"]
-        if kind in ("prompt_started", "user_message"):
+        if kind in ("prompt_started", "user_message", "guard_message"):
             self._add_user(line)
         elif kind == "turn_started":
             self.request_sha256 = line["request_sha256"]
@@ -158,6 +158,9 @@ class _TraceBuilder:
         extra: dict[str, Any] = {"prompt": line["prompt"]}
         if line["type"] == "user_message":
             extra["sent_mid_run"] = True
+        if line["type"] == "guard_message":
+            # The step is Halter's message, not the task's, and the guard names the rule.
+            extra["guard"] = line["guard"]
         self.steps.append(
             Step(
                 step_id=len(self.steps) + 1,
