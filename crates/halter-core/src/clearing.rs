@@ -127,6 +127,7 @@ fn retry_promised(chain: &[&Line]) -> bool {
             | Entry::PromptStarted { .. } => return false,
             Entry::SessionStarted(_)
             | Entry::UserMessage { .. }
+            | Entry::GuardMessage { .. }
             | Entry::TurnStarted { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
@@ -179,6 +180,7 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }
         | Entry::UserMessage { .. }
+        | Entry::GuardMessage { .. }
         | Entry::TurnStarted { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
@@ -209,7 +211,9 @@ fn text_bytes(entry: &Entry) -> u64 {
             let tools = serde_json::to_string(&manifest.tools).map_or(0, |json| json.len());
             byte_count(&manifest.prompt.text).saturating_add(widen(tools))
         }
-        Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } => byte_count(text),
+        Entry::PromptStarted { text, .. }
+        | Entry::UserMessage { text, .. }
+        | Entry::GuardMessage { text, .. } => byte_count(text),
         Entry::AssistantMessage { blocks, .. } => {
             serde_json::to_string(blocks).map_or(0, |json| widen(json.len()))
         }

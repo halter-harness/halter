@@ -195,6 +195,7 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }
         | Entry::UserMessage { .. }
+        | Entry::GuardMessage { .. }
         | Entry::TurnStarted { .. }
         | Entry::ContextCleared { .. }
         | Entry::ToolCallStarted { .. }

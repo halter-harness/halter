@@ -56,6 +56,7 @@ class SessionRecord:
     backend_ids: frozenset[str]
     commands: tuple[str, ...]
     refused_calls: int
+    guard_messages: int
 
 
 class _WrongShape(Exception):
@@ -110,6 +111,7 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
         ),
         commands=_commands(lines),
         refused_calls=_refused_calls(lines),
+        guard_messages=sum(line.get("type") == "guard_message" for line in lines),
     )
 
 

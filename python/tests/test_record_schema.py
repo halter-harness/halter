@@ -10,6 +10,7 @@ SCHEMA = json.loads((REPO / "schemas" / "record.schema.json").read_text())
 FIXTURES = REPO / "crates" / "halter-core" / "tests" / "fixtures"
 RECORD = FIXTURES / "record.jsonl"
 BOUNDARY_RECORD = FIXTURES / "boundary_record.jsonl"
+GUARD_RECORD = FIXTURES / "guard_record.jsonl"
 
 
 def record_lines(path: Path = RECORD) -> list[dict]:
@@ -28,7 +29,7 @@ def test_schema_is_valid_json_schema():
 
 def test_every_line_of_both_records_fits_the_schema():
     check = validator()
-    for line in record_lines() + record_lines(BOUNDARY_RECORD):
+    for line in record_lines() + record_lines(BOUNDARY_RECORD) + record_lines(GUARD_RECORD):
         errors = [error.message for error in check.iter_errors(line)]
         assert errors == [], f"line {line['seq']}: {errors}"
 
@@ -44,7 +45,10 @@ def test_a_result_with_an_unknown_call_status_is_refused():
 def test_the_record_holds_every_kind_of_line():
     # Without this a new kind of line could go untried by the test above.
     kinds_in_schema = {kind["properties"]["type"]["const"] for kind in SCHEMA["oneOf"]}
-    kinds_in_record = {line["type"] for line in record_lines() + record_lines(BOUNDARY_RECORD)}
+    kinds_in_record = {
+        line["type"]
+        for line in record_lines() + record_lines(BOUNDARY_RECORD) + record_lines(GUARD_RECORD)
+    }
     assert kinds_in_record == kinds_in_schema
 
 

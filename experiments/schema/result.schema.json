@@ -328,6 +328,7 @@
           "description": "Halter only: trials by the end reason of their record.",
           "additionalProperties": { "$ref": "#/$defs/count" }
         },
+        "tries_with_a_guard_message": { "$ref": "#/$defs/count", "description": "Halter only: tries in which a guard wrote a message. Left out when the rows don't count guard messages." },
         "ended_at_task_time_limit": { "$ref": "#/$defs/count" },
         "source_fetches": { "$ref": "#/$defs/count", "description": "Trials whose commands name the benchmark's repository or Harbor Hub." },
         "patches_not_applied": { "$ref": "#/$defs/count", "description": "Tries whose commits the grader could not apply." },
@@ -359,6 +360,7 @@
         "error_class": { "type": "string", "minLength": 1, "description": "The Harbor error class of a graded try that ended in one, such as a crash." },
         "end_reason": { "type": "string", "minLength": 1, "description": "Halter only: the end reason of the record's last prompt." },
         "refused_calls": { "$ref": "#/$defs/count", "description": "Halter only: the calls the session's boundary refused, by a rule, a setting or a no." },
+        "guard_messages": { "$ref": "#/$defs/count", "description": "Halter only: the messages a guard wrote in the session." },
         "tokens": { "$ref": "#/$defs/tokens", "description": "Left out when the trial has no token counts." },
         "cost_usd": { "type": "number", "minimum": 0 },
         "minutes": { "type": "number", "minimum": 0 },
