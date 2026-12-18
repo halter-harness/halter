@@ -5,8 +5,9 @@
 #
 # It installs Docker, tmux, uv and Rust, checks that the kernel can seal a sandbox's network,
 # installs the Python package, and saves what halter-end-batch needs to delete this server when a
-# batch ends and the model key the runs use. It asks for both keys without showing them. Then it
-# signs in to Harbor Hub and, if given a user name, Docker Hub.
+# batch ends. It asks for the cloud key without showing it. Then it signs in to Harbor Hub and, if
+# given a user name, Docker Hub. scripts/run-batch.sh asks for the model keys a batch's profiles
+# read.
 
 set -euo pipefail
 
@@ -18,7 +19,6 @@ fi
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 settings_folder=/root/.config/halter
 settings="$settings_folder/server.env"
-model_settings="$settings_folder/model.env"
 
 apt-get update -q
 # Harbor builds its network-sealing helper image with buildx, which docker.io leaves out.
@@ -77,19 +77,6 @@ SCW_SECRET_KEY=$key"
   )
 fi
 
-if [ ! -s "$model_settings" ]; then
-  mkdir -p "$settings_folder"
-  chmod 700 "$settings_folder"
-  # The batch hands this key to Halter and to the reference harness. Only halter-end-batch reads
-  # the cloud key, so the two live in separate files.
-  read -rsp "DeepSeek API key kept for these runs only (not shown): " model_key
-  echo
-  (
-    umask 077
-    printf 'DEEPSEEK_API_KEY=%s\n' "$model_key" >"$model_settings"
-  )
-fi
-
 (cd "$repo/python" && uv run harbor auth login --no-browser)
 # Harbor Hub refuses every upload until the account has claimed a username, and without uploads
 # halter-end-batch keeps the server. This asks Harbor the same question its upload does.
@@ -109,4 +96,4 @@ if [ -n "$docker_user" ]; then
   docker login --username "$docker_user"
 fi
 
-echo "Server ready. Settings for halter-end-batch are in $settings, the model key in $model_settings."
+echo "Server ready. Settings for halter-end-batch are in $settings."

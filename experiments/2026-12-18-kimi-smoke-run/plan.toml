@@ -1,0 +1,54 @@
+schema_version = 2
+kind = "comparison"
+title = "Smoke run: Kimi K3.1 Pro on NVIDIA's free endpoint as both arms on 4 development tasks"
+hypothesis = """
+Kimi K3.1 Pro is the strongest open-weight model on Terminal-Bench 4.1, and NVIDIA serves it on a
+free endpoint that Halter's Chat Completions adapter can call. This run finds out whether Halter
+can drive it there before any money is spent on the model. The same build and profile run as both
+arms, one try each, on the first 2 development tasks of each benchmark in the split file's order.
+Nothing is decided: the decision halter-result writes is not acted on, and no paired test of this
+model follows from it. The build is the one deepseek-flash's run against itself used.
+
+The notes record four things, from the session records:
+- whether tool calls come back well formed, as the share of calls that are malformed;
+- how many requests a minute the endpoint sustains, from the times of the model calls. Each
+  benchmark is its own job and the jobs run one after another, so at most 4 sessions run at once;
+- how often it refuses a request, by reason, such as a rate limit;
+- whether it reports cache reads. The build reads them from prompt_tokens_details.cached_tokens
+  or prompt_cache_hit_tokens, so a count of 0 means none under either name, not that the
+  endpoint caches nothing.
+
+The endpoint bills nothing. The profile carries Moonshot's list prices, so the meter shows what
+the run would have cost there, and both caps are in those list-price dollars, which nobody pays.
+They are set so no session is cut short even when no cache read is counted: priced that way,
+deepseek-flash's self-run trials of the 2 DeepSWE tasks planned here came to between $3 and $38,
+and its dearest DeepSWE trial of all to $66. Second-hand pages put the endpoint's limit at about 40
+requests a minute; NVIDIA's own page doesn't state one.
+"""
+change = "None. The same build and profile on both arms."
+claim = "score"
+expected_effect_points = 0.0
+tries_per_task = 1
+sandbox = "docker"
+cost_cap_usd = 600.0
+trial_cost_cap_usd = 100.0
+
+[baseline]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/kimi-k3.1-pro-nvidia.toml"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/kimi-k3.1-pro-nvidia.toml"
+
+[model]
+id = "moonshotai/kimi-k3.1-pro"
+provider = "nvidia"
+snapshot = "Kimi K3.1 Pro, vendor id kimi-k3.1-pro, as NVIDIA's model card named it on 18 Dec 2026"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
+tasks_per_benchmark = 2
