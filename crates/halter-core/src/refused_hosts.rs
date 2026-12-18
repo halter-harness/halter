@@ -4,7 +4,7 @@
 use crate::host_rule::check_host;
 use crate::network_use::{HostRefusal, NetworkUse, RefusedHost};
 use crate::proxy::refusal_text;
-use crate::public_address::{is_public, reached_address};
+use crate::public_address::is_public;
 use crate::request_target::{TargetHost, read_host, split_port};
 
 /// The line added to a call's result when the proxy refused hosts. `{hosts}` is filled in with
@@ -62,9 +62,8 @@ fn names_an_address_kept_out(host: &str) -> bool {
         return false;
     };
     match read_host(host) {
-        Some(TargetHost::Address(address)) => {
-            !is_public(address) || !is_public(reached_address(address))
-        }
+        // `is_public` also judges the IPv4 address an IPv6 form wraps.
+        Some(TargetHost::Address(address)) => !is_public(address),
         Some(TargetHost::Name(_)) | None => false,
     }
 }
@@ -120,6 +119,7 @@ mod tests {
                 refused("169.254.169.254", HostRefusal::BadForm),
                 refused("[::1]:8080", HostRefusal::BadForm),
                 refused("[::ffff:10.0.0.5]", HostRefusal::BadForm),
+                refused("[64:ff9b::7f00:1]", HostRefusal::BadForm),
                 refused("[2001:db8::1]", HostRefusal::BadForm),
                 refused("[CI_TOKEN].example", HostRefusal::NotAllowed),
                 refused("blocked.example", HostRefusal::Rule),

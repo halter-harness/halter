@@ -22,6 +22,7 @@ use halter_core::network_use::HostRefusal;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
+use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
@@ -540,6 +541,68 @@ async fn a_refuse_rule_added_before_a_resume_wins_over_what_the_person_allowed()
         let refused = resume_fetching(&scratch, port, policy).await;
 
         assert_eq!(refused, Some(HostRefusal::Rule));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reviewer_is_told_a_host_the_person_allowed() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let policy = Policy {
+            rules: vec![SourcedRule {
+                rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
+                from: scratch.0.join("halter/policy.toml"),
+            }],
+            ..Policy::default()
+        };
+        let mut setup = scratch.setup(policy);
+        setup.when_asked = WhenAsked::Review;
+        let gated = reply(
+            StopReason::ToolUse,
+            vec![Block::ToolCall {
+                id: "call_2".to_owned(),
+                name: "shell".to_owned(),
+                input: json!({"command": "echo gated"}),
+            }],
+        );
+        let model = ScriptedModel::new(vec![fetch("call_1", port), gated, done()]);
+        let reviewer_model = ScriptedModel::new(vec![reply(
+            StopReason::EndTurn,
+            vec![Block::Text {
+                text: "allow".to_owned(),
+            }],
+        )]);
+        let reviewer = Reviewer {
+            model: reviewer_model.clone(),
+            profile_path: scratch.0.join("halter/reviewer.toml").display().to_string(),
+            profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
+            fallback: Fallback::Person,
+            send_files: true,
+        };
+        let mut session = open(setup, model, Some(reviewer)).expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        let (call_id, _) = next_host_question(&mut session.events).await;
+        send(
+            &session,
+            Command::Decide {
+                call_id,
+                decision: Decision::Allowed,
+            },
+        )
+        .await;
+
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        let asked = format!("{:?}", reviewer_model.requests());
+        assert!(
+            asked.contains(&format!(
+                "It runs in a sandbox that reaches localhost:{port}."
+            )),
+            "{asked}"
+        );
     })
     .await;
 }
