@@ -125,7 +125,7 @@ def write_job_files(
                 WrittenJob(
                     path=path,
                     run=run_command(path, plugin_flags),
-                    resume=resume_command(run.jobs_dir / job["job_name"], plugin_flags),
+                    resume=resume_command(run.jobs_dir / job["job_name"]),
                 )
             )
     except OSError as error:
