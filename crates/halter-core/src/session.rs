@@ -12,11 +12,13 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::approval::{DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer};
+use crate::approval::{
+    DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
+};
 use crate::boundary::Boundary;
 use crate::call_gate::{
     CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER,
-    REFUSED_WITH_NOBODY_TO_ASK, findings_text, refusal,
+    REFUSED_SCRIPTS_UNREAD, REFUSED_WITH_NOBODY_TO_ASK, findings_text, refusal, scripts_changed,
 };
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
@@ -43,6 +45,7 @@ use crate::reviewer::{
 };
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
+use crate::script_file::named_script_files;
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::EditInput;
@@ -473,6 +476,7 @@ fn create<C: Clock, M>(
         clock: setup.clock,
         model,
         review,
+        started: first_line.ts,
     };
     Ok((parts, first_line))
 }
@@ -569,6 +573,8 @@ pub(crate) struct Parts<C, M> {
     pub(crate) model: M,
     /// The reviewer that answers under `review`, and what it is told a command can reach.
     pub(crate) review: Option<Review<M>>,
+    /// When line 0 was written.
+    pub(crate) started: Timestamp,
 }
 
 /// A session's reviewer and what it is told a command can reach: the sandbox's hosts, or none
@@ -642,6 +648,7 @@ where
         },
         prompt: 0,
         prompt_started: Timestamp::UNIX_EPOCH,
+        started: parts.started,
     };
     let task = tokio::spawn(body(session));
     (events_receiver, commands_sender, task)
@@ -680,6 +687,8 @@ pub(crate) struct Session<C, M> {
     inbox: Inbox,
     prompt: u32,
     prompt_started: Timestamp,
+    /// When line 0 was written. A script file changed since was changed in this session.
+    started: Timestamp,
 }
 
 /// The record, the lines written to it, and the client the lines go to.
@@ -1070,14 +1079,15 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let mut asked = asked;
         let allowed = loop {
             match asked {
-                Asked::Nothing => break false,
-                Asked::Allowed => break true,
+                Asked::Nothing => break None,
+                Asked::Allowed { script_files } => break Some(script_files),
                 Asked::Refused {
                     findings,
                     decided_by,
                 } => return self.write_refusal(call.id, &findings, decided_by).await,
                 Asked::Open {
                     findings,
+                    script_files,
                     asked_at,
                     reviewed,
                 } => {
@@ -1095,6 +1105,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         .await?;
                     asked = Asked::AnsweredOnResume {
                         findings,
+                        script_files,
                         asked_at,
                         decided,
                     };
@@ -1116,18 +1127,29 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 limit,
                 grants,
             } => {
-                match self.gate.check(&command, &grants) {
-                    GateStep::Run => {}
+                let shown = match self.gate.check(&command, &grants) {
+                    GateStep::Run => None,
                     GateStep::Refuse(text) => {
                         self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
                             .await?;
                         return Ok(None);
                     }
-                    GateStep::Ask(_) if allowed => {}
-                    GateStep::Ask(findings) => match self.ask(&call.id, &input, findings).await? {
-                        Answer::Allowed => {}
-                        Answer::Refused(ends) => return Ok(ends),
-                    },
+                    GateStep::Ask(_) if let Some(shown) = allowed => Some(shown),
+                    GateStep::Ask(findings) => {
+                        match self.ask(&call.id, &input, &command, findings).await? {
+                            Answer::Allowed(shown) => Some(shown),
+                            Answer::Refused(ends) => return Ok(ends),
+                        }
+                    }
+                };
+                // An answer covers the script files as the question showed them, so each is
+                // read again just before the call starts.
+                if let Some(shown) = shown
+                    && let Some(text) = self.scripts_not_as_shown(&command, &shown).await
+                {
+                    self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
+                        .await?;
+                    return Ok(None);
                 }
                 self.write(started(&call.id, call.name, input, None, None))
                     .await?;
@@ -1141,23 +1163,35 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Writes the question about a call, gets the answer the session's setting gives, and
-    /// writes the decision. A refused call gets its result here. The prompt's time does not run
-    /// while the question is open. Under `wait` the question stays open and the session stops
-    /// with `WaitingForDecision`, its prompt not ended.
+    /// Writes the question about a call that runs `command`, with the script files it runs,
+    /// gets the answer the session's setting gives, and writes the decision. A refused call
+    /// gets its result here, and so does one whose script files can't be read, which is asked
+    /// nothing. The prompt's time does not run while the question is open. Under `wait` the
+    /// question stays open and the session stops with `WaitingForDecision`, its prompt not
+    /// ended.
     async fn ask(
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
+        command: &str,
         findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
+        let script_files = match self.script_files(command).await {
+            Ok(files) => files,
+            Err(problem) => {
+                let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);
+                let line = finished(call_id.to_owned(), ToolStatus::RefusedByBoundary, text);
+                self.write(line).await?;
+                return Ok(Answer::Refused(None));
+            }
+        };
         let input_bytes = serde_json::to_vec(input).expect("a JSON value converts to JSON");
         self.write(Entry::ApprovalRequested {
             call_id: call_id.to_owned(),
             input_sha256: sha256_hex(&input_bytes),
             question: Question::Command {
                 findings: findings.clone(),
-                script_files: Vec::new(),
+                script_files: script_files.clone(),
             },
         })
         .await?;
@@ -1182,7 +1216,45 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .prompt_started
             .checked_add(waited)
             .unwrap_or(self.prompt_started);
-        self.decide(call_id, &findings, decided, waited).await
+        self.decide(call_id, &findings, script_files, decided, waited)
+            .await
+    }
+
+    /// The script files `command` runs, as they are now, read where its commands run.
+    /// Fails with the reason when they could not be read.
+    async fn script_files(&self, command: &str) -> Result<Vec<ScriptFile>, String> {
+        let named = named_script_files(command);
+        if named.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read = self.shell.read_scripts(&self.workspace, named).await?;
+        Ok(read
+            .into_iter()
+            .map(|script| {
+                let (seconds, nanoseconds) = script.changed_at;
+                // A time the clock type can't hold counts as changed, which shows the file
+                // to whoever answers.
+                let changed_in_session = i32::try_from(nanoseconds)
+                    .ok()
+                    .and_then(|nanoseconds| Timestamp::new(seconds, nanoseconds).ok())
+                    .is_none_or(|changed| changed >= self.started);
+                ScriptFile {
+                    path: script.path,
+                    size: script.size,
+                    sha256: script.sha256,
+                    changed_in_session,
+                }
+            })
+            .collect())
+    }
+
+    /// The result of a call whose script files are no longer as the question showed them,
+    /// `shown`, or none when each is as it was.
+    async fn scripts_not_as_shown(&self, command: &str, shown: &[ScriptFile]) -> Option<String> {
+        match self.script_files(command).await {
+            Ok(now) => scripts_changed(shown, &now),
+            Err(problem) => Some(REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem)),
+        }
     }
 
     /// Puts the question about `call_id` to the reviewer and returns its allow or deny. An
@@ -1306,6 +1378,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     ) -> Result<Asked, SessionError> {
         let Asked::AnsweredOnResume {
             findings,
+            script_files,
             asked_at,
             decided: (decision, decided_by),
         } = asked
@@ -1320,7 +1393,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
         .await?;
         Ok(match decision {
-            Decision::Allowed => Asked::Allowed,
+            Decision::Allowed => Asked::Allowed { script_files },
             Decision::Refused => Asked::Refused {
                 findings,
                 decided_by,
@@ -1334,6 +1407,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         &mut self,
         call_id: &str,
         findings: &[Finding],
+        script_files: Vec<ScriptFile>,
         (decision, decided_by): (Decision, DecidedBy),
         waited: Duration,
     ) -> Result<Answer, SessionError> {
@@ -1345,7 +1419,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
         .await?;
         match decision {
-            Decision::Allowed => Ok(Answer::Allowed),
+            Decision::Allowed => Ok(Answer::Allowed(script_files)),
             Decision::Refused => {
                 let ends = self
                     .write_refusal(call_id.to_owned(), findings, decided_by)
@@ -1857,8 +1931,9 @@ pub(crate) struct StartingCall {
 pub(crate) enum Asked {
     /// No question: the gate reads the call now.
     Nothing,
-    /// Allowed: the call runs unless a refuse rule now stops it.
-    Allowed,
+    /// Allowed: the call runs unless a refuse rule now stops it, or a script file the question
+    /// showed is no longer as it was.
+    Allowed { script_files: Vec<ScriptFile> },
     /// Refused, with no result yet.
     Refused {
         findings: Vec<Finding>,
@@ -1867,6 +1942,7 @@ pub(crate) enum Asked {
     /// A question with no decision, written at `asked_at`.
     Open {
         findings: Vec<Finding>,
+        script_files: Vec<ScriptFile>,
         asked_at: Timestamp,
         /// What the reviewer already said about it, when a review line follows the question.
         reviewed: Option<ReviewAnswer>,
@@ -1874,6 +1950,7 @@ pub(crate) enum Asked {
     /// An open question that a resume answers, by its flag or by the setting.
     AnsweredOnResume {
         findings: Vec<Finding>,
+        script_files: Vec<ScriptFile>,
         asked_at: Timestamp,
         decided: (Decision, DecidedBy),
     },
@@ -1881,7 +1958,8 @@ pub(crate) enum Asked {
 
 /// How a call's question came out.
 enum Answer {
-    Allowed,
+    /// Allowed, for the script files the question showed.
+    Allowed(Vec<ScriptFile>),
     /// The call was refused and has its result; the prompt ends for the reason given, if any.
     Refused(Option<EndReason>),
 }

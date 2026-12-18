@@ -3,11 +3,12 @@
 
 use std::fs;
 use std::future::Future;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use halter_core::approval::{DecidedBy, Decision, Finding, Question, UnreadableReason};
+use halter_core::approval::{DecidedBy, Decision, Finding, Question, ScriptFile, UnreadableReason};
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line};
@@ -22,7 +23,9 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
 use halter_core::sha256::sha256_hex;
+use halter_core::tool::script_read::LARGEST_SCRIPT;
 use halter_core::when_asked::WhenAsked;
+use jiff::Timestamp;
 use serde_json::json;
 
 const SESSION: &str = "gated-session";
@@ -905,4 +908,249 @@ async fn a_resume_whose_prompt_ends_at_once_still_records_the_persons_answer() {
         call_lines(&entries, "call_1"),
         ["asked", "Allowed by ResumeFlag", "finished NotRun"]
     );
+}
+
+/// The policy, also asking before `bash deploy.sh`.
+fn script_policy() -> Policy {
+    let mut policy = policy();
+    policy.rules.push(SourcedRule {
+        rule: PolicyRule::Ask(vec!["bash".to_owned(), "deploy.sh".to_owned()]),
+        from: PathBuf::from("/home/example/.halter/policy.toml"),
+    });
+    policy
+}
+
+fn script_setup(
+    scratch: &Scratch,
+    clock: &ManualClock,
+    when_asked: WhenAsked,
+) -> SessionSetup<ManualClock> {
+    SessionSetup {
+        policy: script_policy(),
+        ..setup(scratch, clock, when_asked, 600)
+    }
+}
+
+const NONE: [ScriptFile; 0] = [];
+
+/// The script files the question about `call_id` shows.
+fn shown_files(entries: &[Entry], call_id: &str) -> Vec<ScriptFile> {
+    entries
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::ApprovalRequested {
+                call_id: id,
+                question: Question::Command { script_files, .. },
+                ..
+            } if id == call_id => Some(script_files.clone()),
+            _ => None,
+        })
+        .expect("the call was asked about")
+}
+
+/// Starts `bash deploy.sh` under `ask`, runs `between` once its question is written, then
+/// allows the call and runs the session to its end.
+async fn allowed_after(
+    scratch: &Scratch,
+    clock: &ManualClock,
+    between: impl FnOnce(),
+) -> Vec<Entry> {
+    let mut running = Running::start(
+        script_setup(scratch, clock, WhenAsked::Ask),
+        script(&["bash deploy.sh"]),
+    );
+    running.line_where(is_question).await;
+    between();
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    entries
+}
+
+const DEPLOY: &str = "echo shipped\n";
+const PLANTED: &str = "touch planted\n";
+
+#[tokio::test]
+async fn a_question_shows_the_script_file_and_an_unchanged_one_runs() {
+    let scratch = Scratch::new();
+    let workspace = scratch.0.join("workspace");
+    fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    // The session starts after the file was last changed, so it is not from this session.
+    let changed = fs::metadata(workspace.join("deploy.sh"))
+        .expect("the file is there")
+        .ctime();
+    let clock = ManualClock::new(Timestamp::from_second(changed + 1).expect("the time is valid"));
+    let entries = allowed_after(&scratch, &clock, || {}).await;
+    assert_eq!(
+        shown_files(&entries, "call_1"),
+        [ScriptFile {
+            path: "deploy.sh".to_owned(),
+            size: 13,
+            sha256: sha256_hex(DEPLOY.as_bytes()),
+            changed_in_session: false,
+        }]
+    );
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        [
+            "asked",
+            "Allowed by Person",
+            "started",
+            "finished Completed"
+        ]
+    );
+    assert_eq!(result_of(&entries, "call_1"), "exit code 0\nshipped\n");
+}
+
+#[tokio::test]
+async fn a_script_file_changed_after_the_question_refuses_the_call_before_it_starts() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let workspace = scratch.0.join("workspace");
+    fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    let entries = allowed_after(&scratch, &clock, || {
+        fs::write(workspace.join("deploy.sh"), PLANTED).expect("the workspace is writable");
+    })
+    .await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by Person", "finished RefusedByBoundary"]
+    );
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        format!(
+            "Halter did not run this command. The script file deploy.sh it runs changed after \
+             the question about it: its SHA-256 was {} and is now {}, so the answer does not \
+             cover it. Do not try another way to do the same thing; tell the user what changed.",
+            sha256_hex(DEPLOY.as_bytes()),
+            sha256_hex(PLANTED.as_bytes())
+        )
+    );
+    assert!(!workspace.join("planted").exists());
+}
+
+#[tokio::test]
+async fn a_script_file_gone_or_new_after_the_question_refuses_the_call() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let workspace = scratch.0.join("workspace");
+    fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    let entries = allowed_after(&scratch, &clock, || {
+        fs::remove_file(workspace.join("deploy.sh")).expect("the file is there");
+    })
+    .await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by Person", "finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("The script file deploy.sh is not as"));
+
+    let scratch = Scratch::new();
+    let workspace = scratch.0.join("workspace");
+    let entries = allowed_after(&scratch, &clock, || {
+        fs::write(workspace.join("deploy.sh"), PLANTED).expect("the workspace is writable");
+    })
+    .await;
+    assert_eq!(shown_files(&entries, "call_1"), NONE);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by Person", "finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("The script file deploy.sh is not as"));
+    assert!(!workspace.join("planted").exists());
+}
+
+#[tokio::test]
+async fn a_back_dated_script_file_still_reads_as_changed_in_this_session() {
+    let scratch = Scratch::new();
+    // A clock that starts before the file is written, as a session's would.
+    let clock = ManualClock::new("2020-01-01T00:00:00Z".parse().expect("the time is valid"));
+    let path = scratch.0.join("workspace").join("deploy.sh");
+    fs::write(&path, DEPLOY).expect("the workspace is writable");
+    let year_2000 = std::time::UNIX_EPOCH + Duration::from_hours(262_968);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(year_2000))
+        .expect("the file's time can be set");
+    let running = Running::start(
+        script_setup(&scratch, &clock, WhenAsked::Refuse),
+        script(&["bash deploy.sh"]),
+    );
+    let (_, entries) = running.stop().await;
+    let shown = shown_files(&entries, "call_1");
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].changed_in_session);
+}
+
+#[tokio::test]
+async fn a_resume_refuses_an_allowed_call_whose_script_file_changed_since() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let workspace = scratch.0.join("workspace");
+    fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    allowed_after(&scratch, &clock, || {}).await;
+    record_cut_after_the_decision(&scratch);
+    fs::write(workspace.join("deploy.sh"), PLANTED).expect("the workspace is writable");
+    let entries = resume_under(&scratch, &clock, script_policy()).await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by Person", "finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("changed after the question"));
+    assert!(!workspace.join("planted").exists());
+}
+
+/// Makes the file at `path` one byte larger than a script file that is read, without
+/// writing its bytes.
+fn too_large_to_check(path: &std::path::Path) {
+    let file = fs::File::create(path).expect("the workspace is writable");
+    file.set_len(LARGEST_SCRIPT + 1)
+        .expect("the file system holds a file with no bytes written");
+}
+
+#[tokio::test]
+async fn a_script_file_that_cant_be_read_refuses_the_call_with_no_question() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let workspace = scratch.0.join("workspace");
+    too_large_to_check(&workspace.join("deploy.sh"));
+    let running = Running::start(
+        script_setup(&scratch, &clock, WhenAsked::Ask),
+        script(&["bash deploy.sh"]),
+    );
+    let (end, entries) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["finished RefusedByBoundary"]
+    );
+    assert_eq!(
+        result_of(&entries, "call_1"),
+        "Halter did not run this command: the script files it runs could not be read to check \
+         them (deploy.sh is larger than 64 MiB)."
+    );
+}
+
+#[tokio::test]
+async fn a_script_file_that_cant_be_read_again_before_the_start_refuses_the_call() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let workspace = scratch.0.join("workspace");
+    fs::write(workspace.join("deploy.sh"), DEPLOY).expect("the workspace is writable");
+    let entries = allowed_after(&scratch, &clock, || {
+        too_large_to_check(&workspace.join("deploy.sh"));
+    })
+    .await;
+    assert_eq!(
+        call_lines(&entries, "call_1"),
+        ["asked", "Allowed by Person", "finished RefusedByBoundary"]
+    );
+    assert!(result_of(&entries, "call_1").contains("could not be read to check them"));
+    assert!(!workspace.join("planted").exists());
 }

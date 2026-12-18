@@ -1,0 +1,355 @@
+//! Finds the script files a shell command runs, by the words it is written with, so that a
+//! question about the command can show them and an answer can be tied to their bytes.
+
+use crate::command_walk::walk_command;
+use crate::wrapper_command::{Word, program_name};
+
+/// The shells whose first file argument is a script they run.
+const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
+
+/// The paths of the script files `command` runs, as written, each once and in order.
+///
+/// Three forms name one: a program name with a slash, as in `./run.sh`; the first file after a
+/// shell or an interpreter once its own options are skipped; and a path with a slash after
+/// `source` or `.`. Only a literal word counts, and nothing after a `cd`, `pushd`, `popd` or
+/// another change of folder, since from there a relative path no longer starts at the
+/// workspace. When an option might take the next word as its value, both that word and the
+/// next file are named: a file named that the command does not run only adds a check. Whether
+/// each path is a file a command could have written is for the reader of the files to find out.
+pub(crate) fn named_script_files(command: &str) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for call in walk_command(command).calls {
+        let Some(Some(first)) = call.words.first() else {
+            continue;
+        };
+        let program = program_name(first);
+        if matches!(program, "cd" | "pushd" | "popd")
+            || call.wrapped.iter().any(|stage| moves(stage))
+        {
+            break;
+        }
+        let mut found = Vec::new();
+        if first.contains('/') {
+            found.push(first.clone());
+        }
+        let arguments = &call.words[1..];
+        let files = match program {
+            "source" | "." => Files::Named(
+                arguments
+                    .first()
+                    .and_then(Option::as_ref)
+                    .filter(|path| path.contains('/'))
+                    .cloned()
+                    .into_iter()
+                    .collect(),
+            ),
+            _ => interpreter_options(program).map_or(Files::Named(Vec::new()), |options| {
+                first_file(arguments, &options)
+            }),
+        };
+        let moved = matches!(files, Files::Moved);
+        if let Files::Named(paths) = files {
+            found.extend(paths);
+        }
+        for path in found {
+            if !named.contains(&path) {
+                named.push(path);
+            }
+        }
+        if moved {
+            break;
+        }
+    }
+    named
+}
+
+/// Whether a wrapper's words start the command in another folder, as `env -C dir` and
+/// `sudo -D dir` do.
+fn moves(stage: &[Word]) -> bool {
+    let Some(Some(wrapper)) = stage.first() else {
+        return false;
+    };
+    let letter = match program_name(wrapper) {
+        "env" => 'C',
+        "sudo" => 'D',
+        _ => return false,
+    };
+    stage[1..].iter().any(|word| match word {
+        Some(word) => {
+            word.starts_with("--chdir")
+                || (word.starts_with('-') && !word.starts_with("--") && word.contains(letter))
+        }
+        // A word built at run time could be the option.
+        None => true,
+    })
+}
+
+/// What an interpreter's words name.
+enum Files {
+    /// These files, perhaps none.
+    Named(Vec<String>),
+    /// The interpreter starts in another folder, so nothing after it counts.
+    Moved,
+}
+
+/// How an interpreter's options read.
+struct InterpreterOptions {
+    /// Options that take the next word, or the rest of their own word, as a value.
+    takes_value: &'static [&'static str],
+    /// Options that give the interpreter code in place of a file, so that no file follows.
+    gives_code: &'static [&'static str],
+    /// Options that start the interpreter in another folder.
+    moves: &'static [&'static str],
+}
+
+/// The options of `program` when it is a shell or an interpreter that runs a file it is given.
+fn interpreter_options(program: &str) -> Option<InterpreterOptions> {
+    let options = if SHELLS.contains(&program) {
+        InterpreterOptions {
+            takes_value: &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
+            gives_code: &["-c"],
+            moves: &[],
+        }
+    } else if is_python(program) {
+        InterpreterOptions {
+            takes_value: &["-W", "-X", "--check-hash-based-pycs"],
+            gives_code: &["-c", "-m"],
+            moves: &[],
+        }
+    } else {
+        match program {
+            "node" => InterpreterOptions {
+                takes_value: &["-r", "--require", "--import", "--loader", "--input-type"],
+                gives_code: &["-e", "--eval", "-p", "--print"],
+                moves: &[],
+            },
+            "ruby" => InterpreterOptions {
+                takes_value: &["-I", "-r", "-E", "-F"],
+                gives_code: &["-e"],
+                moves: &["-C"],
+            },
+            "perl" => InterpreterOptions {
+                takes_value: &["-I", "-M", "-m"],
+                gives_code: &["-e", "-E"],
+                moves: &[],
+            },
+            _ => return None,
+        }
+    };
+    Some(options)
+}
+
+/// Whether `program` is a Python, such as `python`, `python3` or `python3.12`.
+fn is_python(program: &str) -> bool {
+    program
+        .strip_prefix("python")
+        .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// What an interpreter's `arguments` name: the first file after its options, and the word
+/// after a long option it does not know, which might be that option's value.
+fn first_file(arguments: &[Word], options: &InterpreterOptions) -> Files {
+    let mut named = Vec::new();
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        let Some(word) = word else {
+            // A word built at run time could be anything, so no later word is known to be
+            // the file.
+            return Files::Named(named);
+        };
+        if word == "--" {
+            named.extend(words.next().cloned().flatten());
+            return Files::Named(named);
+        }
+        let option = word.as_str();
+        if options
+            .moves
+            .iter()
+            .any(|moving| option.starts_with(moving))
+        {
+            return Files::Moved;
+        }
+        if options.gives_code.contains(&option) {
+            return Files::Named(named);
+        }
+        if options.takes_value.contains(&option) {
+            words.next();
+            continue;
+        }
+        if option.starts_with("--") {
+            // An option this list does not know may take the next word as its value.
+            if !option.contains('=')
+                && let Some(Some(next)) = words.clone().next()
+                && !next.starts_with('-')
+            {
+                named.push(next.clone());
+                words.next();
+            }
+            continue;
+        }
+        if let Some(letters) = option
+            .strip_prefix('-')
+            .or_else(|| option.strip_prefix('+'))
+            && !letters.is_empty()
+        {
+            match packed_letters(letters, options) {
+                Packed::GivesCode => return Files::Named(named),
+                Packed::Moves => return Files::Moved,
+                Packed::TakesNext => {
+                    words.next();
+                }
+                Packed::Done => {}
+            }
+            continue;
+        }
+        named.push(word.clone());
+        return Files::Named(named);
+    }
+    Files::Named(named)
+}
+
+/// What a word of options packed together, such as `-ec` or `-Ilib`, does.
+enum Packed {
+    /// One of them gives code in place of a file.
+    GivesCode,
+    /// One of them starts the interpreter in another folder.
+    Moves,
+    /// The last of them takes the next word as its value.
+    TakesNext,
+    /// Nothing that changes what follows.
+    Done,
+}
+
+/// Reads `letters`, the options after a `-`, up to the first that takes a value: the rest of
+/// the word is that value.
+fn packed_letters(letters: &str, options: &InterpreterOptions) -> Packed {
+    let is = |list: &[&str], letter: char| {
+        list.iter()
+            .any(|option| option.len() == 2 && option.ends_with(letter))
+    };
+    for (index, letter) in letters.char_indices() {
+        if is(options.moves, letter) {
+            return Packed::Moves;
+        }
+        if is(options.gives_code, letter) {
+            return Packed::GivesCode;
+        }
+        if is(options.takes_value, letter) {
+            let last = index + letter.len_utf8() == letters.len();
+            return if last {
+                Packed::TakesNext
+            } else {
+                Packed::Done
+            };
+        }
+    }
+    Packed::Done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: [&str; 0] = [];
+
+    fn named(command: &str) -> Vec<String> {
+        named_script_files(command)
+    }
+
+    #[test]
+    fn a_program_name_with_a_slash_is_a_script_file() {
+        assert_eq!(named("./run.sh --fast"), ["./run.sh"]);
+        assert_eq!(named("scripts/deploy prod"), ["scripts/deploy"]);
+        assert_eq!(named("ls -la"), NONE);
+    }
+
+    #[test]
+    fn the_first_file_after_a_shell_or_an_interpreter_is_a_script_file() {
+        assert_eq!(named("bash -e -o pipefail build.sh x"), ["build.sh"]);
+        assert_eq!(
+            named("python3 -u -W ignore cleanup.py --all"),
+            ["cleanup.py"]
+        );
+        assert_eq!(named("python3.12 tool.py"), ["tool.py"]);
+        assert_eq!(named("node -r ts-node/register app.js"), ["app.js"]);
+        assert_eq!(named("ruby -I lib run.rb"), ["run.rb"]);
+        assert_eq!(named("perl -w fix.pl"), ["fix.pl"]);
+        assert_eq!(named("sh -- -odd-name.sh"), ["-odd-name.sh"]);
+        assert_eq!(named("sudo -u app python job.py"), ["job.py"]);
+    }
+
+    #[test]
+    fn code_given_in_place_of_a_file_names_none() {
+        assert_eq!(named("python -c 'print(1)' x.py"), NONE);
+        assert_eq!(named("python -m pytest tests/x.py"), NONE);
+        assert_eq!(named("node -e 'x' a.js"), NONE);
+        assert_eq!(named("perl -E 'say 1' a.pl"), NONE);
+        assert_eq!(named("bash -ec 'true' a.sh"), NONE);
+        assert_eq!(named("python"), NONE);
+        assert_eq!(named("pythonista run.py"), NONE);
+    }
+
+    #[test]
+    fn an_option_with_its_value_attached_still_leaves_the_file_named() {
+        assert_eq!(named("perl -Ilib/perl5 fix.pl"), ["fix.pl"]);
+        assert_eq!(named("python3 -Xfrozen_modules=off job.py"), ["job.py"]);
+        assert_eq!(named("bash -ei deploy.sh"), ["deploy.sh"]);
+        assert_eq!(named("bash -o pipefail -x deploy.sh"), ["deploy.sh"]);
+        assert_eq!(named("bash -eo pipefail deploy.sh"), ["deploy.sh"]);
+        assert_eq!(named("perl -we 'print 1' fix.pl"), NONE);
+    }
+
+    #[test]
+    fn the_word_after_a_long_option_not_known_is_named_too() {
+        assert_eq!(named("node --env-file .env app.js"), [".env", "app.js"]);
+        assert_eq!(named("bash --rcfile rc deploy.sh"), ["deploy.sh"]);
+        assert_eq!(named("node --inspect=9229 app.js"), ["app.js"]);
+    }
+
+    #[test]
+    fn nothing_is_named_once_a_wrapper_or_an_option_changes_the_folder() {
+        assert_eq!(named("./a.sh; env -C sub ./deploy.sh"), ["./a.sh"]);
+        assert_eq!(named("env --chdir=sub ./deploy.sh"), NONE);
+        assert_eq!(named("sudo -D /srv ./deploy.sh"), NONE);
+        assert_eq!(named("ruby -C sub run.rb; ./later.sh"), NONE);
+        assert_eq!(named("env -u CC ./deploy.sh"), ["./deploy.sh"]);
+    }
+
+    #[test]
+    fn a_shell_given_code_names_the_files_that_code_runs() {
+        assert_eq!(named("bash -c './inner.sh'"), ["./inner.sh"]);
+    }
+
+    #[test]
+    fn source_names_a_file_only_by_a_path_with_a_slash() {
+        assert_eq!(named("source ./env.sh && make"), ["./env.sh"]);
+        assert_eq!(named(". scripts/env.sh"), ["scripts/env.sh"]);
+        assert_eq!(named("source env.sh"), NONE);
+    }
+
+    #[test]
+    fn a_word_built_at_run_time_names_no_file() {
+        assert_eq!(named("python \"$SCRIPT\""), NONE);
+        assert_eq!(named("python $OPTS x.py"), NONE);
+        assert_eq!(named("$HOME/bin/run.sh"), NONE);
+    }
+
+    #[test]
+    fn nothing_after_a_change_of_folder_is_named() {
+        assert_eq!(named("./a.sh; cd sub && ./b.sh"), ["./a.sh"]);
+        assert_eq!(named("pushd sub; python b.py"), NONE);
+        assert_eq!(named("(cd sub && ./b.sh)"), NONE);
+    }
+
+    #[test]
+    fn each_file_is_named_once_in_order() {
+        assert_eq!(
+            named("./a.sh && bash ./a.sh && python3 b.py | ./a.sh"),
+            ["./a.sh", "b.py"]
+        );
+        assert_eq!(
+            named("/usr/bin/python3 job.py"),
+            ["/usr/bin/python3", "job.py"]
+        );
+    }
+}
