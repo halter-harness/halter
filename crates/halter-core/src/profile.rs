@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::guards::Guards;
 use crate::model::{Effort, Provider};
 use crate::sha256::sha256_hex;
 use crate::unknown_key::first_unknown_key;
@@ -43,6 +44,11 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ContextSettings")]
     pub context: Option<ContextSettings>,
+    /// The guards the session applies, or none to apply none.
+    // Left out of the JSON when absent, for the same reason as `context`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Guards")]
+    pub guards: Option<Guards>,
 }
 
 /// When old tool output is cleared to keep a request inside the model's window.

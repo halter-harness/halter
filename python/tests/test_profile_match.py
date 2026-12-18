@@ -131,3 +131,24 @@ def test_two_different_texts_differ_whichever_sorts_first() -> None:
 def test_true_and_false_differ_whichever_is_recorded() -> None:
     assert profile_differences({"flag": True}, {"flag": False}) == ["flag"]
     assert profile_differences({"flag": False}, {"flag": True}) == ["flag"]
+
+
+def test_a_record_with_the_finish_check_matches_only_a_file_that_turns_it_on() -> None:
+    recorded = copy.deepcopy(RECORDED_PROFILE)
+    recorded["guards"] = {"finish_check": True}
+    planned = profile_file()
+    planned["guards"] = {"finish_check": True}
+    assert profile_differences(recorded, planned) == []
+    assert profile_differences(recorded, profile_file()) == ["guards"]
+    planned["guards"] = {"finish_check": False}
+    assert profile_differences(recorded, planned) == ["guards.finish_check"]
+
+
+def test_an_empty_guards_table_leaves_the_finish_check_off() -> None:
+    planned = profile_file()
+    planned["guards"] = {}
+    assert profile_as_applied(planned)["guards"] == {"finish_check": False}
+    recorded = copy.deepcopy(RECORDED_PROFILE)
+    recorded["guards"] = {"finish_check": False}
+    assert profile_differences(recorded, planned) == []
+    assert "guards" not in profile_as_applied(profile_file())

@@ -25,8 +25,8 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, Parts, Review, SessionError, SessionHandle, StartingCall, boundary_with_sandbox,
-    end_after, gate_environment, granted_uses, hidden_keys, os_sandbox, review_setup, spawn,
-    workspace_folder,
+    checks_finish, end_after, gate_environment, granted_uses, hidden_keys, os_sandbox,
+    review_setup, spawn, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -212,6 +212,8 @@ where
         clock: setup.clock,
         model,
         review,
+        // `halter resume` runs headless, whatever mode line 0 names.
+        finish_check: checks_finish(&manifest.profile),
     };
     Ok(spawn(parts, move |mut session| async move {
         session.resume(resumed, step).await

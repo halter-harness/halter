@@ -78,6 +78,7 @@ mod tests {
         REFUSED_BY_THE_USER, REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN,
         REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
     };
+    use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::CLEARED_LINE;
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
@@ -163,6 +164,10 @@ mod tests {
             (
                 "Reviewer instructions",
                 REVIEWER_INSTRUCTIONS.as_bytes().to_vec(),
+            ),
+            (
+                "Finish check message",
+                FINISH_CHECK_TEXT.as_bytes().to_vec(),
             ),
         ]);
         texts
