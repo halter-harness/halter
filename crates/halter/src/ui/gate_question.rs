@@ -165,6 +165,12 @@ impl GateQuestion {
     }
 }
 
+/// What the hosts question says above the policy line. A host listed there by name may lead
+/// to this machine or a private network, which a host allowed for the session may not.
+const HOSTS_IN_THE_POLICY: &str = "To allow them in every session, put them in the allowed_hosts \
+    list of the [network] table in your policy file. A host listed there may also lead to this \
+    machine or a private network, so list only names you trust:";
+
 /// The question about `hosts`, which the proxy refused while the command of `call_id` ran. It
 /// also gives the line that allows them in every session, since Halter never writes the
 /// policy file.
@@ -179,9 +185,7 @@ fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
         asking: Asking::Hosts,
         command: shown_hosts.join("\n"),
         finding: HOSTS_FINDING.to_owned(),
-        reach: "To allow them in every session, put them in the allowed_hosts list of the \
-                [network] table in your policy file:"
-            .to_owned(),
+        reach: HOSTS_IN_THE_POLICY.to_owned(),
         script_files: vec![
             "[network]".to_owned(),
             format!("allowed_hosts = [{}]", listed.join(", ")),
@@ -405,6 +409,11 @@ mod tests {
                 "[network]",
                 "allowed_hosts = [\"pypi.org\", \"files.example:8443\"]"
             ]
+        );
+        assert!(
+            question
+                .reach
+                .contains("may also lead to this machine or a private network")
         );
         assert_eq!(question.answer_keys(), HOST_KEYS);
         assert_eq!(question.refuse_key(), KEEP_REFUSING_KEY);
