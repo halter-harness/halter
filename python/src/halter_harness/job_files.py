@@ -38,8 +38,8 @@ CHECK_AGENTS = ("nop", "oracle")
 
 # The flag that files each trial in Phoenix as the job runs. It goes on the run only. On a resume
 # the plugin files every finished trial again and stops the resume when one no longer matches what
-# it filed, so the trials a resume runs again are left out of Phoenix. The task checks run without
-# it.
+# it filed. So for a trial a resume runs again, Phoenix keeps the lost first attempt and never
+# gets the new one: the job folder is the record. The task checks run without the flag.
 PHOENIX_FLAGS = ("--plugin", "arize-phoenix")
 
 # With retries on, Harbor also retries any class it doesn't know, so the file names the classes
