@@ -315,7 +315,7 @@ fn a_granted_credential_reaches_only_the_call_that_lists_it() {
 }
 
 #[test]
-fn a_granted_value_never_reaches_the_record() {
+fn a_granted_value_is_masked_in_every_result() {
     let server = ModelServer::start(vec![
         tool_call(
             "call_1",
