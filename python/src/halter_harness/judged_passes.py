@@ -6,13 +6,15 @@ command picks which passing tries the judge reads, so the spend stays inside a b
 writes one verdict per try for the experiment's result to count.
 
 Every job is searched for keys and links first, because each judged trial is copied into the
-judge's sandbox and read by the judge's model host.
+judge's sandbox and read by the judge's model host. Harbor also copies each trial's task folder
+into the sandbox; that comes from the benchmark, so it is not searched.
 """
 
 import argparse
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,10 +127,12 @@ def judge_passes(
 ) -> dict[str, Any]:
     """Judge the passing tries within the budget, and return the verdicts document.
 
-    The first tries, drawn with the seed, show what a try costs. When every try fits the budget,
-    all are judged. When not, the tries of tasks whose arms passed a different number of times
-    are judged, with a draw of the rest. Raises JudgeFailed when no first try reports a cost,
-    since the budget could not be kept, or when even the smaller set does not fit.
+    The first tries, drawn with the seed, show what a try costs; a first try that reports no
+    cost is charged the mean of those that do. When every try fits the budget, all are judged.
+    When not, the tries of tasks whose arms passed a different number of times are judged, with
+    a draw of the rest, and the first tries of the other tasks count as drawn too. Raises
+    JudgeFailed when no first try reports a cost, since the budget could not be kept, or when
+    even the smaller set does not fit.
     """
     order = shuffled(tries, random.Random(seed))
     first = order[:FIRST_TRIES]
@@ -138,13 +142,14 @@ def judge_passes(
     if not known:
         raise JudgeFailed("no judged try reported a cost, so the budget can't be kept")
     per_try = sum(known) / len(known)
-    spent = sum(known)
+    spent = sum(known) + per_try * (len(first) - len(known))
     rest = order[FIRST_TRIES:]
     chosen, drawn = rest, []
-    if spent + per_try * len(rest) > budget_usd:
+    if rest and spent + per_try * len(rest) > budget_usd:
         chosen = [item for item in rest if item.task_name in differing]
         drawn = [item for item in rest if item.task_name not in differing][:DRAWN_TRIES]
         chosen += drawn
+        drawn += [item for item in first if item.task_name not in differing]
         if spent + per_try * len(chosen) > budget_usd:
             raise JudgeFailed(
                 f"the {len(chosen)} tries of the smaller set would cost about "
@@ -170,7 +175,11 @@ def _document(
     budget_usd: float,
     seed: int,
 ) -> dict[str, Any]:
-    """The verdicts document: every passing try, judged or not, in job and trial order."""
+    """The verdicts document: every passing try, judged or not, in job and trial order.
+
+    `spent_usd` adds up the costs the judge reported, and `tries_without_cost` counts the judged
+    tries it reported none for, whose spend is not in that sum.
+    """
     drawn_names = {item.trial_name for item in drawn}
     rows = []
     for item in tries:
@@ -187,12 +196,13 @@ def _document(
                 "drawn": item.trial_name in drawn_names,
             }
         )
-    spent = sum(verdict.cost_usd or 0.0 for verdict in verdicts.values())
+    costs = [verdict.cost_usd for verdict in verdicts.values()]
     return {
         "judged": "all" if all_judged else "differing_tasks_and_a_draw",
         "seed": seed,
         "budget_usd": budget_usd,
-        "spent_usd": spent,
+        "spent_usd": sum(cost for cost in costs if cost is not None),
+        "tries_without_cost": costs.count(None),
         "tries": rows,
     }
 
@@ -207,10 +217,11 @@ def unearned_in_draw(document: dict[str, Any]) -> list[str]:
 def harbor_judge(harbor: Path, model: str, work: Path) -> Judge:
     """A judge that runs `harbor analyze` with the copied rubric over a batch of tries.
 
-    Each batch is one Harbor job, made from a folder of links to the tries' trial folders, and
-    its report is read from the job's `analysis.json`. Raises JudgeFailed when the job's folder
-    is already in `work`, since its report would be an earlier run's, and when the report is
-    missing or can't be read. A try Harbor could not judge gets the no-answer verdict.
+    Each batch is one Harbor job, made from a folder of copies of the tries' trial folders, since
+    Harbor writes its verdict into each trial folder it reads and the run's own must stay as
+    they were. Its report is read from the job's `analysis.json`. Raises JudgeFailed when the
+    job's folder is already in `work`, since its report would be an earlier run's, and when the
+    report is missing or can't be read. A try Harbor could not judge gets the no-answer verdict.
     """
 
     def judge(tries: Sequence[PassingTry], name: str) -> dict[str, Verdict]:
@@ -220,7 +231,7 @@ def harbor_judge(harbor: Path, model: str, work: Path) -> Judge:
             batch_folder = Path(batch)
             (batch_folder / "job.log").touch()
             for item in tries:
-                (batch_folder / item.trial_name).symlink_to(item.folder.resolve())
+                shutil.copytree(item.folder, batch_folder / item.trial_name, symlinks=True)
             command = [
                 str(harbor),
                 "analyze",
@@ -302,6 +313,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     if arguments.out.exists():
         parser.error(f"{arguments.out} exists, and verdicts are never written over")
+    if not arguments.out.parent.is_dir():
+        parser.error(f"{arguments.out.parent} is not a folder to write the verdicts in")
     try:
         secrets = [value for path in arguments.secret_settings for value in _settings(path)]
         secrets.append(os.environ.get("ANTHROPIC_API_KEY", ""))
@@ -320,7 +333,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"halter-judge-passes: {error}", file=sys.stderr)
         return 1
     document["model"] = arguments.model
-    arguments.out.write_text(json.dumps(document, indent=2) + "\n")
+    text = json.dumps(document, indent=2) + "\n"
+    try:
+        arguments.out.write_text(text)
+    except OSError as error:
+        # The judging is paid for by now, so the verdicts go to the screen rather than be lost.
+        print(text)
+        print(f"halter-judge-passes: {arguments.out} not written: {error}", file=sys.stderr)
+        return 1
     unearned = unearned_in_draw(document)
     if unearned:
         print(

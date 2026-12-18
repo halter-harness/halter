@@ -196,7 +196,8 @@ def test_over_budget_the_differing_tasks_and_a_draw_are_judged(tmp_path: Path) -
     assert len(drawn) == DRAWN_TRIES
     assert document["judged"] == "differing_tasks_and_a_draw"
     rows = {row["trial"]: row for row in document["tries"]}
-    assert {name for name, row in rows.items() if row["drawn"]} == set(drawn)
+    first_equal = {name for name in first if name not in in_differing}
+    assert {name for name, row in rows.items() if row["drawn"]} == set(drawn) | first_equal
     unjudged = [row for row in rows.values() if row["verdict"] is None]
     assert len(unjudged) == 200 - len(first) - len(rest)
 
@@ -281,15 +282,15 @@ with log.open("a") as file:
     file.write(json.dumps({
         "arguments": arguments,
         "job_log": (batch / "job.log").exists(),
-        "links": sorted(
-            [entry.name, str(entry.resolve())] for entry in batch.iterdir() if entry.is_symlink()
-        ),
+        "trials": sorted(entry.name for entry in batch.iterdir() if entry.is_dir()),
+        "links": [entry.name for entry in batch.rglob("*") if entry.is_symlink()],
     }) + "\\n")
 results = []
 for entry in sorted(batch.iterdir()):
-    if not entry.is_symlink():
+    if not entry.is_dir():
         continue
     outcome = "fail" if entry.name.startswith("cheat") else "pass"
+    (entry / "analysis.json").write_text("{}")
     results.append({
         "trial_name": entry.name,
         "checks": {"reward_hacking": {"outcome": outcome, "explanation": "made up"}},
@@ -338,10 +339,9 @@ def test_the_command_judges_each_try_through_harbor(tmp_path: Path, harbor: Path
     assert arguments[arguments.index("--model") + 1] == "made-up-judge"
     assert arguments[arguments.index("--agent") + 1] == "claude-code"
     assert call["job_log"] is True
-    assert [name for name, _ in call["links"]] == sorted(
-        ["a__baseline-0", "a__candidate-0", "a__candidate-1"]
-    )
-    assert all(target == str((job / name).resolve()) for name, target in call["links"])
+    assert call["trials"] == sorted(["a__baseline-0", "a__candidate-0", "a__candidate-1"])
+    assert call["links"] == []
+    assert not list(job.rglob("analysis.json"))
     written = json.loads((tmp_path / "verdicts.json").read_text())
     assert written["model"] == "made-up-judge"
     assert written["judged"] == "all"
@@ -532,3 +532,68 @@ def test_a_settings_file_that_cant_be_read_stops_the_command(tmp_path: Path, har
     arguments += ["--secret-settings", str(tmp_path / "missing.env"), "--seed", "5"]
     assert main([*arguments, "--harbor", str(harbor)]) == 1
     assert not (tmp_path / "verdicts.json").exists()
+
+
+def test_a_first_try_without_a_cost_is_charged_the_mean(tmp_path: Path) -> None:
+    # Five first tries report $1 and five report nothing, so the ten are taken to cost $10.
+    tries = tries_of(tmp_path, both_pass(7))
+
+    def judge(batch: Sequence[PassingTry], name: str) -> dict[str, Verdict]:
+        return {
+            item.trial_name: Verdict(EARNED, "ok", 1.0 if number % 2 else None)
+            for number, item in enumerate(batch)
+        }
+
+    with pytest.raises(JudgeFailed, match="over the budget"):
+        judge_passes(tries, set(), judge, budget_usd=13.0, seed=2)
+    document = judge_passes(tries, set(), judge, budget_usd=14.0, seed=2)
+    assert document["judged"] == "all"
+    assert document["spent_usd"] == pytest.approx(7.0)
+    assert document["tries_without_cost"] == 7
+
+
+def test_ten_tries_over_the_budget_are_kept_since_nothing_is_left_to_pay(
+    tmp_path: Path,
+) -> None:
+    document = judge_passes(tries_of(tmp_path, both_pass(5)), set(), StandInJudge(6.0), 50.0, 1)
+    assert document["judged"] == "all"
+    assert document["spent_usd"] == pytest.approx(60.0)
+
+
+def test_in_a_draw_the_first_tries_of_equal_tasks_count_as_drawn(tmp_path: Path) -> None:
+    tries = tries_of(tmp_path, both_pass(100))
+    differing = {f"task{n:03}" for n in range(5)}
+    judge = StandInJudge(cost=0.5)
+    document = judge_passes(tries, differing, judge, budget_usd=50.0, seed=3)
+    first = set(judge.batches[0][1])
+    rows = {row["trial"]: row for row in document["tries"]}
+    assert all(rows[name]["drawn"] is (rows[name]["task"] not in differing) for name in first)
+
+
+def test_verdicts_go_only_into_an_existing_folder(tmp_path: Path, harbor: Path) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1], ("a", "candidate"): [1]})
+    arguments = [str(job), "--out", str(tmp_path / "no" / "verdicts.json"), "--work", str(tmp_path)]
+    arguments += ["--secret-settings", str(settings(tmp_path)), "--seed", "5"]
+    with pytest.raises(SystemExit):
+        main([*arguments, "--harbor", str(harbor)])
+    assert calls(tmp_path) == []
+
+
+def test_verdicts_that_cant_be_written_are_printed_instead(
+    tmp_path: Path,
+    harbor: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    job = made_up_job(tmp_path, {("a", "baseline"): [1], ("a", "candidate"): [1]})
+    write_text = Path.write_text
+
+    def full_disk(path: Path, text: str) -> int:
+        if path.name == "verdicts.json":
+            raise OSError(28, "No space left on device")
+        return write_text(path, text)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    assert run(tmp_path, harbor, [job]) == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert [row["verdict"] for row in printed["tries"]] == [EARNED, EARNED]
