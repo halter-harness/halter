@@ -1,9 +1,13 @@
 """Say what a batch server must fetch or build before it can plan an experiment's jobs.
 
-A comparison needs a static Linux build of each Halter commit its arms name, and the task folders
-of each dataset its split file was drawn from. A task-check plan needs neither, since Harbor reads
-its datasets by name. Each need is printed as one line for the batch script to act on:
+A comparison needs the key each arm reads, a static Linux build of each Halter commit its arms
+name, and the task folders of each dataset its split file was drawn from. A Halter arm reads the
+key its profile names. A reference harness reads the one Harbor names for its model's provider. A
+task-check plan needs none of these, since Harbor reads its datasets by name and calls no model.
+Each need is printed as one line for the batch script to act on, keys first, so the script asks
+for them before the builds take their minutes:
 
+    key VARIABLE
     build COMMIT
     dataset BENCHMARK NAME VERSION
 """
@@ -16,6 +20,8 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
+from harbor.agents.agent_auth_resolution import PROVIDERS, provider_aliases
+
 PLAN_FILE = "plan.toml"
 
 # The batch script makes folder names and command words from these, so each is held to a shape
@@ -24,6 +30,9 @@ COMMIT_SHAPE = re.compile(r"[0-9a-f]{40}")
 BENCHMARK_SHAPE = re.compile(r"[a-z0-9][a-z0-9.-]*")
 DATASET_SHAPE = re.compile(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*")
 VERSION_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# The batch hands every key it holds to each of its processes through the environment, so a name
+# such as PATH or LD_PRELOAD would change how the batch itself runs. Only a key's name is taken.
+KEY_SHAPE = re.compile(r"[A-Z][A-Z0-9_]*_API_KEY")
 
 
 class Refused(Exception):
@@ -31,24 +40,32 @@ class Refused(Exception):
 
 
 def batch_inputs(experiment: Path) -> list[str]:
-    """Return one line per build and dataset the experiment's jobs need, builds first."""
+    """Return one line per key, build and dataset the experiment's jobs need, in that order."""
     try:
         plan = tomllib.loads((experiment / PLAN_FILE).read_text())
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise Refused(f"{experiment / PLAN_FILE}: can't be read: {error}") from None
     if plan.get("kind") != "comparison":
         return []
-    lines: list[str] = []
+    builds: list[str] = []
+    keys: list[str] = []
     for name in ("baseline", "candidate"):
         arm = plan.get(name, {})
+        if arm.get("kind") == "reference":
+            variable = _reference_key_variable(str(arm.get("model")), name)
+            if f"key {variable}" not in keys:
+                keys.append(f"key {variable}")
         if arm.get("kind") != "halter":
             continue
         commit = str(arm.get("commit"))
         if not COMMIT_SHAPE.fullmatch(commit):
             raise Refused(f"{name}: {commit!r} is not a full commit id")
-        line = f"build {commit}"
-        if line not in lines:
-            lines.append(line)
+        if f"build {commit}" not in builds:
+            builds.append(f"build {commit}")
+        variable = _key_variable(experiment.parent.parent / str(arm.get("profile")), name)
+        if variable is not None and f"key {variable}" not in keys:
+            keys.append(f"key {variable}")
+    lines = keys + builds
     split_path = experiment.parent / str(plan.get("tasks", {}).get("split_file"))
     try:
         split = json.loads(split_path.read_text())
@@ -64,6 +81,38 @@ def batch_inputs(experiment: Path) -> list[str]:
             raise Refused(f"{split_path}: a dataset's benchmark, name or version is malformed")
         lines.append("dataset " + " ".join(fields))
     return lines
+
+
+def _key_variable(profile_path: Path, arm: str) -> str | None:
+    """The variable the arm's profile reads its key from, or None when it names none."""
+    try:
+        profile = tomllib.loads(profile_path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise Refused(f"{arm}: profile {profile_path} can't be read: {error}") from None
+    model = profile.get("model")
+    variable = model.get("api_key_env") if isinstance(model, dict) else None
+    if variable is None:
+        return None
+    return _checked_key_variable(variable, f"profile {profile_path}", arm)
+
+
+def _reference_key_variable(model: str, arm: str) -> str:
+    """The variable Harbor hands a reference harness its key from, for the model's provider."""
+    provider = model.split("/", 1)[0] if "/" in model else ""
+    access = PROVIDERS.get(provider_aliases().get(provider, provider))
+    if access is None or not access.api_key_candidate_names:
+        raise Refused(f"{arm}: Harbor names no key for the provider of model {model!r}")
+    return _checked_key_variable(access.api_key_candidate_names[0], f"model {model!r}", arm)
+
+
+def _checked_key_variable(variable: object, source: str, arm: str) -> str:
+    """The key's variable name, refused unless the batch can hold it safely."""
+    if not isinstance(variable, str) or not KEY_SHAPE.fullmatch(variable):
+        raise Refused(
+            f"{arm}: {source} reads its key from {variable!r}, and a batch takes only a name "
+            "of capital letters, digits and '_' that ends in _API_KEY"
+        )
+    return variable
 
 
 def main(argv: Sequence[str] | None = None) -> int:
