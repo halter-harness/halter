@@ -440,7 +440,7 @@ mod tests {
     fn the_halter_binary_starts_bash_and_can_be_read_even_when_hidden() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let arguments = seatbelt.arguments(2000, 9);
-        let tail: Vec<_> = arguments[arguments.len() - 4..]
+        let tail: Vec<_> = arguments[arguments.len() - 5..]
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
@@ -470,7 +470,7 @@ mod tests {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let arguments = seatbelt.edit_arguments();
         let command = seatbelt.arguments(2000, 9);
-        let profile_part = &command[..command.len() - 4];
+        let profile_part = &command[..command.len() - 5];
         assert_eq!(&arguments[..arguments.len() - 2], profile_part);
         assert_eq!(arguments[arguments.len() - 2], ENTRY);
         assert_eq!(arguments[arguments.len() - 1], EDIT_MODE);
