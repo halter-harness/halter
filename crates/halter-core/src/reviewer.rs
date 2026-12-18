@@ -15,6 +15,7 @@ use crate::event::{Entry, Line};
 use crate::grant::Mask;
 use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
 use crate::profile::Profile;
+use crate::sandbox::hidden_paths::in_credential_place;
 use crate::tool::script_read::read_as_shown;
 use crate::totals::cost_usd;
 
@@ -110,7 +111,10 @@ pub(crate) struct ScriptForReview {
 pub(crate) enum LeftOut {
     /// The user's policy keeps script files from the reviewer.
     NotSent,
-    /// Its name marks a file that holds credentials.
+    /// It lies outside the project folder, where Halter's own process may not see what the
+    /// command sees, and where the user's credentials live.
+    OutsideProject,
+    /// Its name or folder marks a file that holds credentials.
     Credentials,
     /// It no longer holds the bytes the question showed.
     Changed,
@@ -125,7 +129,8 @@ impl LeftOut {
     fn reason(self) -> &'static str {
         match self {
             LeftOut::NotSent => "the user's setting keeps script files from you",
-            LeftOut::Credentials => "its name marks a file that holds credentials",
+            LeftOut::OutsideProject => "it lies outside the project folder",
+            LeftOut::Credentials => "its name or folder marks a file that holds credentials",
             LeftOut::Changed => "it changed after Halter asked",
             LeftOut::NotText => "it is not text",
             LeftOut::TooMuch => "the script files sent to you stop at 64 KiB",
@@ -138,8 +143,8 @@ impl LeftOut {
 /// replaced. Nothing is read when `send` is false.
 ///
 /// A file is read in this process and sent only while it holds the bytes the question showed,
-/// so a file the sandbox could not read is never sent. A file named like a credential file is
-/// never read.
+/// so a file the sandbox could not read is never sent. A file outside `workspace`, or named
+/// like a credential file or kept in a credential folder, is never read.
 pub(crate) fn scripts_for_review(
     workspace: &Path,
     files: &[ScriptFile],
@@ -150,10 +155,10 @@ pub(crate) fn scripts_for_review(
     files
         .iter()
         .map(|file| {
-            let sent = script_sent(workspace, file, send, &mut left).map(|text| mask.text(&text));
+            let text = script_sent(workspace, file, send, &mut left);
             ScriptForReview {
                 path: file.path.clone(),
-                sent,
+                sent: text.map(|text| mask.text(&text)),
             }
         })
         .collect()
@@ -169,11 +174,15 @@ fn script_sent(
     if !send {
         return Err(LeftOut::NotSent);
     }
-    let name = Path::new(&file.path)
+    let path = Path::new(&file.path);
+    if path.is_absolute() {
+        return Err(LeftOut::OutsideProject);
+    }
+    let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    if holds_credentials(name) {
+    if holds_credentials(name) || in_credential_place(path) {
         return Err(LeftOut::Credentials);
     }
     if file.size > *left {
@@ -610,13 +619,13 @@ mod tests {
     }
 
     #[test]
-    fn a_script_is_left_out_when_not_sent_named_like_credentials_changed_or_not_text() {
+    fn a_script_is_left_out_when_not_sent_outside_the_project_credentials_changed_or_not_text() {
         let folder = scripts_folder("left-out");
         let plain = script_at(&folder, "run.sh", b"echo hi\n");
         assert_eq!(
             sent(&scripts_for_review(
                 &folder,
-                &[plain.clone()],
+                std::slice::from_ref(&plain),
                 false,
                 &no_mask()
             )),
@@ -624,6 +633,10 @@ mod tests {
         );
         let key = script_at(&folder, "deploy.pem", b"echo hi\n");
         let env = script_at(&folder, ".env", b"echo hi\n");
+        std::fs::create_dir_all(folder.join(".aws")).unwrap();
+        let in_aws = script_at(&folder, ".aws/credentials", b"echo hi\n");
+        let mut outside = script_at(&folder, "outside.sh", b"echo hi\n");
+        outside.path = folder.join("outside.sh").to_str().unwrap().to_owned();
         let mut changed = script_at(&folder, "changed.sh", b"echo hi\n");
         changed.sha256 = "0".repeat(64);
         let binary = script_at(&folder, "tool.bin", b"echo\0hi\n");
@@ -631,13 +644,15 @@ mod tests {
         assert_eq!(
             sent(&scripts_for_review(
                 &folder,
-                &[key, env, changed, binary, not_utf8, plain],
+                &[key, env, in_aws, outside, changed, binary, not_utf8, plain],
                 true,
                 &no_mask()
             )),
             [
                 Err(LeftOut::Credentials),
                 Err(LeftOut::Credentials),
+                Err(LeftOut::Credentials),
+                Err(LeftOut::OutsideProject),
                 Err(LeftOut::Changed),
                 Err(LeftOut::NotText),
                 Err(LeftOut::NotText),

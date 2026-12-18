@@ -109,8 +109,8 @@ impl GateQuestion {
 
 /// The bytes of `files`, read from `workspace`, for the pager: each file under a line that
 /// names it with its size and SHA-256, with control characters and the characters that hide or
-/// reorder text made visible. A file no longer as the question showed it says so in place of
-/// its bytes, since an answer covers only the bytes shown.
+/// reorder text made visible. A file this process can't read as the question showed it, since
+/// it changed or lies where only the sandbox sees it, says so in place of its bytes.
 pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
     let mut text = String::new();
     for file in files {
@@ -130,8 +130,9 @@ pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
                 }
             }
             None => text.push_str(
-                "It is no longer as the question showed it, so its bytes are not shown. The \
-                 command will not run as it is.\n",
+                "Halter can't show its bytes here: it changed since the question, or it lies where \
+                 only the sandbox sees it. The command runs only while the file has this size and \
+                 SHA-256.\n",
             ),
         }
         text.push('\n');
@@ -443,8 +444,9 @@ mod tests {
                 "── scripts/clean.sh · 37 bytes · SHA-256 {} ──\n\
                  echo ok\\u{{1b}}[2J # \\u{{202e}} hidden\nrm -rf build\n\n\
                  ── run.sh · 9 bytes · SHA-256 {} ──\n\
-                 It is no longer as the question showed it, so its bytes are not shown. The \
-                 command will not run as it is.\n\n",
+                 Halter can't show its bytes here: it changed since the question, or it lies \
+                 where only the sandbox sees it. The command runs only while the file has this \
+                 size and SHA-256.\n\n",
                 clean.sha256,
                 "0".repeat(64)
             )
