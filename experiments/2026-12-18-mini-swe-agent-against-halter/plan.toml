@@ -9,7 +9,9 @@ harness, which the score rule does not decide. Both arms call the same model ali
 own API, with each task's own limits, and Halter is the build that ran against itself. Two tries
 per task keep the run inside a $40 budget at DeepSeek's off-peak price, which is half the peak
 price result.json uses. At that peak price the pilots predict about $54: about $13 for Halter's
-134 trials and three times that for mini-swe-agent's. The cost cap is the budget at peak price.
+134 trials and three times that for mini-swe-agent's. That holds only if every trial runs off-peak:
+the batch starts after 10:00 UTC on a weekday and ends before 01:00 UTC, or runs at a weekend.
+The cost cap is the budget at peak price.
 No code stops the batch at it, and mini-swe-agent has no cap per trial, so the model account's
 balance is the hard limit.
 """
