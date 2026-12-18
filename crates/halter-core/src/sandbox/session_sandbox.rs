@@ -214,10 +214,11 @@ impl SessionSandbox {
         }
     }
 
-    /// Runs the start-up checks: each is a command the sandbox must stop. A session must not
-    /// start when this fails.
+    /// Runs the start-up checks: a command the sandbox must allow, then the ones it must stop.
+    /// A session must not start when this fails.
     ///
-    /// Each check runs in a fresh shell, and nothing it starts outlives it.
+    /// The checks run as one command in a fresh shell, each in a subshell of its own, and
+    /// nothing they start outlives that command.
     pub async fn check(&self, clock: &impl Clock) -> Result<(), StartupCheckError> {
         // The checks print a line at most, so the outputs folder is never made.
         let outputs = OutputFolder::new(&self.rules.temp, OutputLimits::DEFAULT);
