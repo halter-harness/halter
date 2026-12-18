@@ -85,6 +85,17 @@ fn an_openai_compatible_profile_must_name_its_endpoint() {
 }
 
 #[test]
+fn an_openai_responses_profile_may_leave_out_its_endpoint() {
+    let text = example_with("base_url = \"http://localhost:8080/v1\"", "").replace(
+        "provider = \"openai-compatible\"",
+        "provider = \"openai-responses\"",
+    );
+    let profile = read(&text).unwrap();
+    assert_eq!(profile.model.provider, Provider::OpenaiResponses);
+    assert_eq!(profile.model.base_url, None);
+}
+
+#[test]
 fn a_whole_number_price_reads_as_a_price() {
     let text = example_with("output = 2.00", "output = 2");
     let prices = read(&text).unwrap().price_usd_per_million_tokens.unwrap();

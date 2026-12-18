@@ -126,24 +126,29 @@ fn fill(profile: &mut Profile, models: &Value, today: &str) -> Filled {
 }
 
 /// The models.dev provider that serves the profile's model: Anthropic for the Anthropic API,
-/// and for an OpenAI-compatible server, the provider whose server it is. A server Halter
-/// doesn't know, such as one on the user's own machine, has none.
+/// OpenAI for the Responses API with no endpoint named, and otherwise the provider whose server
+/// the endpoint is. A server Halter doesn't know, such as one on the user's own machine, has
+/// none.
 fn catalog_provider(profile: &Profile) -> Option<&'static str> {
+    let base_url = profile.model.base_url.as_deref();
     match profile.model.provider {
         Provider::Anthropic => Some("anthropic"),
-        Provider::OpenaiCompatible => {
-            let url = profile.model.base_url.as_deref()?;
-            let host = url
-                .split_once("://")
-                .map_or(url, |(_, rest)| rest)
-                .split(['/', ':'])
-                .next()?;
-            HOSTS
-                .iter()
-                .find(|(known, _)| known.eq_ignore_ascii_case(host))
-                .map(|(_, provider)| *provider)
-        }
+        Provider::OpenaiResponses if base_url.is_none() => Some("openai"),
+        Provider::OpenaiCompatible | Provider::OpenaiResponses => host_provider(base_url?),
     }
+}
+
+/// The models.dev provider whose server `url` points at, by its host.
+fn host_provider(url: &str) -> Option<&'static str> {
+    let host = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split(['/', ':'])
+        .next()?;
+    HOSTS
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(host))
+        .map(|(_, provider)| *provider)
 }
 
 /// The OpenAI-compatible servers whose prices models.dev keeps, by host.
@@ -580,6 +585,28 @@ mod tests {
             catalog_provider(&deepseek("https://api.deepseek.com.example.org")),
             None
         );
+    }
+
+    #[test]
+    fn a_responses_profile_is_priced_by_openai_or_by_the_host_it_names() {
+        let gpt = |base_url: &str| {
+            profile(&format!(
+                "[model]\nprovider = \"openai-responses\"\nid = \"gpt-6-astra\"\n{base_url}"
+            ))
+        };
+        assert_eq!(catalog_provider(&gpt("")), Some("openai"));
+        assert_eq!(
+            catalog_provider(&gpt("base_url = \"https://api.deepseek.com\"\n")),
+            Some("deepseek")
+        );
+        assert_eq!(
+            catalog_provider(&gpt("base_url = \"http://127.0.0.1:8080/v1\"\n")),
+            None
+        );
+
+        let mut astra = gpt("");
+        fill_from_built_in(&mut astra, TODAY);
+        assert!(astra.price_usd_per_million_tokens.is_some());
     }
 
     /// A catalog with one model, `m` from provider `anthropic`, whose cost is `cost`.

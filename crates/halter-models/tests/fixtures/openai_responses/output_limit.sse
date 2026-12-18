@@ -1,0 +1,9 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_example_3","object":"response","status":"in_progress","model":"example-model-2026-01-01","output":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":{"id":"rs_example_3","type":"reasoning","summary":[],"encrypted_content":"Y3V0LW9mZg==","status":"incomplete"}}
+
+event: response.incomplete
+data: {"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_example_3","object":"response","status":"incomplete","model":"example-model-2026-01-01","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":900,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens":16,"output_tokens_details":{"reasoning_tokens":16},"total_tokens":916}}}
+
