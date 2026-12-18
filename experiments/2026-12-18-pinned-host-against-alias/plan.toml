@@ -1,0 +1,63 @@
+schema_version = 2
+kind = "comparison"
+title = "The pinned DeepSeek snapshot on DeepInfra against DeepSeek's moving alias"
+hypothesis = """
+DeepSeek's `deepseek-flash` is an alias, and it moved to a new snapshot on 14 Dec 2026. DeepInfra
+serves that snapshot under an id that names it, at one price at every hour. The weights are the
+same, but each host picks its own number format, tool-call parser and cache, and DeepInfra serves
+the weights in 8-bit form, so the two hosts are two arms. Moving benchmark runs to the pinned id
+would let a result be repeated after the alias moves again, and let a run start at any hour.
+
+The baseline arm is the pinned id on DeepInfra and the candidate arm is the alias on DeepSeek,
+with one build and otherwise the same profile. The claim is no difference in score. A run of this
+size has a 90% interval of about 5 points either way, so it can show a gap but can't prove two
+hosts equal. The reading is set here, before the run: if the whole 90% interval of the score
+difference lies within 8 points of zero either way, the hosts count as the same for benchmark
+use. If it reaches outside, the owner chooses between a second run at confirm size and staying on
+the alias. A keep or not-proven from the keep rule changes nothing on its own.
+
+Both arms are priced from the baseline profile's prices, so a difference in cost per solve comes
+from the tokens and the cache alone. DeepInfra's prices are about 60% of DeepSeek's off-peak
+prices, so the cost column understates what the alias arm cost; the notes give each arm's real
+bill and both hosts' cache read share.
+
+A live check on 18 Dec 2026 ran one session on the pinned id: tool calls came back whole, every
+reply named the snapshot, and turns 3 to 5 read 94% to 99% of their input from the cache with no
+cache key sent. The build is the one deepseek-flash's run against itself used, so the candidate
+arm repeats that run's arms on a third copy.
+
+The run cap is $30. The record prices the alias arm at DeepSeek's peak prices, about $20 for its
+201 trials, and the pinned arm costs about $6.50. The trial cap of $3 is the one the run against
+itself used. The run reads both DeepSeek's and DeepInfra's keys.
+"""
+change = "The candidate runs DeepSeek's moving alias on DeepSeek's own API, where the baseline runs the pinned 14 December snapshot on DeepInfra."
+claim = "score"
+expected_effect_points = 0.0
+tries_per_task = 3
+sandbox = "docker"
+cost_cap_usd = 30.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-v4p1-flash-1214-deepinfra.toml"
+
+[candidate]
+kind = "halter"
+commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+profile = "harbor/deepseek-flash.toml"
+
+[candidate.model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[model]
+id = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+provider = "deepinfra"
+snapshot = "DeepSeek-V4.1-Flash-1214, named by the id itself"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"

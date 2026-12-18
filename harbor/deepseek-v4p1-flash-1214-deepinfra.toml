@@ -1,0 +1,20 @@
+# DeepSeek V4.1 Flash, the 14 December 2026 snapshot, on DeepInfra. The id names the snapshot, so it
+# doesn't move the way DeepSeek's `deepseek-flash` alias does. DeepInfra serves the weights in
+# 8-bit form. The prices are the same at every hour, under a 51% discount with no end date; the
+# list prices are $0.20, $0.006 and $0.60. Both checked on 18 Dec 2026.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+base_url = "https://api.deepinfra.com/v1/openai"
+api_key_env = "DEEPINFRA_API_KEY"
+# The same model as deepseek-flash, with DeepSeek's window of 1 million tokens. Nothing is
+# cleared, since the profile has no [context] table.
+window_tokens = 1_000_000
+
+[price_usd_per_million_tokens]
+input = 0.098
+output = 0.294
+cache_read = 0.003
+cache_write = 0.0
