@@ -1,12 +1,12 @@
 //! Runs sessions in the sandbox whose commands ask the proxy for a host it refuses, and checks
 //! the question a person at the terminal is asked, what each answer does, and that a resume
-//! allows again what the person allowed.
+//! allows again only what the person allowed.
 
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use halter_core::approval::{DecidedBy, Decision, Question};
 use halter_core::clock::ManualClock;
@@ -18,6 +18,7 @@ use halter_core::manifest::BuildInfo;
 use halter_core::model::{
     Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason, Usage,
 };
+use halter_core::network_use::HostRefusal;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
@@ -29,8 +30,6 @@ use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::sync::mpsc::Receiver;
 
 use crate::support::within_3_seconds;
@@ -44,9 +43,6 @@ provider = "openai-compatible"
 id = "example-model-1"
 base_url = "http://localhost:8080/v1"
 "#;
-
-/// What the test server answers every request with.
-const GREETING: &str = "made-up greeting";
 
 /// Halter's home, a workspace and a home folder, removed when the test ends.
 struct Scratch(PathBuf);
@@ -206,46 +202,29 @@ fn done() -> Result<ModelReply, ModelFailure> {
     )
 }
 
-/// A call that fetches the test server's page through the proxy. The sandbox tells clients to
-/// go straight to this machine's own addresses, so curl is told to use the proxy for it too.
-fn fetch(id: &str, server: SocketAddr) -> Result<ModelReply, ModelFailure> {
+/// A call that asks the proxy for `localhost` on `port`, a name the allowed hosts don't hold
+/// and whose addresses are this machine's. The sandbox tells clients to go straight to
+/// `localhost`, so curl is told to use the proxy for it too.
+fn fetch(id: &str, port: u16) -> Result<ModelReply, ModelFailure> {
     reply(
         StopReason::ToolUse,
         vec![Block::ToolCall {
             id: id.to_owned(),
             name: "shell".to_owned(),
-            input: json!({"command": format!("curl -sS --noproxy '' http://{server}/")}),
+            input: json!({"command": format!("curl -sS --noproxy '' http://localhost:{port}/")}),
         }],
     )
 }
 
-/// A server on this machine that answers each request with [`GREETING`] and counts them.
-async fn greeting_server() -> (SocketAddr, Arc<AtomicU32>, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("a loopback port is free");
-    let address = listener
+/// A port nothing listens on. Nothing is reached in these tests: an allowed name still has
+/// its addresses checked, and this machine's are refused.
+fn port() -> u16 {
+    let listener =
+        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
+    listener
         .local_addr()
-        .expect("a bound listener has an address");
-    let answered = Arc::new(AtomicU32::new(0));
-    let count = Arc::clone(&answered);
-    let task = tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let mut head = Vec::new();
-            let mut byte = [0_u8; 1];
-            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).await.unwrap_or(0) == 1 {
-                head.push(byte[0]);
-            }
-            count.fetch_add(1, Ordering::Relaxed);
-            let answer = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{GREETING}",
-                GREETING.len()
-            );
-            // A client that left early has nothing to read the answer.
-            let _ = stream.write_all(answer.as_bytes()).await;
-        }
-    });
-    (address, answered, task)
+        .expect("a bound listener has an address")
+        .port()
 }
 
 /// Reads events until the session asks about hosts, and returns the call and the hosts.
@@ -289,14 +268,20 @@ async fn send(session: &OpenSessionHandle, command: Command) {
         .expect("the session takes commands");
 }
 
-/// Each call's result text, by call id, in record order.
-fn results(lines: &[Line]) -> Vec<(String, String)> {
+/// Each call's result text and why the proxy refused its host, in record order.
+fn results(lines: &[Line]) -> Vec<(String, Option<HostRefusal>)> {
     lines
         .iter()
         .filter_map(|line| match &line.entry {
             Entry::ToolCallFinished {
-                call_id, output, ..
-            } => Some((call_id.clone(), output.clone())),
+                output, network, ..
+            } => Some((
+                output.clone(),
+                network
+                    .as_ref()
+                    .and_then(|network| network.refused.first())
+                    .map(|refused| refused.reason),
+            )),
             _ => None,
         })
         .collect()
@@ -317,20 +302,17 @@ fn decisions(lines: &[Line]) -> Vec<(Decision, DecidedBy)> {
         .collect()
 }
 
-/// Runs a session at the terminal whose two calls fetch the server, answers the question
-/// about the first call with `answer`, and closes the session.
-async fn fetch_twice_answering(scratch: &Scratch, server: SocketAddr, answer: Decision) {
-    let model = ScriptedModel::new(vec![
-        fetch("call_1", server),
-        fetch("call_2", server),
-        done(),
-    ]);
+/// Runs a session at the terminal whose two calls ask for `localhost:port`, answers the
+/// question about the first call with `answer`, and closes the session. A refused host is
+/// asked about again for the second call, and refused again.
+async fn fetch_twice_answering(scratch: &Scratch, port: u16, answer: Decision) {
+    let model = ScriptedModel::new(vec![fetch("call_1", port), fetch("call_2", port), done()]);
     let mut session =
         open(scratch.setup(Policy::default()), model, None).expect("the session opens");
     send(&session, Command::Message("fetch the page".to_owned())).await;
     let (call_id, hosts) = next_host_question(&mut session.events).await;
     assert_eq!(call_id, "call_1");
-    assert_eq!(hosts, [server.to_string()]);
+    assert_eq!(hosts, [format!("localhost:{port}")]);
     send(
         &session,
         Command::Decide {
@@ -357,25 +339,27 @@ async fn fetch_twice_answering(scratch: &Scratch, server: SocketAddr, answer: De
 }
 
 #[tokio::test]
-async fn a_host_the_person_allows_is_reached_by_the_next_command() {
+async fn a_host_the_person_allows_gets_past_the_allowed_hosts_for_the_next_command() {
     within_3_seconds(async {
         let scratch = Scratch::new();
-        let (server, answered, _server_task) = greeting_server().await;
+        let port = port();
 
-        fetch_twice_answering(&scratch, server, Decision::Allowed).await;
+        fetch_twice_answering(&scratch, port, Decision::Allowed).await;
 
         let lines = scratch.lines();
         let results = results(&lines);
         assert!(
-            results[0].1.ends_with(&format!(
-                "The user then allowed {server} for the rest of this session, so a command can \
-                 reach them now."
+            results[0].0.ends_with(&format!(
+                "The user then allowed localhost:{port} for the rest of this session, so a \
+                 command can reach them now."
             )),
             "{}",
-            results[0].1
+            results[0].0
         );
-        assert!(results[1].1.contains(GREETING), "{}", results[1].1);
-        assert_eq!(answered.load(Ordering::Relaxed), 1);
+        assert_eq!(results[0].1, Some(HostRefusal::NotAllowed));
+        // Allowed now, the name's addresses are checked, and this machine's are refused, with
+        // no second question.
+        assert_eq!(results[1].1, Some(HostRefusal::PrivateAddress));
         assert_eq!(decisions(&lines), [(Decision::Allowed, DecidedBy::Person)]);
         // The question comes after the command ran and before its result.
         let kinds: Vec<&str> = lines
@@ -399,19 +383,17 @@ async fn a_host_the_person_allows_is_reached_by_the_next_command() {
 }
 
 #[tokio::test]
-async fn a_host_the_person_keeps_refusing_is_asked_about_again_and_never_reached() {
+async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
     within_3_seconds(async {
         let scratch = Scratch::new();
-        let (server, answered, _server_task) = greeting_server().await;
 
-        fetch_twice_answering(&scratch, server, Decision::Refused).await;
+        fetch_twice_answering(&scratch, port(), Decision::Refused).await;
 
         let lines = scratch.lines();
-        for (_, output) in results(&lines) {
+        for (output, refused) in results(&lines) {
             assert!(!output.contains("The user then allowed"), "{output}");
-            assert!(!output.contains(GREETING), "{output}");
+            assert_eq!(refused, Some(HostRefusal::NotAllowed));
         }
-        assert_eq!(answered.load(Ordering::Relaxed), 0);
         assert_eq!(
             decisions(&lines),
             [
@@ -427,8 +409,7 @@ async fn a_host_the_person_keeps_refusing_is_asked_about_again_and_never_reached
 async fn a_stop_at_the_question_ends_the_prompt_after_the_calls_result() {
     within_3_seconds(async {
         let scratch = Scratch::new();
-        let (server, _answered, _server_task) = greeting_server().await;
-        let model = ScriptedModel::new(vec![fetch("call_1", server), done()]);
+        let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
         let mut session =
             open(scratch.setup(Policy::default()), model, None).expect("the session opens");
         send(&session, Command::Message("fetch the page".to_owned())).await;
@@ -446,8 +427,43 @@ async fn a_stop_at_the_question_ends_the_prompt_after_the_calls_result() {
     .await;
 }
 
-/// Resumes the session with one more prompt that fetches the server, under `policy`.
-async fn resume_fetching(scratch: &Scratch, server: SocketAddr, policy: Policy) {
+#[tokio::test]
+async fn the_prompts_time_does_not_run_while_the_question_is_open() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let mut setup = scratch.setup(Policy::default());
+        let clock = setup.clock.clone();
+        setup.limits.max_seconds = 60;
+        let model = ScriptedModel::new(vec![fetch("call_1", port), fetch("call_2", port), done()]);
+        let mut session = open(setup, model, None).expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        let (call_id, _) = next_host_question(&mut session.events).await;
+
+        clock.advance(Duration::from_secs(120));
+        send(
+            &session,
+            Command::Decide {
+                call_id,
+                decision: Decision::Allowed,
+            },
+        )
+        .await;
+
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        assert_eq!(
+            results(&scratch.lines())[1].1,
+            Some(HostRefusal::PrivateAddress)
+        );
+    })
+    .await;
+}
+
+/// Resumes the session with one more prompt that asks for `localhost:port`, under `policy`,
+/// and returns why the proxy refused it.
+async fn resume_fetching(scratch: &Scratch, port: u16, policy: Policy) -> Option<HostRefusal> {
     let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
     let setup = ResumeSetup {
         limits: limits(),
@@ -460,7 +476,7 @@ async fn resume_fetching(scratch: &Scratch, server: SocketAddr, policy: Policy) 
         gate_environment: GateEnvironment::default(),
         decision: None,
     };
-    let model = ScriptedModel::new(vec![fetch("call_3", server), done()]);
+    let model = ScriptedModel::new(vec![fetch("call_3", port), done()]);
     let session = resume(
         stopped,
         setup,
@@ -473,20 +489,36 @@ async fn resume_fetching(scratch: &Scratch, server: SocketAddr, policy: Policy) 
         session.finish().await.expect("the prompt runs"),
         EndReason::Completed
     );
+    results(&scratch.lines())
+        .last()
+        .expect("the call has a result")
+        .1
 }
 
 #[tokio::test]
 async fn a_resume_allows_again_what_the_person_allowed() {
     within_3_seconds(async {
         let scratch = Scratch::new();
-        let (server, answered, _server_task) = greeting_server().await;
-        fetch_twice_answering(&scratch, server, Decision::Allowed).await;
+        let port = port();
+        fetch_twice_answering(&scratch, port, Decision::Allowed).await;
 
-        resume_fetching(&scratch, server, Policy::default()).await;
+        let refused = resume_fetching(&scratch, port, Policy::default()).await;
 
-        let results = results(&scratch.lines());
-        assert!(results[2].1.contains(GREETING), "{}", results[2].1);
-        assert_eq!(answered.load(Ordering::Relaxed), 2);
+        assert_eq!(refused, Some(HostRefusal::PrivateAddress));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_resume_keeps_refusing_what_the_person_refused() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        fetch_twice_answering(&scratch, port, Decision::Refused).await;
+
+        let refused = resume_fetching(&scratch, port, Policy::default()).await;
+
+        assert_eq!(refused, Some(HostRefusal::NotAllowed));
     })
     .await;
 }
@@ -495,26 +527,19 @@ async fn a_resume_allows_again_what_the_person_allowed() {
 async fn a_refuse_rule_added_before_a_resume_wins_over_what_the_person_allowed() {
     within_3_seconds(async {
         let scratch = Scratch::new();
-        let (server, answered, _server_task) = greeting_server().await;
-        fetch_twice_answering(&scratch, server, Decision::Allowed).await;
+        let port = port();
+        fetch_twice_answering(&scratch, port, Decision::Allowed).await;
         let policy = Policy {
             rules: vec![SourcedRule {
-                rule: PolicyRule::RefusedHost(server.to_string()),
+                rule: PolicyRule::RefusedHost("localhost".to_owned()),
                 from: scratch.0.join("halter/policy.toml"),
             }],
             ..Policy::default()
         };
 
-        resume_fetching(&scratch, server, policy).await;
+        let refused = resume_fetching(&scratch, port, policy).await;
 
-        let results = results(&scratch.lines());
-        assert!(!results[2].1.contains(GREETING), "{}", results[2].1);
-        assert!(
-            results[2].1.contains("Halter's proxy refused"),
-            "{}",
-            results[2].1
-        );
-        assert_eq!(answered.load(Ordering::Relaxed), 1);
+        assert_eq!(refused, Some(HostRefusal::Rule));
     })
     .await;
 }

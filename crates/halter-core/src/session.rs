@@ -673,28 +673,34 @@ where
 }
 
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
-/// whose decision allowed them, in the order they were asked about.
+/// whose decision, the line after it for the same call, allowed them, in the order they were
+/// asked about.
 fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
-    let mut asked: Vec<(&str, &[String])> = Vec::new();
+    // The question a decision answers: the last one asked, which is about hosts or not.
+    let mut open: Option<(&str, Option<&[String]>)> = None;
     let mut allowed = Vec::new();
     for line in lines {
         if let Entry::ApprovalRequested {
-            call_id,
-            question: Question::Hosts { hosts },
-            ..
+            call_id, question, ..
         } = &line.entry
         {
-            asked.push((call_id, hosts));
+            let hosts = match question {
+                Question::Hosts { hosts } => Some(hosts.as_slice()),
+                Question::Command { .. } => None,
+            };
+            open = Some((call_id, hosts));
         }
         if let Entry::ApprovalDecided {
-            call_id,
-            decision: Decision::Allowed,
-            ..
+            call_id, decision, ..
         } = &line.entry
-            && let Some(index) = asked.iter().position(|(asked_id, _)| asked_id == call_id)
+            && let Some((asked_id, hosts)) = open.take()
+            && asked_id == call_id
+            && let Some(hosts) = hosts
         {
-            let (_, hosts) = asked.remove(index);
-            allowed.extend(hosts.iter().cloned());
+            match decision {
+                Decision::Allowed => allowed.extend(hosts.iter().cloned()),
+                Decision::Refused => {}
+            }
         }
     }
     allowed
@@ -2478,6 +2484,65 @@ mod tests {
                 Event::ToolOutput { call_seq: 7, text, bytes_skipped: 4 } if text == "next"
             ),
             "{passed:?}"
+        );
+    }
+
+    fn recorded(entries: Vec<Entry>) -> Vec<Line> {
+        entries
+            .into_iter()
+            .zip(0..)
+            .map(|(entry, seq)| Line {
+                seq,
+                parent: None,
+                ts: Timestamp::UNIX_EPOCH,
+                entry,
+            })
+            .collect()
+    }
+
+    fn asked_hosts(call_id: &str, hosts: &[&str]) -> Entry {
+        Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256: "a".repeat(64),
+            question: Question::Hosts {
+                hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
+            },
+        }
+    }
+
+    fn decided(call_id: &str, decision: Decision) -> Entry {
+        Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by: DecidedBy::Person,
+            waited_ms: 0,
+        }
+    }
+
+    #[test]
+    fn each_decision_answers_the_question_just_before_it_even_for_a_reused_id() {
+        let lines = recorded(vec![
+            asked_hosts("x", &["refused.example"]),
+            decided("x", Decision::Refused),
+            asked_hosts("x", &["allowed.example", "also.example:8443"]),
+            decided("x", Decision::Allowed),
+            Entry::ApprovalRequested {
+                call_id: "y".to_owned(),
+                input_sha256: "b".repeat(64),
+                question: Question::Command {
+                    findings: Vec::new(),
+                    script_files: Vec::new(),
+                    changed_beside: Vec::new(),
+                    more_changed_beside: 0,
+                    runs_unshown_code: false,
+                },
+            },
+            decided("y", Decision::Allowed),
+            asked_hosts("z", &["open.example"]),
+        ]);
+        assert_eq!(
+            recorded_allowed_hosts(&lines),
+            ["allowed.example", "also.example:8443"]
         );
     }
 }

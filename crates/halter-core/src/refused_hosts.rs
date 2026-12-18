@@ -4,6 +4,8 @@
 use crate::host_rule::check_host;
 use crate::network_use::{HostRefusal, NetworkUse, RefusedHost};
 use crate::proxy::refusal_text;
+use crate::public_address::{is_public, reached_address};
+use crate::request_target::{TargetHost, read_host, split_port};
 
 /// The line added to a call's result when the proxy refused hosts. `{hosts}` is filled in with
 /// each host and why it was refused.
@@ -32,7 +34,9 @@ pub(crate) fn allowed_hosts_line(allowed: &[String]) -> String {
 
 /// The hosts of `network` that the user can allow for the rest of the session: each refused
 /// for not being on the allowed hosts, and written as the policy could hold it. A host that
-/// holds a masked value can't be written so.
+/// holds a masked value can't be written so. An address of this machine, a private network or
+/// a metadata service is never offered: an allowed address skips the address check, so a
+/// keypress would open it, and the policy file is the place to open one on purpose.
 pub(crate) fn hosts_to_ask_about(network: Option<&NetworkUse>) -> Vec<String> {
     let Some(network) = network else {
         return Vec::new();
@@ -40,9 +44,26 @@ pub(crate) fn hosts_to_ask_about(network: Option<&NetworkUse>) -> Vec<String> {
     network
         .refused
         .iter()
-        .filter(|refused| allowing_would_help(refused.reason) && check_host(&refused.host))
+        .filter(|refused| {
+            allowing_would_help(refused.reason)
+                && check_host(&refused.host)
+                && !names_an_address_kept_out(&refused.host)
+        })
         .map(|refused| refused.host.clone())
         .collect()
+}
+
+/// Whether `host`, written as a policy's allowed host, is an address that is not public.
+fn names_an_address_kept_out(host: &str) -> bool {
+    let Some((host, _)) = split_port(host) else {
+        return false;
+    };
+    match read_host(host) {
+        Some(TargetHost::Address(address)) => {
+            !is_public(address) || !is_public(reached_address(address))
+        }
+        Some(TargetHost::Name(_)) | None => false,
+    }
 }
 
 /// Whether adding a host to the allowed hosts would let it through. A refuse rule or a
@@ -89,6 +110,11 @@ mod tests {
             refused: vec![
                 refused("pypi.org", HostRefusal::NotAllowed),
                 refused("files.example:8443", HostRefusal::BadForm),
+                refused("8.8.8.8:8443", HostRefusal::BadForm),
+                refused("127.0.0.1:5432", HostRefusal::BadForm),
+                refused("169.254.169.254", HostRefusal::BadForm),
+                refused("[::1]:8080", HostRefusal::BadForm),
+                refused("[::ffff:10.0.0.5]", HostRefusal::BadForm),
                 refused("[2001:db8::1]", HostRefusal::BadForm),
                 refused("[CI_TOKEN].example", HostRefusal::NotAllowed),
                 refused("blocked.example", HostRefusal::Rule),
@@ -99,7 +125,12 @@ mod tests {
         };
         assert_eq!(
             hosts_to_ask_about(Some(&network)),
-            ["pypi.org", "files.example:8443", "[2001:db8::1]"]
+            [
+                "pypi.org",
+                "files.example:8443",
+                "8.8.8.8:8443",
+                "[2001:db8::1]"
+            ]
         );
         assert_eq!(hosts_to_ask_about(None), Vec::<String>::new());
     }

@@ -179,8 +179,13 @@ fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
         asking: Asking::Hosts,
         command: shown_hosts.join("\n"),
         finding: HOSTS_FINDING.to_owned(),
-        reach: "To allow them in every session, add them to your policy file:".to_owned(),
-        script_files: vec![format!("allowed_hosts = [{}]", listed.join(", "))],
+        reach: "To allow them in every session, put them in the allowed_hosts list of the \
+                [network] table in your policy file:"
+            .to_owned(),
+        script_files: vec![
+            "[network]".to_owned(),
+            format!("allowed_hosts = [{}]", listed.join(", ")),
+        ],
         files: Vec::new(),
         command_top: 0,
         shown_at: None,
@@ -396,7 +401,10 @@ mod tests {
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
         assert_eq!(
             question.script_files,
-            ["allowed_hosts = [\"pypi.org\", \"files.example:8443\"]"]
+            [
+                "[network]",
+                "allowed_hosts = [\"pypi.org\", \"files.example:8443\"]"
+            ]
         );
         assert_eq!(question.answer_keys(), HOST_KEYS);
         assert_eq!(question.refuse_key(), KEEP_REFUSING_KEY);
