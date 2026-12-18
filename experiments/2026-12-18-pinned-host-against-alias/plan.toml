@@ -11,10 +11,18 @@ would let a result be repeated after the alias moves again, and let a run start 
 The baseline arm is the pinned id on DeepInfra and the candidate arm is the alias on DeepSeek,
 with one build and otherwise the same profile. The claim is no difference in score. A run of this
 size has a 90% interval of about 5 points either way, so it can show a gap but can't prove two
-hosts equal. The reading is set here, before the run: if the whole 90% interval of the score
-difference lies within 8 points of zero either way, the hosts count as the same for benchmark
-use. If it reaches outside, the owner chooses between a second run at confirm size and staying on
-the alias. A keep or not-proven from the keep rule changes nothing on its own.
+hosts equal. The reading is set here, before the run. The hosts count as the same for benchmark
+use when both 90% intervals of the score difference, the paired t and the bootstrap over
+projects, lie within 8 points of zero either way, and the interval of the lost-tries difference
+doesn't lie wholly below zero. The keep rule's veto on lost tries looks only at the candidate,
+and here the host under test is the baseline, so the reading checks the other side itself. If any
+of these fails, the owner chooses between a second run at confirm size and staying on the alias.
+A keep or not-proven from the keep rule changes nothing on its own.
+
+The run is void if the alias moves while it runs: when DeepSeek's change log names a new snapshot
+behind deepseek-flash between the run's start and end, or the alias arm's result lists more than
+one model name or backend id. Neither profile names a reasoning effort, and both hosts think at
+high when a request names none, so effort doesn't differ between the arms.
 
 Both arms are priced from the baseline profile's prices, so a difference in cost per solve comes
 from the tokens and the cache alone. DeepInfra's prices are about 60% of DeepSeek's off-peak
@@ -27,8 +35,11 @@ cache key sent. The build is the one deepseek-flash's run against itself used, s
 arm repeats that run's arms on a third copy.
 
 The run cap is $30. The record prices the alias arm at DeepSeek's peak prices, about $20 for its
-201 trials, and the pinned arm costs about $6.50. The trial cap of $3 is the one the run against
-itself used. The run reads both DeepSeek's and DeepInfra's keys.
+201 trials, and the pinned arm costs about $6. The trial cap of $3 is the one the run against
+itself used. Halter prices a session from its own arm's profile, so on the pinned arm the cap
+allows about three times the tokens. None of the 402 sessions of the run against itself ended at
+the cost cap, and the notes count any that do here. The run reads both DeepSeek's and DeepInfra's
+keys.
 """
 change = "The candidate runs DeepSeek's moving alias on DeepSeek's own API, where the baseline runs the pinned 14 December snapshot on DeepInfra."
 claim = "score"

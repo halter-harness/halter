@@ -1,7 +1,8 @@
 # DeepSeek V4.1 Flash, the 14 December 2026 snapshot, on DeepInfra. The id names the snapshot, so it
 # doesn't move the way DeepSeek's `deepseek-flash` alias does. DeepInfra serves the weights in
 # 8-bit form. The prices are the same at every hour, under a 51% discount with no end date; the
-# list prices are $0.20, $0.006 and $0.60. Both checked on 18 Dec 2026.
+# list prices are $0.20, $0.006 and $0.60. The profile names no effort, and DeepInfra thinks at
+# high when a request names none, as DeepSeek does. All three checked on 18 Dec 2026.
 schema_version = 1
 
 [model]
