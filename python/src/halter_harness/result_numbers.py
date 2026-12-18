@@ -25,7 +25,7 @@ from halter_harness.paired_tasks import (
 )
 from halter_harness.project_bootstrap import bootstrap_mean_interval
 from halter_harness.relabelling import relabelled_keeps
-from halter_harness.result_card import arm_card, halter_card
+from halter_harness.result_card import arm_card, halter_card, judge_card
 from halter_harness.student_t import t_interval
 
 LEVEL_PERCENT = 90
@@ -171,8 +171,9 @@ def _per_benchmark(scored: Sequence[PairedTask]) -> list[dict[str, Any]]:
 
 
 def _card(tasks: Sequence[PairedTask], arm: Arm, settings: Settings) -> dict[str, Any]:
-    """Return an arm's card, with the Halter-only numbers when the arm is a Halter build."""
-    card = arm_card(tasks, arm)
+    """Return an arm's card, with the Halter-only numbers when the arm is a Halter build, and
+    the judge's counts when its tries hold verdicts."""
+    card = arm_card(tasks, arm) | judge_card(tasks, arm)
     if arm in settings.halter_arms:
         card |= halter_card(tasks, arm)
     return card
