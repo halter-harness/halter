@@ -47,6 +47,9 @@ pub(crate) fn hosts_to_ask_about(network: Option<&NetworkUse>) -> Vec<String> {
         .filter(|refused| {
             allowing_would_help(refused.reason)
                 && check_host(&refused.host)
+                // A name that starts `*.` is no host a request reached, and allowing it would
+                // allow every name under the domain.
+                && !refused.host.starts_with("*.")
                 && !names_an_address_kept_out(&refused.host)
         })
         .map(|refused| refused.host.clone())
@@ -111,6 +114,8 @@ mod tests {
                 refused("pypi.org", HostRefusal::NotAllowed),
                 refused("files.example:8443", HostRefusal::BadForm),
                 refused("8.8.8.8:8443", HostRefusal::BadForm),
+                refused("*.amazonaws.com", HostRefusal::NotAllowed),
+                refused("*.example:8443", HostRefusal::NotAllowed),
                 refused("127.0.0.1:5432", HostRefusal::BadForm),
                 refused("169.254.169.254", HostRefusal::BadForm),
                 refused("[::1]:8080", HostRefusal::BadForm),
