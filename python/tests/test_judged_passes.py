@@ -109,6 +109,9 @@ def test_tasks_differ_when_the_arms_passed_a_different_number_of_times(tmp_path:
         ("more", "candidate"): [1, 0],
         ("none", "baseline"): [0, 0],
         ("none", "candidate"): [0, 1],
+        # A lost try leaves one arm with fewer tries, and only the passes are compared.
+        ("lost", "baseline"): [1, 0],
+        ("lost", "candidate"): [1],
     }
     assert tasks_that_differ([read(made_up_job(tmp_path, rewards))]) == {"more", "none"}
 
