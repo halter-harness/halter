@@ -3,10 +3,13 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::host_rule::HostRule;
+use halter_core::network_log::NetworkLog;
+use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
 use halter_core::proxy::{HEAD_TIME_LIMIT, LOOKUP_TIME_LIMIT, Proxy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -32,6 +35,7 @@ fn finding_nothing(_: String, _: u16) -> std::future::Ready<io::Result<Vec<IpAdd
 /// A proxy serving on a free loopback port, and the means to stop it.
 struct Running {
     address: SocketAddr,
+    log: Arc<NetworkLog>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
 }
@@ -49,13 +53,15 @@ impl Running {
             .local_addr()
             .expect("a bound listener has an address");
         let rule = HostRule::new(allowed, &[]).expect("the test hosts are valid");
-        let proxy = Proxy::new(rule, clock, lookup, room);
+        let log = Arc::new(NetworkLog::default());
+        let proxy = Proxy::new(rule, clock, lookup, room, Arc::clone(&log));
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(proxy.serve(listener, async {
             let _ = stopped.await;
         }));
         Running {
             address,
+            log,
             stop: Some(stop),
             task,
         }
@@ -129,6 +135,13 @@ async fn a_tunnel_to_an_allowed_address_carries_bytes_both_ways() {
         let mut answer = vec![0_u8; expected.len()];
         client.read_exact(&mut answer).await.unwrap();
         assert_eq!(String::from_utf8(answer).unwrap(), expected);
+        assert_eq!(
+            proxy.log.take(),
+            Some(NetworkUse {
+                reached: vec![server.to_string()],
+                refused: Vec::new(),
+            })
+        );
         drop(client);
         echo.await.unwrap();
         proxy.stop().await;
@@ -194,6 +207,17 @@ async fn a_host_not_on_the_list_gets_a_403_that_names_it() {
             ),
             "{answer}"
         );
+        // On its usual port a host is named as a policy would allow it: without the port.
+        assert_eq!(
+            proxy.log.take(),
+            Some(NetworkUse {
+                reached: Vec::new(),
+                refused: vec![RefusedHost {
+                    host: "metrics.example.net".to_owned(),
+                    reason: HostRefusal::NotAllowed,
+                }],
+            })
+        );
         proxy.stop().await;
     })
     .await;
@@ -220,6 +244,13 @@ async fn an_allowed_name_that_leads_to_this_machine_is_refused_and_not_reached()
 
         assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{answer}");
         assert!(answer.contains("leads to this machine"), "{answer}");
+        assert_eq!(
+            proxy.log.take().unwrap().refused,
+            [RefusedHost {
+                host: format!("files.example:{port}"),
+                reason: HostRefusal::PrivateAddress,
+            }]
+        );
         // The proxy has answered and closed, so a connection it made would be waiting by now.
         let mut accepted = std::pin::pin!(listener.accept());
         assert!(
@@ -346,6 +377,13 @@ async fn a_name_that_takes_too_long_to_look_up_gets_a_504() {
             answer.ends_with("could not look up slow.example:443 in time\n"),
             "{answer}"
         );
+        assert_eq!(
+            proxy.log.take().unwrap().refused,
+            [RefusedHost {
+                host: "slow.example".to_owned(),
+                reason: HostRefusal::LookupFailed,
+            }]
+        );
         proxy.stop().await;
     })
     .await;
@@ -401,7 +439,7 @@ async fn a_connection_on_a_unix_socket_past_the_limit_gets_a_503_at_once() {
         let _ = std::fs::remove_file(&socket);
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let rule = HostRule::new(&[], &[]).unwrap();
-        let proxy = Proxy::new(rule, clock(), finding_nothing, 1);
+        let proxy = Proxy::new(rule, clock(), finding_nothing, 1, Arc::default());
         let task = tokio::spawn(proxy.serve(listener, std::future::pending()));
         // Holds the one place: it sends nothing, and the clock never moves.
         let _holding = tokio::net::UnixStream::connect(&socket).await.unwrap();

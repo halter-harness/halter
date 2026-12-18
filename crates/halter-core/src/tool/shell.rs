@@ -25,6 +25,7 @@ use tokio::task::JoinSet;
 use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
+use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
@@ -310,6 +311,14 @@ impl Shell {
     pub fn writing_only_in(mut self, folders: Vec<PathBuf>) -> Shell {
         self.writable = Some(folders);
         self
+    }
+
+    /// The hosts this shell's proxy let through and turned away since the last call, or none
+    /// when it has no proxy or the proxy saw no request.
+    pub(crate) fn take_network_use(&self) -> Option<NetworkUse> {
+        self.proxy
+            .as_ref()
+            .and_then(|proxy| proxy.take_network_use())
     }
 
     /// This shell, holding `proxy` open until the shell is dropped, since its commands are

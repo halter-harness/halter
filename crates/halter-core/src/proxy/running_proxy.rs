@@ -6,6 +6,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -14,6 +15,8 @@ use tokio::sync::oneshot;
 
 use crate::clock::SystemClock;
 use crate::host_rule::HostRule;
+use crate::network_log::NetworkLog;
+use crate::network_use::NetworkUse;
 use crate::proxy::listener::ProxyListener;
 use crate::proxy::{MOST_CONNECTIONS, Proxy, system_lookup};
 
@@ -25,6 +28,7 @@ const SHUTDOWN_TIME_LIMIT: Duration = Duration::from_millis(100);
 /// thread to end.
 #[derive(Debug)]
 pub struct RunningProxy {
+    log: Arc<NetworkLog>,
     socket: Option<MadeSocket>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -46,8 +50,10 @@ impl RunningProxy {
             let _inside = runtime.enter();
             tokio::net::TcpListener::from_std(listener)?
         };
-        let (stop, thread) = serve_on_thread(runtime, rule, listener)?;
+        let log = Arc::new(NetworkLog::default());
+        let (stop, thread) = serve_on_thread(runtime, rule, Arc::clone(&log), listener)?;
         let proxy = RunningProxy {
+            log,
             socket: None,
             stop: Some(stop),
             thread: Some(thread),
@@ -87,8 +93,10 @@ impl RunningProxy {
             let _inside = runtime.enter();
             tokio::net::UnixListener::from_std(listener)?
         };
-        let (stop, thread) = serve_on_thread(runtime, rule, listener)?;
+        let log = Arc::new(NetworkLog::default());
+        let (stop, thread) = serve_on_thread(runtime, rule, Arc::clone(&log), listener)?;
         Ok(RunningProxy {
+            log,
             socket: Some(MadeSocket {
                 path: socket.to_owned(),
                 device: made.dev(),
@@ -147,6 +155,7 @@ fn runtime() -> io::Result<Runtime> {
 fn serve_on_thread(
     runtime: Runtime,
     rule: HostRule,
+    log: Arc<NetworkLog>,
     listener: impl ProxyListener,
 ) -> io::Result<(oneshot::Sender<()>, JoinHandle<()>)> {
     let (stop, stopped) = oneshot::channel::<()>();
@@ -154,7 +163,7 @@ fn serve_on_thread(
         .name("halter-proxy".to_owned())
         .spawn(move || {
             runtime.block_on(async move {
-                let proxy = Proxy::new(rule, SystemClock, system_lookup, MOST_CONNECTIONS);
+                let proxy = Proxy::new(rule, SystemClock, system_lookup, MOST_CONNECTIONS, log);
                 // A dropped sender stops the proxy as a sent stop does.
                 let stop = async {
                     let _ = stopped.await;
@@ -166,6 +175,14 @@ fn serve_on_thread(
             runtime.shutdown_timeout(SHUTDOWN_TIME_LIMIT);
         })?;
     Ok((stop, thread))
+}
+
+impl RunningProxy {
+    /// The hosts this proxy let through and turned away since the last call, or none when it
+    /// saw no request.
+    pub fn take_network_use(&self) -> Option<NetworkUse> {
+        self.log.take()
+    }
 }
 
 impl Drop for RunningProxy {
