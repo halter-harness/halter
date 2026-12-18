@@ -36,8 +36,10 @@ HALTER_FORM = {
 # Harbor's agents that do nothing and that run the task's own solution.
 CHECK_AGENTS = ("nop", "oracle")
 
-# The flag that files each trial in Phoenix as the job runs. The plugin can't load a finished
-# job, so the flag goes on the run and on its resume. The task checks run without it.
+# The flag that files each trial in Phoenix as the job runs. It goes on the run only. On a resume
+# the plugin files every finished trial again and stops the resume when one no longer matches what
+# it filed. So for a trial a resume runs again, Phoenix keeps the lost first attempt and never
+# gets the new one: the job folder is the record. The task checks run without the flag.
 PHOENIX_FLAGS = ("--plugin", "arize-phoenix")
 
 # With retries on, Harbor also retries any class it doesn't know, so the file names the classes
@@ -139,10 +141,10 @@ def run_command(job_file: Path, plugin_flags: tuple[str, ...]) -> list[str]:
     return ["harbor", "run", "--config", str(job_file), *plugin_flags]
 
 
-def resume_command(job_folder: Path, plugin_flags: tuple[str, ...]) -> list[str]:
+def resume_command(job_folder: Path) -> list[str]:
     """The command that runs a job's lost and cancelled trials again, each class named."""
     removed = [flag for name in RESUMED_CLASSES for flag in ("--filter-error-type", name)]
-    return ["harbor", "job", "resume", "--job-path", str(job_folder), *removed, *plugin_flags]
+    return ["harbor", "job", "resume", "--job-path", str(job_folder), *removed]
 
 
 def _agent(

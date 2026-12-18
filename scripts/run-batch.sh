@@ -10,10 +10,11 @@
 # are planned here, so a plan that can't run is refused before anything starts. Phoenix listens
 # only on this machine: see it with `ssh -L 6006:localhost:6006 root@<server>`, then open
 # http://localhost:6006. Harbor stops a job when Phoenix fails part way, and the job's resume runs
-# the trials it cancelled, without Phoenix if it still does not answer. Then the batch starts
-# itself again as a systemd unit, so it keeps going when the SSH session ends or Ctrl+C is
-# pressed, and a deadline timer ends the batch if it hangs. Each job runs, then gets its one
-# resume, and then halter-end-batch uploads every job to Harbor Hub and deletes the server.
+# the trials it cancelled. A resume runs without Phoenix, which keeps only the first attempt of a
+# trial run again. Then the batch starts itself again as a systemd unit, so it keeps going when
+# the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
+# Each job runs, then gets its one resume, and then halter-end-batch uploads every job to Harbor
+# Hub and deletes the server.
 # Follow it with: journalctl -u halter-batch -f
 
 set -euo pipefail
