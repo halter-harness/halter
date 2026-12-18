@@ -6,17 +6,18 @@ Halter solves more of the development tasks than mini-swe-agent on the same mode
 rule keeps Halter. In the pilot Halter solved 4 of 4 tasks and mini-swe-agent 2 of 4, and
 mini-swe-agent read about 7 times as many tokens. The run also measures the cost per solve of each
 harness, which the score rule does not decide. Both arms call the same model alias on DeepSeek's
-own API, with each task's own limits, and Halter is the build that ran against itself. At the
-peak price result.json uses, the pilots predict about $80: about $20 for Halter's 201 trials and
-three times that for mini-swe-agent's. The cost cap is that with half again for retries and long
-trials. No code stops the batch at it, and mini-swe-agent has no cap per trial, so the model
-account's balance is the hard limit.
+own API, with each task's own limits, and Halter is the build that ran against itself. Two tries
+per task keep the run inside a $40 budget at DeepSeek's off-peak price, which is half the peak
+price result.json uses. At that peak price the pilots predict about $54: about $13 for Halter's
+134 trials and three times that for mini-swe-agent's. The cost cap is the budget at peak price.
+No code stops the batch at it, and mini-swe-agent has no cap per trial, so the model account's
+balance is the hard limit.
 """
 change = "The harness: mini-swe-agent as the baseline, Halter as the candidate."
 claim = "score"
-tries_per_task = 3
+tries_per_task = 2
 sandbox = "docker"
-cost_cap_usd = 120.0
+cost_cap_usd = 80.0
 trial_cost_cap_usd = 3.0
 
 [baseline]
