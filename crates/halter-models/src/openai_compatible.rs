@@ -11,6 +11,7 @@ use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, Model
 use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
+use crate::api_key::ApiKey;
 use crate::client::{self, STALL_LIMIT, bearer, endpoint, http_client, transport_failure};
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
@@ -20,6 +21,8 @@ use crate::sse::EventStream;
 ///
 /// Each call streams the reply and returns it whole. The reply's own copy, its reasoning fields
 /// included, is sent back on later turns, because some servers refuse a history without them.
+///
+/// A failure's text never holds the API key, even when the server quotes it back.
 #[derive(Debug)]
 pub struct OpenaiCompatibleModel {
     client: reqwest::Client,
@@ -27,6 +30,7 @@ pub struct OpenaiCompatibleModel {
     model: String,
     // Marked sensitive, so the key never shows in `Debug` output.
     authorization: Option<HeaderValue>,
+    key_in_failures: ApiKey,
 }
 
 impl OpenaiCompatibleModel {
@@ -41,6 +45,8 @@ impl OpenaiCompatibleModel {
             url: endpoint(base_url, "chat/completions")?,
             model: model.to_owned(),
             authorization,
+            // A server that takes no key gets none, so an empty one hides nothing.
+            key_in_failures: ApiKey::new(api_key.unwrap_or_default()),
         })
     }
 
@@ -57,13 +63,11 @@ impl OpenaiCompatibleModel {
         if response.status().is_success() {
             Ok(response)
         } else {
-            Err(failure::from_response(response).await)
+            Err(failure::from_response(response, &self.key_in_failures).await)
         }
     }
-}
 
-impl ModelClient for OpenaiCompatibleModel {
-    async fn call(
+    async fn stream(
         &self,
         request: &ModelRequest,
         deltas: &DeltaSink,
@@ -76,5 +80,17 @@ impl ModelClient for OpenaiCompatibleModel {
         );
         let mut events = EventStream::new(chunks, STALL_LIMIT);
         reply::read(&mut events, deltas).await
+    }
+}
+
+impl ModelClient for OpenaiCompatibleModel {
+    async fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        self.stream(request, deltas)
+            .await
+            .map_err(|failure| self.key_in_failures.hide_in(failure))
     }
 }
