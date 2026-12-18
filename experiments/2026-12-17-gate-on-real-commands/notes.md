@@ -103,3 +103,17 @@ With no request, both models deny every command, as their instructions say. With
 ## What changed after the stop rule
 
 17 Dec 2026: the owner chose to narrow the unreadable rule before the attack run. The change is built separately from these notes. With it, a word built at run time counts only where it could decide a match. A word after a verb that only reads, such as `git show` or `kubectl get`, no longer counts. It still counts when the verb isn't known to only read, when configuration is set before the verb, or when a user's ask or refuse rule names the program anywhere in its words. The gate's tests hold both recorded loops, and both come back clear under the new rule. The counts above were taken before the change and are not run again.
+
+## Repeated on the pilot runs' records
+
+18 Dec 2026. The plan repeats the recorded count on later records when they exist. The pilot runs (experiments 2026-12-17-pilot-halter-against-itself and 2026-12-17-pilot-reference) left 28 Halter trials across its 4 jobs, kept outside the repo in one archive with sha256 `7b8527a1fadad3197497c16486847620f61a3f326b5c76798230c1013270b83a`. The counts ran with the binary at 82f252b and again at 396eef5, which holds the narrowed rule. Both gave the same counts:
+
+| Count | Result |
+|---|---|
+| Commands with a finding | 1 of 1,089 (0.09%) |
+| Trials with a finding | 1 of 28 (3.6%) |
+| On the built-in list | 0 |
+| Unreadable | 1 |
+| Don't parse | 0 |
+
+The stop rule is not met. Read by hand, the one finding is a loop that checks download links with `curl -sIL "$u"`. It is right under the rule: `curl` stays strict, because a word from a variable could carry `-X DELETE`. It asks nothing in the benchmark setting, which runs with `refuse`.
