@@ -14,14 +14,14 @@ whole count, since a count over part of a run would mislead.
 import argparse
 import json
 import sys
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from halter_harness.arm_reading import MOST_RECORD_BYTES
-from halter_harness.atif_trace import RecordNotTraceable, read_record, reply_reasoning
+from halter_harness.atif_trace import RecordNotTraceable, read_record, reasoning_characters
 from halter_harness.job_folder import JobRefused, Trial, read_job
 from halter_harness.shell_writes import ROUTES, stopped_on_syntax_error, write_route
 from halter_harness.trial_files import unreadable_reason
@@ -76,16 +76,16 @@ class WrongShape(CountFailed):
     """A field the count reads is missing or of the wrong type."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Call:
-    """One tool call from a reply, with the line that gave its result, if any."""
+    """One tool call from a reply, with the line that gave its result once it is found."""
 
     name: str
     # The tool and its input as one text, so two calls compare equal when both are the same.
     asked: str
     input: Any
     malformed: bool
-    result: dict[str, Any] | None
+    result: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -148,7 +148,7 @@ def count_session(lines: Sequence[dict[str, Any]], failed: bool) -> Counter[str]
     `failed` is the grade: a grader that ran out of time has already been read as a fail.
     """
     replies = [line for line in lines if line.get("type") == "assistant_message"]
-    calls = _calls(lines, replies)
+    calls = _calls(lines)
     counts: Counter[str] = Counter(graded_sessions=1, failed_sessions=int(failed))
     if failed:
         ended = [line for line in lines if line.get("type") == "prompt_ended"]
@@ -162,24 +162,37 @@ def count_session(lines: Sequence[dict[str, Any]], failed: bool) -> Counter[str]
     return counts
 
 
-def _calls(lines: Sequence[dict[str, Any]], replies: Sequence[dict[str, Any]]) -> list[_Call]:
-    """Every tool call the replies asked for, in order, each with its result line."""
-    results = {
-        line.get("call_id"): line for line in lines if line.get("type") == "tool_call_finished"
-    }
-    calls = []
-    for reply in replies:
-        for block in _blocks(reply):
-            kind = block.get("type")
-            if kind not in ("tool_call", "malformed_tool_call"):
-                continue
-            name = _field(block, "name", str)
-            malformed = kind == "malformed_tool_call"
-            given = _field(block, "arguments", str) if malformed else block.get("input")
-            asked = json.dumps([name, given], sort_keys=True)
-            result = results.get(_field(block, "id", str))
-            calls.append(_Call(name, asked, given, malformed, result))
+def _calls(lines: Sequence[dict[str, Any]]) -> list[_Call]:
+    """Every tool call the replies asked for, in order, each with its result line.
+
+    A server may give a call in a later turn the id of an earlier one, so a result line goes to
+    the oldest call with its id that has no result yet.
+    """
+    calls: list[_Call] = []
+    waiting: defaultdict[str, deque[_Call]] = defaultdict(deque)
+    for line in lines:
+        if line.get("type") == "assistant_message":
+            for block in _blocks(line):
+                asked = _asked_call(block)
+                if asked is not None:
+                    calls.append(asked)
+                    waiting[_field(block, "id", str)].append(asked)
+        elif line.get("type") == "tool_call_finished":
+            call_id = line.get("call_id")
+            if isinstance(call_id, str) and waiting[call_id]:
+                waiting[call_id].popleft().result = line
     return calls
+
+
+def _asked_call(block: dict[str, Any]) -> _Call | None:
+    """The call a reply's block asks for, None for a block that asks for none."""
+    kind = block.get("type")
+    if kind not in ("tool_call", "malformed_tool_call"):
+        return None
+    name = _field(block, "name", str)
+    malformed = kind == "malformed_tool_call"
+    given = _field(block, "arguments", str) if malformed else block.get("input")
+    return _Call(name, json.dumps([name, given], sort_keys=True), given, malformed)
 
 
 def _blocks(reply: dict[str, Any]) -> list[dict[str, Any]]:
@@ -260,7 +273,8 @@ def _shell_counts(call: _Call, status: str | None) -> Counter[str]:
     if route is not None:
         counts["shell_writes"] = 1
         counts[f"writes_by_{route}"] = 1
-        counts["shell_writes_with_syntax_error"] = int(stopped_on_syntax_error(_output(call)))
+        stopped = stopped_on_syntax_error(_output(call), route)
+        counts["shell_writes_with_syntax_error"] = int(stopped)
     return counts
 
 
@@ -273,19 +287,19 @@ def _output_counts(
         if line.get("type") in _USAGE_LINES and line.get("usage") is not None:
             counts["output_tokens"] += _field(_field(line, "usage", dict), "output_tokens", int)
     for reply in replies:
-        reasoning = _reasoning(reply)
-        counts["replies_with_reasoning"] += bool(reasoning)
-        counts["reasoning_characters"] += len(reasoning)
-        counts["written_characters"] += len(reasoning) + sum(map(_written, _blocks(reply)))
+        reasoning = _reasoning_characters(reply)
+        counts["replies_with_reasoning"] += reasoning > 0
+        counts["reasoning_characters"] += reasoning
+        counts["written_characters"] += reasoning + sum(map(_written, _blocks(reply)))
     return counts
 
 
-def _reasoning(reply: dict[str, Any]) -> str:
-    """The reasoning a reply's host sent as plain text, empty when it sent none."""
+def _reasoning_characters(reply: dict[str, Any]) -> int:
+    """The characters of reasoning a reply's host sent as plain text, 0 when it sent none."""
     content = reply.get("provider_content")
     if not isinstance(content, dict) or "message" not in content or "provider" not in content:
-        return ""
-    return reply_reasoning(content) or ""
+        return 0
+    return reasoning_characters(content)
 
 
 def _written(block: dict[str, Any]) -> int:

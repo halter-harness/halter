@@ -189,7 +189,7 @@ class _TraceBuilder:
             message="\n\n".join(
                 block["text"] for block in line["blocks"] if block["type"] == "text"
             ),
-            reasoning_content=reply_reasoning(line["provider_content"]),
+            reasoning_content=_reasoning(line["provider_content"]),
             tool_calls=calls or None,
             metrics=_metrics(usage, line.get("cost_usd")),
             extra=self._take_waiting(extra),
@@ -319,39 +319,53 @@ def _prompt_tokens(usage: dict[str, Any]) -> int:
     return usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
 
 
-def reply_reasoning(provider_content: dict[str, Any]) -> str | None:
-    """The reasoning a reply carried, in the shape of the API it came from, or None.
+def _reasoning(provider_content: dict[str, Any]) -> str | None:
+    """The reasoning a reply carried, every source of it joined, or None."""
+    return "\n\n".join(_reasoning_sources(provider_content)) or None
+
+
+def reasoning_characters(provider_content: dict[str, Any]) -> int:
+    """How many characters of reasoning a reply carried, each text counted once.
+
+    A server may send the same reasoning under two names, so the longest source is counted.
+    """
+    return max(map(len, _reasoning_sources(provider_content)), default=0)
+
+
+def _reasoning_sources(provider_content: dict[str, Any]) -> list[str]:
+    """Each readable source of a reply's reasoning, in the shape of the API it came from.
 
     The record keeps each reply in its provider's own shape, so this is the one place outside
     the Rust adapters that knows those two shapes.
     """
     message = provider_content["message"]
     if not isinstance(message, dict):
-        return None
+        return []
     if provider_content["provider"] == "openai-compatible":
-        return _openai_compatible_reasoning(message)
+        return _openai_compatible_sources(message)
     content = message.get("content")
     if not isinstance(content, list):
-        return None
+        return []
     thinking = [
         part["thinking"]
         for part in content
         if isinstance(part, dict) and part.get("type") == "thinking" and part.get("thinking")
     ]
-    return "\n\n".join(thinking) or None
+    return ["\n\n".join(thinking)] if thinking else []
 
 
-def _openai_compatible_reasoning(message: dict[str, Any]) -> str | None:
+def _openai_compatible_sources(message: dict[str, Any]) -> list[str]:
     """Reasoning as OpenAI-compatible servers send it, under whichever name a server uses.
 
     Servers name it `reasoning_content` or `reasoning`, or send `reasoning_details`, a list
     whose text and summary entries are readable and whose encrypted entries are not.
     """
-    pieces = [message.get("reasoning_content"), message.get("reasoning")]
     details = message.get("reasoning_details")
+    pieces = []
     if isinstance(details, list):
         for detail in details:
             if isinstance(detail, dict):
                 pieces.extend([detail.get("text"), detail.get("summary")])
     readable = [piece for piece in pieces if isinstance(piece, str) and piece]
-    return "\n\n".join(readable) or None
+    sources = [message.get("reasoning_content"), message.get("reasoning"), "\n\n".join(readable)]
+    return [source for source in sources if isinstance(source, str) and source]

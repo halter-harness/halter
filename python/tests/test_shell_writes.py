@@ -12,6 +12,9 @@ from halter_harness.shell_writes import ROUTES, stopped_on_syntax_error, write_r
         ("cat <<EOF > notes.txt\nsome text\nEOF", "here_document"),
         ('cat << "END" | tee config.ini\n[a]\nEND', "here_document"),
         ("cat >> log.txt <<-EOF\n\tline\n\tEOF", "here_document"),
+        ("cat <<'EOF' > 'my notes.txt'\nline\nEOF", "here_document"),
+        ("# the user's file\ncat > a.sh <<'EOF'\nx\nEOF", "here_document"),
+        ("python3 - <<'PY'\nopen('a', 'w').write('x')\nPY\npytest -q > /tmp/log.txt", "script"),
         (
             "python3 - <<'PY'\nfrom pathlib import Path\np = Path('a.py')\n"
             "p.write_text(p.read_text().replace('a', 'b'))\nPY",
@@ -27,12 +30,18 @@ from halter_harness.shell_writes import ROUTES, stopped_on_syntax_error, write_r
         ("sed -i 's/old/new/' src/main.go", "in_place_edit"),
         ("sed -E -i.bak 's/a/b/g' file.txt", "in_place_edit"),
         ("perl -pi -e 's/a/b/' file.txt", "in_place_edit"),
+        ("perl -i.orig -pe 's/a/b/' file.txt", "in_place_edit"),
+        ("sed -i '' 's/a/b/' file.txt", "in_place_edit"),
         ("sed --in-place 's/a/b/' x", "in_place_edit"),
         ("patch -p1 < fix.diff", "patch"),
         ("git apply change.patch", "patch"),
         ("cp template.cfg app.cfg", "copy_or_move"),
         ("cd /app && mv old.py new.py", "copy_or_move"),
+        ("cp a.py /tmp/a.py.bak && cp -r b c", "copy_or_move"),
+        ("grep -n '<<EOF' run.sh\ncp a b", "copy_or_move"),
         ("echo hello > greeting.txt", "redirect"),
+        ("echo '<<EOF' > out.txt", "redirect"),
+        ("echo $((1 << n)) > out.txt", "redirect"),
         ("make 2>&1 >> build.log", "redirect"),
         ("go vet ./... 2>/tmp/vet.txt", "redirect"),
         ("./run | tee -a out.log", "redirect"),
@@ -58,6 +67,13 @@ def test_each_way_of_writing_a_file_has_its_route(command: str, route: str) -> N
         "python3 - <<'PY'\nif a > b:\n    print(a)\nPY",
         'node -e "console.log(a => a + 1)"',
         "git format-patch -1 --stdout",
+        "git apply --check fix.patch",
+        "patch --dry-run -p1 < fix.diff",
+        "git apply --stat fix.patch",
+        "perl -Ilib t/run.pl",
+        'python3 -c "\nfor d in ds:\n    if d>2: print(d)\n"',
+        "cp app.py /tmp/app.py.bak",
+        "mv build.log /dev/null",
         "pip install -e . && npm install",
         "diff <(sort a) <(sort b)",
         "git commit -m \"$(cat <<'EOF'\nAdd it > there\nEOF\n)\"",
@@ -89,13 +105,26 @@ def test_a_body_closed_by_a_tab_indented_word_ends_there() -> None:
         "(wanted `EOF')",
         "exit code 2\nsh: 1: Syntax error: Unterminated quoted string",
         "exit code 2\nsh: 3: Syntax error: end of file unexpected",
+    ],
+)
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_shell_syntax_error_stops_a_write_on_any_route(output: str, route: str) -> None:
+    assert stopped_on_syntax_error(output, route)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
         '  File "<stdin>", line 5\n    x = "a\n        ^\nSyntaxError: unterminated string literal',
         "IndentationError: unexpected indent",
         "TabError: inconsistent use of tabs and spaces in indentation",
+        "file:///app/a.mjs:2\nSyntaxError: Unexpected token ';'",
     ],
 )
-def test_each_kind_of_syntax_error_is_found(output: str) -> None:
-    assert stopped_on_syntax_error(output)
+def test_an_interpreter_syntax_error_stops_only_a_write_that_is_its_script(output: str) -> None:
+    assert stopped_on_syntax_error(output, "script")
+    assert not stopped_on_syntax_error(output, "here_document")
+    assert not stopped_on_syntax_error(output, "redirect")
 
 
 @pytest.mark.parametrize(
@@ -109,4 +138,4 @@ def test_each_kind_of_syntax_error_is_found(output: str) -> None:
     ],
 )
 def test_other_failures_are_not_syntax_errors(output: str) -> None:
-    assert not stopped_on_syntax_error(output)
+    assert not stopped_on_syntax_error(output, "script")

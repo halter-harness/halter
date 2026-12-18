@@ -186,6 +186,22 @@ def test_calls_are_taken_from_replies_so_one_with_no_start_line_counts() -> None
     assert counts["shell_calls"] == 1
 
 
+def test_a_call_id_used_again_in_a_later_turn_gets_its_own_result() -> None:
+    counts = counted(
+        reply(shell("call_0", "false")),
+        finished("call_0", "completed", "exit code 1\n", 1),
+        reply(shell("call_0", "true")),
+        finished("call_0"),
+    )
+    assert counts["shell_calls"] == 2
+    assert counts["shell_non_zero_exit"] == 1
+
+
+def test_a_result_with_no_call_waiting_is_left_out() -> None:
+    counts = counted(finished("c9", "completed", "exit code 1\n", 1), reply(shell("c9", "ls")))
+    assert counts["shell_non_zero_exit"] == 0
+
+
 def test_shell_timeouts_and_non_zero_exits_are_counted() -> None:
     counts = counted(
         reply(shell("c1", "sleep 999"), shell("c2", "false"), shell("c3", "true")),
@@ -293,6 +309,15 @@ def test_output_tokens_and_the_reasoning_written_are_counted() -> None:
     assert counts["reasoning_characters"] == 5
     written = 5 + 3 + len(json.dumps({"command": "ls"}))
     assert counts["written_characters"] == written
+
+
+def test_reasoning_sent_under_two_names_is_counted_once() -> None:
+    twice = reply(text("ok"))
+    twice["provider_content"]["message"] = {
+        "reasoning": "abcd",
+        "reasoning_details": [{"type": "reasoning.text", "text": "abcd"}],
+    }
+    assert counted(twice)["reasoning_characters"] == 4
 
 
 def test_reasoning_reads_the_thinking_of_an_anthropic_reply() -> None:
