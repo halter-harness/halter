@@ -498,7 +498,12 @@ mod tests {
         let Launcher::Bubblewrap(bubblewrap) = &sandbox.launcher else {
             panic!("the launcher is not bubblewrap");
         };
-        let arguments = bubblewrap.start(0).unwrap().arguments().to_vec();
+        let pipes = crate::sandbox::bubblewrap::PassedPipes {
+            status: 17,
+            stop: 18,
+            info: 19,
+        };
+        let arguments = bubblewrap.start(0, pipes).unwrap().arguments().to_vec();
         assert!(arguments.windows(3).any(|three| three
             == [
                 "--ro-bind".into(),
