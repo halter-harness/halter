@@ -72,13 +72,13 @@ download_dataset() {
   mv "$folder.partial" "$folder"
 }
 
-# A key a profile reads, asked for without showing it when this server doesn't hold it yet, and
-# kept in model.env for later batches. A profile can't be handed the cloud's key, since only
+# A key an arm reads, asked for without showing it when this server doesn't hold it yet, and kept
+# in model.env for later batches. An arm can't be handed the cloud's key, since only
 # halter-end-batch may read that.
 ask_for_key() {
   local variable="$1" value
   if [ -s "$settings" ] && grep -q "^$variable=" "$settings"; then
-    echo "A profile reads its key from $variable, which holds this server's cloud key" >&2
+    echo "An arm reads its key from $variable, which holds this server's cloud key" >&2
     exit 1
   fi
   if [ -s "$model_settings" ] && grep -q "^$variable=" "$model_settings"; then
@@ -96,17 +96,14 @@ ask_for_key() {
   )
 }
 
-# The keys, builds and task folders a comparison needs. The builds and task folders go into
-# fetched_options as halter-plan-jobs options.
+# The builds and task folders one experiment's needs name, made or downloaded, as
+# halter-plan-jobs options in fetched_options. Its keys were asked for before.
 fetch_inputs() {
-  local needs kind first second third
+  local needs="$1" kind first second third
   fetched_options=()
-  needs="$(cd "$repo/python" && uv run python -m halter_harness.batch_inputs "$1")"
   while read -r kind first second third; do
     case "$kind" in
-      key)
-        ask_for_key "$first"
-        ;;
+      key) ;;
       build)
         build_halter "$first"
         ;;
@@ -127,13 +124,23 @@ fetch_inputs() {
 }
 
 # Each job's run line, then its resume line, as halter-plan-jobs prints them, for every
-# experiment in turn.
+# experiment in turn. Every experiment's keys are asked for first, so nobody is left waiting on a
+# question once the builds have started.
 plan_batch() {
-  local experiment planned
+  local experiment planned kind first
+  local -A needs_of
   mkdir -p "$(dirname "$commands_file")"
   : >"$commands_file"
   for experiment in "$@"; do
-    fetch_inputs "$experiment"
+    needs_of[$experiment]="$(cd "$repo/python" && uv run python -m halter_harness.batch_inputs "$experiment")"
+    while read -r kind first _; do
+      if [ "$kind" = key ]; then
+        ask_for_key "$first"
+      fi
+    done <<<"${needs_of[$experiment]}"
+  done
+  for experiment in "$@"; do
+    fetch_inputs "${needs_of[$experiment]}"
     planned="$(cd "$repo/python" && uv run halter-plan-jobs "$experiment" "${fetched_options[@]}")"
     sed -n 's/^  \(run\|resume\): *//p' <<<"$planned" >>"$commands_file"
   done

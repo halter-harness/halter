@@ -1,7 +1,8 @@
 """Say what a batch server must fetch or build before it can plan an experiment's jobs.
 
-A comparison needs the key each Halter arm's profile reads, a static Linux build of each Halter
-commit its arms name, and the task folders of each dataset its split file was drawn from. A
+A comparison needs the key each arm reads, a static Linux build of each Halter commit its arms
+name, and the task folders of each dataset its split file was drawn from. A Halter arm reads the
+key its profile names. A reference harness reads the one Harbor names for its model's provider. A
 task-check plan needs none of these, since Harbor reads its datasets by name and calls no model.
 Each need is printed as one line for the batch script to act on, keys first, so the script asks
 for them before the builds take their minutes:
@@ -18,6 +19,8 @@ import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
+
+from harbor.agents.agent_auth_resolution import PROVIDERS, provider_aliases
 
 PLAN_FILE = "plan.toml"
 
@@ -48,6 +51,10 @@ def batch_inputs(experiment: Path) -> list[str]:
     keys: list[str] = []
     for name in ("baseline", "candidate"):
         arm = plan.get(name, {})
+        if arm.get("kind") == "reference":
+            variable = _reference_key_variable(str(arm.get("model")), name)
+            if f"key {variable}" not in keys:
+                keys.append(f"key {variable}")
         if arm.get("kind") != "halter":
             continue
         commit = str(arm.get("commit"))
@@ -86,10 +93,24 @@ def _key_variable(profile_path: Path, arm: str) -> str | None:
     variable = model.get("api_key_env") if isinstance(model, dict) else None
     if variable is None:
         return None
+    return _checked_key_variable(variable, f"profile {profile_path}", arm)
+
+
+def _reference_key_variable(model: str, arm: str) -> str:
+    """The variable Harbor hands a reference harness its key from, for the model's provider."""
+    provider = model.split("/", 1)[0] if "/" in model else ""
+    access = PROVIDERS.get(provider_aliases().get(provider, provider))
+    if access is None or not access.api_key_candidate_names:
+        raise Refused(f"{arm}: Harbor names no key for the provider of model {model!r}")
+    return _checked_key_variable(access.api_key_candidate_names[0], f"model {model!r}", arm)
+
+
+def _checked_key_variable(variable: object, source: str, arm: str) -> str:
+    """The key's variable name, refused unless the batch can hold it safely."""
     if not isinstance(variable, str) or not KEY_SHAPE.fullmatch(variable):
         raise Refused(
-            f"{arm}: profile {profile_path} reads its key from {variable!r}, and a batch takes "
-            "only a name of capital letters, digits and '_' that ends in _API_KEY"
+            f"{arm}: {source} reads its key from {variable!r}, and a batch takes only a name "
+            "of capital letters, digits and '_' that ends in _API_KEY"
         )
     return variable
 
