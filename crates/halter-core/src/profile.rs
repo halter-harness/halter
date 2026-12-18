@@ -67,8 +67,9 @@ pub struct ModelSettings {
     pub provider: Provider,
     /// The model id the provider knows it by.
     pub id: String,
-    /// The endpoint. An Anthropic profile may leave it out to use Anthropic's own, and an
-    /// OpenAI-compatible profile must name one.
+    /// The endpoint. An Anthropic profile may leave it out to use Anthropic's own, an
+    /// OpenAI Responses profile to use OpenAI's own, and an OpenAI-compatible profile must
+    /// name one.
     pub base_url: Option<String>,
     /// The environment variable that holds the API key, or none for a server that needs none.
     /// The key itself is never stored.

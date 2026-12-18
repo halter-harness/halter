@@ -12,7 +12,7 @@ use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
 use crate::api_key::ApiKey;
-use crate::client::{self, STALL_LIMIT, endpoint, http_client, transport_failure};
+use crate::client::{self, STALL_LIMIT, bearer, endpoint, http_client, transport_failure};
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
 
@@ -81,13 +81,6 @@ impl OpenaiCompatibleModel {
         let mut events = EventStream::new(chunks, STALL_LIMIT);
         reply::read(&mut events, deltas).await
     }
-}
-
-fn bearer(api_key: &str) -> Result<HeaderValue, SetupError> {
-    let mut value = HeaderValue::from_str(&format!("Bearer {api_key}"))
-        .map_err(|_| SetupError::InvalidApiKey)?;
-    value.set_sensitive(true);
-    Ok(value)
 }
 
 impl ModelClient for OpenaiCompatibleModel {

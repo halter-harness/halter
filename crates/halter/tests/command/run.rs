@@ -79,6 +79,52 @@ fn run_solves_the_dates_task_and_prints_each_recorded_line_as_the_record_holds_i
 }
 
 #[test]
+fn a_responses_profile_is_called_through_the_responses_format() {
+    let item = json!({"type": "message", "role": "assistant", "status": "completed",
+        "content": [{"type": "output_text", "text": "Nothing to do."}]});
+    let events = [
+        json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+        json!({"type": "response.completed", "response": {"model": "example-model-1",
+            "status": "completed", "usage": {"input_tokens": 100, "output_tokens": 5,
+            "input_tokens_details": {"cached_tokens": 0}}}}),
+    ];
+    let body = format!("data: {}\n\ndata: {}\n\n", events[0], events[1]);
+    let server = ModelServer::start(vec![Reply::Stream(body)]);
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let text = std::fs::read_to_string(&profile).unwrap().replace(
+        "provider = \"openai-compatible\"",
+        "provider = \"openai-responses\"",
+    );
+    std::fs::write(&profile, text).unwrap();
+
+    let output = output(scratch.run("say hello", &[]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    let replies: Vec<_> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::AssistantMessage {
+                provider_content, ..
+            } => Some(provider_content.message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies, [json!([item])]);
+    let requests = server.finish();
+    assert_eq!(
+        requests[0].body["input"][1],
+        json!({"role": "user", "content": "say hello"})
+    );
+}
+
+#[test]
 fn the_text_log_shows_each_command_edit_and_the_end() {
     let server = ModelServer::start(dates_script());
     let scratch = Scratch::new(&server.base_url);

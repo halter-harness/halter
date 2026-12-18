@@ -19,6 +19,8 @@ pub enum Provider {
     Anthropic,
     /// Any server that speaks OpenAI's chat completions format.
     OpenaiCompatible,
+    /// Any server that speaks OpenAI's Responses format, OpenAI's own API included.
+    OpenaiResponses,
 }
 
 /// How hard the model is asked to think before it answers.
