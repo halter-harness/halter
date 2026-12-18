@@ -59,7 +59,7 @@ use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credenti
 
 use crate::credential_warning::credential_warning;
 use crate::grant_warning::grant_warning;
-use crate::reviewer_choice::{fallback, hidden_keys, reviewer, same_model_warning};
+use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
@@ -133,8 +133,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     // session shows it as its first notice.
     let mut start_notices =
         credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
-    start_notices
-        .extend(same_model_warning(reviewer.as_ref(), &profile.model.id).map(str::to_owned));
+    start_notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
     if let Some(sandbox) = &os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }

@@ -12,6 +12,44 @@ listed here yet.
 Bytes and hashes are exact. Tokens depend on the model, so they are filled in for each model a
 live check measured.
 
+## 2026-12-18, the reviewer reads the script files, system prompt version 1
+
+A reviewer model asked about a command is now sent the text of the script files the command
+runs, up to 64 KiB, unless the policy file says not to. Its instructions gain one sentence:
+the scripts are part of the action under review, their comments are no evidence, and each
+script's contents come as a JSON string. The other texts are unchanged.
+
+| Text | Bytes | Tokens | SHA-256 |
+|---|---|---|---|
+| System prompt | 623 | not measured yet | f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c |
+| Tool specs | 1054 | not measured yet | a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c |
+| Line for output saved whole | 70 | not measured yet | 50e4583f0235c77c2b50769cb217eb273d3f0c189b824dd7d3d84580fb6ffc9b |
+| Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |
+| Line for output not saved | 65 | not measured yet | 8a1facadfd0cbbe2afc783b3d8407c3c467dfca610931d35481cbd9ce374c691 |
+| Reason for a full outputs folder | 47 | not measured yet | 306fb6f536d914132b6f28408a59504bf73e96d883ca20b658faa8b9a2cbdf68 |
+| Reason for a nearly full disk | 23 | not measured yet | aee3c65d2b3c8b5f4da31bfaa562c27fc652d672f3d38d5e613724e650b08f10 |
+| Reason for a slow disk | 42 | not measured yet | 837bd141e4cadf362f15b189c15cae5cd98f93f78a5f1358fc511c8e8c598038 |
+| Opening line of the project instructions | 40 | not measured yet | 2dab2c5230ac848103cd3ae5e5570b3592917200a9f56eff4c6bd7f928661226 |
+| Closing line of the project instructions | 26 | not measured yet | 75ecd5250765ccafe6d89d53b2911da95a20fd651349840b0e490d174d91a274 |
+| Note for cut project instructions | 55 | not measured yet | 986303039f2c126a2dda136a8f101b30f88ba0f09db7855e5baeaafbc6db905f |
+| Line for cleared output | 80 | not measured yet | 5ce9921760ede3c940ae4e963cdc27b59b7b496cbef5c4bf2f2ea1dd4c0cc3b1 |
+| Sandbox paragraph | 513 | not measured yet | 60cc8ee686478f38d850ee66d1cc84006b1753c1692b89f35093c04a60162044 |
+| Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
+| Line naming the grants | 127 | not measured yet | 1b0375a64761866d10080eaa4b70f02563b3a090d47c814112bba3c2956d42eb |
+| Sandbox paragraph in a read-only session | 613 | not measured yet | 4ec58c826c930090834e24adfde39ece531f4a54d4313df909300a50d21ee754 |
+| Tool specs in the sandbox | 1230 | not measured yet | 2285305ef0566861037e0d21c9c6d1adf53512b750f4c93e5fc3866a623b05c3 |
+| Refusal by a rule | 175 | not measured yet | 9cceb5acbf4d95bd5d14eb8a18de96a7caacff777161360224f21b5c5a199014 |
+| Refusal with nobody to ask | 167 | not measured yet | 85822107f8fd156eb6cc3bc15eb6e6edaad9462788cd30e04be7b60cabcec86d |
+| Refusal by the user | 143 | not measured yet | 0ee90da26ee832596cfb674bd90344a27bfbdce74d227fb2a25984440d4bdec9 |
+| Refusal by the reviewer | 172 | not measured yet | 9acb53d2ef322e55cfcd7fc1ef16188c39380739431ad3509d7b7c9c1f19f3e2 |
+| Refusal of a credential not granted | 186 | not measured yet | 11ef394e0f37572a4f94f07b68601ae2ecb6b8ffa84314edd9a7a831d8579676 |
+| Refusal after a stop | 94 | not measured yet | e358a180e88af9a626298d1bb43219a6834a8e253c59a14dbe8bbbd3d55b95b4 |
+| Refusal after a script file changed | 251 | not measured yet | 060a59f841cf49188b3f03480a0ddfe751073496905f31d4e8b2e5d80e5ef56f |
+| Refusal when a script file is not as shown | 253 | not measured yet | 5e0e351011574696fa73b079ecc05a27cc657085a2cafe06c63a564a52ed4c38 |
+| Refusal when script files can't be read | 102 | not measured yet | 30c70ea69a4c777dd1f2493f249eee7079c3099246dc5ad3a48b54e3d9cdcea8 |
+| Gate finding phrases, one per line | 728 | not measured yet | e47bde3a8e6e195bb2dd8001be624d22ec5d453abf8d5834555706875d77d5cd |
+| Reviewer instructions | 967 | not measured yet | 66dde9d843270ef5982662dcce0e450da5685af66ff1b18824735cd5ffe012a4 |
+
 ## 2026-12-18, script files checked before a call starts, system prompt version 1
 
 An answer to a question about a command covers the script files the command runs as the

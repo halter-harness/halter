@@ -23,7 +23,7 @@ use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, wor
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
-use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_of_same_model};
+use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::run::utc_day;
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{ResumeArgs, build_info};
@@ -79,7 +79,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     }
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
-    warn_of_same_model(reviewer.as_ref(), &stopped.manifest().profile.model.id);
+    warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
     let setup = ResumeSetup {
         limits,
         halter: build_info(),

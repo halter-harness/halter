@@ -19,6 +19,11 @@ use crate::when_asked_choice::{Answering, WhenAskedChoice};
 pub(crate) const SAME_MODEL_WARNING: &str = "halter: the reviewer is the model the session \
 runs on; a reviewer at least as strong, from another family, catches more";
 
+/// The warning that the reviewer is sent script files, which may be at another provider.
+pub(crate) const FILES_SENT_WARNING: &str = "halter: the reviewer is sent the whole text of \
+the script files a questioned command runs, up to 64 KiB, at its own provider; send_files = \
+false under [review] in the policy file stops that";
+
 /// Who answers a question the reviewer gives no answer to: the refuse setting when the flag
 /// says `review,refuse`, else the person, at the terminal or later.
 pub(crate) fn fallback(flag: Option<WhenAskedChoice>, answering: Answering) -> Fallback {
@@ -59,6 +64,7 @@ pub(crate) fn reviewer(
         profile_path: review.profile.display().to_string(),
         profile,
         fallback,
+        send_files: review.send_files,
     }))
 }
 
@@ -78,24 +84,33 @@ fn read_profile(
     })
 }
 
-/// `SAME_MODEL_WARNING` when `reviewer` runs on `session_model`, the model id the session runs
-/// on.
-pub(crate) fn same_model_warning<M>(
+/// The warnings about `reviewer` before the first prompt: `SAME_MODEL_WARNING` when it runs on
+/// `session_model`, the model id the session runs on, and `FILES_SENT_WARNING` when it is sent
+/// script files.
+pub(crate) fn reviewer_warnings<M>(
     reviewer: Option<&Reviewer<M>>,
     session_model: &str,
-) -> Option<&'static str> {
-    reviewer
-        .filter(|reviewer| reviewer.profile.model.id == session_model)
-        .map(|_| SAME_MODEL_WARNING)
+) -> Vec<String> {
+    let Some(reviewer) = reviewer else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    if reviewer.profile.model.id == session_model {
+        warnings.push(SAME_MODEL_WARNING.to_owned());
+    }
+    if reviewer.send_files {
+        warnings.push(FILES_SENT_WARNING.to_owned());
+    }
+    warnings
 }
 
-/// Says `SAME_MODEL_WARNING` on standard error when the reviewer runs on `session_model`.
+/// Says the `reviewer_warnings` on standard error.
 #[expect(
     clippy::print_stderr,
-    reason = "the warning goes to the terminal before the session starts"
+    reason = "the warnings go to the terminal before the session starts"
 )]
-pub(crate) fn warn_of_same_model<M>(reviewer: Option<&Reviewer<M>>, session_model: &str) {
-    if let Some(warning) = same_model_warning(reviewer, session_model) {
+pub(crate) fn warn_about_reviewer<M>(reviewer: Option<&Reviewer<M>>, session_model: &str) {
+    for warning in reviewer_warnings(reviewer, session_model) {
         eprintln!("{warning}");
     }
 }
@@ -215,17 +230,38 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewer_on_the_sessions_model_is_warned_of() {
+    fn a_reviewer_on_the_sessions_model_or_sent_files_is_warned_of() {
         let path = profile_file("same", "example-model-1");
         let named = read(WhenAsked::Review, &policy_naming(Some(path.clone())));
         std::fs::remove_file(&path).unwrap();
-        let named = named.ok().flatten();
+        let mut named = named.ok().flatten();
         assert_eq!(
-            same_model_warning(named.as_ref(), "example-model-1"),
-            Some(SAME_MODEL_WARNING)
+            reviewer_warnings(named.as_ref(), "example-model-1"),
+            [SAME_MODEL_WARNING, FILES_SENT_WARNING]
         );
-        assert_eq!(same_model_warning(named.as_ref(), "example-model-2"), None);
-        assert_eq!(same_model_warning::<Adapter>(None, "example-model-1"), None);
+        assert_eq!(
+            reviewer_warnings(named.as_ref(), "example-model-2"),
+            [FILES_SENT_WARNING]
+        );
+        named.as_mut().unwrap().send_files = false;
+        assert_eq!(
+            reviewer_warnings(named.as_ref(), "example-model-2"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            reviewer_warnings::<Adapter>(None, "example-model-1"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn the_policys_send_files_setting_reaches_the_reviewer() {
+        let path = profile_file("kept", "example-model-1");
+        let mut policy = policy_naming(Some(path.clone()));
+        policy.review.as_mut().unwrap().send_files = false;
+        let named = read(WhenAsked::Review, &policy);
+        std::fs::remove_file(&path).unwrap();
+        assert!(!named.ok().flatten().unwrap().send_files);
     }
 
     #[test]

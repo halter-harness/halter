@@ -41,7 +41,7 @@ use crate::resume::{InDoubt, Step};
 use crate::retry::{retry_wait, spread_permille};
 use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, answer_in, no_answer, review_request,
-    reviewer_retired,
+    reviewer_retired, scripts_for_review,
 };
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
@@ -1101,7 +1101,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         }
                     };
                     let decided = self
-                        .reviewed_or_fallback(&call.id, &input, &findings, reviewed)
+                        .reviewed_or_fallback(&call.id, &input, &findings, &script_files, reviewed)
                         .await?;
                     asked = Asked::AnsweredOnResume {
                         findings,
@@ -1215,7 +1215,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
             WhenAsked::Ask => self.wait_for_person(call_id).await?,
             WhenAsked::Review => {
-                self.reviewed_or_fallback(call_id, input, &findings, None)
+                self.reviewed_or_fallback(call_id, input, &findings, &script_files, None)
                     .await?
             }
         };
@@ -1293,6 +1293,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         call_id: &str,
         input: &serde_json::Value,
         findings: &[Finding],
+        script_files: &[ScriptFile],
         reviewed: Option<ReviewAnswer>,
     ) -> Result<(Decision, DecidedBy), SessionError> {
         let Some(fallback) = self.review.as_ref().map(|review| review.reviewer.fallback) else {
@@ -1301,7 +1302,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let answer = match reviewed {
             Some(answer) => answer,
             None if reviewer_retired(&self.log.lines) => no_answer(NoAnswerReason::NotAnAnswer),
-            None => match self.review_once(call_id, input, findings).await? {
+            None => match self
+                .review_once(call_id, input, findings, script_files)
+                .await?
+            {
                 Reviewed::Answer(answer) => answer,
                 Reviewed::ByPerson(decision) => return Ok((decision, DecidedBy::Person)),
                 Reviewed::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
@@ -1331,16 +1335,24 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         call_id: &str,
         input: &serde_json::Value,
         findings: &[Finding],
+        script_files: &[ScriptFile],
     ) -> Result<Reviewed, SessionError> {
         let Some(review) = self.review.as_ref() else {
             return Err(SessionError::NoReviewer);
         };
         let folder = self.workspace.display().to_string();
+        let scripts = scripts_for_review(
+            &self.workspace,
+            script_files,
+            review.reviewer.send_files,
+            &self.grants.mask(),
+        );
         let facts = ReviewFacts {
             command: input["command"].as_str().unwrap_or_default(),
             folder: &folder,
             findings,
             allowed_hosts: review.allowed_hosts.as_deref(),
+            script_files: &scripts,
         };
         let request = review_request(&review.reviewer.profile, &self.log.lines, &facts);
         let started = self.clock.now();
@@ -2177,6 +2189,7 @@ mod tests {
             )
             .expect("the profile is valid"),
             fallback: Fallback::Person,
+            send_files: true,
         }
     }
 

@@ -121,7 +121,7 @@ fn sorted_entries(folder: &Path) -> Vec<Entry> {
 }
 
 /// Whether a file called `name` usually holds credentials.
-fn holds_credentials(name: &str) -> bool {
+pub(crate) fn holds_credentials(name: &str) -> bool {
     if NAMES.contains(&name) {
         return true;
     }
