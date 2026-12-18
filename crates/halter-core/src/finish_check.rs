@@ -10,9 +10,9 @@ use crate::tool_call::calls;
 /// What the model is told when the check is due.
 pub(crate) const FINISH_CHECK_TEXT: &str = include_str!("prompt/finish_check.md");
 
-/// Whether the check is due now that the prompt's last reply ended it as completed: the prompt
-/// has not had the check yet, at least one call ran in it, and its last reply was whole and
-/// asked for no call.
+/// Whether the check is due in a prompt whose last reply would end it as completed, which
+/// means a whole reply that asked for no call: the prompt has not had the check yet, and at
+/// least one call ran in it.
 ///
 /// Whether the guard is on, the session is headless and a cap is reached is for the caller.
 pub(crate) fn due(lines: &[Line], prompt: u32) -> bool {
@@ -20,16 +20,7 @@ pub(crate) fn due(lines: &[Line], prompt: u32) -> bool {
     let a_call_ran = in_prompt
         .iter()
         .any(|line| matches!(line.entry, Entry::ToolCallStarted { .. }));
-    let last_reply = in_prompt.iter().rev().find_map(|line| {
-        if let Entry::AssistantMessage { stop, blocks, .. } = &line.entry {
-            Some((*stop, blocks))
-        } else {
-            None
-        }
-    });
-    let finished_whole =
-        last_reply.is_some_and(|(stop, blocks)| is_whole(stop) && calls(blocks).is_empty());
-    a_call_ran && finished_whole && check_written(in_prompt).is_none()
+    a_call_ran && check_written(in_prompt).is_none()
 }
 
 /// Whether the prompt is waiting on the model's answer to the check: the check was written and

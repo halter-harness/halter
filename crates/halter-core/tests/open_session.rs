@@ -970,7 +970,7 @@ async fn the_finish_check_is_asked_by_a_resume_but_never_at_the_terminal() {
         .await;
     assert_eq!(session.prompt_end().await, EndReason::Completed);
     let lines = session.close().await;
-    assert!(guard_messages(&lines).is_empty());
+    assert_eq!(guard_messages(&lines), Vec::<String>::new());
 
     // Cut the record just before the prompt ended, as a stop between the final reply and the
     // check would leave it.

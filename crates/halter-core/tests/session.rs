@@ -2298,11 +2298,11 @@ async fn the_finish_check_is_not_asked_without_the_guard_or_a_call_that_ran() {
     };
     let (unguarded, _scratch) = run(ran_a_call(), limits()).await;
     assert_eq!(unguarded.end, EndReason::Completed);
-    assert!(guard_texts(&unguarded).is_empty());
+    assert_eq!(guard_texts(&unguarded), Vec::<String>::new());
 
     let (no_call, _) = run_checked(vec![done("nothing to change")], limits()).await;
     assert_eq!(no_call.end, EndReason::Completed);
-    assert!(guard_texts(&no_call).is_empty());
+    assert_eq!(guard_texts(&no_call), Vec::<String>::new());
 
     // A call that fits no tool is rejected and never runs.
     let rejected = vec![
@@ -2314,7 +2314,7 @@ async fn the_finish_check_is_not_asked_without_the_guard_or_a_call_that_ran() {
     ];
     let (rejected, _) = run_checked(rejected, limits()).await;
     assert_eq!(rejected.end, EndReason::Completed);
-    assert!(guard_texts(&rejected).is_empty());
+    assert_eq!(guard_texts(&rejected), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -2326,7 +2326,7 @@ async fn the_finish_check_is_not_asked_after_a_reply_cut_short() {
     let (ended, _) = run_checked(script, limits()).await;
 
     assert_eq!(ended.end, EndReason::OutputLimit);
-    assert!(guard_texts(&ended).is_empty());
+    assert_eq!(guard_texts(&ended), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -2342,7 +2342,7 @@ async fn the_finish_check_is_skipped_once_a_cap_is_reached() {
     let (ended, _) = run_checked(script, capped).await;
 
     assert_eq!(ended.end, EndReason::Completed);
-    assert!(guard_texts(&ended).is_empty());
+    assert_eq!(guard_texts(&ended), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -2351,6 +2351,7 @@ async fn a_failed_call_or_a_cut_reply_after_the_check_ends_the_prompt_as_complet
         Err(ModelFailure::AuthFailed),
         reply(StopReason::OutputLimit, vec![say("Let me che")]),
         reply(StopReason::Refused, vec![]),
+        reply(StopReason::OutputLimit, vec![shell("call_2", "touch ran")]),
         done(""),
     ];
     for answer in answers {
