@@ -228,8 +228,9 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "String")]
         output_file: Option<String>,
-        /// The hosts the call's commands reached and were refused through the proxy, or none
-        /// when the session has no proxy.
+        /// The hosts the call's command reached and was refused through the proxy, or none
+        /// when the session has no proxy, the call ran no command or the command asked for
+        /// no host.
         // Left out of the line when absent, so a result without it reads and writes the same
         // bytes as before the field existed, and the schema has no null for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]

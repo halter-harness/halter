@@ -137,10 +137,10 @@ async fn a_tunnel_to_an_allowed_address_carries_bytes_both_ways() {
         assert_eq!(String::from_utf8(answer).unwrap(), expected);
         assert_eq!(
             proxy.log.take(),
-            Some(NetworkUse {
+            NetworkUse {
                 reached: vec![server.to_string()],
-                refused: Vec::new(),
-            })
+                ..NetworkUse::default()
+            }
         );
         drop(client);
         echo.await.unwrap();
@@ -210,13 +210,13 @@ async fn a_host_not_on_the_list_gets_a_403_that_names_it() {
         // On its usual port a host is named as a policy would allow it: without the port.
         assert_eq!(
             proxy.log.take(),
-            Some(NetworkUse {
-                reached: Vec::new(),
+            NetworkUse {
                 refused: vec![RefusedHost {
                     host: "metrics.example.net".to_owned(),
                     reason: HostRefusal::NotAllowed,
                 }],
-            })
+                ..NetworkUse::default()
+            }
         );
         proxy.stop().await;
     })
@@ -245,7 +245,7 @@ async fn an_allowed_name_that_leads_to_this_machine_is_refused_and_not_reached()
         assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{answer}");
         assert!(answer.contains("leads to this machine"), "{answer}");
         assert_eq!(
-            proxy.log.take().unwrap().refused,
+            proxy.log.take().refused,
             [RefusedHost {
                 host: format!("files.example:{port}"),
                 reason: HostRefusal::PrivateAddress,
@@ -326,6 +326,8 @@ async fn an_allowed_address_with_nothing_listening_gets_a_502() {
             answer.ends_with(&format!("could not connect to {closed}\n")),
             "{answer}"
         );
+        // A host the proxy could not connect to was not reached.
+        assert_eq!(proxy.log.take(), NetworkUse::default());
         proxy.stop().await;
     })
     .await;
@@ -378,7 +380,7 @@ async fn a_name_that_takes_too_long_to_look_up_gets_a_504() {
             "{answer}"
         );
         assert_eq!(
-            proxy.log.take().unwrap().refused,
+            proxy.log.take().refused,
             [RefusedHost {
                 host: "slow.example".to_owned(),
                 reason: HostRefusal::LookupFailed,

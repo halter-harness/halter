@@ -150,22 +150,20 @@ where
             return;
         };
         let host = host_text(&target);
+        let command = self.log.current_command();
         let lookup = self.lookup.clone();
         let checked = tokio::select! {
             checked = self.rule.check(&target, lookup) => checked,
             () = self.clock.sleep(LOOKUP_TIME_LIMIT) => {
-                self.log.refused(logged_host(&target), HostRefusal::LookupFailed);
+                self.log.refused(command, logged_host(&target), HostRefusal::LookupFailed);
                 reply(&mut client, Reply::LookupTooSlow(host)).await;
                 return;
             }
         };
         let address = match checked {
-            Ok(address) => {
-                self.log.reached(logged_host(&target));
-                address
-            }
+            Ok(address) => address,
             Err(refusal) => {
-                self.log.refused(logged_host(&target), refusal);
+                self.log.refused(command, logged_host(&target), refusal);
                 reply(&mut client, Reply::Refused { host, refusal }).await;
                 return;
             }
@@ -174,6 +172,7 @@ where
             reply(&mut client, Reply::Unreachable(host)).await;
             return;
         };
+        self.log.reached(command, logged_host(&target));
         if pass_head(&head, &mut client, &mut server).await.is_err() {
             return;
         }
@@ -279,13 +278,11 @@ pub(crate) fn refusal_text(refusal: HostRefusal) -> &'static str {
 }
 
 /// `target` as a policy's allowed host would name it: the host alone on its usual port, and
-/// with the port on another.
+/// with the port on another. An IPv6 address is in brackets, as a policy must write it.
 fn logged_host(target: &Target) -> String {
     let host = match &target.host {
         TargetHost::Name(name) => name.clone(),
-        TargetHost::Address(IpAddr::V6(address)) if target.port != target.usual_port => {
-            format!("[{address}]")
-        }
+        TargetHost::Address(IpAddr::V6(address)) => format!("[{address}]"),
         TargetHost::Address(address) => address.to_string(),
     };
     if target.port == target.usual_port {
@@ -321,8 +318,16 @@ mod tests {
         assert_eq!(logged_host(&target(name(), 443, 443)), "pypi.org");
         assert_eq!(logged_host(&target(name(), 8443, 443)), "pypi.org:8443");
         let v6 = || TargetHost::Address("2001:db8::1".parse().unwrap());
-        assert_eq!(logged_host(&target(v6(), 443, 443)), "2001:db8::1");
+        assert_eq!(logged_host(&target(v6(), 443, 443)), "[2001:db8::1]");
         assert_eq!(logged_host(&target(v6(), 8443, 443)), "[2001:db8::1]:8443");
+        let v4 = TargetHost::Address("192.0.2.7".parse().unwrap());
+        assert_eq!(logged_host(&target(v4, 80, 80)), "192.0.2.7");
+        for logged in ["[2001:db8::1]", "[2001:db8::1]:8443", "pypi.org:8443"] {
+            assert!(
+                crate::host_rule::HostRule::new(&[logged.to_owned()], &[]).is_ok(),
+                "{logged}"
+            );
+        }
     }
 
     #[tokio::test]

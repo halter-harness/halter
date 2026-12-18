@@ -573,11 +573,11 @@ fn a_host_the_proxy_refused_is_on_the_result_line_and_named_to_the_model() {
         networks,
         [
             Some(NetworkUse {
-                reached: Vec::new(),
                 refused: vec![RefusedHost {
                     host: "not-allowed.example".to_owned(),
                     reason: HostRefusal::NotAllowed,
                 }],
+                ..NetworkUse::default()
             }),
             None,
         ]

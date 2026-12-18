@@ -38,7 +38,6 @@ use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
 use crate::record::{Record, RecordError};
-use crate::refused_hosts::refused_hosts_line;
 use crate::resume::{InDoubt, Step};
 use crate::retry::{retry_wait, spread_permille};
 use crate::reviewer::{
@@ -1609,7 +1608,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             bytes_left_out: run.bytes_left_out,
             output: run.output,
             output_file: run.output_file,
-            network: None,
+            network: run.network,
         })
         .await?;
         Ok(ends)
@@ -1960,42 +1959,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Duration::try_from(self.clock.now().duration_since(then)).unwrap_or_default()
     }
 
-    /// Writes a line to the record, then passes it to the client. A result line first takes the
-    /// hosts the proxy saw since the last one.
+    /// Writes a line to the record, then passes it to the client.
     async fn write(&mut self, entry: Entry) -> Result<(), SessionError> {
-        let entry = self.with_network(entry);
         self.log.write(&self.clock, entry).await
-    }
-
-    /// `entry` with the hosts the proxy let through and turned away since the previous result
-    /// line, when it is a result line and the proxy saw any. A refused host is named in the
-    /// result's text too. A host is masked like any output, since a command can put a granted
-    /// value in a name.
-    fn with_network(&self, mut entry: Entry) -> Entry {
-        let Entry::ToolCallFinished {
-            output, network, ..
-        } = &mut entry
-        else {
-            return entry;
-        };
-        let Some(mut seen) = self.shell.take_network_use() else {
-            return entry;
-        };
-        let mask = self.grants.mask();
-        for host in &mut seen.reached {
-            *host = mask.text(host);
-        }
-        for refused in &mut seen.refused {
-            refused.host = mask.text(&refused.host);
-        }
-        if !seen.refused.is_empty() {
-            if !output.is_empty() && !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(&refused_hosts_line(&seen.refused));
-        }
-        *network = Some(seen);
-        entry
     }
 
     /// Keeps a line that is already on disk and passes it to the client.

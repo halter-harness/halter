@@ -3,13 +3,26 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The hosts the proxy let through and turned away since the previous result line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The hosts the proxy let through and turned away while a call's command ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NetworkUse {
     /// The hosts reached, each named once.
     pub reached: Vec<String>,
     /// The hosts refused, each named once with the first reason it was refused for.
     pub refused: Vec<RefusedHost>,
+    /// How many requests went to hosts that a full list had no room for. A host asked for
+    /// twice counts twice.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: u64,
+}
+
+// serde's `skip_serializing_if` passes the field by reference.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 /// A host the proxy turned away.

@@ -178,9 +178,15 @@ fn serve_on_thread(
 }
 
 impl RunningProxy {
-    /// The hosts this proxy let through and turned away since the last call, or none when it
-    /// saw no request.
-    pub fn take_network_use(&self) -> Option<NetworkUse> {
+    /// Starts counting the hosts for a new command. A request still being answered for the
+    /// last command is left out of the new count.
+    pub fn start_command(&self) {
+        self.log.start_command();
+    }
+
+    /// The hosts this proxy let through and turned away for the command now counted. The
+    /// count is empty afterwards.
+    pub fn take_network_use(&self) -> NetworkUse {
         self.log.take()
     }
 }

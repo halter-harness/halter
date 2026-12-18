@@ -547,7 +547,7 @@
           "format": "int32"
         },
         "network": {
-          "description": "The hosts the call's commands reached and were refused through the proxy, or none\nwhen the session has no proxy.",
+          "description": "The hosts the call's command reached and was refused through the proxy, or none\nwhen the session has no proxy, the call ran no command or the command asked for\nno host.",
           "$ref": "#/$defs/NetworkUse"
         },
         "output": {
@@ -1882,9 +1882,15 @@
       ]
     },
     "NetworkUse": {
-      "description": "The hosts the proxy let through and turned away since the previous result line.",
+      "description": "The hosts the proxy let through and turned away while a call's command ran.",
       "type": "object",
       "properties": {
+        "left_out": {
+          "description": "How many requests went to hosts that a full list had no room for. A host asked for\ntwice counts twice.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "reached": {
           "description": "The hosts reached, each named once.",
           "type": "array",
