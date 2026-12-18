@@ -83,6 +83,7 @@ mod tests {
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
+    use crate::refused_hosts::REFUSED_HOSTS_LINE;
     use crate::reviewer::REVIEWER_INSTRUCTIONS;
     use crate::tool::shell::{
         DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
@@ -168,6 +169,10 @@ mod tests {
             (
                 "Finish check message",
                 FINISH_CHECK_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                "Line naming refused hosts",
+                REFUSED_HOSTS_LINE.as_bytes().to_vec(),
             ),
         ]);
         texts

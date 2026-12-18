@@ -566,6 +566,7 @@ mod tests {
             bytes_left_out: 0,
             duration: Duration::ZERO,
             output_file: None,
+            network: None,
         };
         assert!(ran_to_its_end(run(Ending::Exited(1))).is_ok());
         for ending in [

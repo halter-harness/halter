@@ -209,6 +209,17 @@ impl Mask {
         self.replaced(&held, true).0
     }
 
+    /// `host` with every value replaced in any case. The proxy reads a host name in lower
+    /// case, so a value a command put in a name is found whatever its case was.
+    pub(crate) fn host(&self, host: &str) -> String {
+        let lowered = self
+            .values
+            .iter()
+            .map(|(value, replacement)| (value.to_ascii_lowercase(), replacement.clone()))
+            .collect();
+        Mask::new(lowered).text(&host.to_ascii_lowercase())
+    }
+
     /// `text` with every value replaced, for a text that is whole.
     pub(crate) fn text(&self, text: &str) -> String {
         if self.values.is_empty() {
@@ -507,5 +518,13 @@ mod tests {
         assert_eq!(mask.push(b"made-up"), b"");
         let mut fresh = mask.fresh();
         assert_eq!(fresh.end(), b"");
+    }
+
+    #[test]
+    fn a_value_in_a_host_is_masked_whatever_its_case() {
+        let mask = mask_for("MadeUpToken42");
+        assert_eq!(mask.host("madeuptoken42.example"), "[CI_TOKEN].example");
+        assert_eq!(mask.host("x.MADEUPTOKEN42.example"), "x.[CI_TOKEN].example");
+        assert_eq!(mask.host("pypi.org"), "pypi.org");
     }
 }

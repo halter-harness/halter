@@ -25,7 +25,9 @@ use tokio::task::JoinSet;
 use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
+use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
+use crate::refused_hosts::refused_hosts_line;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
@@ -160,6 +162,10 @@ pub struct ShellRun {
     /// Where the whole output was saved, as a path inside the session folder, or none when it
     /// was short or could not be saved.
     pub output_file: Option<String>,
+    /// The hosts the command reached and was refused through the session's proxy, or none
+    /// when the shell has no proxy or the command asked for no host. A refused host is also
+    /// named at the end of `output`.
+    pub network: Option<NetworkUse>,
 }
 
 impl ShellRun {
@@ -312,6 +318,23 @@ impl Shell {
         self
     }
 
+    /// The hosts this shell's proxy let through and turned away for the command that just
+    /// ran, masked like its output, or none when there is no proxy or it saw no request.
+    fn take_network_use(&self) -> Option<NetworkUse> {
+        let mut seen = self.proxy.as_ref()?.take_network_use();
+        if seen == NetworkUse::default() {
+            return None;
+        }
+        // A command can put a granted value in a host name.
+        for host in &mut seen.reached {
+            *host = self.mask.host(host);
+        }
+        for refused in &mut seen.refused {
+            refused.host = self.mask.host(&refused.host);
+        }
+        Some(seen)
+    }
+
     /// This shell, holding `proxy` open until the shell is dropped, since its commands are
     /// sent to it.
     #[must_use]
@@ -388,6 +411,9 @@ impl Shell {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
+        if let Some(proxy) = &self.proxy {
+            proxy.start_command();
+        }
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
         let mask = self.mask.fresh();
         let granted = std::mem::take(&mut self.granted_next);
@@ -462,12 +488,24 @@ impl Shell {
             Saved::File { name, .. } => Some(format!("{OUTPUTS_FOLDER}/{name}")),
             Saved::NoNeed | Saved::Not(_) => None,
         };
+        let network = self.take_network_use();
+        let mut output = model_text(&ending, &capped.text);
+        if let Some(network) = &network
+            && !network.refused.is_empty()
+        {
+            // The model's text always starts with how the command ended, so it is never empty.
+            if !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&refused_hosts_line(&network.refused));
+        }
         ShellRun {
-            output: model_text(&ending, &capped.text),
+            output,
             bytes_left_out: capped.bytes_left_out,
             ending,
             duration,
             output_file,
+            network,
         }
     }
 

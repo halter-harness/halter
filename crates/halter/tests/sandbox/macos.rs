@@ -71,7 +71,7 @@ async fn proxy_allowing(allowed: &[String]) -> (u16, Task) {
             io::ErrorKind::NotFound,
         )))
     };
-    let proxy = Proxy::new(rule, clock(), finding_nothing, 8);
+    let proxy = Proxy::new(rule, clock(), finding_nothing, 8, std::sync::Arc::default());
     let task = tokio::spawn(proxy.serve(listener, std::future::pending()));
     (port, Task(task))
 }

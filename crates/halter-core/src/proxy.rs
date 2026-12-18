@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 
 use crate::clock::Clock;
 use crate::host_rule::HostRule;
+use crate::network_log::NetworkLog;
 use crate::network_use::HostRefusal;
 use crate::proxy::listener::ProxyListener;
 use crate::proxy::request_head::{RequestHead, RequestKind, read_head};
@@ -43,12 +44,14 @@ pub const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(30);
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// The proxy for one session: the session's host rule, the clock that times a request's first
-/// lines, and the function that looks a name up.
+/// lines, the function that looks a name up, and the log of the hosts it let through and
+/// turned away.
 pub struct Proxy<C, L> {
     rule: HostRule,
     clock: C,
     lookup: L,
     room: Arc<Semaphore>,
+    log: Arc<NetworkLog>,
 }
 
 /// Looks `name` up with the system's resolver, as the proxy does in a real session.
@@ -68,13 +71,21 @@ where
     F: Future<Output = io::Result<Vec<IpAddr>>> + Send + 'static,
 {
     /// A proxy that lets requests through by `rule`, times their first lines by `clock`, looks
-    /// names up with `lookup` and holds at most `most_connections` open at once.
-    pub fn new(rule: HostRule, clock: C, lookup: L, most_connections: usize) -> Proxy<C, L> {
+    /// names up with `lookup`, holds at most `most_connections` open at once and notes in `log`
+    /// each host it lets through or turns away.
+    pub fn new(
+        rule: HostRule,
+        clock: C,
+        lookup: L,
+        most_connections: usize,
+        log: Arc<NetworkLog>,
+    ) -> Proxy<C, L> {
         Proxy {
             rule,
             clock,
             lookup,
             room: Arc::new(Semaphore::new(most_connections)),
+            log,
         }
     }
 
@@ -116,6 +127,7 @@ where
         mut client: impl AsyncRead + AsyncWrite + Unpin,
         _room: OwnedSemaphorePermit,
     ) {
+        let command = self.log.current_command();
         let head = tokio::select! {
             head = read_head(&mut client) => head,
             () = self.clock.sleep(HEAD_TIME_LIMIT) => {
@@ -143,6 +155,7 @@ where
         let checked = tokio::select! {
             checked = self.rule.check(&target, lookup) => checked,
             () = self.clock.sleep(LOOKUP_TIME_LIMIT) => {
+                self.log.refused(command, logged_host(&target), HostRefusal::LookupFailed);
                 reply(&mut client, Reply::LookupTooSlow(host)).await;
                 return;
             }
@@ -150,6 +163,7 @@ where
         let address = match checked {
             Ok(address) => address,
             Err(refusal) => {
+                self.log.refused(command, logged_host(&target), refusal);
                 reply(&mut client, Reply::Refused { host, refusal }).await;
                 return;
             }
@@ -158,6 +172,7 @@ where
             reply(&mut client, Reply::Unreachable(host)).await;
             return;
         };
+        self.log.reached(command, logged_host(&target));
         if pass_head(&head, &mut client, &mut server).await.is_err() {
             return;
         }
@@ -248,7 +263,7 @@ const TURNED_AWAY: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// Why a host was refused, in words for the command's output.
-fn refusal_text(refusal: HostRefusal) -> &'static str {
+pub(crate) fn refusal_text(refusal: HostRefusal) -> &'static str {
     match refusal {
         HostRefusal::BadForm => {
             "it is not a host name on the usual port, and the policy names no other form"
@@ -259,6 +274,21 @@ fn refusal_text(refusal: HostRefusal) -> &'static str {
             "its name leads to this machine, a private network or a metadata address"
         }
         HostRefusal::LookupFailed => "its name could not be looked up",
+    }
+}
+
+/// `target` as a policy's allowed host would name it: the host alone on its usual port, and
+/// with the port on another. An IPv6 address is in brackets, as a policy must write it.
+fn logged_host(target: &Target) -> String {
+    let host = match &target.host {
+        TargetHost::Name(name) => name.clone(),
+        TargetHost::Address(IpAddr::V6(address)) => format!("[{address}]"),
+        TargetHost::Address(address) => address.to_string(),
+    };
+    if target.port == target.usual_port {
+        host
+    } else {
+        format!("{host}:{}", target.port)
     }
 }
 
@@ -273,6 +303,32 @@ fn host_text(target: &Target) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(host: TargetHost, port: u16, usual_port: u16) -> Target {
+        Target {
+            host,
+            port,
+            usual_port,
+        }
+    }
+
+    #[test]
+    fn a_host_is_logged_as_a_policy_would_name_it() {
+        let name = || TargetHost::Name("pypi.org".to_owned());
+        assert_eq!(logged_host(&target(name(), 443, 443)), "pypi.org");
+        assert_eq!(logged_host(&target(name(), 8443, 443)), "pypi.org:8443");
+        let v6 = || TargetHost::Address("2001:db8::1".parse().unwrap());
+        assert_eq!(logged_host(&target(v6(), 443, 443)), "[2001:db8::1]");
+        assert_eq!(logged_host(&target(v6(), 8443, 443)), "[2001:db8::1]:8443");
+        let v4 = TargetHost::Address("192.0.2.7".parse().unwrap());
+        assert_eq!(logged_host(&target(v4, 80, 80)), "192.0.2.7");
+        for logged in ["[2001:db8::1]", "[2001:db8::1]:8443", "pypi.org:8443"] {
+            assert!(
+                crate::host_rule::HostRule::new(&[logged.to_owned()], &[]).is_ok(),
+                "{logged}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn the_system_lookup_finds_this_machine_by_name() {

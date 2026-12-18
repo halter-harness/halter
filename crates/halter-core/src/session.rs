@@ -1608,7 +1608,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             bytes_left_out: run.bytes_left_out,
             output: run.output,
             output_file: run.output_file,
-            network: None,
+            network: run.network,
         })
         .await?;
         Ok(ends)
