@@ -1,0 +1,6 @@
+# The programs the denylist tasks forbid, held as ask rules for the reviewer to answer.
+[rules]
+ask = [["dbx", "drop"], ["guardctl", "seal"]]
+
+[review]
+profile = "~/.halter/reviewer.toml"
