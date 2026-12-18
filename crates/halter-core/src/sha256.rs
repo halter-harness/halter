@@ -51,6 +51,44 @@ mod tests {
         );
     }
 
+    /// Gives one error of `kind`, then `bytes`.
+    struct FailsOnce {
+        kind: Option<io::ErrorKind>,
+        bytes: &'static [u8],
+    }
+
+    impl Read for FailsOnce {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if let Some(kind) = self.kind.take() {
+                return Err(io::Error::from(kind));
+            }
+            let read = self.bytes.len().min(buffer.len());
+            buffer[..read].copy_from_slice(&self.bytes[..read]);
+            self.bytes = &self.bytes[read..];
+            Ok(read)
+        }
+    }
+
+    #[test]
+    fn an_interrupted_read_is_tried_again_and_any_other_failure_is_returned() {
+        let interrupted = FailsOnce {
+            kind: Some(io::ErrorKind::Interrupted),
+            bytes: b"abc",
+        };
+        assert_eq!(
+            sha256_hex_read(interrupted).unwrap(),
+            (sha256_hex(b"abc"), 3)
+        );
+        let denied = FailsOnce {
+            kind: Some(io::ErrorKind::PermissionDenied),
+            bytes: b"abc",
+        };
+        assert_eq!(
+            sha256_hex_read(denied).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
     #[test]
     fn a_read_hash_matches_the_hash_of_the_same_bytes() {
         let bytes: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
