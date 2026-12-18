@@ -41,6 +41,7 @@ pub mod retry;
 pub mod reviewer;
 pub mod sandbox;
 pub mod sandbox_setting;
+mod script_file;
 pub mod scripted_model;
 pub mod session;
 mod session_boundary;

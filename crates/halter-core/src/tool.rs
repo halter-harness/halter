@@ -10,6 +10,7 @@ pub mod edit;
 pub mod edit_step;
 pub mod live_output;
 pub mod output_file;
+pub mod script_read;
 pub mod shell;
 
 /// A tool as the model sees it: its name, what it does and the input it takes.
