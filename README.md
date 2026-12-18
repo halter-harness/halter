@@ -2,7 +2,7 @@
 
 Halter is an open-source agent harness: the program that sits between a language model and your terminal, and turns the model's replies into commands, file edits and answers.
 
-**It is being built.** `halter run` and `halter resume` work from a terminal with nobody attending. The terminal UI, the sandbox and the rest come in later stages.
+**It is being built.** `halter run` and `halter resume` work from a terminal with nobody attending, `halter` alone opens the terminal UI, and every command runs in the operating system's sandbox. The rest comes later.
 
 ## What it aims to be
 
@@ -56,6 +56,46 @@ halter run - --profile profile.toml --output json < task.txt   # JSON lines, one
 
 Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sessions` when that is set. Its `record.jsonl` holds every step, and with `--output json` standard output carries the same lines. Ctrl-C or SIGTERM cancels the prompt, and a second one exits at once. The exit status is 0 when the prompt completed, 1 when it stopped at a cap or the model stopped short, 2 when the command could not run, 3 when the model provider kept failing, 4 when the record could not be read or written, 5 when a command the gate stopped waits for a decision and 130 when it was cancelled. A run that exits with 5 names the call in its last line; `halter resume <session> --allow <call>` or `--refuse <call>` answers it and carries on.
 
+`halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
+
+## The boundary
+
+Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
+
+Before line 0 of the record is written, Halter checks the sandbox by running commands that must fail: a write outside the workspace, a read of a hidden path, a connection around the proxy. If the sandbox can't start or a check succeeds, the session doesn't start, and the message names the fix. On Linux, install the `bubblewrap` package (0.8 or later). On Ubuntu 24.04 and later, AppArmor stops bubblewrap until `kernel.apparmor_restrict_unprivileged_userns=0` is set or a profile allows it.
+
+When a container or a virtual machine already holds Halter, pass `--sandbox outside`, or set `sandbox = "outside"` in your policy file. Halter then adds no sandbox, no proxy and no clean environment, and says which of your policy's settings it leaves unapplied. A stock Docker container blocks what bubblewrap needs, so inside one this is the setting to use. The Harbor adapter uses it, since each benchmark task runs in its own container.
+
+Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. Commands can't see that folder, so the agent can't loosen its own rules:
+
+```toml
+when_asked = "ask"                    # who answers a command the gate stops: ask, wait, refuse or review
+
+[network]
+allowed_hosts = ["pypi.org", "files.pythonhosted.org", "*.githubusercontent.com"]
+
+[environment]
+pass = ["LANG"]                       # variables commands get beyond Halter's own list
+
+[files]
+hidden = ["~/notes"]                  # more paths commands can't read
+
+[[project]]
+path = "~/code/shop"                  # these lines apply only to this workspace
+writable = ["~/.cache/shop"]
+allowed_hosts = ["staging.shop.example"]
+loopback = "open"                     # let commands reach the machine's own ports (closed by default)
+
+[rules]
+refuse = [["terraform", "destroy"]]   # never run, whatever the answer setting
+ask = [["kubectl", "apply"]]          # always stop for a decision
+refused_hosts = ["uploads.example"]
+```
+
+A project can keep rules of its own in `.halter/policy.toml` in its workspace. That file may only add rules under `[rules]`, so it can tighten the boundary and never widen it.
+
+The gate reads each command before it runs. A command with a destructive effect outside the machine, such as `terraform destroy`, `kubectl delete` or a forced `git push`, or one your rules ask about stops for a decision. In the `outside` setting, so does one whose words Halter can't read before it runs. In the terminal UI you answer it with `y` or `n`, and `v` shows the script files it runs. `--when-asked` says who answers instead: `wait` stops a headless run with exit status 5 until `halter resume --allow` or `--refuse` answers, `refuse` refuses every such command, `review` asks a reviewer model, and `allow` answers yes to all of them with a warning, leaving only your refuse rules and the sandbox.
+
 With `--when-asked review`, a reviewer model answers the gate's questions in your place. Name its profile in `$HALTER_HOME/policy.toml`, outside the workspace:
 
 ```toml
@@ -65,9 +105,9 @@ profile = "~/.halter/reviewer.toml"
 
 The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model.
 
-`halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
+When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it to `allowed_hosts`.
 
-By default commands run in the workspace with your own permissions. With `--sandbox os`, each command runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS.
+A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read.
 
 A command in a sandbox can still write files that Git reads when you run it yourself in the workspace. Halter keeps it out of `.git/hooks` and `.git/config`, and runs no command while the workspace folder looks like a bare Git repository (it holds `HEAD` and `objects`). A command could make a folder inside the workspace look like one too, so set Git to use a bare repository only when you name it:
 

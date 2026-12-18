@@ -399,7 +399,7 @@ fn a_call_that_lists_a_name_not_granted_is_refused() {
 fn a_grant_outside_the_sandbox_or_of_an_unset_name_stops_the_run() {
     let scratch = Scratch::new("http://127.0.0.1:9/v1");
 
-    let mut outside = scratch.run(TASK, &["--grant", "CI_TOKEN"]);
+    let mut outside = scratch.run(TASK, &["--sandbox", "outside", "--grant", "CI_TOKEN"]);
     outside.env("CI_TOKEN", TOKEN);
     let outside = output(outside);
     let unset = output(scratch.run(TASK, &["--sandbox", "os", "--grant", "CI_TOKEN"]));
@@ -532,7 +532,7 @@ fn a_resumed_read_only_session_stays_read_only() {
 fn a_read_only_session_outside_the_sandbox_does_not_start() {
     let scratch = Scratch::new("http://127.0.0.1:9/v1");
 
-    let run = output(scratch.run(TASK, &["--read-only"]));
+    let run = output(scratch.run(TASK, &["--sandbox", "outside", "--read-only"]));
 
     assert_eq!(run.status.code(), Some(2));
     assert!(

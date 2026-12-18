@@ -392,7 +392,7 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
     );
     std::fs::write(&policy, policy_text).unwrap();
 
-    let output = output(scratch.run(TASK, &[]));
+    let output = output(scratch.run(TASK, &["--sandbox", "outside"]));
 
     assert_eq!(
         output.status.code(),
@@ -411,15 +411,20 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
 }
 
 #[test]
-fn a_run_with_no_policy_file_records_the_outside_sandbox_and_no_rules() {
+fn a_run_with_no_policy_file_or_flag_records_the_os_sandbox_and_no_rules() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
     let scratch = Scratch::new(&server.base_url);
 
     let output = output(scratch.run(TASK, &[]));
 
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
     let boundary = first_boundary(&scratch);
-    assert_eq!(boundary.sandbox, SandboxSetting::Outside);
+    assert_eq!(boundary.sandbox, SandboxSetting::Os);
     // With nobody at a terminal, a question would wait for a resume.
     assert_eq!(boundary.when_asked, Some(WhenAsked::Wait));
     assert_eq!(boundary.rules, Vec::new());
@@ -529,7 +534,7 @@ fn run_with_a_waiting_command_after(
     let pipe = scratch.path().join("ready");
     nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
     let child = scratch
-        .run(TASK, &["--output", "json"])
+        .run(TASK, &["--output", "json", "--sandbox", "outside"])
         .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
@@ -551,6 +556,40 @@ fn ctrl_c_cancels_the_running_command_and_the_prompt() {
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
     let output = finish(child);
 
+    assert_eq!(output.status.code(), Some(130));
+    assert_eq!(last_error_line(&output), "halter: prompt ended: cancelled");
+    let lines = scratch.lines();
+    assert_eq!(statuses(&lines), vec![ToolStatus::Cancelled]);
+    assert_eq!(end_of(&lines), EndReason::Cancelled);
+}
+
+#[test]
+fn ctrl_c_cancels_a_command_running_in_the_os_sandbox() {
+    let server = ModelServer::start(vec![tool_call(
+        "call_1",
+        "shell",
+        &json!({"command": "echo started > ready; exec sleep 30"}),
+    )]);
+    let scratch = Scratch::new(&server.base_url);
+    // The pipe is in the workspace, the one place beside the temporary folder the command can
+    // write.
+    let pipe = scratch.workspace().join("ready");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let child = scratch
+        .run(TASK, &[])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut started = String::new();
+    BufReader::new(File::open(&pipe).unwrap())
+        .read_line(&mut started)
+        .unwrap();
+
+    kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGINT).unwrap();
+    let output = finish(child);
+
+    assert_eq!(started, "started\n");
     assert_eq!(output.status.code(), Some(130));
     assert_eq!(last_error_line(&output), "halter: prompt ended: cancelled");
     let lines = scratch.lines();

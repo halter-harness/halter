@@ -266,7 +266,12 @@ fn credential_files_found_at_the_start_do_not_make_a_resume_record_a_boundary() 
 fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
     let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
     let scratch = Scratch::new(&server.base_url);
-    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    assert_eq!(
+        output(scratch.run(TASK, &["--sandbox", "outside"]))
+            .status
+            .code(),
+        Some(0)
+    );
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
     fs::write(&policy, "sandbox = \"os\"\nwhen_asked = \"refuse\"\n").unwrap();
@@ -419,7 +424,7 @@ fn start_and_wait_for_command(scratch: &Scratch) -> (Child, mpsc::Receiver<()>) 
         let _ = gone.send(());
     });
     let child = scratch
-        .run(TASK, &[])
+        .run(TASK, &["--sandbox", "outside"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

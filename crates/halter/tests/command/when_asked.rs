@@ -60,7 +60,7 @@ fn a_run_with_the_allow_setting_warns_and_answers_yes() {
     ]);
     let scratch = Scratch::new(&server.base_url);
 
-    let run = output(scratch.run(TASK, &["--when-asked", "allow"]));
+    let run = output(scratch.run(TASK, &["--sandbox", "outside", "--when-asked", "allow"]));
 
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     let stderr = String::from_utf8_lossy(&run.stderr);
@@ -107,7 +107,7 @@ fn the_gate_reads_a_database_host_from_halters_environment() {
         text("Done."),
     ]);
     let scratch = Scratch::new(&server.base_url);
-    let mut command = scratch.run(TASK, &["--when-asked", "refuse"]);
+    let mut command = scratch.run(TASK, &["--sandbox", "outside", "--when-asked", "refuse"]);
     command.env("PGHOST", "db.example.com");
 
     let run = output(command);

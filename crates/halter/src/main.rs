@@ -84,7 +84,7 @@ struct OpenArgs {
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
     session_dir: Option<PathBuf>,
-    /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
+    /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `os`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
     /// Who answers when the gate stops a command: ask, refuse, allow, review or review,refuse
@@ -234,7 +234,7 @@ struct RunArgs {
     /// Where the tools work.
     #[arg(long, value_name = "DIR", default_value = ".")]
     workspace: PathBuf,
-    /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `outside`]
+    /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `os`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
     /// Who answers when the gate stops a command: wait, refuse, allow, review or review,refuse
