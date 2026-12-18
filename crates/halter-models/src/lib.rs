@@ -3,6 +3,7 @@
 //! No provider's types, errors or field names leave this crate.
 
 mod anthropic;
+mod api_key;
 mod client;
 mod download;
 mod error_response;

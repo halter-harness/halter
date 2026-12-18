@@ -460,3 +460,37 @@ fn a_key_that_cannot_go_in_a_header_is_refused() {
         OpenaiCompatibleModel::new("example-flash", "https://api.example.com", Some("a\nb"));
     assert_eq!(refused.unwrap_err(), SetupError::InvalidApiKey);
 }
+
+#[tokio::test]
+async fn a_server_that_quotes_the_key_never_gets_it_into_the_failure() {
+    let quoted = format!("Invalid header: Bearer {KEY}");
+    let hidden = "Invalid header: Bearer [API key]".to_owned();
+    let cases = [
+        (
+            Reply::status(
+                400,
+                json!({"error": {"message": quoted, "code": "invalid_request_error"}}).to_string(),
+            ),
+            ModelFailure::BadRequest {
+                message: hidden.clone(),
+            },
+        ),
+        (
+            Reply::status(404, quoted.clone()),
+            ModelFailure::ModelNotFound {
+                message: hidden.clone(),
+            },
+        ),
+        (
+            Reply::stream(&format!(
+                "data: {}\n\n",
+                json!({"error": {"code": 400, "message": quoted}})
+            )),
+            ModelFailure::BadRequest { message: hidden },
+        ),
+    ];
+    for (reply, failure) in cases {
+        let server = ScriptedServer::start(vec![reply]).await;
+        assert_eq!(call(&server, &request(vec![ask("hi")])).await, Err(failure));
+    }
+}

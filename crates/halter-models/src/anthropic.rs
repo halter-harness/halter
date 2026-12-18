@@ -11,6 +11,7 @@ use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, Model
 use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 
+use crate::api_key::ApiKey;
 use crate::client::{self, STALL_LIMIT, endpoint, http_client, transport_failure};
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
@@ -30,6 +31,8 @@ const API_VERSION: &str = "2026-10-21";
 /// Old results the record has cleared are cleared by the server. A reply that reports a
 /// different number of cleared results is a failed call, since the model then saw a context
 /// the record does not describe.
+///
+/// A failure's text never holds the API key, even when the server quotes it back.
 #[derive(Debug)]
 pub struct AnthropicModel {
     client: reqwest::Client,
@@ -37,11 +40,13 @@ pub struct AnthropicModel {
     model: String,
     // Marked sensitive, so the key never shows in `Debug` output.
     api_key: HeaderValue,
+    key_in_failures: ApiKey,
 }
 
 impl AnthropicModel {
     /// Sets up calls to `model` at `base_url`, or at Anthropic's own API when it is `None`.
     pub fn new(model: &str, base_url: Option<&str>, api_key: &str) -> Result<Self, SetupError> {
+        let key_in_failures = ApiKey::new(api_key);
         let mut api_key = HeaderValue::from_str(api_key).map_err(|_| SetupError::InvalidApiKey)?;
         api_key.set_sensitive(true);
         Ok(Self {
@@ -49,6 +54,7 @@ impl AnthropicModel {
             url: endpoint(base_url.unwrap_or(DEFAULT_BASE_URL), "v1/messages")?,
             model: model.to_owned(),
             api_key,
+            key_in_failures,
         })
     }
 
@@ -71,10 +77,8 @@ impl AnthropicModel {
             Err(failure::from_response(response).await)
         }
     }
-}
 
-impl ModelClient for AnthropicModel {
-    async fn call(
+    async fn stream(
         &self,
         request: &ModelRequest,
         deltas: &DeltaSink,
@@ -88,5 +92,17 @@ impl ModelClient for AnthropicModel {
         let mut events = EventStream::new(chunks, STALL_LIMIT);
         let (cleared, _) = request::cleared_and_kept(request);
         reply::read(&mut events, deltas, cleared).await
+    }
+}
+
+impl ModelClient for AnthropicModel {
+    async fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        self.stream(request, deltas)
+            .await
+            .map_err(|failure| self.key_in_failures.hide_in(failure))
     }
 }
