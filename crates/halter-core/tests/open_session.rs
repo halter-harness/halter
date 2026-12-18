@@ -11,6 +11,7 @@ use halter_core::clock::ManualClock;
 use halter_core::context::build_request;
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::guards::Guards;
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, Mode};
 use halter_core::model::{
@@ -940,4 +941,77 @@ async fn finish_with_no_close_ends_the_session_once_no_other_sender_is_left() {
     assert_eq!(session.prompt_end().await, EndReason::Completed);
 
     within_patience(session.handle.finish()).await.unwrap();
+}
+
+fn guard_messages(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::GuardMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+// At the terminal a person reads the answer, so the guard stays quiet there. `halter resume`
+// runs with nobody watching, so it asks, whatever mode line 0 names.
+#[tokio::test]
+async fn the_finish_check_is_asked_by_a_resume_but_never_at_the_terminal() {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch);
+    setup.profile.guards = Some(Guards { finish_check: true });
+    let model = ScriptedModel::new(vec![shell("call_1", "true"), done("fixed")]);
+    let mut session = Opened {
+        handle: open(setup, model, None).expect("the session opens"),
+        lines: Vec::new(),
+    };
+    session
+        .send(Command::Message("fix the dates".to_owned()))
+        .await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    let lines = session.close().await;
+    assert!(guard_messages(&lines).is_empty());
+
+    // Cut the record just before the prompt ended, as a stop between the final reply and the
+    // check would leave it.
+    let clean = fs::read_to_string(scratch.record_path()).unwrap();
+    let clean: Vec<&str> = clean.lines().collect();
+    fs::write(
+        scratch.record_path(),
+        clean[..clean.len() - 1].join("\n") + "\n",
+    )
+    .unwrap();
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let resume_setup = ResumeSetup {
+        limits: limits(),
+        halter: build(),
+        clock: clock(),
+        policy: Policy::default(),
+        when_asked: WhenAsked::Ask,
+        environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
+        gate_environment: halter_core::gate_environment::GateEnvironment::default(),
+        os_sandbox: None,
+        decision: None,
+    };
+    let model = ScriptedModel::new(vec![done("checked, still fixed")]);
+    let mut handle = resume(stopped, resume_setup, None, model.clone(), None).unwrap();
+    let end = within_patience(async {
+        while handle.events.recv().await.is_some() {}
+        handle.finish().await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(end, EndReason::Completed);
+    let lines = scratch.lines();
+    let texts = guard_messages(&lines);
+    assert_eq!(texts.len(), 1);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages.last(), Some(&user(&texts[0])));
+    let Some(Entry::PromptEnded { prompt_totals, .. }) = lines.last().map(|line| &line.entry)
+    else {
+        panic!("the prompt ended");
+    };
+    assert_eq!(prompt_totals.turns, 3);
 }

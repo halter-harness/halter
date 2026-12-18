@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use halter_core::guards::Guards;
 use halter_core::model::{Effort, Provider};
 use halter_core::profile::{ContextSettings, Prices, Profile, ProfileError};
 
@@ -481,4 +482,42 @@ fn the_benchmark_profiles_load_and_name_the_window() {
         }
     }
     assert!(loaded > 0);
+}
+
+#[test]
+fn the_guards_table_turns_the_finish_check_on_and_is_off_when_left_out() {
+    assert_eq!(read(EXAMPLE).unwrap().guards, None);
+    let empty = read(&format!("{EXAMPLE}\n[guards]\n")).unwrap();
+    assert_eq!(
+        empty.guards,
+        Some(Guards {
+            finish_check: false
+        })
+    );
+    let on = read(&format!("{EXAMPLE}\n[guards]\nfinish_check = true\n")).unwrap();
+    assert_eq!(on.guards, Some(Guards { finish_check: true }));
+}
+
+#[test]
+fn an_unknown_guard_is_refused() {
+    let error = read(&format!("{EXAMPLE}\n[guards]\nfinish_checks = true\n")).unwrap_err();
+    assert!(
+        matches!(&error, ProfileError::UnknownKey(key) if key == "guards.finish_checks"),
+        "{error}"
+    );
+}
+
+// A build that can't apply a guard must not take a profile that asks for one, and a profile
+// without the table keeps the hash it had before the table existed.
+#[test]
+fn the_guards_table_is_part_of_the_hash_only_when_given() {
+    let without = read(EXAMPLE).unwrap();
+    assert!(!serde_json::to_string(&without).unwrap().contains("guards"));
+    let with = read(&format!("{EXAMPLE}\n[guards]\nfinish_check = true\n")).unwrap();
+    assert!(
+        serde_json::to_string(&with)
+            .unwrap()
+            .ends_with(r#""guards":{"finish_check":true}}"#)
+    );
+    assert_ne!(with.sha256(), without.sha256());
 }

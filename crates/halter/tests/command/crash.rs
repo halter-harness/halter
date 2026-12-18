@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use serde_json::json;
 
 use crate::model_server::{ModelServer, Reply, text, tool_call};
@@ -364,4 +364,96 @@ fn check_gated_end(point: &str, scratch: &Scratch, call_1_runs: bool) {
         1,
         "{point}: decisions"
     );
+}
+
+/// The dates session with the finish check on: after the final reply the model is asked to
+/// check, runs one more command and answers again.
+fn checked_by_turn() -> Vec<fn() -> Reply> {
+    let mut replies = by_turn();
+    replies.extend([
+        (|| {
+            tool_call(
+                "call_4",
+                "shell",
+                &json!({"command": "echo call_4 >> ../ledger; grep -c days src/dates.py"}),
+            )
+        }) as fn() -> Reply,
+        || text("Checked: days_between counts days."),
+    ]);
+    replies
+}
+
+/// A folder for the checked session, whose profile turns the finish check on.
+fn checked_scratch(server: &ModelServer) -> Scratch {
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let text = fs::read_to_string(&profile).unwrap();
+    fs::write(&profile, format!("{text}\n[guards]\nfinish_check = true\n")).unwrap();
+    scratch
+}
+
+#[test]
+fn a_session_with_the_finish_check_stopped_at_any_line_asks_it_once_and_ends_the_same() {
+    let server = ModelServer::start_by_turn(checked_by_turn(), 6);
+    let scratch = checked_scratch(&server);
+    let clean = output(scratch.run(TASK, &[]));
+    assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
+    let last = scratch.lines().last().unwrap().seq;
+
+    for side in ["before", "after"] {
+        for seq in 1..=last {
+            let point = format!("{side}:{seq}");
+            let server = ModelServer::start_by_turn(checked_by_turn(), 12);
+            let scratch = checked_scratch(&server);
+            let mut run = scratch.run(TASK, &[]);
+            run.env("HALTER_CRASH_AT", &point);
+            assert_eq!(output(run).status.code(), None, "{point}: not stopped");
+
+            let prompt: &[&str] = if point == "before:1" { &[TASK] } else { &[] };
+            let resumed = output(scratch.resume(prompt));
+            let ended_already = point == format!("after:{last}");
+            let expected_status = if ended_already { 2 } else { 0 };
+            assert_eq!(
+                resumed.status.code(),
+                Some(expected_status),
+                "{point}: {}",
+                last_error_line(&resumed)
+            );
+            check_checked_end(&point, &scratch);
+        }
+    }
+}
+
+/// Checks a checked session's end: the dates session's own end, one finish check, a result
+/// for the command run after it, and a prompt that ended as completed.
+fn check_checked_end(point: &str, scratch: &Scratch) {
+    check_session_end(point, scratch);
+    let lines = scratch.lines();
+    let checks = lines
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::GuardMessage { .. }))
+        .count();
+    assert_eq!(checks, 1, "{point}: finish checks");
+    let in_doubt = lines.iter().any(|line| {
+        matches!(&line.entry, Entry::SessionResumed { calls_in_doubt, .. }
+            if calls_in_doubt.iter().any(|call| call == "call_4"))
+    });
+    let expected = if in_doubt {
+        ToolStatus::Unknown
+    } else {
+        ToolStatus::Completed
+    };
+    assert_eq!(
+        results(&lines).get("call_4"),
+        Some(&vec![expected]),
+        "{point}: call_4"
+    );
+    let ends: Vec<&EndReason> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::PromptEnded { end, .. } => Some(end),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [&EndReason::Completed], "{point}");
 }

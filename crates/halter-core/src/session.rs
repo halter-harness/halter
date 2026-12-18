@@ -24,7 +24,8 @@ use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
-use crate::event::{EndReason, Entry, Line, ToolStatus};
+use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
+use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Grants;
 use crate::grant_use::GrantUse;
@@ -423,6 +424,7 @@ fn create<C: Clock, M>(
     };
     let workspace_text = workspace_text.to_owned();
     let prices = setup.profile.price_usd_per_million_tokens;
+    let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
     let hidden_env = hidden_keys(&setup.profile, review.as_ref());
     let mut manifest = Manifest::new(
         setup.session_id.clone(),
@@ -476,9 +478,15 @@ fn create<C: Clock, M>(
         clock: setup.clock,
         model,
         review,
+        finish_check,
         started: first_line.ts,
     };
     Ok((parts, first_line))
+}
+
+/// Whether the profile turns the finish check on.
+pub(crate) fn checks_finish(profile: &Profile) -> bool {
+    profile.guards.is_some_and(|guards| guards.finish_check)
 }
 
 /// The key variables no command may see: the session model's and the reviewer's.
@@ -573,6 +581,9 @@ pub(crate) struct Parts<C, M> {
     pub(crate) model: M,
     /// The reviewer that answers under `review`, and what it is told a command can reach.
     pub(crate) review: Option<Review<M>>,
+    /// Whether the model is asked to check its work before a prompt ends as completed: the
+    /// profile turns the guard on and nobody is at the terminal.
+    pub(crate) finish_check: bool,
     /// When line 0 was written.
     pub(crate) started: Timestamp,
 }
@@ -640,6 +651,7 @@ where
         clock: parts.clock,
         model: parts.model,
         review: parts.review,
+        finish_check: parts.finish_check,
         inbox: Inbox {
             commands,
             open: true,
@@ -684,6 +696,7 @@ pub(crate) struct Session<C, M> {
     clock: C,
     model: M,
     review: Option<Review<M>>,
+    finish_check: bool,
     inbox: Inbox,
     prompt: u32,
     prompt_started: Timestamp,
@@ -839,7 +852,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Step::NewPrompt { number, text } => self.run_prompt(number, text).await,
             Step::EndPrompt { prompt, end } => {
                 self.prompt = prompt;
-                self.end_prompt(end).await
+                // A process stopped between the final reply and the finish check's message
+                // leaves the check due, and this process asks it.
+                if end == EndReason::Completed && self.ask_to_check_finish().await? {
+                    return self.run_turns(last_turn(&self.log.lines) + 1).await;
+                }
+                self.end_unless_checked(end).await
             }
             Step::CallModel { prompt, turn } => {
                 self.prompt = prompt;
@@ -932,13 +950,56 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         loop {
             // Checked before each turn rather than after, so a cap of 0 allows no turn at all.
             if let Some(cap) = self.limits.reached(&self.used()) {
-                return self.end_prompt(cap).await;
+                return self.end_unless_checked(cap).await;
             }
-            if let Some(reason) = self.run_turn(turn).await? {
-                return self.end_prompt(reason).await;
+            match self.run_turn(turn).await? {
+                Some(EndReason::Completed) if self.ask_to_check_finish().await? => {}
+                Some(reason) => return self.end_unless_checked(reason).await,
+                None => {}
             }
             turn += 1;
         }
+    }
+
+    /// Writes the finish check's message when it is due, and says whether it did, so the prompt
+    /// goes on instead of ending as completed. A cap already reached skips it, since the model
+    /// could not answer.
+    async fn ask_to_check_finish(&mut self) -> Result<bool, SessionError> {
+        if !self.finish_check
+            || !finish_check::due(&self.log.lines, self.prompt)
+            || self.limits.reached(&self.used()).is_some()
+        {
+            return Ok(false);
+        }
+        self.write(Entry::GuardMessage {
+            prompt: self.prompt,
+            guard: Guard::FinishCheck,
+            text: FINISH_CHECK_TEXT.to_owned(),
+        })
+        .await?;
+        Ok(true)
+    }
+
+    /// Ends the prompt for `reason`, or as completed while it waits on the answer to the finish
+    /// check: the work stood finished before the check, so a failed call, a cap or a reply cut
+    /// short must not turn it into a lost try. A cancel still ends it as cancelled.
+    async fn end_unless_checked(&mut self, reason: EndReason) -> Result<EndReason, SessionError> {
+        let stands = match &reason {
+            EndReason::Cancelled => true,
+            EndReason::Completed
+            | EndReason::TurnCap
+            | EndReason::TimeCap
+            | EndReason::CostCap
+            | EndReason::CostUnknown
+            | EndReason::Refused
+            | EndReason::OutputLimit
+            | EndReason::ContextFull
+            | EndReason::ModelError { .. } => {
+                !finish_check::awaiting_answer(&self.log.lines, self.prompt)
+            }
+        };
+        self.end_prompt(if stands { reason } else { EndReason::Completed })
+            .await
     }
 
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
@@ -1892,6 +1953,32 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .take_while(|line| !matches!(line.entry, Entry::TurnStarted { .. }))
             .any(|line| matches!(line.entry, Entry::UserMessage { .. }))
     }
+}
+
+/// The number of the last turn started in the record, or 0 before any.
+fn last_turn(lines: &[Line]) -> u32 {
+    lines
+        .iter()
+        .rev()
+        .find_map(|line| match line.entry {
+            Entry::TurnStarted { turn, .. } => Some(turn),
+            Entry::SessionStarted(_)
+            | Entry::PromptStarted { .. }
+            | Entry::UserMessage { .. }
+            | Entry::GuardMessage { .. }
+            | Entry::ModelCallFailed { .. }
+            | Entry::ModelCallStopped { .. }
+            | Entry::AssistantMessage { .. }
+            | Entry::ToolCallStarted { .. }
+            | Entry::ToolCallFinished { .. }
+            | Entry::ContextCleared { .. }
+            | Entry::SessionResumed { .. }
+            | Entry::ApprovalRequested { .. }
+            | Entry::ApprovalReviewed { .. }
+            | Entry::ApprovalDecided { .. }
+            | Entry::PromptEnded { .. } => None,
+        })
+        .unwrap_or(0)
 }
 
 /// Passes an event to the client, waiting while its buffer is full.
