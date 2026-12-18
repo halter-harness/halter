@@ -293,9 +293,11 @@ run_judge() {
   local verdicts status=0
   verdicts="$(sed -n 's/.* --out \([^ ]*\) .*/\1/p' <<<"$*")"
   echo "== $*"
+  # The key is read as data, the way halter-end-batch's key search reads it, never run as shell
+  # code, so the judge is handed exactly the value the search looks for.
   (
-    set -a
-    . "$judge_settings"
+    ANTHROPIC_API_KEY="$(sed -n 's/^ANTHROPIC_API_KEY=//p' "$judge_settings")"
+    export ANTHROPIC_API_KEY
     exec uv run "$@"
   ) </dev/null || status=$?
   # A copy that can't be written is named and the batch goes on, since the jobs are still worth
