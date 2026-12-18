@@ -16,7 +16,18 @@ DATASETS = [
 ]
 
 
+PROFILE = 'schema_version = 1\n[model]\nprovider = "openai-compatible"\napi_key_env = "{key}"\n'
+
+
+def write_profile(root: Path, name: str, key: str | None) -> None:
+    folder = root / "harbor"
+    folder.mkdir(parents=True, exist_ok=True)
+    text = PROFILE.format(key=key) if key is not None else "schema_version = 1\n[model]\n"
+    (folder / name).write_text(text)
+
+
 def write_experiment(root: Path, plan: str, datasets: list[dict[str, str]] | None = None) -> Path:
+    write_profile(root, "example.toml", "EXAMPLE_API_KEY")
     experiments = root / "experiments"
     (experiments / "splits").mkdir(parents=True)
     (experiments / "splits" / "pool.json").write_text(
@@ -41,17 +52,18 @@ split = "dev"
 """
 
 
-def halter(commit: str) -> str:
-    return f'kind = "halter"\ncommit = "{commit}"\nprofile = "harbor/example.toml"'
+def halter(commit: str, profile: str = "example.toml") -> str:
+    return f'kind = "halter"\ncommit = "{commit}"\nprofile = "harbor/{profile}"'
 
 
 REFERENCE = 'kind = "reference"\nagent = "mini-swe-agent"\nversion = "1.0"\nmodel = "x/y"'
 
 
-def test_a_comparison_needs_each_halter_build_once_and_every_dataset(tmp_path: Path):
+def test_a_comparison_needs_each_key_and_halter_build_once_and_every_dataset(tmp_path: Path):
     experiment = write_experiment(tmp_path, comparison(halter(COMMIT_A), halter(COMMIT_A)))
 
     assert batch_inputs(experiment) == [
+        "key EXAMPLE_API_KEY",
         f"build {COMMIT_A}",
         "dataset made-up-bench example-org/made-up-bench-1-0 3",
         "dataset other-bench example-org/other-bench 1.2",
@@ -62,10 +74,68 @@ def test_two_commits_are_both_built_and_a_reference_arm_needs_no_build(tmp_path:
     two = write_experiment(tmp_path / "two", comparison(halter(COMMIT_A), halter(COMMIT_B)))
     reference = write_experiment(tmp_path / "ref", comparison(REFERENCE, halter(COMMIT_B)))
 
-    assert batch_inputs(two)[:2] == [f"build {COMMIT_A}", f"build {COMMIT_B}"]
+    assert batch_inputs(two)[1:3] == [f"build {COMMIT_A}", f"build {COMMIT_B}"]
     assert [line for line in batch_inputs(reference) if line.startswith("build")] == [
         f"build {COMMIT_B}"
     ]
+
+
+def test_each_arm_profile_names_its_own_key_and_a_reference_arm_names_none(tmp_path: Path):
+    two = write_experiment(
+        tmp_path / "two", comparison(halter(COMMIT_A), halter(COMMIT_A, "other.toml"))
+    )
+    write_profile(tmp_path / "two", "other.toml", "OTHER_HOST_API_KEY")
+    reference = write_experiment(tmp_path / "ref", comparison(REFERENCE, halter(COMMIT_B)))
+
+    assert [line for line in batch_inputs(two) if line.startswith("key")] == [
+        "key EXAMPLE_API_KEY",
+        "key OTHER_HOST_API_KEY",
+    ]
+    assert [line for line in batch_inputs(reference) if line.startswith("key")] == [
+        "key EXAMPLE_API_KEY"
+    ]
+
+
+def test_a_profile_that_reads_no_key_needs_none(tmp_path: Path):
+    experiment = write_experiment(
+        tmp_path, comparison(halter(COMMIT_A, "keyless.toml"), halter(COMMIT_A, "keyless.toml"))
+    )
+    write_profile(tmp_path, "keyless.toml", None)
+
+    assert not [line for line in batch_inputs(experiment) if line.startswith("key")]
+
+
+@pytest.mark.parametrize(
+    "variable",
+    ["PATH", "LD_PRELOAD", "example_api_key", "1_API_KEY", "EXAMPLE_API_KEY x", "API_KEY"],
+)
+def test_a_key_name_the_batch_cannot_hold_safely_is_refused(tmp_path: Path, variable: str):
+    experiment = write_experiment(
+        tmp_path, comparison(halter(COMMIT_A), halter(COMMIT_A, "odd.toml"))
+    )
+    write_profile(tmp_path, "odd.toml", variable)
+
+    with pytest.raises(Refused, match="ends in _API_KEY"):
+        batch_inputs(experiment)
+
+
+def test_a_key_name_that_is_not_text_is_refused(tmp_path: Path):
+    experiment = write_experiment(
+        tmp_path, comparison(halter(COMMIT_A), halter(COMMIT_A, "odd.toml"))
+    )
+    (tmp_path / "harbor" / "odd.toml").write_text("[model]\napi_key_env = 5\n")
+
+    with pytest.raises(Refused, match="ends in _API_KEY"):
+        batch_inputs(experiment)
+
+
+def test_a_missing_profile_is_refused(tmp_path: Path):
+    experiment = write_experiment(
+        tmp_path, comparison(halter(COMMIT_A), halter(COMMIT_A, "missing.toml"))
+    )
+
+    with pytest.raises(Refused, match="candidate: profile .* can't be read"):
+        batch_inputs(experiment)
 
 
 def test_task_checks_need_nothing_fetched(tmp_path: Path):
@@ -116,7 +186,7 @@ def test_the_command_prints_one_line_per_need(tmp_path: Path, capsys: pytest.Cap
     experiment = write_experiment(tmp_path, comparison(halter(COMMIT_A), REFERENCE))
 
     assert main([str(experiment)]) == 0
-    assert capsys.readouterr().out.splitlines()[0] == f"build {COMMIT_A}"
+    assert capsys.readouterr().out.splitlines()[:2] == ["key EXAMPLE_API_KEY", f"build {COMMIT_A}"]
 
 
 def test_the_command_refuses_a_folder_with_no_plan(
