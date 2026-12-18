@@ -127,6 +127,7 @@ where
         mut client: impl AsyncRead + AsyncWrite + Unpin,
         _room: OwnedSemaphorePermit,
     ) {
+        let command = self.log.current_command();
         let head = tokio::select! {
             head = read_head(&mut client) => head,
             () = self.clock.sleep(HEAD_TIME_LIMIT) => {
@@ -150,7 +151,6 @@ where
             return;
         };
         let host = host_text(&target);
-        let command = self.log.current_command();
         let lookup = self.lookup.clone();
         let checked = tokio::select! {
             checked = self.rule.check(&target, lookup) => checked,

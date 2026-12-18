@@ -30,7 +30,7 @@ struct Seen {
 
 impl NetworkLog {
     /// Starts the count for a new command, dropping what is left of the last one.
-    pub(crate) fn start_command(&self) {
+    pub fn start_command(&self) {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         *seen = Seen {
             command: seen.command.wrapping_add(1),

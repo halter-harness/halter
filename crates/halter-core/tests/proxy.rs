@@ -392,6 +392,39 @@ async fn a_name_that_takes_too_long_to_look_up_gets_a_504() {
 }
 
 #[tokio::test]
+async fn a_request_still_answered_when_the_next_command_starts_is_left_out() {
+    within_3_seconds(async {
+        let clock = clock();
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let lookup = {
+            let asked = Arc::clone(&asked);
+            move |_: String, _: u16| {
+                asked.notify_one();
+                std::future::pending::<io::Result<Vec<IpAddr>>>()
+            }
+        };
+        let proxy = Running::start(&["slow.example".to_owned()], clock.clone(), lookup, 8).await;
+        let mut client = TcpStream::connect(proxy.address).await.unwrap();
+        client
+            .write_all(b"CONNECT slow.example:443 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        asked.notified().await;
+        proxy.log.start_command();
+        clock.advance_through_sleep(LOOKUP_TIME_LIMIT).await;
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+        assert!(
+            answer.starts_with("HTTP/1.1 504 Gateway Timeout\r\n"),
+            "{answer}"
+        );
+        assert_eq!(proxy.log.take(), NetworkUse::default());
+        proxy.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_connection_past_the_limit_gets_a_503_at_once() {
     within_3_seconds(async {
         let proxy = Running::start(&[], clock(), finding_nothing, 1).await;

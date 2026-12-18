@@ -493,7 +493,8 @@ impl Shell {
         if let Some(network) = &network
             && !network.refused.is_empty()
         {
-            if !output.is_empty() && !output.ends_with('\n') {
+            // The model's text always starts with how the command ended, so it is never empty.
+            if !output.ends_with('\n') {
                 output.push('\n');
             }
             output.push_str(&refused_hosts_line(&network.refused));
