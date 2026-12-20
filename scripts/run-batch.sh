@@ -10,9 +10,11 @@
 # for long, unless the batch's own halter-end-batch has started by then. Give a little more than
 # the batch should take. Starting a batch again replaces the deadline an earlier start set.
 #
-# The experiments run one after another, in the order given. For a comparison it first builds each Halter commit the plan names as a static binary, downloads
-# the datasets of its split file, asks for each model key its profiles read that this server
-# doesn't hold yet. The jobs are planned here, so a plan that can't run is refused before anything
+# The experiments run one after another, in the order given. It first asks for each model key
+# their profiles read that this server doesn't hold yet, and lists each key's models at its host,
+# so a key the host refuses, or a host it can't reach, stops the batch before anything is built. For a comparison it then
+# builds each Halter commit the plan names as a static binary and downloads the datasets of its
+# split file. The jobs are planned here, so a plan that can't run is refused before anything
 # starts. Then the batch starts itself again as a systemd unit, so it keeps going when
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
 # Each job runs, then gets its one resume, which also runs again the trials a crashed run cut
@@ -153,6 +155,23 @@ judge_line() {
   echo "${words[*]}"
 }
 
+# Every key the experiments read, listed at its host with one free call, so a key the host
+# refuses stops the batch here and not in its first trials.
+check_keys() {
+  local files=()
+  if [ -s "$model_settings" ]; then
+    files+=(--settings "$model_settings")
+  fi
+  if [ -s "$judge_settings" ]; then
+    files+=(--judge-settings "$judge_settings")
+  fi
+  if ! (cd "$repo/python" && uv run python -m halter_harness.key_check "${files[@]}" "$@"); then
+    echo "A key was not taken. Delete its line from $model_settings, or from $judge_settings for" >&2
+    echo "the judge's, then start the batch again to be asked for a new one." >&2
+    exit 1
+  fi
+}
+
 # Each job's run line, then its resume line, as halter-plan-jobs prints them, for every
 # experiment in turn, with a confirm's judge line after its jobs. Every experiment's keys are
 # asked for first, so nobody is left waiting on a question once the builds have started.
@@ -176,6 +195,7 @@ plan_batch() {
       esac
     done <<<"${needs_of[$experiment]}"
   done
+  check_keys "$@"
   for experiment in "$@"; do
     fetch_inputs "${needs_of[$experiment]}"
     planned="$(cd "$repo/python" && uv run halter-plan-jobs "$experiment" "${fetched_options[@]}")"

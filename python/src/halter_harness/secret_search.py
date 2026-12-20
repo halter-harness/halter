@@ -41,21 +41,32 @@ def _unquoted(value: str) -> str:
     return value
 
 
-def secrets_from_settings(settings: Path) -> list[str]:
-    """Return the values of a `NAME=value` settings file, skipping blank and `#` lines."""
+def _settings_pairs(settings: Path) -> list[tuple[str, str]]:
+    """The names and values of a `NAME=value` settings file, skipping blank and `#` lines."""
     try:
         text = settings.read_text()
     except (OSError, UnicodeDecodeError) as error:
         raise Unreadable(f"{settings} could not be read: {type(error).__name__}") from None
-    values = []
+    pairs = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
-        value = _unquoted(stripped.split("=", 1)[1].strip())
+        name, value = stripped.split("=", 1)
+        value = _unquoted(value.strip())
         if value:
-            values.append(value)
-    return values
+            pairs.append((name.strip(), value))
+    return pairs
+
+
+def secrets_from_settings(settings: Path) -> list[str]:
+    """Return the values of a `NAME=value` settings file, skipping blank and `#` lines."""
+    return [value for _, value in _settings_pairs(settings)]
+
+
+def settings_by_name(settings: Path) -> dict[str, str]:
+    """Return a `NAME=value` settings file's values by name. A later line wins over an earlier."""
+    return dict(_settings_pairs(settings))
 
 
 def _masked(text: str, secrets: Sequence[str]) -> str:

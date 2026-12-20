@@ -62,7 +62,7 @@ def batch_inputs(experiment: Path) -> list[str]:
     for name in ("baseline", "candidate"):
         arm = plan.get(name, {})
         if arm.get("kind") == "reference":
-            variable = _reference_key_variable(str(arm.get("model")), name)
+            variable = reference_key_variable(str(arm.get("model")), name)
             if f"key {variable}" not in keys:
                 keys.append(f"key {variable}")
         if arm.get("kind") != "halter":
@@ -72,7 +72,7 @@ def batch_inputs(experiment: Path) -> list[str]:
             raise Refused(f"{name}: {commit!r} is not a full commit id")
         if f"build {commit}" not in builds:
             builds.append(f"build {commit}")
-        variable = _key_variable(experiment.parent.parent / str(arm.get("profile")), name)
+        variable = profile_key_variable(experiment.parent.parent / str(arm.get("profile")), name)
         if variable is not None and f"key {variable}" not in keys:
             keys.append(f"key {variable}")
     judge = []
@@ -96,7 +96,7 @@ def batch_inputs(experiment: Path) -> list[str]:
     return lines
 
 
-def _key_variable(profile_path: Path, arm: str) -> str | None:
+def profile_key_variable(profile_path: Path, arm: str) -> str | None:
     """The variable the arm's profile reads its key from, or None when it names none."""
     try:
         profile = tomllib.loads(profile_path.read_text())
@@ -109,7 +109,7 @@ def _key_variable(profile_path: Path, arm: str) -> str | None:
     return _checked_key_variable(variable, f"profile {profile_path}", arm)
 
 
-def _reference_key_variable(model: str, arm: str) -> str:
+def reference_key_variable(model: str, arm: str) -> str:
     """The variable Harbor hands a reference harness its key from, for the model's provider."""
     provider = model.split("/", 1)[0] if "/" in model else ""
     access = PROVIDERS.get(provider_aliases().get(provider, provider))
