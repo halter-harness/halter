@@ -46,7 +46,9 @@ what to run and what a good result looks like. Stop at the first step that does 
     `systemctl stop halter-batch; docker ps --quiet | xargs --no-run-if-empty docker kill`.
     A stopped batch runs no more jobs and never ends itself, so decide then:
     - End it now, keeping what ran:
-      `cd /root/halter/python && (set -a && . /root/.config/halter/server.env && set +a && exec .venv/bin/halter-end-batch --secret-settings /root/.config/halter/model.env /root/halter/jobs)`
+      `cd /root/halter/python && (set -a && . /root/.config/halter/server.env && set +a && keys=(--secret-settings /root/.config/halter/model.env) && if [ -s /root/.config/halter/judge.env ]; then keys+=(--secret-settings /root/.config/halter/judge.env); fi && exec .venv/bin/halter-end-batch "${keys[@]}" /root/halter/jobs)`.
+      It searches for the same keys as the batch's own end: the arms' and, for a confirm, the
+      judge's.
     - Or run a job's lost trials again, with only that job's own resume line from
       `/root/halter/job-files/batch-commands.txt`, never other error classes, since retrying a
       graded fail changes the result:
