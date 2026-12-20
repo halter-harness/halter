@@ -10,8 +10,9 @@ what to run and what a good result looks like. Stop at the first step that does 
    in full. The server is ordered only after this, since it is billed by the hour.
 2. The batch starts and ends outside the model host's peak hours. DeepSeek's peak is 01:00 to
    04:00 and 06:00 to 10:00 UTC, Monday to Friday. Weekends have none.
-3. The model key's balance is more than the sum of `cost_cap_usd` over every experiment in the
-   batch. Write the balance down: no code stops a batch at its cap, so step 9 compares against it.
+3. The model key's balance covers the batch's expected spend, from its plans' notes. Write the
+   balance and the expected spend down: no code stops a batch at its plans' `cost_cap_usd`, which
+   is priced at peak rates, so step 9 is the check, and an empty balance is the hard stop.
 
 ## Setting up
 
@@ -34,8 +35,9 @@ what to run and what a good result looks like. Stop at the first step that does 
    `cd /root/halter/python && uv run python -m halter_harness.batch_health /root/halter/jobs`.
    The batch is healthy only when this ends with `healthy:`. A `PROBLEM` line names the job and
    the error to look at: go to step 10.
-9. Each hour, check the model key's balance. If the spend since step 3 passes the sum of the
-   caps, go to step 10.
+9. Each hour, check the model key's balance. If the spend since step 3 is well ahead of the
+   share of trials finished, such as half the expected spend with a quarter of the trials done,
+   go to step 10.
 10. Never run a job by hand beside the batch: a second job doubles the sandboxes, which can run
     out of Docker networks, and the two can write the same job folder. To act on a problem, first
     stop the batch and its sandboxes the way the deadline timer does:
