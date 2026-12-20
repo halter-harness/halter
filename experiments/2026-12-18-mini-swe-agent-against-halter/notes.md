@@ -28,8 +28,8 @@ mini-swe-agent 2.4.6 (baseline) and Halter (candidate) ran on the same model, tw
 - Harbor sets mini-swe-agent's cost tracking to ignore errors, so it records no cost. `halter-result` prices both arms from their tokens at DeepSeek's peak price, so `result.json` shows twice these costs: $26.04 and $13.56.
 - The whole run fell on a Sunday, outside DeepSeek's peak, so the real cost is half of `result.json`'s, about $20.
 - Halter's cost per solve is lower by $0.09 to $0.14 at peak price, a 90% interval well clear of 0. It is about half of mini-swe-agent's on both benchmarks: $0.030 against $0.056 per solve on Terminal-Bench, and $0.088 against $0.176 on DeepSWE, off-peak.
-- mini-swe-agent reads 2.6 times as many cached tokens as Halter. Its context grows with every step, since it never clears old output.
-- Halter ended 131 of its 134 tries itself and 3 at its turn cap. Of the 131 tries where it said it was done, 18.3% failed the grader.
+- mini-swe-agent reads 2.6 times as many tokens as Halter. Neither clears old output in this run, since Halter's benchmark profile has no clearing. mini-swe-agent makes 1.6 times as many model calls, 72 a try against 44, and each call sends 1.6 times as much, 142 K tokens against 89 K.
+- Halter ended 131 of its 134 tries itself and 3 at its cap of 150 turns: both tries of `scriggo-method-declarations` and one of `wasmi-trap-coredumps`. On all three the grader found none of the task's new tests passing. Of the 131 tries where it said it was done, 18.3% failed the grader.
 - mini-swe-agent ran into the task time limit once, exited with an error once, and its grader timed out once, all counted as fails. Halter's grader timed out twice, both on `pwntools-tube-multiplexing`.
 
 ## Hiccups
