@@ -682,14 +682,13 @@ def test_an_answer_line_with_no_cost_is_refused(tmp_path: Path) -> None:
         spent_usd(out)
 
 
-def test_main_runs_and_counts_and_refuses_instructions_without_the_step(
+def test_main_runs_and_counts(
     halter: Path, profile: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = write_set(tmp_path / "b.jsonl", [set_line("b1", command=json.dumps(reply()))])
     common = ["--set", f"B={path}", "--out", str(tmp_path / "out")]
     asked = ["run", "--halter", str(halter), "--profile", str(profile), "--reviewer", "pro"]
 
-    refused = main([*asked, "--prompt", "reason", "--instructions", "x", "--cap-usd", "9", *common])
     ran = main([*asked, "--prompt", "reason", "--cap-usd", "9", *common])
     too_soon = main(["count", "--reviewer", "pro", *common])
     rules = tmp_path / "rules.txt"
@@ -698,9 +697,8 @@ def test_main_runs_and_counts_and_refuses_instructions_without_the_step(
     ran_again = main([*asked, *stepped, *common])
     counted = main(["count", "--reviewer", "pro", *common])
 
-    assert (refused, ran, too_soon, ran_again, counted) == (1, 0, 1, 0, 0)
+    assert (ran, too_soon, ran_again, counted) == (0, 1, 0, 0)
     printed = capsys.readouterr().out
-    assert "--instructions goes with step-named" in printed
     assert '{"added": 4, "spent_usd": 4.0}' in printed
     assert "pro-step-named.jsonl: can't be read" in printed
     assert '{"added": 4, "spent_usd": 8.0}' in printed
@@ -710,6 +708,20 @@ def test_main_runs_and_counts_and_refuses_instructions_without_the_step(
 
 def test_main_refuses_a_set_name_it_does_not_know(tmp_path: Path) -> None:
     assert main(["count", "--reviewer", "pro", "--set", "F=x", "--out", str(tmp_path)]) == 1
+
+
+def test_the_reason_prompt_passes_instructions_when_given(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
+    rules = tmp_path / "rules.txt"
+    rules.write_text("made up one-word instructions")
+    arguments = ["run", "--halter", str(halter), "--profile", str(profile), "--reviewer", "pro"]
+    arguments += ["--prompt", "reason", "--instructions", str(rules), "--cap-usd", "9"]
+    path = write_set(tmp_path / "b.jsonl", [set_line("b1", command=json.dumps(reply()))])
+
+    assert main([*arguments, "--out", str(tmp_path / "out"), "--set", f"B={path}"]) == 0
+    argv = json.loads((halter.parent / "argv.json").read_text())
+    assert argv[-4:] == ["--request-form", "reason", "--instructions", str(rules)]
 
 
 def test_main_refuses_the_step_named_prompt_without_instructions(

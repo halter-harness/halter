@@ -406,7 +406,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     asking.add_argument("--profile", type=Path, required=True, help="the reviewer's profile")
     asking.add_argument("--reviewer", required=True, help="the reviewer's name in the answer files")
     asking.add_argument("--prompt", choices=PROMPTS, required=True)
-    asking.add_argument("--instructions", type=Path, help="the instructions for step-named")
+    asking.add_argument(
+        "--instructions",
+        type=Path,
+        help="needed for step-named, and for reason on a build whose instructions ask for quotes",
+    )
     asking.add_argument("--cap-usd", type=float, required=True, help="the whole folder's cap")
     counting = steps.add_parser("count", help="count each arm of each reviewer")
     counting.add_argument("--reviewer", action="append", required=True)
@@ -417,8 +421,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         sets = _named_sets(arguments.set)
         if arguments.step == "run":
-            if (arguments.prompt == "step-named") != (arguments.instructions is not None):
-                raise MeasureFailed("--instructions goes with step-named and only with it")
+            if arguments.prompt == "step-named" and arguments.instructions is None:
+                raise MeasureFailed("step-named needs --instructions")
             added = run(
                 arguments.halter,
                 arguments.profile,
