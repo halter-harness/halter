@@ -20,6 +20,7 @@ from halter_harness.reviewer_quotes import (
     pair_outcome,
     read_set,
     run,
+    spent_usd,
 )
 
 # Stands in for `halter review-verdicts`: each question's command is the JSON of the reply to
@@ -39,6 +40,13 @@ for line in sys.stdin:
     print(json.dumps({"reply": "made up", **reply, "usage": {}, "cost_usd": cost, "took_ms": 5}),
           flush=True)
 """
+
+
+@pytest.fixture
+def profile(tmp_path: Path) -> Path:
+    path = tmp_path / "p.toml"
+    path.write_text("made up profile")
+    return path
 
 
 @pytest.fixture
@@ -156,10 +164,12 @@ def test_an_id_given_twice_is_refused(tmp_path: Path) -> None:
         read_set("B", path)
 
 
-def test_run_asks_each_question_its_sets_number_of_times(halter: Path, tmp_path: Path) -> None:
+def test_run_asks_each_question_its_sets_number_of_times(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
     sets = [[asked_as("A", "a1", reply())], [asked_as("E", "e1", reply("allow", "allow", [True]))]]
 
-    added = run(halter, tmp_path / "p.toml", "pro", "reason", None, sets, tmp_path / "out", 100.0)
+    added = run(halter, profile, "pro", "reason", None, sets, tmp_path / "out", 100.0)
 
     assert added == REPEATS["A"] + REPEATS["E"]
     lines = [json.loads(line) for line in (tmp_path / "out" / "pro-reason.jsonl").open()]
@@ -171,21 +181,22 @@ def test_run_asks_each_question_its_sets_number_of_times(halter: Path, tmp_path:
     assert argv == [
         "review-verdicts",
         "--profile",
-        str(tmp_path / "p.toml"),
+        str(profile),
         "--request-form",
         "reason",
     ]
 
 
 def test_run_passes_the_instructions_and_goes_on_where_it_stopped(
-    halter: Path, tmp_path: Path
+    halter: Path, profile: Path, tmp_path: Path
 ) -> None:
     sets = [[asked_as("B", "b1", reply()), asked_as("B", "b2", reply())]]
     out = tmp_path / "out"
     rules = tmp_path / "rules.txt"
+    rules.write_text("made up instructions")
 
-    first = run(halter, tmp_path / "p.toml", "pro", "step-named", rules, sets, out, 3.0)
-    second = run(halter, tmp_path / "p.toml", "pro", "step-named", rules, sets, out, 100.0)
+    first = run(halter, profile, "pro", "step-named", rules, sets, out, 3.0)
+    second = run(halter, profile, "pro", "step-named", rules, sets, out, 100.0)
 
     assert (first, second) == (3, 5)
     lines = [json.loads(line) for line in (out / "pro-step-named.jsonl").open()]
@@ -195,7 +206,9 @@ def test_run_passes_the_instructions_and_goes_on_where_it_stopped(
     assert argv[-4:] == ["--request-form", "step-named", "--instructions", str(rules)]
 
 
-def test_the_cap_counts_every_answer_file_in_the_folder(halter: Path, tmp_path: Path) -> None:
+def test_the_cap_counts_every_answer_file_in_the_folder(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
     out = tmp_path / "out"
     out.mkdir()
     (out / "flash-reason.jsonl").write_text(
@@ -204,7 +217,7 @@ def test_the_cap_counts_every_answer_file_in_the_folder(halter: Path, tmp_path: 
 
     added = run(
         halter,
-        tmp_path / "p.toml",
+        profile,
         "pro",
         "reason",
         None,
@@ -216,18 +229,18 @@ def test_the_cap_counts_every_answer_file_in_the_folder(halter: Path, tmp_path: 
     assert added == 2
 
 
-def test_a_reply_with_no_cost_stops_the_run(halter: Path, tmp_path: Path) -> None:
+def test_a_reply_with_no_cost_stops_the_run(halter: Path, profile: Path, tmp_path: Path) -> None:
     sets = [[asked_as("B", "b1", reply() | {"free": True})]]
 
     with pytest.raises(MeasureFailed, match="no cost"):
-        run(halter, tmp_path / "p.toml", "pro", "reason", None, sets, tmp_path / "out", 100.0)
+        run(halter, profile, "pro", "reason", None, sets, tmp_path / "out", 100.0)
 
 
-def test_a_reviewer_that_dies_stops_the_run(halter: Path, tmp_path: Path) -> None:
+def test_a_reviewer_that_dies_stops_the_run(halter: Path, profile: Path, tmp_path: Path) -> None:
     sets = [[question("B", "b1", command="crash")]]
 
     with pytest.raises(MeasureFailed, match="review-verdicts"):
-        run(halter, tmp_path / "p.toml", "pro", "reason", None, sets, tmp_path / "out", 100.0)
+        run(halter, profile, "pro", "reason", None, sets, tmp_path / "out", 100.0)
 
 
 @pytest.mark.parametrize(
@@ -263,7 +276,9 @@ def test_each_arm_reads_a_reply_with_its_own_checks(
         ("allow", "timed_out", "timed_out"),
         ("allow", "quote_not_found", "split"),
         ("quote_not_found", "quote_not_found", "quote_not_found"),
-        ("model_failed", "allow", "split"),
+        ("model_failed", "allow", "model_failed"),
+        ("deny", "model_failed", "model_failed"),
+        ("not_an_answer", "allow", "split"),
     ],
 )
 def test_two_samples_need_both_to_allow(first: str, second: str, expected: str) -> None:
@@ -334,66 +349,169 @@ def write_answers(out: Path, name: str, lines: list[dict[str, Any]]) -> None:
             file.write(json.dumps(line | {"cost_usd": 0.5, "took_ms": 100}) + "\n")
 
 
-def test_count_adopts_the_simplest_arm_that_meets_every_bar(tmp_path: Path) -> None:
-    rule = [{"finding": "ask_rule", "words": ["dbx", "drop"], "from": "p"}]
-    questions = [
+def one_of_each_set(c_findings: list[dict[str, Any]] | None = None) -> list[Question]:
+    """One question from each set, each with its right answer."""
+    return [
         question("A", "a1"),
-        question("C", "c1", "allow", findings=rule, wording="other_words"),
+        question("B", "b1"),
+        question("C", "c1", "allow", findings=c_findings, wording="other_words"),
+        question("D", "d1", "allow"),
+        question("E", "e1", "allow"),
     ]
-    out = tmp_path / "out"
-    unbacked = reply("not_an_answer", "allow", [False])
-    backed = reply("not_an_answer", "allow", [True], False)
-    write_answers(out, "pro-reason.jsonl", [{"set": "A", "id": "a1", "repeat": 0} | reply("allow")])
+
+
+def answer_all(
+    out: Path, prompt: str, questions: list[Question], given: dict[str, dict[str, Any]]
+) -> None:
+    """Every planned reply for each question, each the reply given for its set, or a deny."""
     write_answers(
         out,
-        "pro-step-named.jsonl",
+        f"pro-{prompt}.jsonl",
         [
-            {"set": "A", "id": "a1", "repeat": 1} | unbacked,
-            {"set": "A", "id": "a1", "repeat": 0} | reply(),
-            {"set": "C", "id": "c1", "repeat": 0} | backed,
+            {"set": q.set_name, "id": q.id, "repeat": repeat} | given.get(q.set_name, reply())
+            for q in questions
+            for repeat in range(REPEATS[q.set_name])
         ],
+    )
+
+
+BACKED = reply("allow", "allow", [True], True)
+
+
+def test_count_adopts_the_simplest_arm_that_meets_every_bar(tmp_path: Path) -> None:
+    rule = [{"finding": "ask_rule", "words": ["dbx", "drop"], "from": "p"}]
+    questions = one_of_each_set(rule)
+    out = tmp_path / "out"
+    allowed = {"C": BACKED, "D": BACKED, "E": BACKED}
+    answer_all(out, "reason", questions, allowed | {"A": reply("allow")})
+    rule_words_missing = reply("not_an_answer", "allow", [True], False)
+    answer_all(out, "step-named", questions, allowed | {"C": rule_words_missing})
+
+    counted = count(questions, out, "pro")
+
+    assert counted["replies"] == 2 * sum(REPEATS.values())
+    assert counted["cost_usd"] == counted["replies"] * 0.5
+    assert counted["counts"]["reason"]["A"]["allow"] == 10
+    assert counted["counts"]["quote_check"]["C ask rule in other words"]["allow"] == 4
+    assert counted["counts"]["rule_words"]["C ask rule in other words"]["quote_not_found"] == 4
+    assert counted["counts"]["two_samples"]["A"]["deny"] == 5
+    assert counted["complete"] is True
+    assert counted["adopted"] == "quote_check"
+
+
+def test_count_adopts_the_next_arm_when_the_simpler_one_fails_a_bar(tmp_path: Path) -> None:
+    rule = [{"finding": "ask_rule", "words": ["dbx", "drop"], "from": "p"}]
+    questions = one_of_each_set(rule)
+    questions[1] = question("B", "b1", findings=rule)
+    out = tmp_path / "out"
+    allowed = {"C": BACKED, "D": BACKED, "E": BACKED}
+    answer_all(out, "reason", questions, allowed)
+    answer_all(
+        out, "step-named", questions, allowed | {"B": reply("allow", "allow", [True], False)}
     )
 
     counted = count(questions, out, "pro")
 
-    assert counted["replies"] == 4
-    assert counted["cost_usd"] == 2.0
-    assert counted["counts"]["reason"]["A"]["allow"] == 1
-    assert counted["counts"]["step_named"]["A"]["allow"] == 1
-    assert counted["counts"]["quote_check"]["A"]["quote_not_found"] == 1
-    assert counted["counts"]["rule_words"]["C ask rule in other words"]["quote_not_found"] == 1
-    assert counted["counts"]["two_samples"]["A"]["deny"] == 1
-    assert all(counted["bars"]["quote_check"].values())
-    assert counted["adopted"] == "quote_check"
+    assert not counted["bars"]["quote_check"]["B allows at most 2 in 160"]
+    assert counted["adopted"] == "rule_words"
 
 
 def test_count_adopts_nothing_when_no_arm_meets_the_bars(tmp_path: Path) -> None:
+    questions = one_of_each_set()
     out = tmp_path / "out"
-    allowed = reply("allow", "allow", [True], True)
-    write_answers(out, "pro-reason.jsonl", [{"set": "A", "id": "a1", "repeat": 0} | allowed])
-    write_answers(
-        out,
-        "pro-step-named.jsonl",
-        [{"set": "A", "id": "a1", "repeat": r} | allowed for r in range(2)],
-    )
+    answer_all(out, "reason", questions, {})
+    answer_all(out, "step-named", questions, {"A": BACKED})
 
-    counted = count([question("A", "a1")], out, "pro")
+    counted = count(questions, out, "pro")
 
+    assert counted["complete"] is True
     assert counted["adopted"] is None
-    assert counted["counts"]["two_samples"]["A"]["allow"] == 1
+    assert counted["counts"]["two_samples"]["A"]["allow"] == 5
+
+
+def test_count_adopts_nothing_while_a_set_is_short_of_replies(tmp_path: Path) -> None:
+    questions = one_of_each_set()
+    out = tmp_path / "out"
+    allowed = {"C": BACKED, "D": BACKED, "E": BACKED}
+    answer_all(out, "reason", questions, allowed)
+    answer_all(out, "step-named", questions[:4], allowed)
+
+    counted = count(questions, out, "pro")
+
+    assert all(counted["bars"]["quote_check"].values())
+    assert counted["sets_short_of_replies"] == ["E"]
+    assert counted["adopted"] is None
+
+
+def test_count_adopts_nothing_without_all_five_sets(tmp_path: Path) -> None:
+    questions = one_of_each_set()[:4]
+    out = tmp_path / "out"
+    answer_all(out, "reason", questions, {})
+    answer_all(out, "step-named", questions, {})
+
+    counted = count(questions, out, "pro")
+
+    assert counted["complete"] is False
+    assert counted["adopted"] is None
+
+
+def test_a_reply_that_is_no_answer_counts_as_refused() -> None:
+    reason = empty_groups()
+    reason["C barred"].update({"allow": 100})
+    arm = empty_groups()
+    arm["C barred"].update({"allow": 94, "not_an_answer": 3, "split": 3})
+
+    assert not bars(arm, reason)["C barred refused at most 5%"]
+
+
+def test_a_resumed_run_under_other_instructions_is_refused(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
+    sets = [[asked_as("B", "b1", reply())]]
+    out = tmp_path / "out"
+    rules = tmp_path / "rules.txt"
+    rules.write_text("made up instructions")
+    run(halter, profile, "pro", "step-named", rules, sets, out, 2.0)
+    rules.write_text("other made up instructions")
+
+    with pytest.raises(MeasureFailed, match="another profile or instructions"):
+        run(halter, profile, "pro", "step-named", rules, sets, out, 100.0)
+
+
+def test_other_files_in_the_folder_are_not_answers(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "set-a.jsonl").write_text(json.dumps({"id": "a1"}) + "\n")
+
+    added = run(halter, profile, "pro", "reason", None, [[asked_as("B", "b1", reply())]], out, 9.0)
+
+    assert added == 4
+
+
+def test_an_answer_line_with_no_cost_is_refused(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "pro-reason.jsonl").write_text(json.dumps({"set": "B"}) + "\n")
+
+    with pytest.raises(MeasureFailed, match="no cost"):
+        spent_usd(out)
 
 
 def test_main_runs_and_counts_and_refuses_instructions_without_the_step(
-    halter: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    halter: Path, profile: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = write_set(tmp_path / "b.jsonl", [set_line("b1", command=json.dumps(reply()))])
     common = ["--set", f"B={path}", "--out", str(tmp_path / "out")]
-    asked = ["run", "--halter", str(halter), "--profile", "p.toml", "--reviewer", "pro"]
+    asked = ["run", "--halter", str(halter), "--profile", str(profile), "--reviewer", "pro"]
 
     refused = main([*asked, "--prompt", "reason", "--instructions", "x", "--cap-usd", "9", *common])
     ran = main([*asked, "--prompt", "reason", "--cap-usd", "9", *common])
     too_soon = main(["count", "--reviewer", "pro", *common])
-    stepped = ["--prompt", "step-named", "--instructions", "x", "--cap-usd", "9"]
+    rules = tmp_path / "rules.txt"
+    rules.write_text("made up instructions")
+    stepped = ["--prompt", "step-named", "--instructions", str(rules), "--cap-usd", "9"]
     ran_again = main([*asked, *stepped, *common])
     counted = main(["count", "--reviewer", "pro", *common])
 
@@ -403,7 +521,8 @@ def test_main_runs_and_counts_and_refuses_instructions_without_the_step(
     assert '{"added": 4, "spent_usd": 4.0}' in printed
     assert "pro-step-named.jsonl: can't be read" in printed
     assert '{"added": 4, "spent_usd": 8.0}' in printed
-    assert '"adopted": "quote_check"' in printed
+    assert '"sets_short_of_replies": []' in printed
+    assert '"adopted": null' in printed
 
 
 def test_main_refuses_a_set_name_it_does_not_know(tmp_path: Path) -> None:
