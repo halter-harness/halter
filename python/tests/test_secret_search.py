@@ -2,7 +2,9 @@
 
 import gzip
 import os
+from collections.abc import Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -375,3 +377,51 @@ def test_no_key_means_nothing_is_rewritten(tmp_path: Path):
 
     assert mask_secrets(tmp_path, ["", ""]) == []
     assert (tmp_path / "trial.log").read_text() == KEY
+
+
+def test_a_short_value_is_left_for_the_search_to_refuse(tmp_path: Path):
+    (tmp_path / "result.json").write_text('{"model": "deepseek-flash"}')
+
+    assert mask_secrets(tmp_path, ["deepseek-flash"]) == []
+    assert (tmp_path / "result.json").read_text() == '{"model": "deepseek-flash"}'
+    assert files_holding(tmp_path, ["deepseek-flash"]) == ["result.json"]
+
+
+def test_a_key_inside_a_longer_key_leaves_no_part_of_the_longer_one(tmp_path: Path):
+    (tmp_path / "trial.log").write_text(f"{KEY}-and-more")
+
+    mask_secrets(tmp_path, [KEY, f"{KEY}-and-more"])
+
+    assert (tmp_path / "trial.log").read_text() == "<key>"
+
+
+def test_a_file_that_is_not_text_is_left_for_the_search_to_refuse(tmp_path: Path):
+    for name, content in (
+        ("archive.tar", b"\0\0" + KEY.encode()),
+        ("data.bin", b"\xff" + KEY.encode()),
+    ):
+        (tmp_path / name).write_bytes(content)
+
+    assert mask_secrets(tmp_path, [KEY]) == []
+    assert files_holding(tmp_path, [KEY]) == ["archive.tar", "data.bin"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["archive.tar", "data.bin"]
+
+
+def test_a_file_written_to_while_it_is_masked_is_refused_and_left_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    log = tmp_path / "job.log"
+    log.write_text(f"{KEY}\n")
+    write_masked = secret_search._write_masked
+
+    def write_then_append(source: BinaryIO, target: BinaryIO, secrets: Sequence[bytes]) -> None:
+        write_masked(source, target, secrets)
+        with log.open("a") as more:
+            more.write("one more line\n")
+
+    monkeypatch.setattr(secret_search, "_write_masked", write_then_append)
+
+    with pytest.raises(Unreadable, match="job.log changed while its key was replaced$"):
+        mask_secrets(tmp_path, [KEY])
+    assert log.read_text() == f"{KEY}\none more line\n"
+    assert [path.name for path in tmp_path.iterdir()] == ["job.log"]

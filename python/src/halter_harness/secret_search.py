@@ -7,15 +7,17 @@ trajectory by opening its path, so a link a sandbox planted there would send a h
 the key file, to Harbor Hub. A gzip file is searched as it unpacks, since Harbor uploads an
 archive it packed earlier as it is.
 
-A key in a plain file can be replaced with `<key>` first, since a model that read the key in its
-sandbox can print it in a log, and refusing the upload for that would keep a paid server waiting
-for a person. A key in a name or a packed archive, a link and an unreadable file are still only
-named, for the batch to refuse.
+A key in a plain text file can be replaced with `<key>` first, since a model that read the key
+in its sandbox can print it in a log, and refusing the upload for that would keep a paid server
+waiting for a person. A key in a name, a packed archive or a file that is not text, a link and an
+unreadable file are still only named, for the batch to refuse.
 """
 
+import codecs
 import gzip
 import os
 import stat
+import tempfile
 import zlib
 from collections.abc import Sequence
 from pathlib import Path
@@ -133,30 +135,49 @@ def files_holding(folder: Path, secrets: Sequence[str]) -> list[str]:
     return sorted(found)
 
 
+# A shorter value could be ordinary text, such as a model's name, which masking would change in
+# every result. It is left for the search to refuse instead.
+SHORTEST_MASKED_KEY = 16
+
+
+class _NotText(Exception):
+    """A file holds a NUL byte or bytes that are not UTF-8, so a shorter key would break it."""
+
+
 def _write_masked(source: BinaryIO, target: BinaryIO, secrets: Sequence[bytes]) -> None:
+    # The longest key goes first, so a key inside a longer one can't leave part of the longer one.
+    longest_first = sorted(secrets, key=len, reverse=True)
     # The last bytes of each part wait for the next one, since a key can lie across two parts.
-    overlap = max(len(secret) for secret in secrets) - 1
+    overlap = len(longest_first[0]) - 1
+    decoder = codecs.getincrementaldecoder("utf-8")()
     tail = b""
-    while part := source.read(CHUNK_BYTES):
-        window = tail + part
-        for secret in secrets:
-            window = window.replace(secret, MASK.encode())
-        kept = min(overlap, len(window))
-        target.write(window[: len(window) - kept])
-        tail = window[len(window) - kept :]
+    try:
+        while part := source.read(CHUNK_BYTES):
+            if b"\0" in part:
+                raise _NotText
+            decoder.decode(part)
+            window = tail + part
+            for secret in longest_first:
+                window = window.replace(secret, MASK.encode())
+            kept = min(overlap, len(window))
+            target.write(window[: len(window) - kept])
+            tail = window[len(window) - kept :]
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        raise _NotText from None
     target.write(tail)
 
 
 def _mask_file(path: Path, secrets: Sequence[str]) -> bool:
-    """Replace each secret in the file with `<key>` and say whether it held one.
+    """Replace each secret in a text file with `<key>` and say whether it was replaced.
 
-    The masked copy is written beside the file and renamed over it, so a cut leaves either the
-    whole old file or the whole masked one. The copy keeps the file's mode. A file removed before
-    it was opened holds nothing.
+    The masked copy is written beside the file under a new name and renamed over it, so a cut
+    leaves the whole old file. The copy keeps the file's mode. A file removed before it was opened,
+    and a file that is not UTF-8 text, are left as they are. Raise `Unreadable` when the file
+    can't be read or rewritten, or changed while it was copied.
     """
     if not _holds(path, secrets):
         return False
-    masking = path.with_name(f".{path.name}.masking")
     wanted = [secret.encode() for secret in secrets]
     try:
         source_descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -164,30 +185,48 @@ def _mask_file(path: Path, secrets: Sequence[str]) -> bool:
         return False
     except OSError as error:
         raise _unreadable(path, error, secrets) from None
+    masking: Path | None = None
     try:
         with os.fdopen(source_descriptor, "rb") as source:
-            target_descriptor = os.open(
-                masking, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+            opened = os.fstat(source.fileno())
+            target_descriptor, name = tempfile.mkstemp(
+                dir=path.parent, prefix=f".{path.name}.", suffix=".masking"
             )
+            masking = Path(name)
             with os.fdopen(target_descriptor, "wb") as target:
-                os.fchmod(target.fileno(), stat.S_IMODE(os.fstat(source.fileno()).st_mode))
+                os.fchmod(target.fileno(), stat.S_IMODE(opened.st_mode))
                 _write_masked(source, target, wanted)
+        now = os.lstat(path)
+        if (now.st_ino, now.st_size, now.st_mtime_ns) != (
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+        ):
+            masking.unlink()
+            raise Unreadable(f"{_masked(str(path), secrets)} changed while its key was replaced")
         os.replace(masking, path)
+    except _NotText:
+        if masking is not None:
+            masking.unlink(missing_ok=True)
+        return False
     except OSError as error:
-        masking.unlink(missing_ok=True)
+        if masking is not None:
+            masking.unlink(missing_ok=True)
         raise _unreadable(path, error, secrets) from None
     return True
 
 
 def mask_secrets(folder: Path, secrets: Sequence[str]) -> list[str]:
-    """Replace each secret with `<key>` in every plain file under `folder`, and name those files.
+    """Replace each secret with `<key>` in every plain text file under `folder`, and name them.
 
-    Names are relative to `folder` and sorted. A file whose name holds a secret, a gzip file and
-    a link are left as they are, for `files_holding` to name. A folder that can't be listed is
-    passed over for the same reason. Raise `Unreadable` for a file that can't be read or
-    rewritten, naming it with each secret masked.
+    Names are relative to `folder` and sorted. Only secrets of `SHORTEST_MASKED_KEY` characters or
+    more are replaced. A shorter secret, a file whose name holds a secret, a gzip file, a file
+    that is not UTF-8 text and a link are left as they are, for `files_holding` to name. A folder
+    that can't be listed is passed over for the same reason. Raise `Unreadable` for a file that
+    can't be read or rewritten, or that changed while it was copied, naming it with each secret
+    masked.
     """
-    wanted = [secret for secret in secrets if secret]
+    wanted = [secret for secret in secrets if len(secret) >= SHORTEST_MASKED_KEY]
     if not wanted:
         return []
     masked = []
