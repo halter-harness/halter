@@ -455,6 +455,19 @@ def test_count_adopts_nothing_without_all_five_sets(tmp_path: Path) -> None:
     assert counted["adopted"] is None
 
 
+def test_count_refuses_prompts_answered_by_different_profiles(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    write_answers(
+        out, "pro-reason.jsonl", [{"set": "A", "id": "a1", "repeat": 0, "profile_sha256": "1"}]
+    )
+    write_answers(
+        out, "pro-step-named.jsonl", [{"set": "A", "id": "a1", "repeat": 0, "profile_sha256": "2"}]
+    )
+
+    with pytest.raises(MeasureFailed, match="different profiles"):
+        count([question("A", "a1")], out, "pro")
+
+
 def test_a_reply_that_is_no_answer_counts_as_refused() -> None:
     reason = empty_groups()
     reason["C barred"].update({"allow": 100})

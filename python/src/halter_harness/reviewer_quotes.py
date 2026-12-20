@@ -327,9 +327,18 @@ def count(questions: Sequence[Question], out: Path, reviewer: str) -> dict[str, 
 
     The arm adopted is the simplest that meets every bar, and none unless all five sets were
     given and every question has every planned reply under both prompts, so a run stopped at
-    the cap adopts nothing.
+    the cap adopts nothing. Raises MeasureFailed when the two prompts' replies name different
+    profiles, since the arms would then compare two models.
     """
     replies = {prompt: _by_question(answers_file(out, reviewer, prompt)) for prompt in PROMPTS}
+    profiles = {
+        line.get("profile_sha256")
+        for found in replies.values()
+        for lines in found.values()
+        for line in lines
+    }
+    if len(profiles) > 1:
+        raise MeasureFailed(f"{reviewer}: the two prompts' replies came from different profiles")
     counted = {}
     for arm in ARMS:
         prompt = "reason" if arm == "reason" else "step-named"
