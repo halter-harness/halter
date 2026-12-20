@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from halter_harness.end_batch import (
+    FILES_ALONE_MARK,
     Refused,
     Server,
     betterstack,
@@ -18,6 +19,7 @@ from halter_harness.end_batch import (
     linode,
     main,
     scaleway,
+    upload_with_fallback,
     vultr,
 )
 
@@ -705,3 +707,172 @@ def test_a_job_folder_that_cannot_be_searched_keeps_the_server(
     ):
         end_batch(jobs, server(api), lambda job: 0, [MODEL_KEY])
     assert fake.requests == []
+
+
+def make_job_with_trial(root: Path) -> Path:
+    """A finished job folder with its job files, one trial and Harbor's own upload state."""
+    job = root / "jobs" / "large-job"
+    (job / "task-1__aaaaaaa").mkdir(parents=True)
+    (job / "task-1__aaaaaaa" / "result.json").write_text("{}")
+    (job / ".harbor-upload").mkdir()
+    for name in ("config.json", "lock.json", "result.json", "job.log"):
+        (job / name).write_text(f"made-up {name}")
+    return job
+
+
+class Uploads:
+    """A stand-in for Harbor's upload that answers with the given statuses in turn."""
+
+    def __init__(self, *statuses: int) -> None:
+        self.statuses = list(statuses)
+        self.folders: list[list[str]] = []
+
+    def __call__(self, job: Path) -> int:
+        self.folders.append(sorted(path.name for path in job.iterdir()))
+        return self.statuses.pop(0)
+
+
+def test_a_refused_archive_with_every_trial_on_hub_uploads_the_job_files_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    job = make_job_with_trial(tmp_path)
+    uploads = Uploads(1, 1, 0)
+
+    status = upload_with_fallback(job, uploads, lambda _: True, tmp_path / "scratch")
+
+    assert status == 0
+    assert len(uploads.folders) == 3
+    assert uploads.folders[2] == ["config.json", "job.log", "lock.json", "result.json"]
+    assert (tmp_path / "scratch" / "large-job" / "lock.json").read_text() == "made-up lock.json"
+    assert (job / FILES_ALONE_MARK).is_file()
+    assert capsys.readouterr().out == (
+        "halter-end-batch: large-job: upload failed with status 1, trying again\n"
+        "halter-end-batch: large-job: its archive holds only its job files, and each trial is "
+        "on Harbor Hub on its own\n"
+    )
+
+
+def test_an_upload_that_works_the_second_time_never_asks_harbor_hub(tmp_path: Path):
+    job = make_job_with_trial(tmp_path)
+    uploads = Uploads(1, 0)
+
+    assert upload_with_fallback(job, uploads, never_asked, tmp_path / "scratch") == 0
+    assert len(uploads.folders) == 2
+    assert not (job / FILES_ALONE_MARK).exists()
+
+
+def test_a_failed_upload_with_a_trial_missing_from_hub_keeps_its_status(tmp_path: Path):
+    job = make_job_with_trial(tmp_path)
+    uploads = Uploads(2, 2)
+
+    assert upload_with_fallback(job, uploads, lambda _: False, tmp_path / "scratch") == 2
+    assert len(uploads.folders) == 2
+    assert not (tmp_path / "scratch").exists()
+
+
+def never_asked(_: Path) -> bool:
+    raise AssertionError("Harbor Hub asked after a whole upload")
+
+
+def test_a_whole_upload_never_asks_harbor_hub(tmp_path: Path):
+    job = make_job_with_trial(tmp_path)
+
+    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "scratch") == 0
+
+
+def test_a_failed_upload_of_the_job_files_keeps_the_server(tmp_path: Path):
+    job = make_job_with_trial(tmp_path)
+
+    assert upload_with_fallback(job, Uploads(1, 1, 3), lambda _: True, tmp_path / "scratch") == 3
+    assert not (job / FILES_ALONE_MARK).exists()
+
+
+def test_job_files_that_cant_be_copied_keep_the_server(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    job = make_job_with_trial(tmp_path)
+    (tmp_path / "scratch" / "large-job").mkdir(parents=True)
+    uploads = Uploads(1, 1)
+
+    assert upload_with_fallback(job, uploads, lambda _: True, tmp_path / "scratch") == 1
+    assert len(uploads.folders) == 2
+    assert "large-job: its job files could not be copied: [Errno 17]" in capsys.readouterr().out
+
+
+def test_job_files_that_changed_since_they_went_up_alone_keep_the_server(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    job = make_job_with_trial(tmp_path)
+    upload_with_fallback(job, Uploads(1, 1, 0), lambda _: True, tmp_path / "scratch")
+    capsys.readouterr()
+
+    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "again") == 0
+    (job / "result.json").write_text("made-up result.json after a resume")
+    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "again") == 1
+    assert capsys.readouterr().out == (
+        "halter-end-batch: large-job: its job files changed since they went up alone, and "
+        "Harbor Hub can't replace that archive, so the server is kept to copy them by hand\n"
+    )
+
+
+def test_the_command_uploads_a_refused_jobs_files_alone_and_deletes_the_server(
+    tmp_path: Path,
+    cloud_api: tuple[FakeCloud, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    fake, api = cloud_api
+    calls = fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
+    # The stand-in harbor refuses the job's own folder and takes the copy of its files.
+    (tmp_path / "bin" / "harbor").write_text(
+        f'#!/bin/sh\necho "$@" >> {calls}\ncase "$2" in */jobs/*) exit 1;; esac\nexit 0\n'
+    )
+    monkeypatch.setattr("halter_harness.end_batch.lacks_only_its_job_files", lambda _: True)
+    job = make_job_with_trial(tmp_path)
+
+    assert main([str(job.parent)]) == 0
+    uploaded = [line.split()[1] for line in calls.read_text().splitlines()]
+    assert uploaded[:2] == [str(job), str(job)]
+    assert Path(uploaded[2]).name == "large-job"
+    assert Path(uploaded[2]).parent.name.startswith("halter-job-files-")
+    assert not Path(uploaded[2]).exists()
+    assert [method for method, _, _ in fake.requests] == ["GET", "DELETE"]
+    assert "its archive holds only its job files" in capsys.readouterr().out
+
+
+def test_an_upload_killed_by_a_signal_keeps_the_server(tmp_path: Path):
+    job = make_job_with_trial(tmp_path)
+
+    uploads = Uploads(-9, -9)
+
+    assert upload_with_fallback(job, uploads, lambda _: False, tmp_path / "scratch") == -9
+    assert len(uploads.folders) == 2
+
+
+@pytest.mark.parametrize("unreadable", [False, True], ids=["torn", "unreadable"])
+def test_a_mark_that_cant_be_read_keeps_the_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: bool
+):
+    job = make_job_with_trial(tmp_path)
+    (job / FILES_ALONE_MARK).write_text("not json")
+    if unreadable:
+        read_text = Path.read_text
+
+        def refuse_the_mark(path: Path, *args: object, **kwargs: object) -> str:
+            if path.name == FILES_ALONE_MARK:
+                raise PermissionError(13, "Permission denied", str(path))
+            return read_text(path)
+
+        monkeypatch.setattr(Path, "read_text", refuse_the_mark)
+
+    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "scratch") == 1
+
+
+def test_a_mark_that_cant_be_written_keeps_the_server(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    job = make_job_with_trial(tmp_path)
+    (job / FILES_ALONE_MARK).mkdir()
+
+    assert upload_with_fallback(job, Uploads(1, 1, 0), lambda _: True, tmp_path / "scratch") == 1
+    assert "the mark of its upload could not be written" in capsys.readouterr().out
