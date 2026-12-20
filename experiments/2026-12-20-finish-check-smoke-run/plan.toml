@@ -13,7 +13,8 @@ The smoke run passes when all of these hold, and the screen waits for it:
   list;
 - every session record reads, and halter-failure-mix counts the run;
 - in each candidate session that ended as completed after a tool call ran, the record holds
-  exactly one guard message, and no baseline session holds one.
+  exactly one guard message, unless a turn, time or cost cap was reached first, since then the
+  check is skipped; no baseline session holds one.
 
 The notes give each session's turns, tokens and cost, and what each candidate session did after
 the guard message.
