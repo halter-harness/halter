@@ -7,7 +7,9 @@ what to run and what a good result looks like. Stop at the first step that does 
 ## Before the server
 
 1. The plan of every experiment in the batch is merged, and the start command is written down
-   in full. The server is ordered only after this, since it is billed by the hour.
+   in full: `scripts/run-batch.sh --hours N experiments/A [more]`, where N is about 1.5 times the
+   batch's expected hours, so a hung batch ends and deletes its server soon after. The server is
+   ordered only after this, since it is billed by the hour.
 2. The batch starts and ends outside the model host's peak hours. DeepSeek's peak is 01:00 to
    04:00 and 06:00 to 10:00 UTC, Monday to Friday. Weekends have none.
 3. The model key's balance covers the batch's expected spend, from its plans' notes. Write the
