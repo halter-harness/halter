@@ -40,4 +40,4 @@ Totals: 300 replies, 384 tool calls, 0.38 M output tokens, $0.68. 98.9% of input
 
 - The finish check works in a real run. After the guard message, 3 candidate sessions only read and ran checks, and 1 (valibot) changed files before it ended. It passed either way.
 - On pwntools the candidate checked its work twice and still ended with 72 of 73 tests passing. The check made it look, but it did not find the last failure.
-- The baseline's pwntools grader hung until its timeout, as in the pilot runs. That held the job open for 30 minutes after the last session ended. The screen keeps the task, and the timeout counts as a fail.
+- The baseline's pwntools grader hung until its timeout, as in the pilot runs. It ran for 30 minutes after its own session ended, and held the job open about 20 minutes after the last session ended. The screen keeps the task, and the timeout counts as a fail.
