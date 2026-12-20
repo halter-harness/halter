@@ -26,6 +26,26 @@ apt-get update -q
 apt-get install -y -q docker.io docker-compose-v2 docker-buildx tmux curl build-essential musl-tools
 systemctl enable --now docker
 
+# Each sandbox gets its own Docker networks. Docker's default pools hold only about 30, a job
+# with sealed sandboxes or networks left by a crash uses them up, and every trial after that fails
+# to start. Pools of /24 networks from 10.200.0.0/14 hold 1,024. Other daemon settings are kept.
+pools_changed="$(python3 - <<'EOF'
+import json, os
+path = "/etc/docker/daemon.json"
+settings = json.load(open(path)) if os.path.exists(path) else {}
+pools = [{"base": "10.200.0.0/14", "size": 24}]
+if settings.get("default-address-pools") != pools:
+    settings["default-address-pools"] = pools
+    with open(path + ".new", "w") as new:
+        json.dump(settings, new, indent=2)
+    os.replace(path + ".new", path)
+    print("changed")
+EOF
+)"
+if [ "$pools_changed" = changed ]; then
+  systemctl restart docker
+fi
+
 # Harbor seals a DeepSWE sandbox with nftables rules that need this module, and refuses to run
 # a sealed task where it is missing. Some cloud images keep it in the extra modules package.
 if ! modprobe nft_fib_inet; then
