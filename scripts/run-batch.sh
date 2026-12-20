@@ -15,8 +15,10 @@
 # doesn't hold yet. The jobs are planned here, so a plan that can't run is refused before anything
 # starts. Then the batch starts itself again as a systemd unit, so it keeps going when
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
-# Each job runs, then gets its one resume. Every 10 minutes a watch counts the running job, and
-# when two checks in a row find its setup broken it stops the batch and ends it. A comparison on the held-out split is a confirm: the
+# Each job runs, then gets its one resume, which also runs again the trials a crashed run cut
+# off. A crashed resume's cut-off trials are left for a person, and the watch counts them. Every
+# 10 minutes a watch counts the running job, and when two checks in a row find its setup broken
+# it stops the batch and ends it. A comparison on the held-out split is a confirm: the
 # batch also asks for the judge's Anthropic key, kept apart from the arms' keys, and once the
 # confirm's jobs end, halter-judge-passes reads their passing tries. Its verdicts go to the
 # experiment's folder and, as analysis.md, into each of the confirm's job folders, since that is a
@@ -315,7 +317,7 @@ run_judge() {
 
 run_batch() {
   cd "$repo/python"
-  local commands index command words job
+  local commands index command words job status started
   mapfile -t commands <"$commands_file"
   for index in "${!commands[@]}"; do
     command="${commands[$index]}"
@@ -339,10 +341,22 @@ run_batch() {
     echo "== ${words[*]}"
     # A job that fails as a whole is named and the batch goes on, since the jobs that did run
     # are still worth keeping and the server is billed by the hour.
-    uv run "${words[@]}" </dev/null || echo "== failed with status $?: $command"
+    status=0
+    started="$(date +%s)"
+    uv run "${words[@]}" </dev/null || status=$?
+    if [ "$status" -ne 0 ]; then
+      echo "== failed with status $status: $command"
+      # A run that dies part way can leave its sandboxes running and cuts off the trials it was
+      # running. The sandboxes go first, since nothing else runs beside the batch, so the job's
+      # resume, next and alone, runs those trials again once they are cleared.
+      if [ "${words[1]}" = run ]; then
+        docker ps --quiet | xargs --no-run-if-empty docker kill >/dev/null || true
+        uv run python -m halter_harness.cut_off_trials "$job" --since "$started" </dev/null || true
+      fi
+    fi
   done
   rm -f "$current_job"
-  local status=0
+  status=0
   (
     set -a
     . "$settings"
