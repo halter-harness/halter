@@ -3,7 +3,11 @@
 # server.
 #
 # Usage, as root on a server that scripts/server-setup.sh got ready:
-#   scripts/run-batch.sh experiments/<experiment folder> [more experiment folders]
+#   scripts/run-batch.sh --hours N experiments/<experiment folder> [more experiment folders]
+#
+# N is the most hours the batch may run once its builds and downloads are done. A deadline timer
+# then stops it and runs halter-end-batch, so a batch that hangs or keeps failing is not billed
+# for long. Give a little more than the batch should take.
 #
 # The experiments run one after another, in the order given. For a comparison it first builds each Halter commit the plan names as a static binary, downloads
 # the datasets of its split file, asks for each model key its profiles read that this server
@@ -30,9 +34,7 @@ jobs="$repo/jobs"
 commands_file="$repo/job-files/batch-commands.txt"
 builds="$repo/builds"
 datasets="$repo/datasets"
-# Hours each experiment adds to the deadline: longer than one experiment should take, so the
-# timer only fires when a batch hangs.
-deadline_hours_per_experiment=40
+usage="Usage: $0 --hours N experiments/<experiment folder> [more experiment folders]"
 
 export PATH="/root/.local/bin:/root/.cargo/bin:$PATH"
 
@@ -210,10 +212,13 @@ set_key_search() {
 # single quotes leave $0 and $@ for the inner shell.
 stop_then_end='systemctl stop halter-batch; docker ps --quiet | xargs --no-run-if-empty docker kill >/dev/null; exec "$0" "$@"'
 
+# A batch started again after a failed start keeps the deadline its first start set.
 start_batch() {
-  if ! systemctl is-active --quiet halter-deadline.timer; then
-    systemd-run --collect --unit halter-deadline --setenv=HOME=/root \
-      --on-active="$((deadline_hours_per_experiment * $#))h" \
+  local hours="$1"
+  if systemctl is-active --quiet halter-deadline.timer; then
+    echo "The deadline set by an earlier start stays: $(systemctl list-timers --no-legend halter-deadline.timer)"
+  else
+    systemd-run --collect --unit halter-deadline --setenv=HOME=/root --on-active="${hours}h" \
       --property=EnvironmentFile="$settings" /bin/sh -c "$stop_then_end" \
       "$end_batch" "${key_search[@]}" "$jobs"
   fi
@@ -305,18 +310,25 @@ if [ "${HALTER_BATCH_UNIT:-}" = 1 ]; then
   run_batch
   exit
 fi
+if [ "${1:-}" != --hours ] || ! [[ "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "$usage" >&2
+  echo "N is the batch's limit in whole hours, such as --hours 12" >&2
+  exit 1
+fi
+hours="$2"
+shift 2
 experiments=()
 for folder in "$@"; do
   if [ ! -d "$folder" ]; then
-    echo "Usage: $0 experiments/<experiment folder> [more experiment folders]" >&2
+    echo "$usage" >&2
     exit 1
   fi
   experiments+=("$(realpath "$folder")")
 done
 if [ "${#experiments[@]}" -eq 0 ]; then
-  echo "Usage: $0 experiments/<experiment folder> [more experiment folders]" >&2
+  echo "$usage" >&2
   exit 1
 fi
 plan_batch "${experiments[@]}"
 set_key_search
-start_batch "${experiments[@]}"
+start_batch "$hours"
