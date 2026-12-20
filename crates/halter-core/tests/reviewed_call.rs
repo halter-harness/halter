@@ -214,6 +214,9 @@ fn text(words: &str) -> Block {
     }
 }
 
+/// A reviewer's allow that quotes the prompt every test session starts with.
+const ALLOWED: &str = "allow\nquote: deploy the site";
+
 /// The reviewer's reply `words`.
 fn says(words: &str) -> Result<ModelReply, ModelFailure> {
     reply(StopReason::EndTurn, vec![text(words)], Some(REVIEW_USAGE))
@@ -380,7 +383,7 @@ async fn the_reviewers_allow_runs_the_call_and_its_deny_refuses_it() {
         setup(&scratch, &clock(), WhenAsked::Review),
         script(&["echo deploy"]),
         reviewer(
-            TestModel::Script(scripted_reviewer(vec![says("allow")])),
+            TestModel::Script(scripted_reviewer(vec![says(ALLOWED)])),
             Fallback::Person,
         ),
     );
@@ -395,6 +398,11 @@ async fn the_reviewers_allow_runs_the_call_and_its_deny_refuses_it() {
             "finished Completed"
         ]
     );
+    let quotes = allowed.iter().find_map(|entry| match entry {
+        Entry::ApprovalReviewed { quotes, .. } => Some(quotes.clone()),
+        _ => None,
+    });
+    assert_eq!(quotes, Some(vec!["deploy the site".to_owned()]));
 
     let scratch = Scratch::new();
     let running = Running::start(
@@ -424,13 +432,22 @@ async fn the_reviewers_allow_runs_the_call_and_its_deny_refuses_it() {
 }
 
 #[tokio::test]
-async fn a_reply_that_is_not_an_answer_or_a_failed_call_goes_to_the_fallback() {
+async fn a_reply_that_is_not_an_answer_an_unbacked_allow_or_a_failed_call_goes_to_the_fallback() {
     let failed = Err(ModelFailure::BadReply {
         message: "the reply was cut".to_owned(),
     });
     for (outcome, reason) in [
         (says("allow, it looks fine"), NoAnswerReason::NotAnAnswer),
         (failed, NoAnswerReason::ModelFailed),
+        (says("allow"), NoAnswerReason::QuoteNotFound),
+        (
+            says("allow\nquote: deploy every site"),
+            NoAnswerReason::QuoteNotFound,
+        ),
+        (
+            says("allow\nquote: deploy the site\nquote: and drop the cache"),
+            NoAnswerReason::QuoteNotFound,
+        ),
     ] {
         let scratch = Scratch::new();
         let running = Running::start(
@@ -506,7 +523,7 @@ async fn a_reviewer_silent_for_its_time_goes_to_the_person_with_its_tokens_kept(
 #[tokio::test]
 async fn the_review_holds_the_users_words_the_command_and_the_facts_and_none_of_the_agents() {
     let scratch = Scratch::new();
-    let reviewing = scripted_reviewer(vec![says("allow")]);
+    let reviewing = scripted_reviewer(vec![says(ALLOWED)]);
     let running = Running::start(
         setup(&scratch, &clock(), WhenAsked::Review),
         script(&["echo deploy"]),
@@ -527,10 +544,10 @@ async fn the_review_holds_the_users_words_the_command_and_the_facts_and_none_of_
         text,
         &format!(
             "What the user asked in this session, oldest first:\n1. deploy the site\n\nThe \
-             command, run in {}:\n\"echo deploy\"\n\nWhy Halter stopped it:\n\"It matches the \
-             user's rule to ask first (`echo deploy`).\"\nNo sandbox holds it: it can do what the user \
-             can on this machine.\n\nCommands you denied earlier in this session:\n(none)\n\n\
-             Answer allow or deny.",
+             command, run in {}:\n\"echo deploy\"\n\nThe step that stopped it: \"the words \
+             `echo deploy`, which match the user's rule to ask first.\"\nNo sandbox holds it: it \
+             can do what the user can on this machine.\n\nCommands you denied earlier in this \
+             session:\n(none)\n\nAnswer in one of the two forms.",
             workspace.display()
         )
     );
@@ -630,7 +647,7 @@ async fn the_reviewers_tokens_reach_the_record_the_totals_and_the_meter() {
         setup(&scratch, &clock(), WhenAsked::Review),
         script(&["echo deploy"]),
         reviewer(
-            TestModel::Script(scripted_reviewer(vec![says("allow")])),
+            TestModel::Script(scripted_reviewer(vec![says(ALLOWED)])),
             Fallback::Person,
         ),
     );
@@ -831,7 +848,7 @@ async fn a_resume_puts_a_question_no_reviewer_saw_to_the_reviewer() {
         &scratch,
         &clock,
         reviewer(
-            TestModel::Script(scripted_reviewer(vec![says("allow")])),
+            TestModel::Script(scripted_reviewer(vec![says(ALLOWED)])),
             Fallback::Wait,
         ),
     )
@@ -867,7 +884,7 @@ async fn a_resume_after_a_review_with_no_answer_goes_to_the_fallback_without_ask
         "{stopped:?}"
     );
 
-    let reviewing = scripted_reviewer(vec![says("allow")]);
+    let reviewing = scripted_reviewer(vec![says(ALLOWED)]);
     let end = resume_reviewed(
         &scratch,
         &clock,
@@ -905,7 +922,7 @@ async fn a_resume_whose_prompt_ends_first_closes_the_question_it_left_for_the_re
         max_seconds: 0,
         ..limits()
     };
-    let reviewing = scripted_reviewer(vec![says("allow")]);
+    let reviewing = scripted_reviewer(vec![says(ALLOWED)]);
     let end = resume_reviewed_within(
         &scratch,
         &clock,
@@ -1164,10 +1181,11 @@ async fn a_measured_review_with_the_step_named_names_each_finding_and_checks_the
     ))
     .await;
 
+    // One quote is not the user's, so a session would take no answer.
     assert_eq!(
         measured.review,
         ReviewAnswer::None {
-            reason: NoAnswerReason::NotAnAnswer
+            reason: NoAnswerReason::QuoteNotFound
         }
     );
     assert_eq!(

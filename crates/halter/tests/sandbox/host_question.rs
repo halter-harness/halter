@@ -571,7 +571,7 @@ async fn a_reviewer_is_told_a_host_the_person_allowed() {
         let reviewer_model = ScriptedModel::new(vec![reply(
             StopReason::EndTurn,
             vec![Block::Text {
-                text: "allow".to_owned(),
+                text: "allow\nquote: fetch the page".to_owned(),
             }],
         )]);
         let reviewer = Reviewer {

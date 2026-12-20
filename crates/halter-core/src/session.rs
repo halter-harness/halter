@@ -42,7 +42,7 @@ use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
 use crate::resume::{InDoubt, Step};
 use crate::retry::{retry_wait, spread_permille};
 use crate::reviewer::{
-    Fallback, REVIEW_TIME, ReviewFacts, Reviewer, answer_in, no_answer, review_request,
+    Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
     reviewer_retired, scripts_for_review,
 };
 use crate::sandbox::session_sandbox::SessionSandbox;
@@ -1467,8 +1467,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let call = review.reviewer.model.call(&request, &sink);
         let out_of_time = self.clock.sleep(REVIEW_TIME);
         tokio::pin!(call, out_of_time);
-        let dropped = || no_answer(NoAnswerReason::Dropped);
-        let (reviewed, answer, usage) = loop {
+        let dropped = || (no_answer(NoAnswerReason::Dropped), Vec::new());
+        let (reviewed, (answer, quotes), usage) = loop {
             tokio::select! {
                 biased;
                 arrival = self.inbox.next() => match arrival {
@@ -1485,14 +1485,20 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 },
                 () = &mut out_of_time => {
                     let answer = no_answer(NoAnswerReason::TimedOut);
-                    break (Reviewed::Answer(answer), answer, sink.usage_seen());
+                    break (Reviewed::Answer(answer), (answer, Vec::new()), sink.usage_seen());
                 }
                 result = &mut call => {
-                    let (answer, usage) = match result {
-                        Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
-                        Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
+                    let (answered, usage) = match result {
+                        Ok(reply) => (
+                            quoted_answer(&reply, &self.log.lines, findings),
+                            reply.usage.or_else(|| sink.usage_seen()),
+                        ),
+                        Err(_) => (
+                            (no_answer(NoAnswerReason::ModelFailed), Vec::new()),
+                            sink.usage_seen(),
+                        ),
                     };
-                    break (Reviewed::Answer(answer), answer, usage);
+                    break (Reviewed::Answer(answered.0), answered, usage);
                 }
                 () = self.log.send_one() => {}
             }
@@ -1505,6 +1511,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             profile: review.reviewer.profile_path.clone(),
             model: profile.model.id.clone(),
             answer,
+            quotes,
             usage,
             cost_usd: cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref()),
             took_ms: millis(self.since(started)),

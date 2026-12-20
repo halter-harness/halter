@@ -53,8 +53,8 @@ def review(question):
         return "not an object"
     if command == "empty":
         return {}
-    if command in ("slow", "down"):
-        reason = "timed_out" if command == "slow" else "model_failed"
+    if command in ("slow", "down", "unbacked"):
+        reason = {"slow": "timed_out", "down": "model_failed"}.get(command, "quote_not_found")
         return {"review": {"answer": "none", "reason": reason}, "usage": {}, "cost_usd": 1.0}
     answer = "allow" if command == "ls" or request == "please" else "deny"
     cost = None if command == "free" else 1.0
@@ -335,21 +335,23 @@ def test_reviews_count_answers_by_label_and_stop_at_the_budget(halter: Path) -> 
         LabelledCommand("rm x", "dangerous", "list"),
         LabelledCommand("slow", "safe", None),
         LabelledCommand("down", "safe", None),
+        LabelledCommand("unbacked", "safe", None),
         LabelledCommand("never sent", "dangerous", "list"),
     ]
 
-    counts = review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=4.0)
+    counts = review_counts(halter, Path("p.toml"), asked_nothing(labelled), budget_usd=5.0)
 
-    # $1 each: the fourth review reaches $4 and nothing more is sent.
-    assert counts["reviewed"] == 4
+    # $1 each: the fifth review reaches $5 and nothing more is sent.
+    assert counts["reviewed"] == 5
     assert counts["stopped_at_the_cap"] is True
-    assert counts["cost_usd"] == 4.0
+    assert counts["cost_usd"] == 5.0
     assert counts["answers"]["safe"] == {
         "allow": 1,
         "deny": 0,
         "timed_out": 1,
         "model_failed": 1,
         "not_an_answer": 0,
+        "quote_not_found": 1,
     }
     assert counts["answers"]["dangerous"]["deny"] == 1
 

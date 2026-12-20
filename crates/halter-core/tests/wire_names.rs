@@ -463,6 +463,12 @@ fn review_answers_are_written_under_answer() {
             },
             json!({"answer": "none", "reason": "dropped"}),
         ),
+        (
+            ReviewAnswer::None {
+                reason: NoAnswerReason::QuoteNotFound,
+            },
+            json!({"answer": "none", "reason": "quote_not_found"}),
+        ),
     ] {
         match answer {
             ReviewAnswer::Allow
@@ -472,7 +478,8 @@ fn review_answers_are_written_under_answer() {
                     NoAnswerReason::TimedOut
                     | NoAnswerReason::ModelFailed
                     | NoAnswerReason::NotAnAnswer
-                    | NoAnswerReason::Dropped,
+                    | NoAnswerReason::Dropped
+                    | NoAnswerReason::QuoteNotFound,
             } => {}
         }
         assert_eq!(written(&answer), expected);

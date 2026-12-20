@@ -369,6 +369,13 @@
           "description": "The reviewer's profile file.",
           "type": "string"
         },
+        "quotes": {
+          "description": "The user's words an allow quoted, as the reviewer gave them. Empty for any other\nanswer.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "took_ms": {
           "description": "How long the review took.",
           "type": "integer",
@@ -1928,6 +1935,11 @@
           "description": "The reply was neither allow nor deny.",
           "type": "string",
           "const": "not_an_answer"
+        },
+        {
+          "description": "The reply allowed with no quote, or with a quote that is not in the user's words.",
+          "type": "string",
+          "const": "quote_not_found"
         },
         {
           "description": "The review was dropped before it ended: the prompt was stopped, or the person answered\nfirst.",

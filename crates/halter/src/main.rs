@@ -162,13 +162,13 @@ struct ReviewVerdictsArgs {
     /// The reviewer's instructions, in place of Halter's own.
     #[arg(long, value_name = "FILE")]
     instructions: Option<PathBuf>,
-    /// How the request says why Halter stopped the command. Naming the step asks for an
-    /// answer form Halter's own instructions don't give, so it needs `--instructions`.
+    /// How the request says why Halter stopped the command. A reason asks for a one-word answer
+    /// Halter's own instructions don't give, so it needs `--instructions`.
     #[arg(
         long,
         value_enum,
-        default_value = "reason",
-        requires_if("step-named", "instructions")
+        default_value = "step-named",
+        requires_if("reason", "instructions")
     )]
     request_form: review_verdicts::RequestFormChoice,
 }

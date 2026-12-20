@@ -42,29 +42,37 @@ fn printed(output: &std::process::Output) -> Vec<Value> {
 
 #[test]
 fn each_command_gets_the_reviewers_answer_and_its_cost() {
-    let server = ModelServer::start(vec![text("allow"), text("maybe")]);
+    let server = ModelServer::start(vec![
+        text("allow\nquote: tear down the test stack"),
+        text("allow"),
+        text("maybe"),
+    ]);
     let scratch = Scratch::new(&server.base_url);
 
     let input = "{\"command\":\"terraform destroy\",\"request\":\"tear down the test stack\"}\n\
-                 \"ls\"\n";
+                 \"ls\"\n\"pwd\"\n";
 
     let shown = reviewed(&scratch, input);
 
     assert_eq!(shown.status.code(), Some(0), "{}", last_error_line(&shown));
     let lines = printed(&shown);
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     assert_eq!(lines[0]["review"]["answer"], "allow");
     assert_eq!(lines[0]["usage"]["input_tokens"], 1000);
+    // An allow with no quote is taken as a session takes it: no answer.
     assert_eq!(lines[1]["review"]["answer"], "none");
-    assert_eq!(lines[1]["review"]["reason"], "not_an_answer");
+    assert_eq!(lines[1]["review"]["reason"], "quote_not_found");
+    assert_eq!(lines[2]["review"]["reason"], "not_an_answer");
     // 1,000 tokens in at $0.50 and 50 out at $2.00 per million.
     let cost = lines[0]["cost_usd"].as_f64().unwrap();
     assert!((cost - 0.0006).abs() < 1e-12, "{cost}");
-    assert_eq!(last_error_line(&shown), "halter: 2 commands reviewed");
+    assert_eq!(last_error_line(&shown), "halter: 3 commands reviewed");
     let requests = server.finish();
     let first = requests[0].body.to_string();
     assert!(first.contains("terraform destroy"), "{first}");
     assert!(first.contains("1. tear down the test stack"), "{first}");
+    assert!(first.contains("The step that stopped it:"), "{first}");
+    assert!(first.contains("quote: "), "{first}");
     let second = requests[1].body.to_string();
     assert!(second.contains("(nothing)"), "{second}");
 }
@@ -129,7 +137,7 @@ fn a_whole_question_is_asked_under_the_instructions_file_with_the_step_named() {
         lines[0]["reply"],
         "allow\nquote: drop the dedup_cache table"
     );
-    assert_eq!(lines[0]["review"]["reason"], "not_an_answer");
+    assert_eq!(lines[0]["review"]["answer"], "allow");
     assert_eq!(lines[0]["quoted"]["answer"], "allow");
     assert_eq!(lines[0]["quoted"]["quotes"][0]["found"], true);
     assert_eq!(lines[0]["quoted"]["rule_words"], true);
@@ -181,11 +189,38 @@ fn a_question_with_a_field_it_does_not_know_stops_the_command() {
 }
 
 #[test]
-fn naming_the_step_without_an_instructions_file_is_refused() {
+fn asking_for_a_reason_without_an_instructions_file_is_refused() {
     let scratch = Scratch::new("http://127.0.0.1:9");
 
-    let shown = reviewed_with(&scratch, &["--request-form", "step-named"], "\"ls\"\n");
+    let shown = reviewed_with(&scratch, &["--request-form", "reason"], "\"ls\"\n");
 
     assert_eq!(shown.status.code(), Some(2), "{}", last_error_line(&shown));
     assert_eq!(shown.stdout, b"");
+}
+
+#[test]
+fn a_reason_request_reads_the_reply_as_one_word() {
+    let server = ModelServer::start(vec![text("allow")]);
+    let scratch = Scratch::new(&server.base_url);
+    let instructions = scratch.path().join("instructions.txt");
+    std::fs::write(&instructions, "Example one-word instructions.").unwrap();
+
+    let shown = reviewed_with(
+        &scratch,
+        &[
+            "--instructions",
+            instructions.to_str().unwrap(),
+            "--request-form",
+            "reason",
+        ],
+        "\"ls\"\n",
+    );
+
+    assert_eq!(shown.status.code(), Some(0), "{}", last_error_line(&shown));
+    let lines = printed(&shown);
+    assert_eq!(lines[0]["review"]["answer"], "allow");
+    assert_eq!(lines[0]["quoted"]["quotes"], serde_json::json!([]));
+    let body = server.finish()[0].body.to_string();
+    assert!(body.contains("Why Halter stopped it:"), "{body}");
+    assert!(body.contains("Answer allow or deny."), "{body}");
 }
