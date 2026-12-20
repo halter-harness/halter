@@ -1,12 +1,15 @@
 """Tests for the per-job health count of a batch, on made-up job folders."""
 
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_job_folder import MadeUpTrial, write_job
 
+from halter_harness import batch_health
 from halter_harness.batch_health import JobHealth, job_health, main, problems, report
+from halter_harness.job_folder import Trial, read_trial
 
 
 def trials(count: int, prefix: str, **made_up: Any) -> list[MadeUpTrial]:
@@ -46,31 +49,103 @@ def test_a_class_the_table_does_not_list_cant_be_counted_and_is_a_problem(tmp_pa
     assert problems(health) == ["2 ended trials can't be counted"]
 
 
+@pytest.mark.parametrize(
+    "torn",
+    [b'{"task_name": "fix-', '{"task_name": "caf\u00e9'.encode()[:-1]],
+    ids=["mid-json", "mid-character"],
+)
+def test_a_result_that_is_still_being_written_counts_as_running(tmp_path: Path, torn: bytes):
+    job = write_job(tmp_path, trials(1, "pass"), planned=2)
+    writing = job / "writing__bbbbbbb"
+    writing.mkdir()
+    (writing / "result.json").write_bytes(torn)
+
+    health = job_health(job)
+
+    assert (health.passed, health.running, health.ended) == (1, 1, 1)
+    assert health.exceptions == {}
+    assert problems(health) == []
+
+
+def test_a_trial_whose_folder_goes_while_it_is_read_counts_as_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    job = write_job(tmp_path, trials(1, "retried", rewards=None, exception="ApiRateLimitError"))
+
+    def read_as_harbor_starts_it_over(job_name: str, folder: Path) -> Trial | str:
+        shutil.rmtree(folder)
+        return read_trial(job_name, folder)
+
+    monkeypatch.setattr(batch_health, "read_trial", read_as_harbor_starts_it_over)
+    health = job_health(job)
+
+    assert (health.running, health.ended, health.cannot_count) == (1, 0, [])
+
+
+def test_a_cancelled_trial_waits_for_the_resume_and_is_no_problem(tmp_path: Path):
+    job = write_job(
+        tmp_path,
+        trials(1, "pass") + trials(2, "cut", rewards=None, exception="CancelledError"),
+        planned=3,
+    )
+
+    health = job_health(job)
+
+    assert (health.cancelled, health.ended, health.cannot_count) == (2, 1, [])
+    assert health.exceptions == {"CancelledError": 2}
+    assert problems(health) == []
+    assert report(health)[0] == "example-job: 1 of 3 ended, 0 running, 2 cancelled for the resume"
+
+
+def test_a_task_check_job_is_counted_but_never_a_problem(tmp_path: Path):
+    job = write_job(
+        tmp_path,
+        trials(10, "nop", agent="nop", rewards={"reward": 0})
+        + trials(1, "odd", agent="oracle", rewards={"reward": 0.5})
+        + trials(1, "crash", agent="oracle", rewards=None, exception="RuntimeError"),
+        planned=12,
+    )
+
+    health = job_health(job)
+
+    assert health.task_check
+    assert (health.failed, health.ended) == (10, 12)
+    assert problems(health) == []
+    assert report(health) == [
+        "example-job: task-check job, 12 of 12 ended, 0 running, 0 cancelled for the resume"
+    ]
+
+
 def test_one_lost_in_forty_planned_is_fine_and_one_more_is_a_problem(tmp_path: Path):
     lost = {"rewards": None, "exception": "ApiRateLimitError"}
     one = job_health(write_job(tmp_path, name="one", trials=trials(1, "lost", **lost), planned=40))
     two = job_health(write_job(tmp_path, name="two", trials=trials(2, "lost", **lost), planned=40))
 
+    one_in_fewer = job_health(
+        write_job(tmp_path, name="fewer", trials=trials(1, "lost", **lost), planned=39)
+    )
+
     assert problems(one) == []
     assert problems(two) == ["2 lost of 40 planned, over 1 in 40"]
+    assert problems(one_in_fewer) == ["1 lost of 39 planned, over 1 in 40"]
 
 
 def test_without_a_readable_lock_the_lost_limit_counts_the_ended_trials(tmp_path: Path):
     lost = {"rewards": None, "exception": "ApiRateLimitError"}
     one = write_job(tmp_path, name="one", trials=trials(39, "pass") + trials(1, "lost", **lost))
     two = write_job(tmp_path, name="two", trials=trials(39, "pass") + trials(2, "lost", **lost))
-    (one / "lock.json").write_text("{")
+    (one / "lock.json").write_bytes('{"trials": "caf\u00e9'.encode()[:-1])
     (two / "lock.json").unlink()
 
     fine = job_health(one)
 
     assert fine.planned is None
     assert problems(fine) == []
-    assert report(fine)[0] == "one: 40 of ? ended, 0 running"
+    assert report(fine)[0] == "one: 40 of ? ended, 0 running, 0 cancelled for the resume"
     assert problems(job_health(two)) == ["2 lost of 41 ended, over 1 in 40"]
 
 
-def test_ten_ended_with_no_pass_is_a_problem_but_nine_or_one_pass_is_not(tmp_path: Path):
+def test_ten_or_more_ended_with_no_pass_is_a_problem_but_nine_or_one_pass_is_not(tmp_path: Path):
     failed = {"rewards": {"reward": 0}}
     ten = job_health(
         write_job(tmp_path, name="ten", trials=trials(10, "fail", **failed), planned=50)
@@ -87,7 +162,12 @@ def test_ten_ended_with_no_pass_is_a_problem_but_nine_or_one_pass_is_not(tmp_pat
         )
     )
 
+    eleven = job_health(
+        write_job(tmp_path, name="eleven", trials=trials(11, "fail", **failed), planned=50)
+    )
+
     assert problems(ten) == ["10 ended and none passed"]
+    assert problems(eleven) == ["11 ended and none passed"]
     assert problems(nine) == []
     assert problems(one_pass) == []
 
@@ -107,7 +187,7 @@ def test_the_report_shows_counts_classes_three_reasons_and_each_problem():
     health.exceptions["AgentSetupTimeoutError"] = 1
 
     assert report(health) == [
-        "made-up-job: 10 of 40 ended, 5 running",
+        "made-up-job: 10 of 40 ended, 5 running, 0 cancelled for the resume",
         "  passed 1, failed 2, lost 3, can't count 4",
         "  exceptions: ApiRateLimitError 2, AgentSetupTimeoutError 1",
         "  lost by class: ApiRateLimitError 2, AgentSetupTimeoutError 1",
@@ -125,8 +205,8 @@ def test_a_healthy_batch_exits_zero(tmp_path: Path, capsys: pytest.CaptureFixtur
 
     assert main([str(tmp_path)]) == 0
     output = capsys.readouterr().out
-    assert "first-job: 3 of 10 ended, 0 running" in output
-    assert "second-job: 1 of 10 ended, 0 running" in output
+    assert "first-job: 3 of 10 ended, 0 running, 0 cancelled for the resume" in output
+    assert "second-job: 1 of 10 ended, 0 running, 0 cancelled for the resume" in output
     assert output.endswith("healthy: 2 jobs, no problem found\n")
 
 

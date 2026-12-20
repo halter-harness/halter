@@ -3,13 +3,17 @@
 For each job folder it counts the trials that ended and how each counts by the eval tool's own
 table: passed, failed, lost, or one the table can't count. It also counts every exception class
 Harbor recorded, since a session that ends at once is graded as a fail and looks healthy
-otherwise. A job is a problem when:
+otherwise. A trial whose result can't be read yet is still running, and one cancelled when its
+job stopped waits for the job's resume. A comparison job is a problem when:
 
 - any ended trial can't be counted, such as a class the table does not list;
 - more than 1 in 40 of its planned trials were lost, or of its ended ones while its lock can't
   be read. A run is void past 1 in 20 of one arm's tries, and both arms share a job, so 1 in 40
   of the job is that limit if every lost try falls in the same arm;
 - 10 or more trials ended and none passed.
+
+A task-check job is shown with its counts and never a problem, since any reward or class is an
+outcome of the check.
 """
 
 import argparse
@@ -19,12 +23,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from halter_harness.job_folder import (
-    RESULT_FILENAME,
-    planned_trial_count,
-    read_trial,
-    trial_exception_class,
-)
+from halter_harness.error_classes import COUNTED_FOR_CLASS, Counted
+from halter_harness.job_files import CHECK_AGENTS
+from halter_harness.job_folder import planned_trial_count, read_trial, trial_end
 
 # One lost try in this many planned trials is the most a job can hold and stay clear of the void.
 LOST_ONE_IN = 40
@@ -41,6 +42,8 @@ class JobHealth:
     name: str
     planned: int | None
     running: int = 0
+    cancelled: int = 0
+    task_check: bool = False
     passed: int = 0
     failed: int = 0
     lost: Counter[str] = field(default_factory=Counter)
@@ -60,29 +63,43 @@ def job_health(folder: Path) -> JobHealth:
         # Harbor keeps its own state in dot folders and never names a trial so.
         if not trial_folder.is_dir() or trial_folder.name.startswith("."):
             continue
-        if not (trial_folder / RESULT_FILENAME).is_file():
+        end = trial_end(trial_folder)
+        if end is None:
             health.running += 1
             continue
-        # Counted for every ended trial, those the table can't count included, since an unlisted
-        # class is the one most worth seeing.
-        exception_class = trial_exception_class(trial_folder)
-        if exception_class is not None:
-            health.exceptions[exception_class] += 1
-        trial = read_trial(folder.name, trial_folder)
-        if isinstance(trial, str):
-            health.cannot_count.append(trial)
-        elif trial.lost_class is not None:
-            health.lost[trial.lost_class] += 1
-        elif trial.reward == 1:
-            health.passed += 1
-        else:
-            health.failed += 1
+        if end.agent_name in CHECK_AGENTS:
+            health.task_check = True
+        if end.exception_class is not None:
+            health.exceptions[end.exception_class] += 1
+            if COUNTED_FOR_CLASS.get(end.exception_class) is Counted.UNFINISHED:
+                health.cancelled += 1
+                continue
+        _count_ended(health, folder.name, trial_folder)
     return health
+
+
+def _count_ended(health: JobHealth, job_name: str, trial_folder: Path) -> None:
+    """Count one ended trial as passed, failed, lost, or one that can't be counted."""
+    trial = read_trial(job_name, trial_folder)
+    if isinstance(trial, str):
+        # A result read a moment ago that is gone or torn now belongs to a trial starting over.
+        if trial_end(trial_folder) is None:
+            health.running += 1
+        else:
+            health.cannot_count.append(trial)
+    elif trial.lost_class is not None:
+        health.lost[trial.lost_class] += 1
+    elif trial.reward == 1:
+        health.passed += 1
+    else:
+        health.failed += 1
 
 
 def problems(health: JobHealth) -> list[str]:
     """Why a job needs a look now, or nothing when it is going as a run should."""
     found: list[str] = []
+    if health.task_check:
+        return found
     if health.cannot_count:
         found.append(f"{len(health.cannot_count)} ended trials can't be counted")
     lost = health.lost.total()
@@ -100,8 +117,14 @@ def problems(health: JobHealth) -> list[str]:
 def report(health: JobHealth) -> list[str]:
     """The lines that show one job's counts and its problems."""
     planned = "?" if health.planned is None else str(health.planned)
+    if health.task_check:
+        return [
+            f"{health.name}: task-check job, {health.ended} of {planned} ended, "
+            f"{health.running} running, {health.cancelled} cancelled for the resume"
+        ]
     lines = [
-        f"{health.name}: {health.ended} of {planned} ended, {health.running} running",
+        f"{health.name}: {health.ended} of {planned} ended, {health.running} running, "
+        f"{health.cancelled} cancelled for the resume",
         f"  passed {health.passed}, failed {health.failed}, lost {health.lost.total()}, "
         f"can't count {len(health.cannot_count)}",
     ]
