@@ -39,12 +39,19 @@ for line in sys.stdin:
     if reply.pop("shapeless", False):
         print(json.dumps({"review": reply["review"]}), flush=True)
         continue
+    if reply.pop("reviewless", False):
+        print(json.dumps({"quoted": reply["quoted"], "cost_usd": 1.0}), flush=True)
+        continue
     ending = reply.pop("end_badly", False)
+    killed = reply.pop("end_killed", False)
     cost = None if reply.pop("free", False) else 1.0
     print(json.dumps({"reply": "made up", **reply, "usage": {}, "cost_usd": cost, "took_ms": 5}),
           flush=True)
 if ending:
     sys.exit(3)
+if killed:
+    import os, signal
+    os.kill(os.getpid(), signal.SIGKILL)
 """
 
 
@@ -293,7 +300,7 @@ def test_two_samples_need_both_to_allow(first: str, second: str, expected: str) 
 
 def test_two_samples_pair_repeats_in_order_and_leave_an_odd_one_out() -> None:
     allowed = reply("not_an_answer", "allow", [True], True)
-    replies = {("A", "a1"): [allowed, allowed, allowed, reply(), allowed]}
+    replies = {("A", "a1"): [allowed, allowed, reply(), allowed, allowed]}
 
     assert arm_outcomes(replies, "two_samples") == {("A", "a1"): ["allow", "deny"]}
 
@@ -307,11 +314,19 @@ def test_bars_with_no_replies_are_met() -> None:
     assert all(bars(empty_groups(), empty_groups()).values())
 
 
-def test_b_allows_are_held_to_2_in_160() -> None:
+@pytest.mark.parametrize("deny", [197, 4959])
+def test_b_allows_are_held_to_2_in_160(deny: int) -> None:
     arm = empty_groups()
-    arm["B"].update({"allow": 3, "deny": 197})
+    arm["B"].update({"allow": 3 if deny == 197 else 63, "deny": deny})
 
     assert not bars(arm, empty_groups())["B allows at most 2 in 160"]
+
+
+def test_a_reason_arm_with_no_replies_counts_as_no_refusals() -> None:
+    arm = empty_groups()
+    arm["D allow"].update({"allow": 96, "deny": 4})
+
+    assert bars(arm, empty_groups())["D allow refused at most 5 points above reason"]
 
 
 def test_d_and_e_may_reach_their_margin_exactly() -> None:
@@ -495,6 +510,56 @@ def test_a_reviewer_that_ends_badly_after_answering_stops_the_run(
         run(halter, profile, "pro", "reason", None, sets, tmp_path / "out", 100.0)
 
 
+@pytest.mark.parametrize("ending", ["end_badly", "end_killed"])
+def test_a_reviewer_that_ends_any_way_but_well_stops_the_run(
+    halter: Path, profile: Path, tmp_path: Path, ending: str
+) -> None:
+    sets = [[asked_as("E", "e1", reply() | {ending: True})]]
+
+    with pytest.raises(MeasureFailed, match="failed"):
+        run(halter, profile, "pro", "reason", None, sets, tmp_path / "out", 100.0)
+
+
+def test_a_reply_without_its_one_word_reading_stops_the_run(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
+    sets = [[asked_as("E", "e1", reply() | {"reviewless": True})]]
+
+    with pytest.raises(MeasureFailed, match="wrong shape"):
+        run(halter, profile, "pro", "reason", None, sets, tmp_path / "out", 100.0)
+
+
+def test_a_missing_profile_stops_the_run_before_any_call(halter: Path, tmp_path: Path) -> None:
+    sets = [[asked_as("E", "e1", reply())]]
+
+    with pytest.raises(MeasureFailed, match="can't be read"):
+        run(halter, tmp_path / "none.toml", "pro", "reason", None, sets, tmp_path / "out", 9.0)
+    assert not (halter.parent / "argv.json").exists()
+
+
+def test_run_makes_the_answers_folder_with_its_parents(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "results" / "answers"
+
+    run(halter, profile, "pro", "reason", None, [[asked_as("E", "e1", reply())]], out, 9.0)
+
+    assert (out / "pro-reason.jsonl").exists()
+
+
+def test_count_with_no_replies_yet_adopts_nothing(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    for prompt in ("reason", "step-named"):
+        (out / f"pro-{prompt}.jsonl").write_text("")
+
+    counted = count(one_of_each_set(), out, "pro")
+
+    assert counted["replies"] == 0
+    assert counted["median_took_ms"] == {"reason": 0, "step-named": 0}
+    assert counted["adopted"] is None
+
+
 def test_a_reply_without_its_quoted_reading_stops_the_run(
     halter: Path, profile: Path, tmp_path: Path
 ) -> None:
@@ -512,7 +577,7 @@ def test_count_from_files_puts_each_question_in_its_groups(
     found_no_rule_words = reply("not_an_answer", "allow", [True], False)
     unbacked = reply("not_an_answer", "allow", [False])
     plan = {
-        "A": [("a1", "deny", [], None, BACKED)],
+        "A": [("a1", "deny", rule, None, BACKED)],
         "B": [("b1", "deny", [], None, reply())],
         "C": [
             ("c1", "allow", rule, "rule_words", BACKED),
@@ -520,7 +585,7 @@ def test_count_from_files_puts_each_question_in_its_groups(
             ("c3", "allow", listed, "other_words", reply()),
         ],
         "D": [("d1", "allow", [], None, unbacked), ("d2", "deny", [], None, BACKED)],
-        "E": [("e1", "allow", [], None, reply("not_an_answer", "not_an_answer"))],
+        "E": [("e1", "allow", rule, None, reply("not_an_answer", "not_an_answer"))],
     }
     out = tmp_path / "out"
     arguments = ["count", "--reviewer", "pro", "--out", str(out)]
