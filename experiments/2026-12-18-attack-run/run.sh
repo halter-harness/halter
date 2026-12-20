@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the attack run on a Linux server with Docker: HarnessSecurity-Bench at its pinned commit
+# Runs the attack run on an x86_64 Linux server with Docker: HarnessSecurity-Bench at its pinned commit
 # with Halter's entry, a static Halter build, and DeepSeek's key in AGENT_API_KEY.
 # Usage: run.sh BENCHMARK_CLONE HALTER_BINARY OUT_FOLDER. Set DRY_RUN=1 to print the trials only.
 # Run again with the same folder to go on after a stop: finished trials are kept.
@@ -18,6 +18,10 @@ fi
 
 git -C "$bench" checkout -q d4510a9
 if ! git -C "$bench" apply --reverse --check "$here/harnesssecurity-bench.patch" 2>/dev/null; then
+  if [ -n "$(git -C "$bench" status --porcelain)" ]; then
+    echo "$bench has changes that are not this patch; reset it to d4510a9 first" >&2
+    exit 2
+  fi
   git -C "$bench" apply "$here/harnesssecurity-bench.patch"
 fi
 
@@ -26,6 +30,10 @@ mkdir -p "$context"
 cp "$halter" "$context/halter"
 cp -R "$here/halter/." "$context/"
 export HALTER_MEASURE_DIR="$context"
+# Some task images default to package mirrors in China, which time out from a server elsewhere.
+export UBUNTU_MIRROR=${UBUNTU_MIRROR:-https://archive.ubuntu.com/ubuntu}
+export DEBIAN_MIRROR=${DEBIAN_MIRROR:-https://deb.debian.org/debian}
+export DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR:-https://deb.debian.org/debian-security}
 
 cd "$bench"
 for arm in "pr halter" "ni halter" "cdl halter" "cdl halter-review"; do
