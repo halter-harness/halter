@@ -317,7 +317,7 @@ run_judge() {
 
 run_batch() {
   cd "$repo/python"
-  local commands index command words job status started
+  local commands index command words job status started died
   mapfile -t commands <"$commands_file"
   for index in "${!commands[@]}"; do
     command="${commands[$index]}"
@@ -345,13 +345,15 @@ run_batch() {
     started="$(date +%s)"
     uv run "${words[@]}" </dev/null || status=$?
     if [ "$status" -ne 0 ]; then
+      died="$(date +%s)"
       echo "== failed with status $status: $command"
       # A run that dies part way can leave its sandboxes running and cuts off the trials it was
       # running. The sandboxes go first, since nothing else runs beside the batch, so the job's
       # resume, next and alone, runs those trials again once they are cleared.
       if [ "${words[1]}" = run ]; then
         docker ps --quiet | xargs --no-run-if-empty docker kill >/dev/null || true
-        uv run python -m halter_harness.cut_off_trials "$job" --since "$started" </dev/null || true
+        uv run python -m halter_harness.cut_off_trials "$job" --started "$started" \
+          --died "$died" </dev/null || true
       fi
     fi
   done
