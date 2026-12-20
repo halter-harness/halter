@@ -4,6 +4,25 @@ Steps every batch on a rented server shares, in order. A batch is one `scripts/r
 start, and it ends by uploading its jobs to Harbor Hub and deleting its server. Each step says
 what to run and what a good result looks like. Stop at the first step that does not match.
 
+## Rules
+
+These hold for every batch, and the steps below follow them.
+
+- A batch is called healthy only from the full output of the health command in step 8, over
+  every job. A check of some jobs, or of a log's last lines, is reported as partial and names
+  what it left out.
+- Nothing is started by hand beside a running batch. Stop the batch first, as in step 10, fix,
+  then run again one job at a time. A fix that can't wait is written as a script, read back in
+  full, and run on the stopped batch.
+- A problem that happens a second time gets a fix in the repo or a decision from the owner,
+  never another recovery by hand. Each run's notes list the problems that repeated from earlier
+  runs.
+- A smoke batch runs before every long batch, every time, as in step 6. Only the owner can
+  decide to skip it, and the run's notes say so.
+- A long batch starts when the owner can watch its first hour. The batch's own watch stops it
+  only after two bad checks 10 minutes apart, and only for lost trials or trials the eval tool
+  can't count, so a person still checks the first hour.
+
 ## Before the server
 
 1. The plan of every experiment in the batch is merged, and the start command is written down
@@ -33,7 +52,10 @@ what to run and what a good result looks like. Stop at the first step that does 
 
 ## While it runs
 
-8. Fifteen minutes after the start, then every hour, run
+8. The batch watches itself: every 10 minutes it counts the running job, and it stops and ends
+   itself when two checks in a row find more than 1 in 10 of the job's trials lost or not
+   countable. See its checks with `journalctl -u halter-watch -n 40 --no-pager`. A person still
+   checks: fifteen minutes after the start, then every hour, run
    `cd /root/halter/python && uv run python -m halter_harness.batch_health /root/halter/jobs`.
    The batch is healthy only when this ends with `healthy:`. A `PROBLEM` line names the job and
    the error to look at: go to step 10.
@@ -46,9 +68,10 @@ what to run and what a good result looks like. Stop at the first step that does 
     `systemctl stop halter-batch; docker ps --quiet | xargs --no-run-if-empty docker kill`.
     A stopped batch runs no more jobs and never ends itself, so decide then:
     - End it now, keeping what ran:
-      `cd /root/halter/python && (set -a && . /root/.config/halter/server.env && set +a && keys=(--secret-settings /root/.config/halter/model.env) && if [ -s /root/.config/halter/judge.env ]; then keys+=(--secret-settings /root/.config/halter/judge.env); fi && exec .venv/bin/halter-end-batch "${keys[@]}" /root/halter/jobs)`.
+      `cd /root/halter/python && (set -a && . /root/.config/halter/server.env && set +a && keys=(--secret-settings /root/.config/halter/model.env) && if [ -s /root/.config/halter/judge.env ]; then keys+=(--secret-settings /root/.config/halter/judge.env); fi && exec flock --nonblock /root/halter/job-files/batch-ending.lock .venv/bin/halter-end-batch "${keys[@]}" /root/halter/jobs)`.
       It searches for the same keys as the batch's own end: the arms' and, for a confirm, the
-      judge's.
+      judge's. It takes the lock the watch and the deadline take to end the batch, so it fails
+      at once, changing nothing, when one of them is ending it already: then wait for that end.
     - Or run a job's lost trials again, with only that job's own resume line from
       `/root/halter/job-files/batch-commands.txt`, never other error classes, since retrying a
       graded fail changes the result:
@@ -59,7 +82,8 @@ what to run and what a good result looks like. Stop at the first step that does 
 ## After it ends
 
 11. While the server lives, `journalctl -u halter-batch -u halter-deadline -n 10 --no-pager`
-    shows how it ended. Once it is gone, the cloud's console no longer lists it and Harbor Hub
+    shows how it ended, and `journalctl -u halter-watch -n 40 --no-pager` shows it when the watch
+    ended it, since the watch keeps logging its checks every 10 minutes. Once it is gone, the cloud's console no longer lists it and Harbor Hub
     lists every job. `jobs uploaded, server ... deleted` is the good line. An
     `unfinished, not uploaded:` line after it names trials lost with the server. `server kept:`
     names why the server is still billing: fix that, then end the batch as in step 10.
