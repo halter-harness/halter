@@ -1,13 +1,14 @@
 """End a batch of runs on a rented server: keep every job on Harbor Hub, then delete the server.
 
 The server is billed by the hour until it is deleted, and nobody may be watching when a batch
-ends. So the batch's last command, and a timer set as the batch starts, both run this. It first
-searches every job file for the keys it is given, and keeps the server when one is found, since
-an agent's log can echo the key it was handed. It then uploads every job folder privately, and
-deletes the server only when every upload worked, since deleting it also deletes the only other
-copy of the jobs. Harbor uploads a trial only once it has a result, so a trial still running when
-the timer fires is lost with the server. Its folder is named in the output, since a resume would
-run it again.
+ends. So the batch's last command, and a timer set as the batch starts, both run this. An
+agent's log can echo the key it was handed, so it first replaces each key it is given with
+`<key>` in every plain job file, then searches every job file again and keeps the server when a
+key is still found, in a name or a packed archive, or a link is. It then uploads every job
+folder privately, and deletes the server only when every upload worked, since deleting it also
+deletes the only other copy of the jobs. Harbor uploads a trial only once it has a result, so a
+trial still running when the timer fires is lost with the server. Its folder is named in the
+output, since a resume would run it again.
 """
 
 import argparse
@@ -23,7 +24,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from halter_harness.secret_search import Unreadable, files_holding, secrets_from_settings
+from halter_harness.secret_search import (
+    Unreadable,
+    files_holding,
+    mask_secrets,
+    secrets_from_settings,
+)
 
 # Better Stack serves each zone's API from its own host.
 BETTERSTACK_API = "https://{zone}.betterstackcloud.com"
@@ -227,6 +233,15 @@ class Ended:
 
     server_id: str
     unfinished: list[str]
+    masked: list[str]
+
+
+def mask_job_secrets(jobs: Path, secrets: Sequence[str]) -> list[str]:
+    """Replace each secret with `<key>` in the plain files under `jobs`, and name those files."""
+    try:
+        return mask_secrets(jobs, secrets)
+    except Unreadable as error:
+        raise Refused(f"jobs not searched for keys: {error}") from None
 
 
 def refuse_secrets(jobs: Path, secrets: Sequence[str]) -> None:
@@ -242,14 +257,15 @@ def refuse_secrets(jobs: Path, secrets: Sequence[str]) -> None:
 def end_batch(jobs: Path, server: Server, upload: Uploader, secrets: Sequence[str] = ()) -> Ended:
     """Upload every job folder under `jobs`, then delete the server and say what was lost.
 
-    Nothing is uploaded and the server is kept while any job file holds one of `secrets` or is a
-    link.
+    Each of `secrets` in a plain job file is first replaced with `<key>`. Nothing is uploaded and
+    the server is kept while any job name or file still holds one, or a job file is a link.
     """
     folders = job_folders(jobs)
+    masked = mask_job_secrets(jobs, secrets)
     refuse_secrets(jobs, secrets)
     unfinished = unfinished_trials(folders)
     upload_all(folders, upload)
-    return Ended(server_id=delete_server(server), unfinished=unfinished)
+    return Ended(server_id=delete_server(server), unfinished=unfinished, masked=masked)
 
 
 # The settings each cloud needs, besides HALTER_CLOUD and HALTER_SERVER_NAME.
@@ -306,6 +322,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (Unreadable, Refused) as refusal:
         print(f"halter-end-batch: server kept: {refusal}", file=sys.stderr)
         return 1
+    if ended.masked:
+        print(f"halter-end-batch: key replaced with <key> in {', '.join(ended.masked)}")
     print(f"halter-end-batch: jobs uploaded, server {ended.server_id} deleted")
     if ended.unfinished:
         print(f"halter-end-batch: unfinished, not uploaded: {', '.join(ended.unfinished)}")

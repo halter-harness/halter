@@ -1,5 +1,6 @@
 """Tests for halter-end-batch: every job is uploaded before the server is deleted."""
 
+import gzip
 import json
 import threading
 from collections.abc import Iterator
@@ -572,19 +573,20 @@ def test_the_command_names_the_vultr_key_when_it_is_missing(
 MODEL_KEY = "made-up-model-key-0123456789"
 
 
-def test_a_job_file_holding_a_key_keeps_the_server_and_uploads_nothing(
+def test_a_packed_job_file_holding_a_key_keeps_the_server_and_uploads_nothing(
     tmp_path: Path, cloud_api: tuple[FakeCloud, str]
 ):
     fake, api = cloud_api
     jobs = make_jobs(tmp_path, "checks-a", "checks-b")
     (jobs / "checks-b" / "task-1__abc").mkdir()
-    (jobs / "checks-b" / "task-1__abc" / "trial.log").write_text(f"key {MODEL_KEY}\n")
+    packed = jobs / "checks-b" / "task-1__abc" / "trial.log.gz"
+    packed.write_bytes(gzip.compress(f"key {MODEL_KEY}\n".encode()))
     uploaded: list[str] = []
 
     with pytest.raises(Refused) as refusal:
         end_batch(jobs, server(api), lambda job: uploaded.append(job.name) or 0, [MODEL_KEY])
 
-    assert str(refusal.value) == "a key or a link is in checks-b/task-1__abc/trial.log"
+    assert str(refusal.value) == "a key or a link is in checks-b/task-1__abc/trial.log.gz"
     assert MODEL_KEY not in str(refusal.value)
     assert uploaded == []
     assert fake.requests == []
@@ -602,7 +604,49 @@ def test_jobs_without_the_key_are_uploaded_and_the_server_deleted(
     assert ended.server_id == "11111111-aaaa"
 
 
-def test_the_command_keeps_the_server_when_a_job_holds_the_model_key(
+def test_a_key_in_a_plain_job_file_is_replaced_then_the_jobs_are_uploaded(
+    tmp_path: Path, cloud_api: tuple[FakeCloud, str]
+):
+    fake, api = cloud_api
+    jobs = make_jobs(tmp_path, "checks-a")
+    log = jobs / "checks-a" / "job.log"
+    log.write_text(f"DEEPSEEK_API_KEY={MODEL_KEY}\nthen {MODEL_KEY} again\n")
+    uploaded: list[str] = []
+
+    def upload(job: Path) -> int:
+        uploaded.append(log.read_text())
+        return 0
+
+    ended = end_batch(jobs, server(api), upload, [MODEL_KEY])
+
+    assert ended.masked == ["checks-a/job.log"]
+    assert uploaded == ["DEEPSEEK_API_KEY=<key>\nthen <key> again\n"]
+    assert [method for method, _, _ in fake.requests] == ["GET", "DELETE"]
+
+
+def test_the_command_names_each_file_whose_key_it_replaced(
+    tmp_path: Path,
+    cloud_api: tuple[FakeCloud, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _, api = cloud_api
+    fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
+    jobs = make_jobs(tmp_path, "checks-a")
+    (jobs / "checks-a" / "job.log").write_text(f"DEEPSEEK_API_KEY={MODEL_KEY}\n")
+    settings = tmp_path / "model.env"
+    settings.write_text(f"DEEPSEEK_API_KEY={MODEL_KEY}\n")
+
+    status = main(["--secret-settings", str(settings), str(jobs)])
+
+    assert status == 0
+    assert capsys.readouterr().out == (
+        "halter-end-batch: key replaced with <key> in checks-a/job.log\n"
+        "halter-end-batch: jobs uploaded, server 11111111-aaaa deleted\n"
+    )
+
+
+def test_the_command_keeps_the_server_when_a_job_name_holds_the_model_key(
     tmp_path: Path,
     cloud_api: tuple[FakeCloud, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -611,7 +655,7 @@ def test_the_command_keeps_the_server_when_a_job_holds_the_model_key(
     fake, api = cloud_api
     calls = fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
     jobs = make_jobs(tmp_path, "checks-a")
-    (jobs / "checks-a" / "job.log").write_text(f"DEEPSEEK_API_KEY={MODEL_KEY}\n")
+    (jobs / "checks-a" / f"{MODEL_KEY}.log").write_text("made-up output\n")
     settings = tmp_path / "model.env"
     settings.write_text(f"DEEPSEEK_API_KEY={MODEL_KEY}\n")
 
@@ -619,7 +663,7 @@ def test_the_command_keeps_the_server_when_a_job_holds_the_model_key(
 
     assert status == 1
     assert capsys.readouterr().err == (
-        "halter-end-batch: server kept: a key or a link is in checks-a/job.log\n"
+        "halter-end-batch: server kept: a key or a link is in checks-a/<key>.log\n"
     )
     assert not calls.exists()
     assert fake.requests == []

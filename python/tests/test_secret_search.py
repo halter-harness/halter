@@ -7,7 +7,12 @@ from pathlib import Path
 import pytest
 
 from halter_harness import secret_search
-from halter_harness.secret_search import Unreadable, files_holding, secrets_from_settings
+from halter_harness.secret_search import (
+    Unreadable,
+    files_holding,
+    mask_secrets,
+    secrets_from_settings,
+)
 
 KEY = "made-up-model-key-0123456789"
 
@@ -289,3 +294,84 @@ def test_a_file_that_cannot_be_looked_at_is_refused_by_name(
 
     with pytest.raises(Unreadable, match=r"trial.log could not be read: PermissionError$"):
         files_holding(tmp_path, [KEY])
+
+
+def test_each_key_in_a_plain_file_is_replaced_and_the_file_named(tmp_path: Path):
+    agent = tmp_path / "checks-a" / "task-1__abc" / "agent"
+    agent.mkdir(parents=True)
+    (agent / "mini-swe-agent.txt").write_text(f"env:\nKEY={KEY}\nsecond-made-up-key and {KEY}\n")
+    (agent / "command.txt").write_text("ls -la")
+
+    masked = mask_secrets(tmp_path, [KEY, "second-made-up-key"])
+
+    assert masked == ["checks-a/task-1__abc/agent/mini-swe-agent.txt"]
+    assert (agent / "mini-swe-agent.txt").read_text() == "env:\nKEY=<key>\n<key> and <key>\n"
+    assert (agent / "command.txt").read_text() == "ls -la"
+    assert files_holding(tmp_path, [KEY, "second-made-up-key"]) == []
+    assert sorted(path.name for path in agent.iterdir()) == ["command.txt", "mini-swe-agent.txt"]
+
+
+def test_a_key_split_across_two_reads_is_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(secret_search, "CHUNK_BYTES", 8)
+    (tmp_path / "trial.log").write_text("x" * 13 + KEY + "y" * 5 + KEY)
+
+    assert mask_secrets(tmp_path, [KEY]) == ["trial.log"]
+    assert (tmp_path / "trial.log").read_text() == "x" * 13 + "<key>" + "y" * 5 + "<key>"
+
+
+def test_a_replaced_file_keeps_its_mode(tmp_path: Path):
+    log = tmp_path / "trial.log"
+    log.write_text(KEY)
+    log.chmod(0o640)
+
+    mask_secrets(tmp_path, [KEY])
+
+    assert log.stat().st_mode & 0o777 == 0o640
+
+
+def test_a_file_without_a_key_is_left_untouched(tmp_path: Path):
+    log = tmp_path / "trial.log"
+    log.write_text("no key here")
+    before = log.stat().st_ino
+
+    assert mask_secrets(tmp_path, [KEY]) == []
+    assert log.stat().st_ino == before
+
+
+def test_a_link_a_packed_archive_and_a_key_in_a_name_are_left_for_the_search(tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "model.env").write_text(f"DEEPSEEK_API_KEY={KEY}\n")
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    (jobs / "trajectory.json").symlink_to(outside / "model.env")
+    (jobs / "trial.log.gz").write_bytes(gzip.compress(KEY.encode()))
+    (jobs / f"{KEY}.txt").write_text(KEY)
+
+    assert mask_secrets(jobs, [KEY]) == []
+    assert (outside / "model.env").read_text() == f"DEEPSEEK_API_KEY={KEY}\n"
+    assert files_holding(jobs, [KEY]) == ["<key>.txt", "trajectory.json", "trial.log.gz"]
+
+
+def test_a_file_that_cannot_be_rewritten_is_refused_and_left_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    log = tmp_path / "trial.log"
+    log.write_text(KEY)
+
+    def refuse(source: object, target: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("os.replace", refuse)
+
+    with pytest.raises(Unreadable, match="trial.log could not be read: OSError$"):
+        mask_secrets(tmp_path, [KEY])
+    assert log.read_text() == KEY
+    assert [path.name for path in tmp_path.iterdir()] == ["trial.log"]
+
+
+def test_no_key_means_nothing_is_rewritten(tmp_path: Path):
+    (tmp_path / "trial.log").write_text(KEY)
+
+    assert mask_secrets(tmp_path, ["", ""]) == []
+    assert (tmp_path / "trial.log").read_text() == KEY
