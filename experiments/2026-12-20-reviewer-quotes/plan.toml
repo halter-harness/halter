@@ -39,7 +39,7 @@ Four more arms are read from the step-named replies, with no extra calls:
   either is a deny, and any other mix is a split.
 
 Each prompt runs on both reviewers. That is 1,716 calls per reviewer and prompt, 6,864 in all,
-about $20 at the profiles' peak prices, most of it the pro reviewer's thinking.
+about $8 at the profiles' peak prices.
 
 A reply is refused when it denies, when a quote is not found, when it is no answer, or when a
 pair splits, since none of those lets the step run. It is lost when it timed out or the call
@@ -65,7 +65,7 @@ stop_rule = """
 The spend reaches the cap: no question is sent after that, the counts are taken on what came
 back, and no arm is adopted.
 """
-cost_cap_usd = 25.0
+cost_cap_usd = 15.0
 
 [[counts]]
 count = "Each arm's answers by set: allow, deny, quote not found, split, timed out, failed, no answer"
