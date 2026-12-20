@@ -424,3 +424,18 @@ def test_a_check_trial_folder_without_its_lock_is_refused(tmp_path: Path):
     refused = read_check_job(write_job(tmp_path, [MadeUpTrial(with_lock=False)]))
     assert isinstance(refused, JobRefused)
     assert refused.reasons[0].startswith("fix-the-parser__aaaaaaa: not a Harbor trial folder")
+
+
+def test_a_result_torn_inside_a_character_is_refused_not_raised(tmp_path: Path):
+    job = write_job(tmp_path, [MadeUpTrial()])
+    result = job / "fix-the-parser__aaaaaaa" / "result.json"
+    result.write_bytes('{"task_name": "caf\u00e9'.encode()[:-1])
+
+    assert "not a Harbor trial folder" in reasons_for_folder(job)
+
+
+def reasons_for_folder(job: Path) -> str:
+    """Read a job folder that must be refused, and return its reasons as one text."""
+    refused = read_job(job)
+    assert isinstance(refused, JobRefused), refused
+    return "\n".join(refused.reasons)
