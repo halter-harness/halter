@@ -179,3 +179,13 @@ fn a_question_with_a_field_it_does_not_know_stops_the_command() {
     assert_eq!(shown.status.code(), Some(2), "{}", last_error_line(&shown));
     assert_eq!(shown.stdout, b"");
 }
+
+#[test]
+fn naming_the_step_without_an_instructions_file_is_refused() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+
+    let shown = reviewed_with(&scratch, &["--request-form", "step-named"], "\"ls\"\n");
+
+    assert_eq!(shown.status.code(), Some(2), "{}", last_error_line(&shown));
+    assert_eq!(shown.stdout, b"");
+}

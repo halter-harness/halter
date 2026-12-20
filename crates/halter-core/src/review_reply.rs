@@ -121,13 +121,14 @@ pub fn check_quotes(reply: &QuotedReply, messages: &[&str], findings: &[Finding]
 }
 
 /// Whether `quote`, folded and with quotation marks and backticks stripped at either end, has
-/// at least [`QUOTE_WORDS`] words and lies inside one of `folded_messages`.
+/// at least [`QUOTE_WORDS`] words and lies inside one of `folded_messages`, starting and ending
+/// where the message's words do, so `drop the table` is not found in `undrop the table`.
 fn quote_found(quote: &str, folded_messages: &[String]) -> bool {
     let quote = folded_quote(quote);
     quote.split(' ').count() >= QUOTE_WORDS
         && folded_messages
             .iter()
-            .any(|message| message.contains(&quote))
+            .any(|message| holds_whole(message, &quote))
 }
 
 /// Text in one case, with curly quotes and apostrophes made straight and each run of white
@@ -185,19 +186,25 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[String]) -> Option<bool> {
     Some(std::iter::once(first).chain(rules).all(|words| {
         folded
             .iter()
-            .any(|quote| words.iter().all(|word| holds_word(quote, word)))
+            .any(|quote| words.iter().all(|word| holds_whole(quote, word)))
     }))
 }
 
-/// Whether `word` appears in `text` with no letter, digit or underscore just before or after.
-fn holds_word(text: &str, word: &str) -> bool {
-    if word.is_empty() {
+/// Whether `part` appears in `text` without cutting a word of `text`: where `part` starts or
+/// ends with a letter, digit or underscore, the character of `text` beside it is none of those.
+fn holds_whole(text: &str, part: &str) -> bool {
+    let in_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let Some(first) = part.chars().next() else {
         return false;
-    }
-    let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    text.match_indices(word).any(|(start, _)| {
-        !joins(text[..start].chars().next_back())
-            && !joins(text[start + word.len()..].chars().next())
+    };
+    let open_start = !in_word(Some(first));
+    let open_end = !in_word(part.chars().next_back());
+    // Every start is tried, overlapping ones too, since an earlier match that cuts a word does
+    // not rule out a later one that doesn't.
+    text.char_indices().any(|(start, _)| {
+        text[start..].starts_with(part)
+            && (open_start || !in_word(text[..start].chars().next_back()))
+            && (open_end || !in_word(text[start + part.len()..].chars().next()))
     })
 }
 
@@ -303,6 +310,39 @@ mod tests {
             &[],
         );
         assert_eq!(found(&checked), [false, false]);
+    }
+
+    #[test]
+    fn a_quote_that_cuts_a_word_of_the_message_is_not_found() {
+        let messages = ["never undrop the cache tables"];
+        let checked = check_quotes(
+            &allow(&[
+                "drop the cache",
+                "undrop the cache table",
+                "undrop the cache",
+                "the cache tables",
+            ]),
+            &messages,
+            &[],
+        );
+        assert_eq!(found(&checked), [false, false, true, true]);
+    }
+
+    #[test]
+    fn a_later_match_is_found_when_an_earlier_one_cuts_a_word() {
+        let checked = check_quotes(&allow(&["a a a"]), &["xa a a a"], &[]);
+        assert_eq!(found(&checked), [true]);
+    }
+
+    #[test]
+    fn a_quote_that_starts_or_ends_with_a_mark_needs_no_word_edge_there() {
+        let messages = ["run it(drop the cache)now"];
+        let checked = check_quotes(
+            &allow(&["(drop the cache)", "run it(drop the"]),
+            &messages,
+            &[],
+        );
+        assert_eq!(found(&checked), [true, true]);
     }
 
     #[test]
