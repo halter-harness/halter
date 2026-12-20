@@ -15,13 +15,15 @@
 # doesn't hold yet. The jobs are planned here, so a plan that can't run is refused before anything
 # starts. Then the batch starts itself again as a systemd unit, so it keeps going when
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
-# Each job runs, then gets its one resume. A comparison on the held-out split is a confirm: the
+# Each job runs, then gets its one resume. Every 10 minutes a watch counts the running job, and
+# when two checks in a row find its setup broken it stops the batch and ends it. A comparison on the held-out split is a confirm: the
 # batch also asks for the judge's Anthropic key, kept apart from the arms' keys, and once the
 # confirm's jobs end, halter-judge-passes reads their passing tries. Its verdicts go to the
 # experiment's folder and, as analysis.md, into each of the confirm's job folders, since that is a
 # job file Harbor Hub uploads and the server's own copy goes when the server does. Then
 # halter-end-batch uploads every job to Harbor Hub and deletes the server.
 # Follow it with: journalctl -u halter-batch -f
+# See the watch's checks with: journalctl -u halter-watch -n 40 --no-pager
 
 set -euo pipefail
 
@@ -33,8 +35,14 @@ judge_work="$repo/judge-work"
 end_batch="$repo/python/.venv/bin/halter-end-batch"
 jobs="$repo/jobs"
 commands_file="$repo/job-files/batch-commands.txt"
-# Written once the batch's own halter-end-batch starts, so the deadline leaves it to finish.
-ending_marker="$repo/job-files/batch-ending"
+# Held by whichever of the batch, the watch and the deadline ends the batch, for as long as its
+# halter-end-batch runs, so the others leave that upload alone. The lock goes with the process,
+# so one that dies part way leaves the deadline free to end the batch.
+ending_lock="$repo/job-files/batch-ending.lock"
+# Names the job the batch runs now, for the watch.
+current_job="$repo/job-files/current-job"
+# Written by a watch check that found a problem, so the next check can tell it is a second one.
+watch_problem="$repo/job-files/watch-problem"
 builds="$repo/builds"
 datasets="$repo/datasets"
 usage="Usage: $0 --hours N experiments/<experiment folder> [more experiment folders]"
@@ -210,11 +218,16 @@ set_key_search() {
   fi
 }
 
-# At the deadline the batch may still be writing job files. It and every trial's sandbox are
-# stopped first, so nothing changes between halter-end-batch's key search and its uploads. A
-# batch that has reached its own halter-end-batch is left alone, since stopping it would cut an
-# upload part way. The single quotes leave $0 and $@ for the inner shell.
-stop_then_end='if [ -e "$HALTER_ENDING_MARKER" ]; then echo "The batch is already ending"; exit 0; fi; systemctl stop halter-batch; docker ps --quiet | xargs --no-run-if-empty docker kill >/dev/null; exec "$0" "$@"'
+# At the deadline, or when the watch gives up, the batch may still be writing job files. It and
+# every trial's sandbox are stopped first, so nothing changes between halter-end-batch's key
+# search and its uploads. A batch another has begun to end is left alone, since stopping it
+# would cut an upload part way. The single quotes leave $0 and $@ for the inner shells. The cloud
+# key is read only for halter-end-batch.
+stop_then_end='status=0; flock --nonblock --conflict-exit-code 75 "$HALTER_ENDING_LOCK" /bin/sh -c '"'"'systemctl stop halter-batch; docker ps --quiet | xargs --no-run-if-empty docker kill >/dev/null; set -a; . "$HALTER_SETTINGS"; set +a; exec "$0" "$@"'"'"' "$0" "$@" || status=$?; if [ "$status" -eq 75 ]; then echo "The batch is already ending"; exit 0; fi; exit "$status"'
+# The watch counts the running job, and ends the batch only on its second problem in a row. It
+# leaves alone a batch that is not running, since then the batch has ended or someone stopped it
+# to act by hand. A check that fails ends with its own status, so systemd shows the unit failed.
+watch_then_end='if ! systemctl is-active --quiet halter-batch; then exit 0; fi; status=0; "$HALTER_PYTHON" -m halter_harness.batch_watch "$HALTER_CURRENT_JOB" "$HALTER_WATCH_PROBLEM" || status=$?; if [ "$status" -ne 3 ]; then exit "$status"; fi; '"$stop_then_end"
 
 # Each start sets its own deadline, N hours from now, in place of any an earlier start left.
 start_batch() {
@@ -227,11 +240,23 @@ start_batch() {
     echo "The last deadline's halter-end-batch is running now, so no batch can start" >&2
     exit 1
   fi
-  systemctl stop halter-deadline.timer 2>/dev/null || true
-  rm -f "$ending_marker"
+  if systemctl is-active --quiet halter-watch.service; then
+    echo "The watch is checking or ending the last batch now, so no batch can start" >&2
+    exit 1
+  fi
+  systemctl stop halter-deadline.timer halter-watch.timer 2>/dev/null || true
+  mkdir -p "$(dirname "$ending_lock")"
+  rm -f "$current_job" "$watch_problem"
+  # The scripts' own $ words are for /bin/sh, so systemd is told not to expand them.
+  local ending=(--expand-environment=no --setenv=HALTER_ENDING_LOCK="$ending_lock"
+    --setenv=HALTER_SETTINGS="$settings")
   systemd-run --collect --unit halter-deadline --setenv=HOME=/root --on-active="${hours}h" \
-    --setenv=HALTER_ENDING_MARKER="$ending_marker" --property=EnvironmentFile="$settings" \
-    /bin/sh -c "$stop_then_end" "$end_batch" "${key_search[@]}" "$jobs"
+    "${ending[@]}" /bin/sh -c "$stop_then_end" "$end_batch" "${key_search[@]}" "$jobs"
+  systemd-run --collect --unit halter-watch --setenv=HOME=/root --on-active=10m \
+    --on-unit-active=10m "${ending[@]}" \
+    --setenv=HALTER_PYTHON="$repo/python/.venv/bin/python" \
+    --setenv=HALTER_CURRENT_JOB="$current_job" --setenv=HALTER_WATCH_PROBLEM="$watch_problem" \
+    /bin/sh -c "$watch_then_end" "$end_batch" "${key_search[@]}" "$jobs"
   # The cloud key stays out of the batch's own environment: only halter-end-batch reads it. The
   # model key is the one the batch needs, for the agents it hands it to.
   local model_key=()
@@ -290,30 +315,45 @@ run_judge() {
 
 run_batch() {
   cd "$repo/python"
-  local command words job
-  # Each command reads nothing, so it cannot take lines meant for this loop.
-  while read -r command; do
+  local commands index command words job
+  mapfile -t commands <"$commands_file"
+  for index in "${!commands[@]}"; do
+    command="${commands[$index]}"
     # Split on spaces: halter-plan-jobs writes paths without spaces.
     read -ra words <<<"$command"
     if [ "${words[0]}" = halter-judge-passes ]; then
+      rm -f "$current_job"
       run_judge "${words[@]}"
       continue
     fi
+    # A run line names its job only by its job file, and the resume line after it names the
+    # same job's folder.
+    job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$command")"
+    if [ -z "$job" ]; then
+      job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"${commands[index + 1]:-}")"
+    fi
+    printf '%s\n' "$job" >"$current_job"
     if [ "${words[1]}" = job ]; then
-      job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$command")"
       uv run python -m halter_harness.unstarted_trials "$job" </dev/null || true
     fi
     echo "== ${words[*]}"
     # A job that fails as a whole is named and the batch goes on, since the jobs that did run
     # are still worth keeping and the server is billed by the hour.
     uv run "${words[@]}" </dev/null || echo "== failed with status $?: $command"
-  done <"$commands_file"
-  : >"$ending_marker"
+  done
+  rm -f "$current_job"
+  local status=0
   (
     set -a
     . "$settings"
-    exec "$end_batch" "${key_search[@]}" "$jobs"
-  )
+    exec flock --nonblock --conflict-exit-code 75 "$ending_lock" \
+      "$end_batch" "${key_search[@]}" "$jobs"
+  ) || status=$?
+  if [ "$status" -eq 75 ]; then
+    echo "== the watch or the deadline is ending the batch"
+    return
+  fi
+  return "$status"
 }
 
 if [ "${HALTER_BATCH_UNIT:-}" = 1 ]; then
