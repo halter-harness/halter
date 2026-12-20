@@ -159,6 +159,12 @@ struct ReviewVerdictsArgs {
     /// The reviewer's profile.
     #[arg(long, value_name = "FILE")]
     profile: PathBuf,
+    /// The reviewer's instructions, in place of Halter's own.
+    #[arg(long, value_name = "FILE")]
+    instructions: Option<PathBuf>,
+    /// How the request says why Halter stopped the command.
+    #[arg(long, value_enum, default_value = "reason")]
+    request_form: review_verdicts::RequestFormChoice,
 }
 
 /// What the hidden sandbox mode takes.
@@ -322,7 +328,11 @@ fn main() -> ExitCode {
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
-            Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(&args.profile),
+            Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(
+                &args.profile,
+                args.instructions.as_deref(),
+                args.request_form.into(),
+            ),
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
             }

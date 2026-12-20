@@ -42,6 +42,7 @@ mod refused_hosts;
 pub mod request_target;
 pub mod resume;
 pub mod retry;
+pub mod review_reply;
 pub mod reviewer;
 pub mod sandbox;
 pub mod sandbox_setting;

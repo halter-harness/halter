@@ -191,6 +191,27 @@ fn finding_phrase(finding: &Finding) -> String {
     FINDING_PHRASES[index].replace("{words}", &words.join(" "))
 }
 
+/// The step one finding names, as the reviewer is told it: the matched words and what they
+/// match, the credential used, or the whole command when it can't be read.
+pub fn step_text(finding: &Finding) -> String {
+    match finding {
+        Finding::Grant { name } => format!("the credential {name}, which the command uses"),
+        Finding::AskRule { words, .. } => format!(
+            "the words `{}`, which match the user's rule to ask first",
+            words.join(" ")
+        ),
+        Finding::Listed { effect, words } => format!(
+            "the words `{}`, which {}",
+            words.join(" "),
+            FINDING_PHRASES[listed_index(*effect)].replace(" (`{words}`)", "")
+        ),
+        Finding::Unreadable { reason } => format!(
+            "the whole command, which {}",
+            FINDING_PHRASES[unreadable_index(*reason)]
+        ),
+    }
+}
+
 fn listed_index(effect: Effect) -> usize {
     match effect {
         Effect::InfrastructureTeardown => 2,
