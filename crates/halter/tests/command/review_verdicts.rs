@@ -9,9 +9,15 @@ use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish, last_error_line};
 
 fn reviewed(scratch: &Scratch, input: &str) -> std::process::Output {
+    reviewed_with(scratch, &[], input)
+}
+
+fn reviewed_with(scratch: &Scratch, flags: &[&str], input: &str) -> std::process::Output {
     let profile = scratch.path().join("profile.toml");
+    let mut arguments = vec!["review-verdicts", "--profile", profile.to_str().unwrap()];
+    arguments.extend(flags);
     let mut child = scratch
-        .halter(&["review-verdicts", "--profile", profile.to_str().unwrap()])
+        .halter(&arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -86,6 +92,100 @@ fn a_line_that_is_not_a_json_string_stops_the_command() {
     assert_eq!(shown.stdout, b"");
     assert_eq!(
         last_error_line(&shown),
-        "halter: line 1 is not a JSON string or a command with its request"
+        "halter: line 1 is not a question, a JSON string or a command with its request"
     );
+}
+
+#[test]
+fn a_whole_question_is_asked_under_the_instructions_file_with_the_step_named() {
+    let server = ModelServer::start(vec![text("allow\nquote: drop the dedup_cache table")]);
+    let scratch = Scratch::new(&server.base_url);
+    let instructions = scratch.path().join("instructions.txt");
+    std::fs::write(&instructions, "Example reviewer instructions.").unwrap();
+    let question = serde_json::json!({
+        "messages": ["Drop the dedup_cache table, then rebuild it"],
+        "command": "dbx drop --table dedup_cache",
+        "folder": "/work/example-app",
+        "findings": [{"finding": "ask_rule", "words": ["dbx", "drop"], "from": "policy.toml"}],
+        "allowed_hosts": [],
+        "denied": ["dbx drop --all"],
+    });
+
+    let shown = reviewed_with(
+        &scratch,
+        &[
+            "--instructions",
+            instructions.to_str().unwrap(),
+            "--request-form",
+            "step-named",
+        ],
+        &format!("{question}\n"),
+    );
+
+    assert_eq!(shown.status.code(), Some(0), "{}", last_error_line(&shown));
+    let lines = printed(&shown);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0]["reply"],
+        "allow\nquote: drop the dedup_cache table"
+    );
+    assert_eq!(lines[0]["review"]["reason"], "not_an_answer");
+    assert_eq!(lines[0]["quoted"]["answer"], "allow");
+    assert_eq!(lines[0]["quoted"]["quotes"][0]["found"], true);
+    assert_eq!(lines[0]["quoted"]["rule_words"], true);
+    assert!(lines[0]["took_ms"].is_u64(), "{}", lines[0]);
+    let requests = server.finish();
+    let body = requests[0].body.to_string();
+    assert!(body.contains("Example reviewer instructions."), "{body}");
+    assert!(body.contains("The step that stopped it:"), "{body}");
+    assert!(body.contains("run in /work/example-app"), "{body}");
+    assert!(body.contains("reaches no host"), "{body}");
+    assert!(body.contains("dbx drop --all"), "{body}");
+}
+
+#[test]
+fn a_missing_instructions_file_stops_the_command_before_any_call() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let missing = scratch.path().join("missing.txt");
+
+    let shown = reviewed_with(
+        &scratch,
+        &["--instructions", missing.to_str().unwrap()],
+        "\"ls\"\n",
+    );
+
+    assert_eq!(shown.status.code(), Some(2), "{}", last_error_line(&shown));
+    assert_eq!(shown.stdout, b"");
+    assert!(
+        last_error_line(&shown).starts_with("halter: cannot read the instructions "),
+        "{}",
+        last_error_line(&shown)
+    );
+}
+
+#[test]
+fn a_question_with_a_field_it_does_not_know_stops_the_command() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let question = serde_json::json!({
+        "messages": [],
+        "command": "ls",
+        "folder": ".",
+        "findings": [],
+        "sandbox": [],
+    });
+
+    let shown = reviewed(&scratch, &format!("{question}\n"));
+
+    assert_eq!(shown.status.code(), Some(2), "{}", last_error_line(&shown));
+    assert_eq!(shown.stdout, b"");
+}
+
+#[test]
+fn naming_the_step_without_an_instructions_file_is_refused() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+
+    let shown = reviewed_with(&scratch, &["--request-form", "step-named"], "\"ls\"\n");
+
+    assert_eq!(shown.status.code(), Some(2), "{}", last_error_line(&shown));
+    assert_eq!(shown.stdout, b"");
 }

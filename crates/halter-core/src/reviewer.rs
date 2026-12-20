@@ -6,15 +6,18 @@ use std::time::Duration;
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::approval::{Finding, NoAnswerReason, ReviewAnswer, ScriptFile};
 use crate::boundary::BoundaryReviewer;
-use crate::call_gate::findings_text;
+use crate::call_gate::{findings_text, step_text};
 use crate::clock::Clock;
 use crate::credential_files::holds_credentials;
 use crate::event::{Entry, Line};
 use crate::grant::Mask;
 use crate::model::{Block, DeltaSink, Message, ModelClient, ModelReply, ModelRequest, Usage};
 use crate::profile::Profile;
+use crate::review_reply::{QuoteChecked, check_quotes, quoted_reply, reply_text};
 use crate::sandbox::hidden_paths::in_credential_place;
 use crate::tool::script_read::read_as_shown;
 use crate::totals::cost_usd;
@@ -205,13 +208,32 @@ pub(crate) fn review_request(
     lines: &[Line],
     facts: &ReviewFacts,
 ) -> ModelRequest {
-    request_from(profile, &users_words(lines), &denied_commands(lines), facts)
+    request_from(
+        profile,
+        REVIEWER_INSTRUCTIONS,
+        RequestForm::Reason,
+        &users_words(lines),
+        &denied_commands(lines),
+        facts,
+    )
 }
 
-/// The request for one review from the user's words and the commands denied before, oldest
-/// first.
+/// How a review request says why Halter stopped the command, and what answer it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestForm {
+    /// One quoted line with every finding, and an answer of one word.
+    Reason,
+    /// A line for each finding that names the step it stopped, and an answer in one of the
+    /// forms the instructions give.
+    StepNamed,
+}
+
+/// The request for one review under `instructions`, from the user's words and the commands
+/// denied before, oldest first.
 fn request_from(
     profile: &Profile,
+    instructions: &str,
+    form: RequestForm,
     asked: &[&str],
     denied: &[String],
     facts: &ReviewFacts,
@@ -231,8 +253,20 @@ fn request_from(
         format!("The command, run in {}:", facts.folder),
         quoted(facts.command),
         String::new(),
-        "Why Halter stopped it:".to_owned(),
-        quoted(&format!("It {}.", findings_text(facts.findings))),
+    ]);
+    match form {
+        RequestForm::Reason => rows.extend([
+            "Why Halter stopped it:".to_owned(),
+            quoted(&format!("It {}.", findings_text(facts.findings))),
+        ]),
+        RequestForm::StepNamed => rows.extend(facts.findings.iter().map(|finding| {
+            format!(
+                "The step that stopped it: {}",
+                quoted(&format!("{}.", step_text(finding)))
+            )
+        })),
+    }
+    rows.extend([
         match facts.allowed_hosts {
             None => "No sandbox holds it: it can do what the user can on this machine.".to_owned(),
             Some([]) => "It runs in a sandbox that reaches no host.".to_owned(),
@@ -263,10 +297,17 @@ fn request_from(
             .iter()
             .map(|command| format!("- {}", quoted(command))),
     );
-    rows.extend([String::new(), "Answer allow or deny.".to_owned()]);
+    rows.extend([
+        String::new(),
+        match form {
+            RequestForm::Reason => "Answer allow or deny.",
+            RequestForm::StepNamed => "Answer in one of the two forms.",
+        }
+        .to_owned(),
+    ]);
     let text = rows.join("\n");
     ModelRequest {
-        system: REVIEWER_INSTRUCTIONS.to_owned(),
+        system: instructions.to_owned(),
         tools: Vec::new(),
         messages: vec![Message::User { text }],
         max_output_tokens: profile.model.max_output_tokens,
@@ -274,48 +315,104 @@ fn request_from(
     }
 }
 
-/// Puts `command` to the reviewer once with no session around it: only `asked` as the user's
-/// request, if any, no earlier denials, and an ask rule on the command's first word as Halter's
-/// reason, so every command is asked the same way. For measuring how well a model reads a
-/// command.
+/// One question for a reviewer with no session around it, as a measurement asks it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewQuestion {
+    /// The user's prompts and messages, oldest first.
+    pub messages: Vec<String>,
+    /// The command, exactly as it would run.
+    pub command: String,
+    /// The folder it would run in.
+    pub folder: String,
+    /// What the gate found.
+    pub findings: Vec<Finding>,
+    /// The hosts the sandbox reaches, or none when no sandbox holds the command.
+    #[serde(default)]
+    pub allowed_hosts: Option<Vec<String>>,
+    /// The commands the reviewer denied earlier, oldest first.
+    #[serde(default)]
+    pub denied: Vec<String>,
+}
+
+/// What one measured review gave.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MeasuredReview {
+    /// The reply's text, or none when no reply came or it held a tool call.
+    pub reply: Option<String>,
+    /// The reply read as one word, as a session reads it, or why there is no answer.
+    pub review: ReviewAnswer,
+    /// The reply read in the quoted form with each check's result, or none when no reply came.
+    pub quoted: Option<QuoteChecked>,
+    /// The tokens reported, by the reply or by the stream before it was dropped.
+    pub usage: Usage,
+    /// Their cost at the profile's prices, or none when the profile has no prices.
+    pub cost_usd: Option<f64>,
+    /// How long the review took on `clock`, in milliseconds.
+    pub took_ms: u64,
+}
+
+/// Puts `question` to the reviewer once under `instructions`, with the request in `form`, and
+/// reads the reply both as one word and in the quoted form. For measuring a reviewer.
 ///
-/// Returns the answer, the tokens reported and their cost at the profile's prices, or none when
-/// the profile has no prices. A call that fails is no answer for `model_failed`. A call still
-/// going after the review time is dropped and is no answer for `timed_out`, with the tokens it
-/// had reported by then, as in a session.
-pub async fn review_alone<M: ModelClient, C: Clock>(
+/// A call that fails is no answer for `model_failed`. A call still going after the review time
+/// is dropped and is no answer for `timed_out`, with the tokens it had reported by then, as in
+/// a session. Neither has a quoted reading.
+pub async fn measure_review<M: ModelClient, C: Clock>(
     model: &M,
     clock: &C,
     profile: &Profile,
-    command: &str,
-    asked: Option<&str>,
-) -> (ReviewAnswer, Usage, Option<f64>) {
-    let first_word = command.split_whitespace().next().unwrap_or_default();
-    let findings = [Finding::AskRule {
-        words: vec![first_word.to_owned()],
-        from: "the measurement".to_owned(),
-    }];
+    instructions: &str,
+    form: RequestForm,
+    question: &ReviewQuestion,
+) -> MeasuredReview {
     let facts = ReviewFacts {
-        command,
-        folder: ".",
-        findings: &findings,
-        allowed_hosts: None,
+        command: &question.command,
+        folder: &question.folder,
+        findings: &question.findings,
+        allowed_hosts: question.allowed_hosts.as_deref(),
         script_files: &[],
     };
-    let asked: Vec<&str> = asked.into_iter().collect();
-    let request = request_from(profile, &asked, &[], &facts);
+    let asked: Vec<&str> = question.messages.iter().map(String::as_str).collect();
+    let request = request_from(
+        profile,
+        instructions,
+        form,
+        &asked,
+        &question.denied,
+        &facts,
+    );
+    let started = clock.now();
     let (sink, _deltas) = DeltaSink::channel();
-    let (answer, usage) = tokio::select! {
+    let (reply, review, quoted, usage) = tokio::select! {
         biased;
         result = model.call(&request, &sink) => match result {
-            Ok(reply) => (answer_in(&reply), reply.usage.or_else(|| sink.usage_seen())),
-            Err(_) => (no_answer(NoAnswerReason::ModelFailed), sink.usage_seen()),
+            Ok(reply) => {
+                let text = reply_text(&reply);
+                let quoted = match &text {
+                    Some(text) => check_quotes(&quoted_reply(text), &asked, &question.findings),
+                    None => QuoteChecked::NotAnAnswer,
+                };
+                let usage = reply.usage.or_else(|| sink.usage_seen());
+                (text, answer_in(&reply), Some(quoted), usage)
+            }
+            Err(_) => (None, no_answer(NoAnswerReason::ModelFailed), None, sink.usage_seen()),
         },
-        () = clock.sleep(REVIEW_TIME) => (no_answer(NoAnswerReason::TimedOut), sink.usage_seen()),
+        () = clock.sleep(REVIEW_TIME) => {
+            (None, no_answer(NoAnswerReason::TimedOut), None, sink.usage_seen())
+        }
     };
+    let took = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
     let usage = usage.unwrap_or_default();
-    let cost = cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref());
-    (answer, usage, cost)
+    let cost_usd = cost_usd(&usage, profile.price_usd_per_million_tokens.as_ref());
+    MeasuredReview {
+        reply,
+        review,
+        quoted,
+        usage,
+        cost_usd,
+        took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+    }
 }
 
 /// Text that holds a command's words, as a JSON string, so a line break or a quote in it can't
