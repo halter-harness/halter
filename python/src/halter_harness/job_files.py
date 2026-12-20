@@ -36,12 +36,6 @@ HALTER_FORM = {
 # Harbor's agents that do nothing and that run the task's own solution.
 CHECK_AGENTS = ("nop", "oracle")
 
-# The flag that files each trial in Phoenix as the job runs. It goes on the run only. On a resume
-# the plugin files every finished trial again and stops the resume when one no longer matches what
-# it filed. So for a trial a resume runs again, Phoenix keeps the lost first attempt and never
-# gets the new one: the job folder is the record. The task checks run without the flag.
-PHOENIX_FLAGS = ("--plugin", "arize-phoenix")
-
 # With retries on, Harbor also retries any class it doesn't know, so the file names the classes
 # to retry: those the eval tool counts as lost and Harbor's own table marks as worth a retry.
 RETRIED_CLASSES = tuple(
@@ -136,9 +130,13 @@ def _job_name(run: RunSettings, part: str) -> str:
     return f"{run.experiment}-{part}"
 
 
-def run_command(job_file: Path, plugin_flags: tuple[str, ...]) -> list[str]:
-    """The command that starts a job from its file."""
-    return ["harbor", "run", "--config", str(job_file), *plugin_flags]
+def run_command(job_file: Path) -> list[str]:
+    """The command that starts a job from its file.
+
+    No plugin is passed: a plugin that fails stops the whole job and cuts off its running trials,
+    and the job folder already holds every trial's record.
+    """
+    return ["harbor", "run", "--config", str(job_file)]
 
 
 def resume_command(job_folder: Path) -> list[str]:
