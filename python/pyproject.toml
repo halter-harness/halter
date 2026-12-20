@@ -33,9 +33,6 @@ dev = [
 mutation = [
     "cosmic-ray>=8.9",
 ]
-phoenix = [
-    "arize-phoenix-client>=5",
-]
 
 [build-system]
 requires = ["hatchling"]
