@@ -710,3 +710,14 @@ def test_main_runs_and_counts_and_refuses_instructions_without_the_step(
 
 def test_main_refuses_a_set_name_it_does_not_know(tmp_path: Path) -> None:
     assert main(["count", "--reviewer", "pro", "--set", "F=x", "--out", str(tmp_path)]) == 1
+
+
+def test_main_refuses_the_step_named_prompt_without_instructions(
+    halter: Path, profile: Path, tmp_path: Path
+) -> None:
+    arguments = ["run", "--halter", str(halter), "--profile", str(profile), "--reviewer", "pro"]
+    arguments += ["--prompt", "step-named", "--cap-usd", "9", "--out", str(tmp_path / "out")]
+    path = write_set(tmp_path / "b.jsonl", [set_line("b1")])
+
+    assert main([*arguments, "--set", f"B={path}"]) == 1
+    assert not (halter.parent / "argv.json").exists()
