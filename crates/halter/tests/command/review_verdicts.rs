@@ -23,12 +23,12 @@ fn reviewed_with(scratch: &Scratch, flags: &[&str], input: &str) -> std::process
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let written = child.stdin.take().unwrap().write_all(input.as_bytes());
+    // A refused flag ends halter before it reads its input, so the pipe can close under the
+    // write. The caller's check of the exit status is what decides the test.
+    if let Err(error) = written {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     finish(child)
 }
 
