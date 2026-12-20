@@ -26,6 +26,35 @@ apt-get update -q
 apt-get install -y -q docker.io docker-compose-v2 docker-buildx tmux curl build-essential musl-tools
 systemctl enable --now docker
 
+# Each sandbox gets its own Docker networks. Docker's default pools hold only about 30, a job
+# with sealed sandboxes or networks left by a crash uses them up, and every trial after that fails
+# to start. Pools of /24 networks from 10.200.0.0/14 hold 1,024. Other daemon settings are kept.
+daemon_settings=/etc/docker/daemon.json
+pooled_settings="$(python3 - "$daemon_settings" <<'EOF'
+import json, os, sys
+path = sys.argv[1]
+settings = json.load(open(path)) if os.path.exists(path) else {}
+pools = [{"base": "10.200.0.0/14", "size": 24}]
+if settings.get("default-address-pools") != pools:
+    settings["default-address-pools"] = pools
+    print(json.dumps(settings, indent=2))
+EOF
+)"
+if [ -n "$pooled_settings" ]; then
+  # Restarting Docker stops every container, so a batch's running sandboxes would fail.
+  if [ -n "$(docker ps --quiet)" ]; then
+    echo "Docker needs new network pools, which restarts it, and containers are running." >&2
+    echo "Run this again once the batch has ended." >&2
+    exit 1
+  fi
+  printf '%s\n' "$pooled_settings" >"$daemon_settings.new"
+  if [ -e "$daemon_settings" ]; then
+    chmod --reference="$daemon_settings" "$daemon_settings.new"
+  fi
+  mv "$daemon_settings.new" "$daemon_settings"
+  systemctl restart docker
+fi
+
 # Harbor seals a DeepSWE sandbox with nftables rules that need this module, and refuses to run
 # a sealed task where it is missing. Some cloud images keep it in the extra modules package.
 if ! modprobe nft_fib_inet; then
