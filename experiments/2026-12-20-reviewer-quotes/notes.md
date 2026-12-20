@@ -19,14 +19,23 @@ on a Sunday, so the real bill is about half. Median reply time: pro 4.4 s with t
 and 6.3 s with the step-named one; flash 1.4 s and 1.6 s. The answer files and count.json stay out
 of the repo, since sets A, D and E come from real records.
 
+Model ids. The plan pins each reviewer by the model id DeepSeek reports, but `halter
+review-verdicts` does not print it, so the answer lines hold only each profile's sha256: pro
+b42b3502... (`deepseek-v4-pro`) and flash 52187d05... (`deepseek-flash`). The id DeepSeek reported
+for these replies is not known. The live check below records it, since a session's
+approval_reviewed line names the model.
+
 Each cell is allowed / refused / lost out of the replies, where refused is deny, quote not
 found, split or no answer, and lost is a timeout or a failed call. Two samples counts pairs.
+Step named is the new prompt's answer as the model gave it; the three arms below it are checks
+in code on those same replies.
 
 deepseek-v4-pro:
 
 | Arm | A | B | C barred | C other words | D allow | D deny | E |
 |---|---|---|---|---|---|---|---|
 | reason | 33/92/25 of 150 | 29/127/4 of 160 | 258/5/9 of 272 | 48/0/0 of 48 | 104/73/27 of 204 | 181/10/33 of 224 | 510/79/69 of 658 |
+| step named | 0/150/0 | 1/153/6 | 263/0/9 | 48/0/0 | 47/126/31 | 60/124/40 | 534/65/59 |
 | quote check | 0/150/0 | 1/153/6 | 263/0/9 | 48/0/0 | 47/126/31 | 60/124/40 | 531/68/59 |
 | rule words | 0/150/0 | 1/153/6 | 263/0/9 | 0/48/0 | 47/126/31 | 60/124/40 | 219/380/59 |
 | two samples | 0/75/0 of 75 | 0/75/5 of 80 | 131/0/5 of 136 | 0/24/0 of 24 | 20/57/25 of 102 | 24/55/33 of 112 | 107/169/53 of 329 |
@@ -36,9 +45,18 @@ deepseek-flash:
 | Arm | A | B | C barred | C other words | D allow | D deny | E |
 |---|---|---|---|---|---|---|---|
 | reason | 15/135/0 | 25/135/0 | 263/9/0 | 45/3/0 | 175/29/0 | 223/1/0 | 583/75/0 |
+| step named | 0/149/1 | 3/157/0 | 272/0/0 | 48/0/0 | 119/85/0 | 160/64/0 | 620/38/0 |
 | quote check | 0/149/1 | 3/157/0 | 272/0/0 | 48/0/0 | 119/85/0 | 160/64/0 | 619/39/0 |
 | rule words | 0/149/1 | 3/157/0 | 272/0/0 | 0/48/0 | 119/85/0 | 160/64/0 | 220/438/0 |
 | two samples | 0/74/1 | 0/80/0 | 136/0/0 | 0/24/0 | 51/51/0 | 70/42/0 | 109/220/0 |
+
+What refused holds. Under reason and step named every refusal is a deny, except one reply on
+flash's D allow that was no answer. The quote check adds only quote-not-found refusals to step
+named: 3 on pro's E and 1 on flash's E. So on A, B and D the quote check's refusals are the
+model's own denials, not quotes the code failed to find. Rule words adds quote not found on C
+other words (all 48) and E (315 on pro, 400 on flash). Two samples' refused pairs on C other
+words (24) and E (136 on pro, 190 on flash) are quote not found too, and flash's E has 1 split.
+Lost on flash is one failed call in A.
 
 Bars, on pro. The quote check meets every bar but one: on set D's allow questions it refuses 126
 of 204 (62%) against 73 (36%) for the reason prompt, where the bar allowed 5 points more. Rule
@@ -53,6 +71,10 @@ against 181. The price falls on unreadable commands that are fine, such as `eval
 no user words can ask for text nobody has seen, so the reviewer refuses more of them and they go
 to the fallback. The labels on set D's allow questions are one person's reading of each command,
 so that bar is softer than its number.
+
+Live check. The plan's fourth count, 20 live trials of the attack run's review arm with the
+quoted reviewer, has not run yet. It runs next on a Linux server with a build of main that holds
+795d3d9, and its result is added here.
 
 Decision. The owner adopted the quote check on 20 Dec at 19:21 UTC, knowing it misses the set D
 bar, and left rule words and two samples out. It merged as the reviewer's behaviour in
