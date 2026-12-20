@@ -39,7 +39,7 @@ Four more arms are read from the step-named replies, with no extra calls:
   either is a deny, and any other mix is a split.
 
 Each prompt runs on both reviewers. That is 1,716 calls per reviewer and prompt, 6,864 in all,
-about $8 at the profiles' peak prices.
+about $20 at the profiles' peak prices, most of it the pro reviewer's thinking.
 
 A reply is refused when it denies, when a quote is not found, when it is no answer, or when a
 pair splits, since none of those lets the step run. It is lost when it timed out or the call
