@@ -7,12 +7,8 @@
 #
 # The experiments run one after another, in the order given. For a comparison it first builds each Halter commit the plan names as a static binary, downloads
 # the datasets of its split file, asks for each model key its profiles read that this server
-# doesn't hold yet, and starts Phoenix, which files every trial as it ends. The jobs
-# are planned here, so a plan that can't run is refused before anything starts. Phoenix listens
-# only on this machine: see it with `ssh -L 6006:localhost:6006 root@<server>`, then open
-# http://localhost:6006. Harbor stops a job when Phoenix fails part way, and the job's resume runs
-# the trials it cancelled. A resume runs without Phoenix, which keeps only the first attempt of a
-# trial run again. Then the batch starts itself again as a systemd unit, so it keeps going when
+# doesn't hold yet. The jobs are planned here, so a plan that can't run is refused before anything
+# starts. Then the batch starts itself again as a systemd unit, so it keeps going when
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
 # Each job runs, then gets its one resume. A comparison on the held-out split is a confirm: the
 # batch also asks for the judge's Anthropic key, kept apart from the arms' keys, and once the
@@ -34,7 +30,6 @@ jobs="$repo/jobs"
 commands_file="$repo/job-files/batch-commands.txt"
 builds="$repo/builds"
 datasets="$repo/datasets"
-phoenix_image=arizephoenix/phoenix:version-23.0.0
 # Hours each experiment adds to the deadline: longer than one experiment should take, so the
 # timer only fires when a batch hangs.
 deadline_hours_per_experiment=40
@@ -198,38 +193,6 @@ plan_batch() {
   done
 }
 
-# Whether Phoenix takes API calls within a minute, starting its container again if it stopped.
-# An API path is asked, not the home page, since a Phoenix that wants a login still serves the
-# home page but refuses the dataset upload the plugin makes as each job starts.
-phoenix_answers() {
-  docker start halter-phoenix >/dev/null 2>&1 || true
-  local second
-  for second in $(seq 60); do
-    if curl --silent --fail --output /dev/null http://127.0.0.1:6006/v1/datasets; then
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
-}
-
-start_phoenix() {
-  if ! grep -q -- '--plugin arize-phoenix' "$commands_file"; then
-    return
-  fi
-  # Phoenix in Docker wants a login unless told not to. It listens only on this server, and the
-  # plugin has no way to log in, so logins are switched off.
-  if [ -z "$(docker ps --all --quiet --filter name=^halter-phoenix$)" ]; then
-    docker run --detach --name halter-phoenix --restart unless-stopped \
-      --env PHOENIX_ENABLE_AUTH=false --publish 127.0.0.1:6006:6006 "$phoenix_image"
-  fi
-  if ! phoenix_answers; then
-    echo "Phoenix did not take API calls on 127.0.0.1:6006 within a minute." >&2
-    echo "If halter-phoenix is left from an older batch, remove it: docker rm -f halter-phoenix" >&2
-    exit 1
-  fi
-}
-
 # halter-end-batch keeps the server, and uploads nothing, while any job file holds a model key or
 # the judge's. Set once the keys are asked for, so a key given for this batch is searched for too.
 set_key_search() {
@@ -325,15 +288,10 @@ run_batch() {
       job="$(sed -n 's/.*--job-path \([^ ]*\).*/\1/p' <<<"$command")"
       uv run python -m halter_harness.unstarted_trials "$job" </dev/null || true
     fi
-    if [[ " $command " == *" --plugin arize-phoenix "* ]] && ! phoenix_answers; then
-      # The plugin calls Phoenix when a job starts and fails the job if it can't.
-      read -ra words <<<"${command/ --plugin arize-phoenix/}"
-      echo "== Phoenix does not take API calls, so this job runs without it"
-    fi
     echo "== ${words[*]}"
     # A job that fails as a whole is named and the batch goes on, since the jobs that did run
     # are still worth keeping and the server is billed by the hour.
-    uv run --group phoenix "${words[@]}" </dev/null || echo "== failed with status $?: $command"
+    uv run "${words[@]}" </dev/null || echo "== failed with status $?: $command"
   done <"$commands_file"
   (
     set -a
@@ -361,5 +319,4 @@ if [ "${#experiments[@]}" -eq 0 ]; then
 fi
 plan_batch "${experiments[@]}"
 set_key_search
-start_phoenix
 start_batch "${experiments[@]}"
