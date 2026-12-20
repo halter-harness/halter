@@ -1,16 +1,16 @@
 diff --git a/scripts/_shared/docker_builder.py b/scripts/_shared/docker_builder.py
-index 0f638e8..3919198 100644
+index 0f638e8..cbc7157 100644
 --- a/scripts/_shared/docker_builder.py
 +++ b/scripts/_shared/docker_builder.py
 @@ -119,8 +119,22 @@ def _source_digest(archive: Path) -> str:
      return digest.hexdigest()
  
  
-+def debian_mirror_args() -> list[str]:
++def debian_mirror_args(declared: dict | None = None) -> list[str]:
 +    """Pass DEBIAN_MIRROR and DEBIAN_SECURITY_MIRROR from the environment, for Dockerfiles whose default mirror is far away."""
 +    args = []
 +    for name in ("DEBIAN_MIRROR", "DEBIAN_SECURITY_MIRROR"):
-+        if os.environ.get(name):
++        if os.environ.get(name) and name not in (declared or {}):
 +            args += ["--build-arg", f"{name}={os.environ[name]}"]
 +    return args
 +
@@ -37,7 +37,7 @@ index 0f638e8..3919198 100644
          command += ["--build-arg", f"{key}={value}"]
      if ubuntu_mirror and "UBUNTU_MIRROR" not in declared:
          command += ["--build-arg", f"UBUNTU_MIRROR={ubuntu_mirror}"]
-+    command += debian_mirror_args()
++    command += debian_mirror_args(declared)
      if base_image:
          command += ["--build-arg", f"BASE={base_image}"]
      if reuse_runtime:
