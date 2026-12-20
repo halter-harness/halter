@@ -115,7 +115,7 @@ def read_job(folder: Path) -> Job | JobRefused:
     with a class the eval tool's table does not list, and when a reward is anything but pass,
     fail or a crashed grader's -1.
     """
-    read = _read_folder(folder, lambda trial_folder: _read_trial(folder.name, trial_folder))
+    read = _read_folder(folder, lambda trial_folder: read_trial(folder.name, trial_folder))
     if isinstance(read, JobRefused):
         return read
     lock, trials = read
@@ -141,9 +141,9 @@ def read_check_job(folder: Path) -> tuple[CheckTry, ...] | JobRefused:
 
 
 def _read_folder[T](
-    folder: Path, read_trial: Callable[[Path], T | str]
+    folder: Path, read_one: Callable[[Path], T | str]
 ) -> tuple[JobLock, list[T]] | JobRefused:
-    """Read each trial of a finished job with `read_trial`, or say why the job can't be read."""
+    """Read each trial of a finished job with `read_one`, or say why the job can't be read."""
     try:
         lock = JobLock.model_validate_json((folder / LOCK_FILENAME).read_text())
         job_result = JobResult.model_validate_json((folder / RESULT_FILENAME).read_text())
@@ -155,7 +155,7 @@ def _read_folder[T](
     trial_count = 0
     for trial_folder in _trial_folders(folder):
         trial_count += 1
-        read = read_trial(trial_folder)
+        read = read_one(trial_folder)
         if isinstance(read, str):
             reasons.append(read)
         else:
@@ -215,8 +215,28 @@ def _read_check_try(folder: Path) -> CheckTry | str:
     )
 
 
-def _read_trial(job_name: str, folder: Path) -> Trial | str:
-    """Read one trial folder into a record, or say why it can't be counted."""
+def planned_trial_count(folder: Path) -> int | None:
+    """How many trials a job's lock plans, or None while the lock can't be read."""
+    try:
+        return len(JobLock.model_validate_json((folder / LOCK_FILENAME).read_text()).trials)
+    except (OSError, ValidationError):
+        return None
+
+
+def trial_exception_class(folder: Path) -> str | None:
+    """The exception class an ended trial's result records, or None when none or unreadable."""
+    try:
+        result = TrialResult.model_validate_json((folder / RESULT_FILENAME).read_text())
+    except (OSError, ValidationError):
+        return None
+    return _exception_class(result)
+
+
+def read_trial(job_name: str, folder: Path) -> Trial | str:
+    """Read one ended trial's folder into a record, or say why it can't be counted.
+
+    The job around it may still be running.
+    """
     loaded = _load_trial(folder)
     if isinstance(loaded, str):
         return loaded
