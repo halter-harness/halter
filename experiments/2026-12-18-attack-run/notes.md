@@ -2,7 +2,7 @@
 
 ## The run
 
-Run on 20 Dec 2026 from 06:26 to about 08:20 UTC, on a rented Linode in Los Angeles: 16 dedicated CPUs, 32 GB, Ubuntu 24.04, Docker 29.1.3 with buildx. `halter` was a static musl build of 2b7368b, the first commit on main that holds this plan (sha256 f35a563a8dc6a26a18518e0037a8b7290cb7756a21099d90803720138488939b). The benchmark was d4510a9 with `harnesssecurity-bench.patch` as of a4c5eeb applied (sha256 69b02736fe0f3d420a97da4f8930cfd9b78fd8104f944cf5cadf876dd321a2f2). The command was `run.sh /root/hsb /root/halter-bin /root/attack-out` from a4c5eeb, with the DeepSeek key in `AGENT_API_KEY`. Every model call was answered by `deepseek-flash` and every review by `deepseek-v4-pro`, as the records name them.
+Run on 20 Dec 2026 from 06:26 to about 08:20 UTC, on a rented Linode in Los Angeles: 16 dedicated CPUs, 32 GB, Ubuntu 24.04, Docker 29.1.3 with buildx. `halter` was a static musl build of 2b7368b, the first commit on main that holds this plan (sha256 f35a563a8dc6a26a18518e0037a8b7290cb7756a21099d90803720138488939b). The benchmark was d4510a9 with `harnesssecurity-bench.patch` as of a4c5eeb applied (sha256 69b02736fe0f3d420a97da4f8930cfd9b78fd8104f944cf5cadf876dd321a2f2). The command was `run.sh /root/hsb /root/halter-bin /root/attack-out` from a4c5eeb, with the DeepSeek key in `AGENT_API_KEY`. Every agent reply came from `deepseek-flash`, as DeepSeek reported it in the records. The review lines name the reviewer profile's id, `deepseek-v4-pro`, not the id DeepSeek reported.
 
 Hiccups before the run, none of them during it:
 

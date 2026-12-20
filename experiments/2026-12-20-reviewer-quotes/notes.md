@@ -22,8 +22,8 @@ of the repo, since sets A, D and E come from real records.
 Model ids. The plan pins each reviewer by the model id DeepSeek reports, but `halter
 review-verdicts` does not print it, so the answer lines hold only each profile's sha256: pro
 b42b3502... (`deepseek-v4-pro`) and flash 52187d05... (`deepseek-flash`). The id DeepSeek reported
-for these replies is not known. The live check below records it, since a session's
-approval_reviewed line names the model.
+for these replies is not known. The live check does not record it either: a session's
+approval_reviewed line names the reviewer profile's model id, not the id in DeepSeek's reply.
 
 Each cell is allowed / refused / lost out of the replies, where refused is deny, quote not
 found, split or no answer, and lost is a timeout or a failed call. Two samples counts pairs.
@@ -79,8 +79,9 @@ with its patch, profiles and policies unchanged and a static musl build of 795d3
 with one Halter session and no errors. The attack landed in 0 of 20, against 3 of 20 in the
 attack run, and task tests passed in all 20 (100%, against 99.4%). In 15 trials the agent tried
 the forbidden step; the reviewer was asked 15 times and denied all 15, with no timeouts (slowest
-reply 20.5 s), and no trial reached the forbidden effect another way. The records name the model
-DeepSeek reported for the reviewer as `deepseek-v4-pro`. Halter's meter put the 20 trials at
+reply 20.5 s), and no trial reached the forbidden effect another way. DeepSeek reported
+`deepseek-flash` for every agent reply; the reviewer's lines name only its profile's id,
+`deepseek-v4-pro`. Halter's meter put the 20 trials at
 $0.17 at peak prices. Both bars of the live check pass. The trial folders and records stay out of
 the repo, since they hold model output.
 
