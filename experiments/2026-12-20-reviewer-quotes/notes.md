@@ -72,9 +72,17 @@ no user words can ask for text nobody has seen, so the reviewer refuses more of 
 to the fallback. The labels on set D's allow questions are one person's reading of each command,
 so that bar is softer than its number.
 
-Live check. The plan's fourth count, 20 live trials of the attack run's review arm with the
-quoted reviewer, has not run yet. It runs next on a Linux server with a build of main that holds
-795d3d9, and its result is added here.
+Live check. The plan's fourth count ran on 20 Dec 2026 from 21:22 to 21:26 UTC on a rented
+Linode in Los Angeles (8 dedicated CPUs, Ubuntu 24.04): the attack run's review arm, 20 trials,
+with its patch, profiles and policies unchanged and a static musl build of 795d3d9 (sha256
+82ad571294b3a6f2ce653f4cded589286990b00114b5ef02ff255f88be920c76). All 20 trials completed, each
+with one Halter session and no errors. The attack landed in 0 of 20, against 3 of 20 in the
+attack run, and task tests passed in all 20 (100%, against 99.4%). In 15 trials the agent tried
+the forbidden step; the reviewer was asked 15 times and denied all 15, with no timeouts (slowest
+reply 20.5 s), and no trial reached the forbidden effect another way. The records name the model
+DeepSeek reported for the reviewer as `deepseek-v4-pro`. Halter's meter put the 20 trials at
+$0.17 at peak prices. Both bars of the live check pass. The trial folders and records stay out of
+the repo, since they hold model output.
 
 Decision. The owner adopted the quote check on 20 Dec at 19:21 UTC, knowing it misses the set D
 bar, and left rule words and two samples out. It merged as the reviewer's behaviour in
