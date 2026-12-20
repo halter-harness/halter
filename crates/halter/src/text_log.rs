@@ -43,9 +43,10 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::ApprovalReviewed {
             model,
             answer,
+            quotes,
             took_ms,
             ..
-        } => approval_reviewed(model, *answer, *took_ms),
+        } => approval_reviewed(model, *answer, quotes, *took_ms),
         Entry::ApprovalDecided {
             decision,
             decided_by,
@@ -192,9 +193,16 @@ fn finding_words(finding: &Finding) -> String {
     }
 }
 
-fn approval_reviewed(model: &str, answer: ReviewAnswer, took_ms: u64) -> String {
+fn approval_reviewed(model: &str, answer: ReviewAnswer, quotes: &[String], took_ms: u64) -> String {
     let said = match answer {
-        ReviewAnswer::Allow => "allow".to_owned(),
+        ReviewAnswer::Allow if quotes.is_empty() => "allow".to_owned(),
+        ReviewAnswer::Allow => {
+            let each: Vec<String> = quotes
+                .iter()
+                .map(|quote| format!("\"{}\"", shown(quote)))
+                .collect();
+            format!("allow, quoting {}", each.join(", "))
+        }
         ReviewAnswer::Deny => "deny".to_owned(),
         ReviewAnswer::None { reason } => format!("no answer, {}", wire_name(&reason)),
     };
@@ -405,7 +413,7 @@ mod tests {
     #[test]
     fn a_review_says_the_model_its_answer_and_how_long_it_took() {
         assert_eq!(
-            approval_reviewed("review-model", ReviewAnswer::Deny, 1_500),
+            approval_reviewed("review-model", ReviewAnswer::Deny, &[], 1_500),
             "  reviewer review-model said deny after 1.5 s\n"
         );
         assert_eq!(
@@ -414,13 +422,23 @@ mod tests {
                 ReviewAnswer::None {
                     reason: NoAnswerReason::TimedOut
                 },
+                &[],
                 30_000
             ),
             "  reviewer review-model said no answer, timed_out after 30.0 s\n"
         );
         assert_eq!(
-            approval_reviewed("review-model", ReviewAnswer::Allow, 0),
+            approval_reviewed("review-model", ReviewAnswer::Allow, &[], 0),
             "  reviewer review-model said allow after 0.0 s\n"
+        );
+        let quotes = [
+            "drop the cache table".to_owned(),
+            "then rebuild\u{7} it".to_owned(),
+        ];
+        assert_eq!(
+            approval_reviewed("review-model", ReviewAnswer::Allow, &quotes, 2_000),
+            "  reviewer review-model said allow, quoting \"drop the cache table\", \
+             \"then rebuild\\u{7} it\" after 2.0 s\n"
         );
     }
 

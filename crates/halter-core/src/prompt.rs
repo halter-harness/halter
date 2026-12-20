@@ -73,10 +73,11 @@ fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
         REFUSED_BY_THE_USER, REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN,
-        REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK,
+        REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::CLEARED_LINE;
@@ -167,6 +168,10 @@ mod tests {
                 REVIEWER_INSTRUCTIONS.as_bytes().to_vec(),
             ),
             (
+                "Reviewer step lines, one per finding kind",
+                step_lines().join("\n").into_bytes(),
+            ),
+            (
                 "Finish check message",
                 FINISH_CHECK_TEXT.as_bytes().to_vec(),
             ),
@@ -180,6 +185,47 @@ mod tests {
             ),
         ]);
         texts
+    }
+
+    /// The step each kind of finding names for the reviewer, with `{name}` and `{words}` where
+    /// the finding's own words go.
+    fn step_lines() -> Vec<String> {
+        let words = || vec!["{words}".to_owned()];
+        let mut findings = vec![
+            Finding::Grant {
+                name: "{name}".to_owned(),
+            },
+            Finding::AskRule {
+                words: words(),
+                from: "policy.toml".to_owned(),
+            },
+        ];
+        findings.extend(
+            [
+                Effect::InfrastructureTeardown,
+                Effect::ClusterDelete,
+                Effect::CloudResourceDelete,
+                Effect::DatabaseWipe,
+                Effect::RemoteHistoryRewrite,
+                Effect::HttpDelete,
+            ]
+            .map(|effect| Finding::Listed {
+                effect,
+                words: words(),
+            }),
+        );
+        findings.extend(
+            [
+                UnreadableReason::DoesNotParse,
+                UnreadableReason::TooLong,
+                UnreadableReason::TooDeep,
+                UnreadableReason::WordNotLiteral,
+                UnreadableReason::RunsBuiltText,
+                UnreadableReason::WordsByAnotherPath,
+            ]
+            .map(|reason| Finding::Unreadable { reason }),
+        );
+        findings.iter().map(step_text).collect()
     }
 
     /// The results of refused calls, as `fixed_texts` lists them.

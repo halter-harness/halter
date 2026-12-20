@@ -168,6 +168,10 @@ pub enum Entry {
         /// What the reviewer said.
         #[serde(flatten)]
         answer: ReviewAnswer,
+        /// The user's words an allow quoted, as the reviewer gave them. Empty for any other
+        /// answer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quotes: Vec<String>,
         /// The tokens the review used.
         usage: Usage,
         /// What the review cost in US dollars, from the reviewer's prices, or none without them.

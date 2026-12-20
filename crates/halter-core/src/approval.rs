@@ -142,6 +142,8 @@ pub enum NoAnswerReason {
     ModelFailed,
     /// The reply was neither allow nor deny.
     NotAnAnswer,
+    /// The reply allowed with no quote, or with a quote that is not in the user's words.
+    QuoteNotFound,
     /// The review was dropped before it ended: the prompt was stopped, or the person answered
     /// first.
     Dropped,
