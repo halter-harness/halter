@@ -28,7 +28,6 @@ from halter_harness.check_experiments import (
     schema_errors,
 )
 from halter_harness.job_files import (
-    PHOENIX_FLAGS,
     BenchmarkTasks,
     HalterArm,
     ReferenceArm,
@@ -106,10 +105,8 @@ def write_job_files(
     )
     if plan["kind"] == "comparison":
         jobs = _comparison_jobs(plan, run, experiments_dir, task_folders, builds)
-        plugin_flags = PHOENIX_FLAGS
     else:
         jobs = [task_check_job(run, d["name"], d["version"]) for d in plan["datasets"]]
-        plugin_flags = ()
     names = [job["job_name"] for job in jobs]
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
@@ -124,7 +121,7 @@ def write_job_files(
             written.append(
                 WrittenJob(
                     path=path,
-                    run=run_command(path, plugin_flags),
+                    run=run_command(path),
                     resume=resume_command(run.jobs_dir / job["job_name"]),
                 )
             )

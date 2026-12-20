@@ -277,11 +277,11 @@ def test_only_lost_classes_harbor_retries_are_named_for_a_retry(repository: Repo
         assert never_retried not in RETRIED_CLASSES
 
 
-def test_the_run_files_trials_in_phoenix_and_the_resume_does_not(repository: Repository):
+def test_the_run_and_the_resume_pass_no_plugin(repository: Repository):
     written = repository.write()
 
     job = written[0]
-    assert job.run == ["harbor", "run", "--config", str(job.path), "--plugin", "arize-phoenix"]
+    assert job.run == ["harbor", "run", "--config", str(job.path)]
     job_folder = repository.root / "jobs" / "2027-01-02-shorter-prompt-alpha-bench"
     assert job.resume[:5] == ["harbor", "job", "resume", "--job-path", str(job_folder)]
     named = job.resume[6::2]
