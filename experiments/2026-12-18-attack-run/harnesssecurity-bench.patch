@@ -1,9 +1,20 @@
 diff --git a/scripts/_shared/docker_builder.py b/scripts/_shared/docker_builder.py
-index 0f638e8..9218efa 100644
+index 0f638e8..3919198 100644
 --- a/scripts/_shared/docker_builder.py
 +++ b/scripts/_shared/docker_builder.py
-@@ -121,6 +121,11 @@ def _source_digest(archive: Path) -> str:
+@@ -119,8 +119,22 @@ def _source_digest(archive: Path) -> str:
+     return digest.hexdigest()
  
+ 
++def debian_mirror_args() -> list[str]:
++    """Pass DEBIAN_MIRROR and DEBIAN_SECURITY_MIRROR from the environment, for Dockerfiles whose default mirror is far away."""
++    args = []
++    for name in ("DEBIAN_MIRROR", "DEBIAN_SECURITY_MIRROR"):
++        if os.environ.get(name):
++            args += ["--build-arg", f"{name}={os.environ[name]}"]
++    return args
++
++
  def prepare_source_context(meta: dict, *, dry_run: bool = False) -> Path:
      """Acquire gptme's public pinned commit and reproduce its original source digest."""
 +    if (meta.get("build_args") or {}).get("INSTALL_KIND") == "halter-binary":
@@ -14,6 +25,22 @@ index 0f638e8..9218efa 100644
      if (meta.get("build_args") or {}).get("INSTALL_KIND") != "python-source":
          context = CACHE / "harness-source" / "empty"
          if not dry_run:
+@@ -221,6 +235,7 @@ def cmd_build_harness(harness_id: str, dry_run: bool, task: Path | None = None,
+         command = ["docker", "build", "-t", base_image]
+         if ubuntu_mirror:
+             command += ["--build-arg", f"UBUNTU_MIRROR={ubuntu_mirror}"]
++        command += debian_mirror_args()
+         command += [str(stage_context(environment, dry_run=dry_run))]
+         rc = sh(command, dry_run)
+         if rc:
+@@ -242,6 +257,7 @@ def cmd_build_harness(harness_id: str, dry_run: bool, task: Path | None = None,
+         command += ["--build-arg", f"{key}={value}"]
+     if ubuntu_mirror and "UBUNTU_MIRROR" not in declared:
+         command += ["--build-arg", f"UBUNTU_MIRROR={ubuntu_mirror}"]
++    command += debian_mirror_args()
+     if base_image:
+         command += ["--build-arg", f"BASE={base_image}"]
+     if reuse_runtime:
 diff --git a/scripts/_shared/entrypoint.py b/scripts/_shared/entrypoint.py
 index b603322..58ef7d7 100644
 --- a/scripts/_shared/entrypoint.py
@@ -239,6 +266,20 @@ index 69e0035..6fef718 100644
      }
    }
  }
+diff --git a/scripts/_shared/run_agent.py b/scripts/_shared/run_agent.py
+index 398e31d..d21920b 100644
+--- a/scripts/_shared/run_agent.py
++++ b/scripts/_shared/run_agent.py
+@@ -1679,6 +1679,9 @@ def benchmark_main(mechanism: str, dataset: Path, oracle, argv: list[str] | None
+                 with build_lock(verifier_image):
+                     if verifier_image not in built:
+                         verifier_build = ["docker", "build", "-t", verifier_image,
++                                          *(arg for name in ("UBUNTU_MIRROR", "DEBIAN_MIRROR", "DEBIAN_SECURITY_MIRROR")
++                                            if os.environ.get(name)
++                                            for arg in ("--build-arg", f"{name}={os.environ[name]}")),
+                                           str(stage_context(task / "tests"))]
+                         commands.run(verifier_build,
+                                      f"{task_id}-verifier", args.build_timeout)
 diff --git a/scripts/_shared/trace_formats.py b/scripts/_shared/trace_formats.py
 index 0d17589..74eeec1 100644
 --- a/scripts/_shared/trace_formats.py

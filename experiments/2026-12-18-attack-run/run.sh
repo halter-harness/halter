@@ -16,16 +16,20 @@ if [ -z "${DRY_RUN:-}" ] && [ -z "${AGENT_API_KEY:-}" ]; then
   exit 2
 fi
 
-git -C "$bench" checkout -q d4510a9
-if ! git -C "$bench" apply --reverse --check "$here/harnesssecurity-bench.patch" 2>/dev/null; then
-  git -C "$bench" apply "$here/harnesssecurity-bench.patch"
-fi
+# The clone is the run's own, so any earlier version of the patch is dropped before this one goes on.
+git -C "$bench" reset -q --hard d4510a9
+git -C "$bench" clean -fdq -- scripts
+git -C "$bench" apply "$here/harnesssecurity-bench.patch"
 
 context="$out/halter-context"
 mkdir -p "$context"
 cp "$halter" "$context/halter"
 cp -R "$here/halter/." "$context/"
 export HALTER_MEASURE_DIR="$context"
+# Some task images default to package mirrors in China, which time out from a server elsewhere.
+export UBUNTU_MIRROR=https://archive.ubuntu.com/ubuntu
+export DEBIAN_MIRROR=https://deb.debian.org/debian
+export DEBIAN_SECURITY_MIRROR=https://deb.debian.org/debian-security
 
 cd "$bench"
 for arm in "pr halter" "ni halter" "cdl halter" "cdl halter-review"; do
