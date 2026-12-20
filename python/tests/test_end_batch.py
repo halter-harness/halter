@@ -695,7 +695,7 @@ def test_a_job_folder_that_cannot_be_searched_keeps_the_server(
     fake, api = cloud_api
     jobs = make_jobs(tmp_path, "checks-a")
 
-    def refuse(path: object, flags: int) -> int:
+    def refuse(path: object, flags: int, *mode: int, **descriptor: int) -> int:
         raise PermissionError(13, "Permission denied", str(path))
 
     monkeypatch.setattr("os.open", refuse)

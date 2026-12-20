@@ -361,7 +361,7 @@ def test_a_file_that_cannot_be_rewritten_is_refused_and_left_whole(
     log = tmp_path / "trial.log"
     log.write_text(KEY)
 
-    def refuse(source: object, target: object) -> None:
+    def refuse(source: object, target: object, **descriptors: int) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr("os.replace", refuse)
@@ -425,3 +425,36 @@ def test_a_file_written_to_while_it_is_masked_is_refused_and_left_whole(
         mask_secrets(tmp_path, [KEY])
     assert log.read_text() == f"{KEY}\none more line\n"
     assert [path.name for path in tmp_path.iterdir()] == ["job.log"]
+
+
+def test_a_folder_swapped_for_a_link_during_masking_never_leads_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "model.env").write_text(f"DEEPSEEK_API_KEY={KEY}\n")
+    jobs = tmp_path / "jobs"
+    (jobs / "sub").mkdir(parents=True)
+    (jobs / "big.log").write_text(KEY)
+    write_masked = secret_search._write_masked
+
+    def write_then_swap(source: BinaryIO, target: BinaryIO, secrets: Sequence[bytes]) -> None:
+        write_masked(source, target, secrets)
+        (jobs / "sub").rename(jobs / "sub.real")
+        (jobs / "sub").symlink_to(outside)
+
+    monkeypatch.setattr(secret_search, "_write_masked", write_then_swap)
+
+    assert mask_secrets(jobs, [KEY]) == ["big.log"]
+    assert (outside / "model.env").read_text() == f"DEEPSEEK_API_KEY={KEY}\n"
+    assert [path.name for path in outside.iterdir()] == ["model.env"]
+
+
+def test_a_masked_copy_already_in_place_is_refused_and_kept(tmp_path: Path):
+    (tmp_path / "trial.log").write_text(KEY)
+    (tmp_path / ".trial.log.masking").write_text("planted")
+
+    with pytest.raises(Unreadable, match="trial.log could not be read: FileExistsError$"):
+        mask_secrets(tmp_path, [KEY])
+    assert (tmp_path / ".trial.log.masking").read_text() == "planted"
+    assert (tmp_path / "trial.log").read_text() == KEY

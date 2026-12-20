@@ -14,10 +14,10 @@ unreadable file are still only named, for the batch to refuse.
 """
 
 import codecs
+import contextlib
 import gzip
 import os
 import stat
-import tempfile
 import zlib
 from collections.abc import Sequence
 from pathlib import Path
@@ -168,51 +168,63 @@ def _write_masked(source: BinaryIO, target: BinaryIO, secrets: Sequence[bytes]) 
     target.write(tail)
 
 
-def _mask_file(path: Path, secrets: Sequence[str]) -> bool:
+def _mask_file(folder_descriptor: int, name: str, shown: str, secrets: Sequence[str]) -> bool:
     """Replace each secret in a text file with `<key>` and say whether it was replaced.
 
-    The masked copy is written beside the file under a new name and renamed over it, so a cut
-    leaves the whole old file. The copy keeps the file's mode. A file removed before it was opened,
-    and a file that is not UTF-8 text, are left as they are. Raise `Unreadable` when the file
-    can't be read or rewritten, or changed while it was copied.
+    The file is named by its folder's descriptor, never by a path, so a folder a sandbox swaps for
+    a link while this runs can't lead it outside the jobs. The masked copy is written beside the
+    file as `.<name>.masking` and renamed over it, so a cut leaves the whole old file; a copy
+    already there is refused, never overwritten. The copy keeps the file's mode. A file removed
+    before it was opened, and a file that is not UTF-8 text, are left as they are. Raise
+    `Unreadable`, naming the file as `shown`, when the file can't be read or rewritten, or changed
+    while it was copied.
     """
-    if not _holds(path, secrets):
-        return False
     wanted = [secret.encode() for secret in secrets]
+    masking = f".{name}.masking"
     try:
-        source_descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.lstat(name, dir_fd=folder_descriptor).st_mode):
+            return False
+        source_descriptor = os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_descriptor
+        )
     except FileNotFoundError:
         return False
     except OSError as error:
-        raise _unreadable(path, error, secrets) from None
-    masking: Path | None = None
+        raise _unreadable(shown, error, secrets) from None
+    written = False
     try:
         with os.fdopen(source_descriptor, "rb") as source:
             opened = os.fstat(source.fileno())
-            target_descriptor, name = tempfile.mkstemp(
-                dir=path.parent, prefix=f".{path.name}.", suffix=".masking"
+            if not stat.S_ISREG(opened.st_mode) or not _search(source, wanted):
+                return False
+            source.seek(0)
+            target_descriptor = os.open(
+                masking,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=folder_descriptor,
             )
-            masking = Path(name)
+            written = True
             with os.fdopen(target_descriptor, "wb") as target:
                 os.fchmod(target.fileno(), stat.S_IMODE(opened.st_mode))
                 _write_masked(source, target, wanted)
-        now = os.lstat(path)
+        now = os.lstat(name, dir_fd=folder_descriptor)
         if (now.st_ino, now.st_size, now.st_mtime_ns) != (
             opened.st_ino,
             opened.st_size,
             opened.st_mtime_ns,
         ):
-            masking.unlink()
-            raise Unreadable(f"{_masked(str(path), secrets)} changed while its key was replaced")
-        os.replace(masking, path)
+            raise Unreadable(f"{_masked(shown, secrets)} changed while its key was replaced")
+        os.replace(masking, name, src_dir_fd=folder_descriptor, dst_dir_fd=folder_descriptor)
+        written = False
     except _NotText:
-        if masking is not None:
-            masking.unlink(missing_ok=True)
         return False
     except OSError as error:
-        if masking is not None:
-            masking.unlink(missing_ok=True)
-        raise _unreadable(path, error, secrets) from None
+        raise _unreadable(shown, error, secrets) from None
+    finally:
+        if written:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(masking, dir_fd=folder_descriptor)
     return True
 
 
@@ -220,27 +232,30 @@ def mask_secrets(folder: Path, secrets: Sequence[str]) -> list[str]:
     """Replace each secret with `<key>` in every plain text file under `folder`, and name them.
 
     Names are relative to `folder` and sorted. Only secrets of `SHORTEST_MASKED_KEY` characters or
-    more are replaced. A shorter secret, a file whose name holds a secret, a gzip file, a file
-    that is not UTF-8 text and a link are left as they are, for `files_holding` to name. A folder
-    that can't be listed is passed over for the same reason. Raise `Unreadable` for a file that
-    can't be read or rewritten, or that changed while it was copied, naming it with each secret
-    masked.
+    more are replaced. A shorter secret, a file whose name holds a secret, a packed file, a file
+    that is not UTF-8 text and a link are left as they are, for `files_holding` to name. Raise
+    `Unreadable` for a folder that can't be listed, and for a file that can't be read or
+    rewritten or that changed while it was copied, naming it with each secret masked.
     """
     wanted = [secret for secret in secrets if len(secret) >= SHORTEST_MASKED_KEY]
     if not wanted:
         return []
+
+    def refuse_unreadable_folder(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):
+            raise _unreadable(error.filename, error, wanted)
+
     masked = []
-    for root, _, files in os.walk(folder):
-        for name in files:
-            path = Path(root) / name
-            if path.suffix == ".gz" or any(secret in name for secret in wanted):
-                continue
-            try:
-                mode = os.lstat(path).st_mode
-            except FileNotFoundError:
-                continue
-            except OSError as error:
-                raise _unreadable(path, error, wanted) from None
-            if stat.S_ISREG(mode) and _mask_file(path, wanted):
-                masked.append(_masked(str(path.relative_to(folder)), wanted))
+    # fwalk opens each folder from its parent's descriptor without following links, so the walk
+    # stays inside `folder` even when a folder is swapped for a link during it.
+    try:
+        for root, _, files, root_descriptor in os.fwalk(folder, onerror=refuse_unreadable_folder):
+            for name in files:
+                shown = str((Path(root) / name).relative_to(folder))
+                if any(secret in name for secret in wanted):
+                    continue
+                if _mask_file(root_descriptor, name, shown, wanted):
+                    masked.append(_masked(shown, wanted))
+    except OSError as error:
+        raise _unreadable(folder, error, wanted) from None
     return sorted(masked)
