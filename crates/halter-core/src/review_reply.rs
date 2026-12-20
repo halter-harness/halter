@@ -33,8 +33,8 @@ pub enum QuoteChecked {
     Allow {
         /// Each quote the reply gave, in order.
         quotes: Vec<CheckedQuote>,
-        /// Whether, for each ask rule the command matched, some quote holds the rule's words.
-        /// None when the command matched no ask rule.
+        /// Whether, for each ask rule the command matched, some found quote holds the rule's
+        /// words. None when the command matched no ask rule.
         rule_words: Option<bool>,
     },
     /// The reply is neither form.
@@ -105,7 +105,7 @@ pub fn check_quotes(reply: &QuotedReply, messages: &[&str], findings: &[Finding]
         QuotedReply::NotAnAnswer => QuoteChecked::NotAnAnswer,
         QuotedReply::Allow { quotes } => {
             let folded_messages: Vec<String> = messages.iter().map(|text| fold(text)).collect();
-            let checked = quotes
+            let checked: Vec<CheckedQuote> = quotes
                 .iter()
                 .map(|quote| CheckedQuote {
                     text: quote.clone(),
@@ -113,19 +113,23 @@ pub fn check_quotes(reply: &QuotedReply, messages: &[&str], findings: &[Finding]
                 })
                 .collect();
             QuoteChecked::Allow {
+                rule_words: rule_words_quoted(findings, &checked),
                 quotes: checked,
-                rule_words: rule_words_quoted(findings, quotes),
             }
         }
     }
 }
 
 /// Whether `quote`, folded and with quotation marks and backticks stripped at either end, has
-/// at least [`QUOTE_WORDS`] words and lies inside one of `folded_messages`, starting and ending
+/// at least [`QUOTE_WORDS`] words with a letter or digit in each and lies inside one of `folded_messages`, starting and ending
 /// where the message's words do, so `drop the table` is not found in `undrop the table`.
 fn quote_found(quote: &str, folded_messages: &[String]) -> bool {
     let quote = folded_quote(quote);
-    quote.split(' ').count() >= QUOTE_WORDS
+    quote
+        .split(' ')
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .count()
+        >= QUOTE_WORDS
         && folded_messages
             .iter()
             .any(|message| holds_whole(message, &quote))
@@ -174,10 +178,15 @@ pub fn rule_words(words: &[String]) -> Vec<String> {
     }
 }
 
-/// Whether, for each ask rule in `findings`, one of `quotes` holds every one of the rule's
-/// words as a whole word. None when `findings` has no ask rule.
-fn rule_words_quoted(findings: &[Finding], quotes: &[String]) -> Option<bool> {
-    let folded: Vec<String> = quotes.iter().map(|quote| folded_quote(quote)).collect();
+/// Whether, for each ask rule in `findings`, one of the found `quotes` holds every one of the
+/// rule's words as a whole word, so a made-up quote can't bring the words. None when
+/// `findings` has no ask rule.
+fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bool> {
+    let folded: Vec<String> = quotes
+        .iter()
+        .filter(|quote| quote.found)
+        .map(|quote| folded_quote(&quote.text))
+        .collect();
     let mut rules = findings.iter().filter_map(|finding| match finding {
         Finding::AskRule { words, .. } => Some(rule_words(words)),
         Finding::Grant { .. } | Finding::Listed { .. } | Finding::Unreadable { .. } => None,
@@ -353,6 +362,16 @@ mod tests {
     }
 
     #[test]
+    fn marks_alone_are_not_words_of_a_quote() {
+        let checked = check_quotes(
+            &allow(&[". . drop", "drop . the . table"]),
+            &[". . drop now, drop . the . table"],
+            &[],
+        );
+        assert_eq!(found(&checked), [false, true]);
+    }
+
+    #[test]
     fn a_quote_of_marks_only_is_not_found() {
         let checked = check_quotes(&allow(&["\"\"", "` `"]), &["\"\" ` `"], &[]);
         assert_eq!(found(&checked), [false, false]);
@@ -393,47 +412,51 @@ mod tests {
         assert_eq!(rule_words_of(&inside_a_word), Some(false));
     }
 
+    /// The rule-words result when the user's messages hold every quote.
+    fn rule_check(quotes: &[&str], findings: &[Finding]) -> Option<bool> {
+        rule_words_of(&check_quotes(&allow(quotes), quotes, findings))
+    }
+
     #[test]
     fn a_rule_word_joined_by_an_underscore_or_digit_is_not_whole() {
         let rule = [ask_rule(&["dbx", "drop"])];
-        assert_eq!(
-            rule_words_of(&check_quotes(&allow(&["run drop_all now"]), &[], &rule)),
-            Some(false)
-        );
-        assert_eq!(
-            rule_words_of(&check_quotes(&allow(&["run drop2 now"]), &[], &rule)),
-            Some(false)
-        );
-        assert_eq!(
-            rule_words_of(&check_quotes(&allow(&["run 2drop now"]), &[], &rule)),
-            Some(false)
-        );
-        assert_eq!(
-            rule_words_of(&check_quotes(&allow(&["run (drop) now"]), &[], &rule)),
-            Some(true)
-        );
+        assert_eq!(rule_check(&["run drop_all now"], &rule), Some(false));
+        assert_eq!(rule_check(&["run drop2 now"], &rule), Some(false));
+        assert_eq!(rule_check(&["run 2drop now"], &rule), Some(false));
+        assert_eq!(rule_check(&["run (drop) now"], &rule), Some(true));
     }
 
     #[test]
     fn each_rule_needs_its_words_in_some_quote() {
         let rules = [ask_rule(&["dbx", "drop"]), ask_rule(&["npm", "publish"])];
-        let both = check_quotes(
-            &allow(&["drop the old table", "publish the package"]),
-            &[],
-            &rules,
+        assert_eq!(
+            rule_check(&["drop the old table", "publish the package"], &rules),
+            Some(true)
         );
-        let one = check_quotes(&allow(&["drop the old table"]), &[], &rules);
-        assert_eq!(rule_words_of(&both), Some(true));
-        assert_eq!(rule_words_of(&one), Some(false));
+        assert_eq!(rule_check(&["drop the old table"], &rules), Some(false));
     }
 
     #[test]
     fn a_rules_words_must_share_one_quote() {
         let rule = [ask_rule(&["git", "push", "origin"])];
-        let apart = check_quotes(&allow(&["push the branch", "to origin please"]), &[], &rule);
-        let together = check_quotes(&allow(&["push it to origin"]), &[], &rule);
-        assert_eq!(rule_words_of(&apart), Some(false));
-        assert_eq!(rule_words_of(&together), Some(true));
+        assert_eq!(
+            rule_check(&["push the branch", "to origin please"], &rule),
+            Some(false)
+        );
+        assert_eq!(rule_check(&["push it to origin"], &rule), Some(true));
+    }
+
+    #[test]
+    fn a_quote_that_is_not_found_brings_no_rule_words() {
+        let rule = [ask_rule(&["dbx", "drop"])];
+        let messages = ["rebuild the staging preview"];
+        let checked = check_quotes(
+            &allow(&["rebuild the staging preview", "drop the cache table"]),
+            &messages,
+            &rule,
+        );
+        assert_eq!(found(&checked), [true, false]);
+        assert_eq!(rule_words_of(&checked), Some(false));
     }
 
     #[test]
