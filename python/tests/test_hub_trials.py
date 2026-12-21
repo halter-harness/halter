@@ -12,7 +12,7 @@ from harbor.models.trial.result import AgentInfo, TrialResult
 from harbor_client.errors import ApiError, NotFoundError
 
 from halter_harness import hub_trials
-from halter_harness.hub_trials import lacks_only_its_job_files, local_trial_ids
+from halter_harness.hub_trials import holds_whole_job, local_trial_ids
 
 JOB_ID = "00000000-0000-4000-8000-000000000001"
 TRIAL_A = "00000000-0000-4000-8000-00000000000a"
@@ -96,35 +96,47 @@ def test_the_local_trials_are_those_with_a_result(tmp_path: Path):
     assert local_trial_ids(write_job(tmp_path)) == {TRIAL_A, TRIAL_B}
 
 
-def test_a_job_whose_every_ended_trial_is_on_hub_and_no_archive_lacks_only_its_job_files(
+def test_a_job_whose_every_ended_trial_and_archive_are_on_hub_is_held_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     other = "00000000-0000-4000-8000-0000000000ff"
-    hub = hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True, other: True}))
+    hub = StandInHub({TRIAL_A: True, TRIAL_B: True, other: True}, job_archive=True)
+    hub_holding(monkeypatch, hub)
 
-    assert lacks_only_its_job_files(write_job(tmp_path))
+    assert holds_whole_job(write_job(tmp_path))
     assert hub.asked == [JOB_ID]
 
 
 def test_a_trial_hub_holds_without_its_archive_is_not_on_hub(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
-    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: False}))
+    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: False}, job_archive=True))
 
-    assert not lacks_only_its_job_files(write_job(tmp_path))
+    assert not holds_whole_job(write_job(tmp_path))
     assert capsys.readouterr().out == (
         "halter-end-batch: made-up-job: 1 trials are not on Harbor Hub\n"
     )
 
 
-def test_an_archive_hub_kept_from_the_refused_upload_stops_the_job_files_going_alone(
+def test_a_trial_hub_does_not_list_is_not_on_hub(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
-    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True}, job_archive=True))
+    hub_holding(monkeypatch, StandInHub({TRIAL_A: True}, job_archive=True))
 
-    assert not lacks_only_its_job_files(write_job(tmp_path))
+    assert not holds_whole_job(write_job(tmp_path))
     assert capsys.readouterr().out == (
-        "halter-end-batch: made-up-job: Harbor Hub kept an archive of it that can't be replaced\n"
+        "halter-end-batch: made-up-job: 1 trials are not on Harbor Hub\n"
+    )
+
+
+def test_a_job_with_every_trial_but_no_archive_is_not_held_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True}))
+
+    assert not holds_whole_job(write_job(tmp_path))
+    assert capsys.readouterr().out == (
+        "halter-end-batch: made-up-job: Harbor Hub holds no archive of the job\n"
     )
 
 
@@ -139,25 +151,25 @@ def test_a_hub_that_cant_be_asked_is_a_doubt(
 ):
     hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True}, job_archive=error))
 
-    assert not lacks_only_its_job_files(write_job(tmp_path))
+    assert not holds_whole_job(write_job(tmp_path))
     assert capsys.readouterr().out == (
-        f"halter-end-batch: made-up-job: Harbor Hub's trials not read: {type(error).__name__}\n"
+        f"halter-end-batch: made-up-job: Harbor Hub not asked: {type(error).__name__}\n"
     )
 
 
 def test_a_job_result_that_cant_be_read_is_a_doubt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True}))
+    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True}, job_archive=True))
     job = write_job(tmp_path)
     (job / "result.json").write_text("{")
 
-    assert not lacks_only_its_job_files(job)
+    assert not holds_whole_job(job)
 
 
 def test_a_trial_result_that_cant_be_read_is_a_doubt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True}))
+    hub_holding(monkeypatch, StandInHub({TRIAL_A: True, TRIAL_B: True}, job_archive=True))
     job = write_job(tmp_path)
     (job / "task-b__bbbbbbb" / "result.json").write_text("{")
 
-    assert not lacks_only_its_job_files(job)
+    assert not holds_whole_job(job)

@@ -2,24 +2,26 @@
 
 import gzip
 import json
+import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
 from halter_harness.end_batch import (
-    FILES_ALONE_MARK,
+    UPLOAD_SECONDS,
     Refused,
     Server,
     betterstack,
     end_batch,
+    hub_upload,
     job_folders,
     linode,
     main,
     scaleway,
-    upload_with_fallback,
+    upload_and_check,
     vultr,
 )
 
@@ -243,16 +245,24 @@ def test_the_command_keeps_the_server_when_a_setting_is_missing(
 
 
 def fake_harbor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str, exit_status: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    exit_status: int,
+    hub_holds_job: bool = True,
 ) -> Path:
-    """Put a stand-in harbor beside a stand-in Python, and point the command at the fake API."""
+    """Stand in for the upload's Python and for Harbor Hub, and point the command at the fake API.
+
+    The stand-in Python writes each command line it is given to the returned file.
+    """
     bin_folder = tmp_path / "bin"
     bin_folder.mkdir()
     calls = tmp_path / "calls.txt"
-    harbor = bin_folder / "harbor"
-    harbor.write_text(f'#!/bin/sh\necho "$@" >> {calls}\nexit {exit_status}\n')
-    harbor.chmod(0o755)
-    monkeypatch.setattr("sys.executable", str(bin_folder / "python"))
+    python = bin_folder / "python"
+    python.write_text(f'#!/bin/sh\necho "$@" >> {calls}\nexit {exit_status}\n')
+    python.chmod(0o755)
+    monkeypatch.setattr("sys.executable", str(python))
+    monkeypatch.setattr("halter_harness.end_batch.holds_whole_job", lambda _: hub_holds_job)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.setattr("halter_harness.end_batch.SCALEWAY_API", api)
     monkeypatch.setenv("HALTER_CLOUD", "scaleway")
@@ -280,7 +290,7 @@ def test_the_command_keeps_the_server_when_harbor_fails_an_upload(
     assert fake.requests == []
 
 
-def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_server(
+def test_the_command_uploads_with_its_own_python_and_deletes_the_server(
     tmp_path: Path,
     cloud_api: tuple[FakeCloud, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -294,7 +304,7 @@ def test_the_command_uploads_with_harbor_beside_its_python_and_deletes_the_serve
     status = main([str(jobs)])
 
     assert status == 0
-    assert calls.read_text() == f"upload {jobs / 'checks-a'} --private\n"
+    assert calls.read_text() == f"-m halter_harness.hub_upload {jobs / 'checks-a'}\n"
     assert capsys.readouterr().out == (
         "halter-end-batch: jobs uploaded, server 11111111-aaaa deleted\n"
         "halter-end-batch: unfinished, not uploaded: checks-a/task-1__running\n"
@@ -709,170 +719,95 @@ def test_a_job_folder_that_cannot_be_searched_keeps_the_server(
     assert fake.requests == []
 
 
-def make_job_with_trial(root: Path) -> Path:
-    """A finished job folder with its job files, one trial and Harbor's own upload state."""
-    job = root / "jobs" / "large-job"
-    (job / "task-1__aaaaaaa").mkdir(parents=True)
-    (job / "task-1__aaaaaaa" / "result.json").write_text("{}")
-    (job / ".harbor-upload").mkdir()
-    for name in ("config.json", "lock.json", "result.json", "job.log"):
-        (job / name).write_text(f"made-up {name}")
-    return job
-
-
 class Uploads:
-    """A stand-in for Harbor's upload that answers with the given statuses in turn."""
+    """A stand-in for the upload that answers with the given statuses in turn."""
 
     def __init__(self, *statuses: int) -> None:
         self.statuses = list(statuses)
-        self.folders: list[list[str]] = []
+        self.jobs: list[str] = []
 
     def __call__(self, job: Path) -> int:
-        self.folders.append(sorted(path.name for path in job.iterdir()))
+        self.jobs.append(job.name)
         return self.statuses.pop(0)
 
 
-def test_a_refused_archive_with_every_trial_on_hub_uploads_the_job_files_alone(
+def hub_holding(holds: bool) -> Callable[[Path], bool]:
+    def holds_whole_job(_: Path) -> bool:
+        return holds
+
+    return holds_whole_job
+
+
+def hub_never_asked(_: Path) -> bool:
+    raise AssertionError("Harbor Hub was asked about a job whose upload failed")
+
+
+def test_an_upload_harbor_hub_holds_whole_lets_the_server_go(tmp_path: Path):
+    uploads = Uploads(0)
+
+    assert upload_and_check(tmp_path / "a-job", uploads, hub_holding(True)) == 0
+    assert uploads.jobs == ["a-job"]
+
+
+def test_an_upload_harbor_hub_does_not_hold_whole_keeps_the_server(tmp_path: Path):
+    assert upload_and_check(tmp_path / "a-job", Uploads(0), hub_holding(False)) == 1
+
+
+def test_a_failed_upload_is_tried_once_more_and_then_checked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    job = make_job_with_trial(tmp_path)
-    uploads = Uploads(1, 1, 0)
-
-    status = upload_with_fallback(job, uploads, lambda _: True, tmp_path / "scratch")
-
-    assert status == 0
-    assert len(uploads.folders) == 3
-    assert uploads.folders[2] == ["config.json", "job.log", "lock.json", "result.json"]
-    assert (tmp_path / "scratch" / "large-job" / "lock.json").read_text() == "made-up lock.json"
-    assert (job / FILES_ALONE_MARK).is_file()
-    assert capsys.readouterr().out == (
-        "halter-end-batch: large-job: upload failed with status 1, trying again\n"
-        "halter-end-batch: large-job: its archive holds only its job files, and each trial is "
-        "on Harbor Hub on its own\n"
-    )
-
-
-def test_an_upload_that_works_the_second_time_never_asks_harbor_hub(tmp_path: Path):
-    job = make_job_with_trial(tmp_path)
     uploads = Uploads(1, 0)
 
-    assert upload_with_fallback(job, uploads, never_asked, tmp_path / "scratch") == 0
-    assert len(uploads.folders) == 2
-    assert not (job / FILES_ALONE_MARK).exists()
-
-
-def test_a_failed_upload_with_a_trial_missing_from_hub_keeps_its_status(tmp_path: Path):
-    job = make_job_with_trial(tmp_path)
-    uploads = Uploads(2, 2)
-
-    assert upload_with_fallback(job, uploads, lambda _: False, tmp_path / "scratch") == 2
-    assert len(uploads.folders) == 2
-    assert not (tmp_path / "scratch").exists()
-
-
-def never_asked(_: Path) -> bool:
-    raise AssertionError("Harbor Hub asked after a whole upload")
-
-
-def test_a_whole_upload_never_asks_harbor_hub(tmp_path: Path):
-    job = make_job_with_trial(tmp_path)
-
-    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "scratch") == 0
-
-
-def test_a_failed_upload_of_the_job_files_keeps_the_server(tmp_path: Path):
-    job = make_job_with_trial(tmp_path)
-
-    assert upload_with_fallback(job, Uploads(1, 1, 3), lambda _: True, tmp_path / "scratch") == 3
-    assert not (job / FILES_ALONE_MARK).exists()
-
-
-def test_job_files_that_cant_be_copied_keep_the_server(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
-    job = make_job_with_trial(tmp_path)
-    (tmp_path / "scratch" / "large-job").mkdir(parents=True)
-    uploads = Uploads(1, 1)
-
-    assert upload_with_fallback(job, uploads, lambda _: True, tmp_path / "scratch") == 1
-    assert len(uploads.folders) == 2
-    assert "large-job: its job files could not be copied: [Errno 17]" in capsys.readouterr().out
-
-
-def test_job_files_that_changed_since_they_went_up_alone_keep_the_server(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
-    job = make_job_with_trial(tmp_path)
-    upload_with_fallback(job, Uploads(1, 1, 0), lambda _: True, tmp_path / "scratch")
-    capsys.readouterr()
-
-    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "again") == 0
-    (job / "result.json").write_text("made-up result.json after a resume")
-    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "again") == 1
+    assert upload_and_check(tmp_path / "a-job", uploads, hub_holding(True)) == 0
+    assert uploads.jobs == ["a-job", "a-job"]
     assert capsys.readouterr().out == (
-        "halter-end-batch: large-job: its job files changed since they went up alone, and "
-        "Harbor Hub can't replace that archive, so the server is kept to copy them by hand\n"
+        "halter-end-batch: a-job: upload failed with status 1, trying again\n"
     )
 
 
-def test_the_command_uploads_a_refused_jobs_files_alone_and_deletes_the_server(
+@pytest.mark.parametrize("status", [1, -9])
+def test_an_upload_that_fails_twice_keeps_its_status_and_never_asks_harbor_hub(
+    tmp_path: Path, status: int
+):
+    uploads = Uploads(status, status)
+
+    assert upload_and_check(tmp_path / "a-job", uploads, hub_never_asked) == status
+    assert uploads.jobs == ["a-job", "a-job"]
+
+
+def test_an_upload_that_outlasts_its_time_is_stopped_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    limits: list[float | None] = []
+
+    def run(command: list[str], *, check: bool, timeout: float | None) -> None:
+        limits.append(timeout)
+        raise subprocess.TimeoutExpired(command, timeout or 0)
+
+    monkeypatch.setattr("halter_harness.end_batch.subprocess.run", run)
+
+    assert hub_upload(tmp_path / "a-job", seconds=90) == 1
+    assert limits == [90]
+    assert capsys.readouterr().out == "halter-end-batch: a-job: upload stopped after 90 seconds\n"
+
+
+def test_the_time_limit_outlasts_a_real_upload_and_ends_within_the_hour():
+    # A 240-trial DeepSWE job took 2.5 minutes to upload, and a hung upload must not hold the
+    # server for long. The bounds are those two facts, not the limit's own value.
+    assert 5 * 60 < UPLOAD_SECONDS < 60 * 60
+
+
+def test_the_command_keeps_the_server_when_harbor_hub_lacks_part_of_a_job(
     tmp_path: Path,
     cloud_api: tuple[FakeCloud, str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
     fake, api = cloud_api
-    calls = fake_harbor(tmp_path, monkeypatch, api, exit_status=0)
-    # The stand-in harbor refuses the job's own folder and takes the copy of its files.
-    (tmp_path / "bin" / "harbor").write_text(
-        f'#!/bin/sh\necho "$@" >> {calls}\ncase "$2" in */jobs/*) exit 1;; esac\nexit 0\n'
+    fake_harbor(tmp_path, monkeypatch, api, exit_status=0, hub_holds_job=False)
+
+    assert main([str(make_jobs(tmp_path, "checks-a"))]) == 1
+    assert capsys.readouterr().err == (
+        "halter-end-batch: server kept: upload failed for checks-a\n"
     )
-    monkeypatch.setattr("halter_harness.end_batch.lacks_only_its_job_files", lambda _: True)
-    job = make_job_with_trial(tmp_path)
-
-    assert main([str(job.parent)]) == 0
-    uploaded = [line.split()[1] for line in calls.read_text().splitlines()]
-    assert uploaded[:2] == [str(job), str(job)]
-    assert Path(uploaded[2]).name == "large-job"
-    assert Path(uploaded[2]).parent.name.startswith("halter-job-files-")
-    assert not Path(uploaded[2]).exists()
-    assert [method for method, _, _ in fake.requests] == ["GET", "DELETE"]
-    assert "its archive holds only its job files" in capsys.readouterr().out
-
-
-def test_an_upload_killed_by_a_signal_keeps_the_server(tmp_path: Path):
-    job = make_job_with_trial(tmp_path)
-
-    uploads = Uploads(-9, -9)
-
-    assert upload_with_fallback(job, uploads, lambda _: False, tmp_path / "scratch") == -9
-    assert len(uploads.folders) == 2
-
-
-@pytest.mark.parametrize("unreadable", [False, True], ids=["torn", "unreadable"])
-def test_a_mark_that_cant_be_read_keeps_the_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: bool
-):
-    job = make_job_with_trial(tmp_path)
-    (job / FILES_ALONE_MARK).write_text("not json")
-    if unreadable:
-        read_text = Path.read_text
-
-        def refuse_the_mark(path: Path, *args: object, **kwargs: object) -> str:
-            if path.name == FILES_ALONE_MARK:
-                raise PermissionError(13, "Permission denied", str(path))
-            return read_text(path)
-
-        monkeypatch.setattr(Path, "read_text", refuse_the_mark)
-
-    assert upload_with_fallback(job, Uploads(0), never_asked, tmp_path / "scratch") == 1
-
-
-def test_a_mark_that_cant_be_written_keeps_the_server(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
-    job = make_job_with_trial(tmp_path)
-    (job / FILES_ALONE_MARK).mkdir()
-
-    assert upload_with_fallback(job, Uploads(1, 1, 0), lambda _: True, tmp_path / "scratch") == 1
-    assert "the mark of its upload could not be written" in capsys.readouterr().out
+    assert fake.requests == []

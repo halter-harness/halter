@@ -6,21 +6,17 @@ agent's log can echo the key it was handed, so it first replaces each key it is 
 `<key>` in every plain job file, then searches every job file again and keeps the server when a
 key is still found, in a name or a packed archive, or a link is. It then uploads every job
 folder privately, and deletes the server only when every upload worked, since deleting it also
-deletes the only other copy of the jobs. Harbor Hub can refuse a large job's archive after
-taking each of its trials, and then the job's own files are uploaded again without the trials.
+deletes the only other copy of the jobs, and only once Harbor Hub says it holds each one whole.
 Harbor uploads a trial only once it has a result, so a trial still running when the timer fires
 is lost with the server. Its folder is named in the output, since a resume would run it again.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from halter_harness.hub_trials import lacks_only_its_job_files
+from halter_harness.hub_trials import holds_whole_job
 from halter_harness.secret_search import (
     Unreadable,
     files_holding,
@@ -152,96 +148,42 @@ class Server:
 
 Uploader = Callable[[Path], int]
 
-
-def harbor_upload(job: Path) -> int:
-    """Upload one job folder to Harbor Hub as a private job, and return Harbor's exit status."""
-    # A timer starts this with a bare PATH, so Harbor is found beside this package's Python.
-    harbor = Path(sys.executable).parent / "harbor"
-    return subprocess.run([str(harbor), "upload", str(job), "--private"], check=False).returncode
+# Uploading a 240-trial DeepSWE job takes a few minutes. Past this, the upload is taken to hang,
+# and it is stopped rather than left to hold a server that is billed by the hour.
+UPLOAD_SECONDS = 30 * 60
 
 
-# The job-level files Harbor puts in a job's archive beside its trials.
-JOB_FILES = ("config.json", "lock.json", "result.json", "analysis.md", "job.log")
-# Written in a job folder whose files went up alone, with each file's hash. Harbor Hub can't
-# replace that archive, so a later run of the batch's end can tell when it went stale.
-FILES_ALONE_MARK = ".halter-job-files-alone.json"
+def hub_upload(job: Path, seconds: float = UPLOAD_SECONDS) -> int:
+    """Upload one job folder to Harbor Hub as a private job, and return the upload's exit status.
 
-TrialCheck = Callable[[Path], bool]
-
-
-def _job_file_hashes(job: Path) -> dict[str, str]:
-    """The sha256 of each job-level file the job folder has."""
-    return {
-        name: hashlib.sha256((job / name).read_bytes()).hexdigest()
-        for name in JOB_FILES
-        if (job / name).is_file()
-    }
-
-
-def _stale_since_files_alone(job: Path) -> bool:
-    """Say whether the job's files changed since they went up alone, naming the job if so."""
-    mark = job / FILES_ALONE_MARK
-    if not mark.is_file():
-        return False
+    The upload runs in a child process that is killed once `seconds` pass, which returns 1.
+    """
+    # A timer starts this with a bare PATH, so the upload runs with this package's own Python.
+    command = [sys.executable, "-m", "halter_harness.hub_upload", str(job)]
     try:
-        if json.loads(mark.read_text()) == _job_file_hashes(job):
-            return False
-    # A mark or a job file that can't be read is a doubt, and a doubt keeps the server.
-    except (OSError, ValueError):
-        pass
-    print(
-        f"halter-end-batch: {job.name}: its job files changed since they went up alone, and "
-        "Harbor Hub can't replace that archive, so the server is kept to copy them by hand"
-    )
-    return True
-
-
-def _upload_files_alone(job: Path, upload: Uploader, scratch: Path) -> int:
-    """Upload a copy of the job's own files without its trials, and mark the job when it works."""
-    alone = scratch / job.name
-    try:
-        alone.mkdir(parents=True)
-        for name in JOB_FILES:
-            if (job / name).is_file():
-                shutil.copy2(job / name, alone / name)
-    except OSError as error:
-        print(f"halter-end-batch: {job.name}: its job files could not be copied: {error}")
+        return subprocess.run(command, check=False, timeout=seconds).returncode
+    except subprocess.TimeoutExpired:
+        print(f"halter-end-batch: {job.name}: upload stopped after {seconds:.0f} seconds")
         return 1
-    status = upload(alone)
-    if status != 0:
-        return status
-    try:
-        (job / FILES_ALONE_MARK).write_text(json.dumps(_job_file_hashes(job)))
-    except OSError as error:
-        print(f"halter-end-batch: {job.name}: the mark of its upload could not be written: {error}")
-        return 1
-    print(
-        f"halter-end-batch: {job.name}: its archive holds only its job files, and each "
-        "trial is on Harbor Hub on its own"
-    )
-    return 0
 
 
-def upload_with_fallback(
-    job: Path, upload: Uploader, lacks_only_job_files: TrialCheck, scratch: Path
-) -> int:
-    """Upload a job, and when Harbor Hub refuses its archive, upload its job files alone.
+JobCheck = Callable[[Path], bool]
 
-    A failed upload is tried once more, since the failure may pass. Harbor Hub can refuse a large
-    job's archive after taking every trial on its own. When it then holds every trial and no
-    archive of the job, the job's own files are uploaded again without the trials, as a small
-    archive, and the job is whole on Harbor Hub. Returns 0 then, and otherwise a failed upload's
-    status, which keeps the server. A job whose files went up alone and changed since is kept too.
+
+def upload_and_check(job: Path, upload: Uploader, holds_whole_job: JobCheck) -> int:
+    """Upload a job, then ask Harbor Hub whether it holds the whole job.
+
+    A failed upload is tried once more, since the failure may pass and a second upload adds only
+    what is missing. Returns 0 when Harbor Hub holds every ended trial and the job's archive, and
+    otherwise a nonzero status, which keeps the server.
     """
     status = upload(job)
     if status != 0:
         print(f"halter-end-batch: {job.name}: upload failed with status {status}, trying again")
         status = upload(job)
-    if status == 0:
-        return 1 if _stale_since_files_alone(job) else 0
-    if not lacks_only_job_files(job):
+    if status != 0:
         return status
-    return _upload_files_alone(job, upload, scratch)
+    return 0 if holds_whole_job(job) else 1
 
 
 def job_folders(jobs: Path) -> list[Path]:
@@ -407,14 +349,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             for settings in arguments.secret_settings
             for value in secrets_from_settings(settings)
         ]
-        with tempfile.TemporaryDirectory(prefix="halter-job-files-") as scratch:
 
-            def upload(job: Path) -> int:
-                return upload_with_fallback(
-                    job, harbor_upload, lacks_only_its_job_files, Path(scratch)
-                )
+        def upload(job: Path) -> int:
+            return upload_and_check(job, hub_upload, holds_whole_job)
 
-            ended = end_batch(arguments.jobs, _server_from_environment(), upload, secrets)
+        ended = end_batch(arguments.jobs, _server_from_environment(), upload, secrets)
     except (Unreadable, Refused) as refusal:
         print(f"halter-end-batch: server kept: {refusal}", file=sys.stderr)
         return 1
