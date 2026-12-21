@@ -291,7 +291,7 @@ const DEFAULT_MAX_TURNS: u32 = 400;
     reason = "each field is named after the flag it reads, such as --max-turns"
 )]
 struct CapArgs {
-    /// The most model calls the prompt may make. Without it, the profile's max_turns applies,
+    /// The most model calls the prompt may make. Without it, the profile's `max_turns` applies,
     /// or 400 when the profile names none.
     #[arg(long, value_name = "N")]
     max_turns: Option<u32>,
