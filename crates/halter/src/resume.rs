@@ -38,7 +38,6 @@ pub(crate) fn resume(args: ResumeArgs) -> Outcome {
 
 fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let prompt = args.prompt.as_deref().map(read_prompt).transpose()?;
-    let limits = args.common.caps.limits();
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     let prepared = prepare_before_opening(&sessions_dir, &args.session_id, &args.grant)?;
     let now = SystemClock.now();
@@ -81,7 +80,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
     warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
     let setup = ResumeSetup {
-        limits,
+        limits: args.common.caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
         clock: SystemClock,
         when_asked,

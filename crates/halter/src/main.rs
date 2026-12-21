@@ -43,6 +43,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use halter_core::limits::Limits;
 use halter_core::manifest::BuildInfo;
+use halter_core::profile::ModelSettings;
 
 use crate::exit::Outcome;
 use crate::output::OutputForm;
@@ -278,6 +279,11 @@ struct CommonArgs {
     caps: CapArgs,
 }
 
+/// The most model calls a prompt may make when neither the flag nor the profile says. In 603
+/// benchmark sessions that finished by themselves the longest took 143, and none of the 38 that
+/// a cap of 150 stopped was repeating itself. A model that does loop still ends here.
+const DEFAULT_MAX_TURNS: u32 = 400;
+
 /// The caps every command that runs prompts takes.
 #[derive(Args)]
 #[expect(
@@ -285,9 +291,10 @@ struct CommonArgs {
     reason = "each field is named after the flag it reads, such as --max-turns"
 )]
 struct CapArgs {
-    /// The most model calls the prompt may make.
-    #[arg(long, value_name = "N", default_value_t = 150)]
-    max_turns: u32,
+    /// The most model calls the prompt may make. Without it, the profile's max_turns applies,
+    /// or 400 when the profile names none.
+    #[arg(long, value_name = "N")]
+    max_turns: Option<u32>,
     /// The most seconds the prompt may run in this process.
     #[arg(long, value_name = "N", default_value_t = 7200)]
     max_seconds: u64,
@@ -359,10 +366,13 @@ fn main() -> ExitCode {
 }
 
 impl CapArgs {
-    /// The caps the flags give.
-    fn limits(&self) -> Limits {
+    /// The caps the flags give, with the turn cap `model` names when no flag gives one.
+    fn limits(&self, model: &ModelSettings) -> Limits {
         Limits {
-            max_turns: self.max_turns,
+            max_turns: self
+                .max_turns
+                .or(model.max_turns)
+                .unwrap_or(DEFAULT_MAX_TURNS),
             max_seconds: self.max_seconds,
             max_cost_usd: self.max_cost_usd,
         }

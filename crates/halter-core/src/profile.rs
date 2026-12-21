@@ -91,6 +91,11 @@ pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
     pub window_tokens: Option<u64>,
+    /// The most model calls one prompt may make with this model, or none for Halter's default.
+    // Left out of the JSON when absent, for the same reasons as the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32")]
+    pub max_turns: Option<u32>,
 }
 
 /// Prices in US dollars per million tokens, one for each kind of token in `Usage`.
@@ -149,6 +154,9 @@ pub enum ProfileError {
     /// The context window is 0.
     #[error("window_tokens must be more than 0")]
     NoWindowTokens,
+    /// The turn cap is 0.
+    #[error("max_turns must be more than 0")]
+    NoTurns,
     /// A `[context]` table without the window it is worked out from.
     #[error("a profile with a [context] table must give window_tokens in [model]")]
     ContextWithoutWindow,
@@ -235,6 +243,9 @@ impl Profile {
         }
         if model.window_tokens == Some(0) {
             return Err(ProfileError::NoWindowTokens);
+        }
+        if model.max_turns == Some(0) {
+            return Err(ProfileError::NoTurns);
         }
         if let Some(context) = &self.context {
             if model.window_tokens.is_none() {

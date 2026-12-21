@@ -407,6 +407,26 @@ fn a_resumed_prompt_keeps_the_turns_it_used_against_its_cap() {
     assert_eq!(end_of(&scratch.lines()), EndReason::TurnCap);
 }
 
+#[test]
+fn a_resumed_session_keeps_the_turn_cap_its_profile_named() {
+    let server = ModelServer::start_by_turn(
+        vec![
+            || tool_call("call_1", "shell", &json!({"command": WAITING_COMMAND})),
+            || text("Not reached."),
+        ],
+        1,
+    );
+    let scratch = Scratch::new(&server.base_url);
+    scratch.cap_turns_in_profile(1);
+    let (mut child, _command_gone) = start_and_wait_for_command(&scratch);
+    kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL).unwrap();
+    child.wait().unwrap();
+
+    let resumed = output(scratch.resume(&[]));
+
+    assert_eq!(last_error_line(&resumed), "halter: prompt ended: turn_cap");
+}
+
 /// Starts a run whose command holds the scratch folder's `held` pipe open and reports through
 /// its `ready` pipe, and returns once the command is running. The receiver hears once every
 /// process of the command has gone.

@@ -79,9 +79,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         warn_of_grants(sandbox.grants());
     }
     let setup = SessionSetup {
+        limits: args.common.caps.limits(&profile.model),
         profile,
         workspace,
-        limits: args.common.caps.limits(),
         sessions_dir,
         halter: build_info(),
         session_id: session_id.clone(),
