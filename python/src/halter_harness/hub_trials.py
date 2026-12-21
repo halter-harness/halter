@@ -10,6 +10,7 @@ from pathlib import Path
 from harbor.api.client import create_client
 from harbor.models.job.result import JobResult
 from harbor.models.trial.result import TrialResult
+from harbor_client import AsyncHarborAPIClient
 from harbor_client.errors import ApiError
 
 # Harbor writes this file in a job's folder and in each trial's folder when it ends.
@@ -42,9 +43,11 @@ async def _uploaded_ids(job_id: str) -> set[str]:
     return ids
 
 
-async def _has_job_archive(job_id: str) -> bool:
-    """Say whether Harbor Hub holds an archive of the job, as Harbor's own uploader asks."""
-    client = create_client(require_auth=True)
+async def has_job_archive(client: AsyncHarborAPIClient, job_id: str) -> bool:
+    """Say whether Harbor Hub holds an archive of the job, as Harbor's own uploader asks.
+
+    Raises Harbor Hub's own errors other than not found, and its transport's.
+    """
     try:
         await client.jobs.get_artifact_download(job_id=job_id, artifact_type="archive")
     except ApiError as error:
@@ -65,7 +68,7 @@ def holds_whole_job(job: Path) -> bool:
         job_id = str(JobResult.model_validate_json((job / RESULT_FILE).read_text()).id)
         wanted = local_trial_ids(job)
         uploaded = asyncio.run(_uploaded_ids(job_id))
-        has_archive = asyncio.run(_has_job_archive(job_id))
+        has_archive = asyncio.run(has_job_archive(create_client(require_auth=True), job_id))
     # Any failure to read or to ask is a doubt, and a doubt keeps the server, so every kind is
     # caught: an unreadable file, Harbor Hub's own errors and its transport's.
     except Exception as error:  # noqa: BLE001

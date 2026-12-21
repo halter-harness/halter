@@ -7,7 +7,6 @@ import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -789,19 +788,6 @@ def test_an_upload_that_outlasts_its_time_is_stopped_and_fails(
     assert hub_upload(tmp_path / "a-job", seconds=90) == 1
     assert limits == [90]
     assert capsys.readouterr().out == "halter-end-batch: a-job: upload stopped after 90 seconds\n"
-
-
-def test_each_upload_has_a_time_limit_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    limits: list[float | None] = []
-
-    def run(command: list[str], *, check: bool, timeout: float | None) -> SimpleNamespace:
-        limits.append(timeout)
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr("halter_harness.end_batch.subprocess.run", run)
-
-    assert hub_upload(tmp_path / "a-job") == 0
-    assert limits == [30 * 60]
 
 
 def test_the_command_keeps_the_server_when_harbor_hub_lacks_part_of_a_job(

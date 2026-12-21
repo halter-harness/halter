@@ -41,7 +41,9 @@ class StandInHub:
         self.job: SimpleNamespace | None = None
         self.trials_held: dict[str, bool] = {}
         self.job_archive: list[str] | None = None
-        self.refused_request: str | None = None
+        self.job_archive_sends = 0
+        self.open_request: str | None = None
+        self.archive_failures = 0
         self.failing_trials: set[str] = set()
         self.jobs = SimpleNamespace(
             get=self._get_job,
@@ -110,13 +112,21 @@ class StandInHub:
                 raise ApiError(status=500, status_code=500)
             self.trials_held[resource_id] = True
             return
-        if self.refused_request is not None and request_id != self.refused_request:
+        # Hub opens an upload per job and request, and only the same request may finish it.
+        if self.open_request is not None and request_id != self.open_request:
             raise ApiError(status=409, status_code=409)
+        if self.job_archive is not None:
+            raise ApiError(status=409, status_code=409)
+        self.open_request = request_id
+        if self.archive_failures:
+            self.archive_failures -= 1
+            raise ApiError(status=500, status_code=500)
         if archive.stat().st_size > ARCHIVE_LIMIT_BYTES:
-            self.refused_request = request_id
             raise ApiError(status=546, status_code=546)
         with tarfile.open(archive) as packed:
             self.job_archive = sorted(packed.getnames())
+        self.job_archive_sends += 1
+        self.open_request = None
 
 
 def made_up_organization() -> SimpleNamespace:
@@ -221,15 +231,19 @@ def test_a_large_job_goes_up_with_an_archive_of_its_own_files_only(tmp_path: Pat
     ]
 
 
-def test_the_job_files_are_copied_and_the_job_folder_is_left_as_it_was(
-    tmp_path: Path, hub: StandInHub
-):
+def test_the_job_folder_gains_only_the_record_of_its_archive(tmp_path: Path, hub: StandInHub):
     job = write_job(tmp_path, trials=1)
-    before = sorted(str(path.relative_to(job)) for path in job.rglob("*"))
+    before = {
+        str(path.relative_to(job)): path.read_bytes() for path in job.rglob("*") if path.is_file()
+    }
 
     upload(TrialsAloneUploader(), job)
 
-    assert sorted(str(path.relative_to(job)) for path in job.rglob("*")) == before
+    after = {
+        str(path.relative_to(job)): path.read_bytes() for path in job.rglob("*") if path.is_file()
+    }
+    assert after.pop(".halter-job-archive.json")
+    assert after == before
 
 
 def test_a_job_whose_archive_hub_refused_cant_go_up_another_way(tmp_path: Path, hub: StandInHub):
@@ -265,15 +279,52 @@ def test_the_command_names_the_job_and_the_error_when_hub_refuses_it(
     tmp_path: Path, hub: StandInHub, capsys: pytest.CaptureFixture[str]
 ):
     job = write_job(tmp_path, trials=3)
-    hub.refused_request = "an-earlier-upload"
+    hub.open_request = "an-earlier-upload"
 
     assert main([str(job)]) == 1
-    assert capsys.readouterr().out.startswith("halter-hub-upload: made-up-job: ApiError: ")
+    assert capsys.readouterr().out == "halter-hub-upload: made-up-job: ApiError, status 409\n"
 
 
-def test_a_second_run_adds_only_what_is_missing(tmp_path: Path, hub: StandInHub):
+def test_a_second_run_sends_neither_the_trials_nor_the_archive_again(
+    tmp_path: Path, hub: StandInHub
+):
     job = write_job(tmp_path, trials=2)
-    upload(TrialsAloneUploader(), job)
+    assert main([str(job)]) == 0
     hub.failing_trials.update(hub.trials_held)
 
     assert main([str(job)]) == 0
+    assert hub.job_archive_sends == 1
+
+
+def test_an_archive_upload_cut_off_once_finishes_on_the_next_run(tmp_path: Path, hub: StandInHub):
+    job = write_job(tmp_path, trials=2)
+    hub.archive_failures = 1
+
+    assert main([str(job)]) == 1
+    assert main([str(job)]) == 0
+    assert hub.job_archive is not None
+    assert not (job / ".harbor-upload").exists()
+
+
+def test_job_files_changed_since_hub_took_the_archive_keep_the_job_unfinished(
+    tmp_path: Path, hub: StandInHub, capsys: pytest.CaptureFixture[str]
+):
+    job = write_job(tmp_path, trials=1)
+    assert main([str(job)]) == 0
+    (job / "job.log").write_text("made-up log, with a line added later\n")
+
+    assert main([str(job)]) == 1
+    assert capsys.readouterr().out == (
+        "halter-hub-upload: made-up-job: its job files changed since Harbor Hub took its "
+        "archive, which can't be replaced, so they must be copied by hand\n"
+    )
+
+
+def test_an_archive_on_hub_with_no_record_of_what_was_sent_keeps_the_job_unfinished(
+    tmp_path: Path, hub: StandInHub
+):
+    job = write_job(tmp_path, trials=1)
+    assert main([str(job)]) == 0
+    (job / ".halter-job-archive.json").unlink()
+
+    assert main([str(job)]) == 1
