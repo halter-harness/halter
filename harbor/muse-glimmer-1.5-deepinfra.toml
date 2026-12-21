@@ -1,0 +1,18 @@
+# Muse Glimmer 1.5 on DeepInfra's OpenAI-compatible API. DeepInfra serves Meta's 18 Dec 2026
+# release from its 4-bit NVFP4 weights under no dated id, so a plan records the release named on
+# the host's page on the day. Prices checked on 21 Dec 2026. The profile names no effort, so
+# DeepInfra's default applies, which is xhigh.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "meta-models/Muse-Glimmer-1.5-30B"
+base_url = "https://api.deepinfra.com/v1/openai"
+api_key_env = "DEEPINFRA_API_KEY"
+window_tokens = 1_048_576
+
+[price_usd_per_million_tokens]
+input = 0.30
+output = 1.20
+cache_read = 0.04
+cache_write = 0.0
