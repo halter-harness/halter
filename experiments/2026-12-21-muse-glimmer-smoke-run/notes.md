@@ -7,7 +7,7 @@ Halter at cb9c4bd ran Muse Glimmer 1.5 on DeepInfra as both arms, one try each, 
 The smoke run passes both checks, so a run of Muse Glimmer 1.5 against itself on every development task can be planned.
 
 - The cache: from each session's third call on, 39.46 M of 41.59 M input tokens were read from the cache, 94.9%, above the 80% bar. Halter sends no prompt_cache_key, and the adapter needs no change.
-- Tool calls: every session made well-formed tool calls (17 to 150 each), and none of the 561 calls was malformed or rejected.
+- Tool calls: every session made well-formed tool calls (16 to 151 each), and none of the 561 calls was malformed or rejected.
 
 `not-proven`, decided by no rule, as for any 4-task run. The arms are the same build and profile, so the decision means nothing.
 
@@ -40,6 +40,6 @@ Totals: 552 replies, 561 tool calls, 0.38 M output tokens, $2.68.
 - Muse Glimmer 1.5 on DeepInfra works through the Chat Completions adapter with no change to the code.
 - A run against itself on every development task (402 trials) would cost about $114 to $153. The low figure scales this run by the ratio of Qwen4's run against itself to its smoke run ($17.02 / $0.40). The high figure weights each benchmark's mean trial cost here by its trials in that run: 240 DeepSWE trials at $0.569 and 162 Terminal-Bench trials at $0.101.
 - The price alone explains the cost: Muse's tokens priced at Qwen4's DeepInfra prices come to $0.38, against Qwen4's $0.40 for the same tasks. DeepInfra charges 5 times Qwen4's price for input, 13 times for cache reads and 3.3 times for output.
-- The candidate's valibot session reached Halter's turn limit at 150 replies with the tests still failing. The baseline finished the same task in 140.
+- The candidate's valibot session reached Halter's limit of 150 replies and passed none of the 10 new tests. It was not looping: no command ran more than twice, and its last 30 calls all differ. The baseline finished the same task in 140.
 - `halter-failure-mix` counts the run: 1 of 8 sessions completed and failed, 0 of 79 edit calls failed, and no shell write had a syntax error. 61% of the characters Muse wrote were reasoning.
 - The pwntools grader, which ran out of time in the finish-check smoke run's baseline trial (34.3 minutes), did not hang here: both trials took under 8 minutes, grading included.
