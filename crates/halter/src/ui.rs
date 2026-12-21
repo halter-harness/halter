@@ -151,9 +151,9 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         prices_known: profile.price_usd_per_million_tokens.is_some(),
     };
     let setup = SessionSetup {
+        limits: args.caps.limits(&profile.model),
         profile,
         workspace,
-        limits: args.caps.limits(),
         sessions_dir: sessions_folder,
         halter: build_info(),
         session_id: session_id.clone(),

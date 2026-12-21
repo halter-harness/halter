@@ -331,6 +331,35 @@ fn a_window_is_part_of_the_hash_only_when_given() {
     assert_ne!(with_window.sha256(), profile.sha256());
 }
 
+#[test]
+fn a_turn_cap_is_read_when_given_and_none_when_not() {
+    assert_eq!(read(EXAMPLE).unwrap().model.max_turns, None);
+    let given = example_with("effort = \"high\"", "effort = \"high\"\nmax_turns = 600");
+    assert_eq!(read(&given).unwrap().model.max_turns, Some(600));
+}
+
+#[test]
+fn a_turn_cap_of_0_is_refused() {
+    let text = example_with("effort = \"high\"", "effort = \"high\"\nmax_turns = 0");
+    let error = read(&text).unwrap_err();
+    assert!(matches!(error, ProfileError::NoTurns), "got {error}");
+}
+
+// A profile without a turn cap must keep the hash it had before the field existed, or every
+// earlier run would stop matching its own settings.
+#[test]
+fn a_turn_cap_is_part_of_the_hash_only_when_given() {
+    let profile = read(EXAMPLE).unwrap();
+    assert!(
+        !serde_json::to_string(&profile)
+            .unwrap()
+            .contains("max_turns")
+    );
+    let mut capped = profile.clone();
+    capped.model.max_turns = Some(600);
+    assert_ne!(capped.sha256(), profile.sha256());
+}
+
 /// The example with a window of 200,000 tokens and the `[context]` lines given.
 fn example_with_context(context_lines: &str) -> String {
     let with_window = example_with(

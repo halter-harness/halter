@@ -489,6 +489,48 @@ fn a_turn_cap_ends_the_prompt_early_with_status_1() {
 }
 
 #[test]
+fn a_prompt_gets_400_turns_when_neither_the_profile_nor_a_flag_says() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+
+    output(scratch.run(TASK, &[]));
+
+    assert_eq!(recorded_max_turns(&scratch), 400);
+}
+
+#[test]
+fn the_profiles_turn_cap_ends_the_prompt() {
+    let server = ModelServer::start(dates_script());
+    let scratch = Scratch::new(&server.base_url);
+    scratch.cap_turns_in_profile(1);
+
+    let output = output(scratch.run(TASK, &[]));
+
+    assert_eq!(last_error_line(&output), "halter: prompt ended: turn_cap");
+    assert_eq!(recorded_max_turns(&scratch), 1);
+}
+
+#[test]
+fn a_turn_cap_flag_wins_over_the_profiles() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    scratch.cap_turns_in_profile(1);
+
+    output(scratch.run(TASK, &["--max-turns", "7"]));
+
+    assert_eq!(recorded_max_turns(&scratch), 7);
+}
+
+/// The turn cap the session's first line records.
+fn recorded_max_turns(scratch: &Scratch) -> u32 {
+    let lines = scratch.lines();
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    manifest.limits.max_turns
+}
+
+#[test]
 fn a_closed_standard_output_cancels_the_prompt() {
     // The reply never comes, so only the cancel can end the prompt.
     let server = ModelServer::start(vec![Reply::Silence]);

@@ -81,6 +81,17 @@ impl Scratch {
         Scratch(path.canonicalize().unwrap())
     }
 
+    /// Gives the profile's model a turn cap.
+    pub(crate) fn cap_turns_in_profile(&self, max_turns: u32) {
+        let path = self.0.join("profile.toml");
+        let profile = fs::read_to_string(&path).unwrap().replacen(
+            "[model]\n",
+            &format!("[model]\nmax_turns = {max_turns}\n"),
+            1,
+        );
+        fs::write(&path, profile).unwrap();
+    }
+
     /// Switches clearing on in the profile, low enough that every turn after the second one
     /// clears the result before the newest: the model server reports requests of 1,000 tokens.
     #[cfg(feature = "crash-points")]

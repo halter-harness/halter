@@ -1871,6 +1871,12 @@
           "format": "uint32",
           "minimum": 0
         },
+        "max_turns": {
+          "description": "The most model calls one prompt may make with this model, or none for Halter's default.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "provider": {
           "description": "The API format the model is reached through.",
           "$ref": "#/$defs/Provider"
