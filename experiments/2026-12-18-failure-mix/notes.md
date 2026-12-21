@@ -43,4 +43,41 @@ The edit tool carries 1,490 of 5,649 writes, 26.4%. That is within one part in t
 
 ## Qwen4 35B-A3B
 
-Counted after `experiments/2026-12-18-qwen4-against-itself` runs.
+Counted on 21 Dec 2026 with `halter-failure-mix` at 5314d28, over the two job folders of `experiments/2026-12-18-qwen4-against-itself`. Both lock files match the sha256 in that run's `result.json`: terminal-bench `9c6afa13…bfece`, deepswe `c19b2d3e…11516`. The DeepSWE folder is its 240 trials from Harbor Hub with the job's own files copied from the server, since Hub failed to build that job's archive. Every record was read, so the stop rule did not apply. The count at today's main gives the same numbers, plus zero guard messages.
+
+### The three guards
+
+All 402 trials have a graded result: 162 on Terminal-Bench, 240 on DeepSWE. 192 sessions failed the grader.
+
+| Pattern | Sessions | Share of 402 | Threshold | Built for Qwen4 |
+|---|---|---|---|---|
+| Ended completed and failed the grader | 137 | 34.1% | 5% | Yes: the finish check |
+| Failed with an empty last reply | 5 | 1.2% | 5% | No |
+| Failed with the same call three or more times in a row | 0 | 0% | 5% | No |
+
+The finish check is past its threshold on both benchmarks: 36 of 162 on Terminal-Bench (22.2%) and 101 of 240 on DeepSWE (42.1%). As expected, Qwen4 claims done on failed work far more often than deepseek-flash (20.6%).
+
+### Driving the tools
+
+28,610 tool calls over 26,454 replies. 3 calls were malformed, 7 were rejected because their input did not fit the tool, 42 shell commands ran out of time, and 1,541 ended with a non-zero exit (6.5% of 23,619 shell commands). The model drives the tools.
+
+### Writing files
+
+| Route | Writes |
+|---|---|
+| Edit tool | 4,990 |
+| Here-document | 2,325 |
+| Script (python, perl, node and so on) | 1,527 |
+| In-place edit | 473 |
+| Redirect | 435 |
+| Copy or move | 86 |
+| Patch | 8 |
+| Other | 0 |
+
+The edit tool carries 4,990 of 9,844 writes, 50.7%, past the 25% threshold. The second condition decides it: 193 of 4,990 edit calls failed, 3.9%, under 1 in 10. So no second edit format is tested on Qwen4. The 193 failures by cause: 103 text not found, 15 text found more than once, 69 no such file, 6 input that did not fit the tool, 0 other.
+
+8 of 4,854 shell writes stopped on a syntax error, 0.16%, against a threshold of 1 in 10. No whole-file tool is tested on Qwen4.
+
+### Output
+
+19.8 M output tokens. Of the characters the model wrote, 65.4% were reasoning (44.7 M of 68.3 M), and 17,324 of 26,454 replies carried some.
