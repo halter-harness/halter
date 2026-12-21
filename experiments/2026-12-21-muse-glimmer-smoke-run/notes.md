@@ -38,7 +38,8 @@ Totals: 552 replies, 561 tool calls, 0.38 M output tokens, $2.68.
 ## What we learned
 
 - Muse Glimmer 1.5 on DeepInfra works through the Chat Completions adapter with no change to the code.
-- A run against itself on every development task (402 trials) would cost about $114 to $135. The low figure scales this run by the ratio of Qwen4's run against itself to its smoke run ($17.02 / $0.40). The high figure is this run's mean trial cost, $0.335, times 402. That is 7 to 8 times Qwen4's run, from the cached-input price (13 times Qwen4's) and from more replies per DeepSWE session.
+- A run against itself on every development task (402 trials) would cost about $114 to $153. The low figure scales this run by the ratio of Qwen4's run against itself to its smoke run ($17.02 / $0.40). The high figure weights each benchmark's mean trial cost here by its trials in that run: 240 DeepSWE trials at $0.569 and 162 Terminal-Bench trials at $0.101.
+- The price alone explains the cost: Muse's tokens priced at Qwen4's DeepInfra prices come to $0.38, against Qwen4's $0.40 for the same tasks. DeepInfra charges 5 times Qwen4's price for input, 13 times for cache reads and 3.3 times for output.
 - The candidate's valibot session reached Halter's turn limit at 150 replies with the tests still failing. The baseline finished the same task in 140.
 - `halter-failure-mix` counts the run: 1 of 8 sessions completed and failed, 0 of 79 edit calls failed, and no shell write had a syntax error. 61% of the characters Muse wrote were reasoning.
-- The pwntools grader, which hung for about 30 minutes in the Qwen4 and finish-check smoke runs, did not hang this time.
+- The pwntools grader, which ran out of time in the finish-check smoke run's baseline trial (34.3 minutes), did not hang here: both trials took under 8 minutes, grading included.
