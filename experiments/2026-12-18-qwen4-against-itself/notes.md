@@ -28,8 +28,8 @@ The same Halter build (787bad6) and profile ran as both arms, three tries each, 
 
 | Benchmark | Trials | Recorded cost | Mean minutes | Longest |
 |---|---|---|---|---|
-| Terminal-Bench 2.1 | 162 | $4.64 | 8.7 | `caffe-cifar-10`, 60 min |
-| DeepSWE v1.1 | 240 | $12.38 | 9.6 | `boa-hierarchical-evaluation-cancellation`, 81 min |
+| Terminal-Bench 2.1 | 162 | $4.64 | 9.3 | `caffe-cifar-10`, 61 min |
+| DeepSWE v1.1 | 240 | $12.38 | 10.8 | `boa-hierarchical-evaluation-cancellation`, 84 min |
 
 - `result.json` prices tokens at the profile's DeepInfra prices: $17.02 in all, $0.042 a trial and $0.08 a solve. The plan expected $13 to $29. DeepInfra has no peak hours.
 - From each session's third call on, 94.9% of input was read from the cache (1,574 M of 1,659 M tokens).
