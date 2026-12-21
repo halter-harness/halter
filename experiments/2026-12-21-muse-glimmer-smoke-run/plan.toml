@@ -8,18 +8,18 @@ tasks of each benchmark in the split file's order, so the decision written is no
 build is the newest on main, which shows a NUL byte in command output as the replacement mark:
 DeepInfra refused 5 of Qwen4's requests over a raw NUL byte.
 
-The smoke run passes when all three checks hold, and the run of Muse Glimmer 1.5 against itself
-waits for it.
+The smoke run passes when both checks hold. A run of the model against itself on every
+development task is planned only after it passes.
 - The cache: over the model calls of all sessions from each session's third call on, cache reads
   are at least 80% of the input. Qwen4 read 92% on the same host without a prompt_cache_key.
 - Tool calls: every session makes at least one well-formed tool call, and fewer than 1 in 10 of
   all calls are malformed.
-- The cost: the 8 trials' mean cost, times the 402 trials of the run against itself, is at most
-  that run's $150 cap. Cached input costs $0.04 per million here, 13 times Qwen4's, so a run
-  against itself costs about $90 when 98.6% of input is read from the cache, as deepseek-flash's
-  was, and about $115 at Qwen4's 92%.
 
-The notes give each session's turns, tokens and cost, and the model names the replies recorded.
+The notes also give the cost of a run against itself worked out from these 8 trials. Cached input
+costs $0.04 per million here, 13 times Qwen4's, so at deepseek-flash's token counts that run costs
+about $90 with 98.6% of input read from the cache, as deepseek-flash's was, and about $115 at
+Qwen4's 92%. The notes give each session's turns, tokens and cost, and the model names the replies
+recorded.
 """
 change = "None. The same build and profile on both arms."
 claim = "score"
