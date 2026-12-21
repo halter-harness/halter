@@ -1,0 +1,56 @@
+schema_version = 2
+kind = "comparison"
+title = "Screen: Qwen4 35B-A3B with the finish check against without it"
+hypothesis = """
+In Qwen4's run against itself, 137 of 402 sessions ended as completed and then failed the grader,
+34.1%: 36 of 162 on Terminal-Bench and 101 of 240 on DeepSWE. That is above the 5% a guard needs
+before it is built for a model, and well above deepseek-flash's 20.6%. Each of them stopped on a
+reply that called the work done. The candidate profile turns the finish check on. The first time a
+prompt would end as completed after at least one tool call ran, Halter sends one fixed message: read
+the task again, run the checks or tests that apply, fix what is missing or failing, and give the
+final answer again. Harbor runs `halter run`, which is headless, so the check applies in every
+candidate trial. If the model finds some of its own mistakes when asked, the candidate passes more
+tries.
+
+The claim is a higher score, so the score rule decides. Both arms run the same build and differ
+only in the profile's guards table. The build is the one Muse Glimmer's smoke run uses. It holds
+the finish check, and its shell tool shows a NUL byte in command output as the replacement mark:
+in the run against itself, DeepInfra refused the next request in all 5 sessions whose command
+output held a NUL byte, and each of those sessions ended there. The run against itself passed
+52.2% of its tries, so there is more room for the check to show than on deepseek-flash.
+
+The run against itself cost $17.02 for 402 trials at DeepInfra's prices, which have no peak hours.
+The check adds at least one model call to each candidate session, and more when the model finds
+something to fix, so the run cap is $25. The costliest trial in the run against itself was $0.29,
+so the trial cap of $1 stops only a session that runs away. The notes give each arm's cost per
+solve and, from halter-failure-mix, what the model did after the message: ended at once, read more,
+or changed files.
+
+It starts only after its smoke run passes. A keep sends the check to a confirm on the held-out
+tasks, planned separately, where the judge reads every passing try.
+"""
+change = "The profile turns the finish check on, where the baseline has no guards table and the check is off."
+claim = "score"
+tries_per_task = 3
+sandbox = "docker"
+cost_cap_usd = 25.0
+trial_cost_cap_usd = 1.0
+
+[baseline]
+kind = "halter"
+commit = "cb9c4bdbe59bb262e4b5969e12f8118ba179f2be"
+profile = "harbor/qwen4-35b-a3b-deepinfra.toml"
+
+[candidate]
+kind = "halter"
+commit = "cb9c4bdbe59bb262e4b5969e12f8118ba179f2be"
+profile = "harbor/qwen4-35b-a3b-deepinfra-finish-check.toml"
+
+[model]
+id = "Qwen/Qwen4-35B-A3B"
+provider = "deepinfra"
+snapshot = "Qwen4-35B-A3B, its first and only release; DeepInfra serves no dated id"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"

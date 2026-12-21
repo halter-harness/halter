@@ -1,0 +1,23 @@
+# Qwen4 35B-A3B on DeepInfra, with the finish check on. It is harbor/qwen4-35b-a3b-deepinfra.toml
+# with one table added, so a comparison of the two tests the check alone. Prices checked on 18 Dec
+# 2026. Thinking is on by default there, and the profile names no effort, so the host's default
+# applies.
+schema_version = 1
+
+[model]
+provider = "openai-compatible"
+id = "Qwen/Qwen4-35B-A3B"
+base_url = "https://api.deepinfra.com/v1/openai"
+api_key_env = "DEEPINFRA_API_KEY"
+window_tokens = 1_048_576
+
+[price_usd_per_million_tokens]
+input = 0.06
+output = 0.36
+cache_read = 0.003
+cache_write = 0.0
+
+[guards]
+# Before a headless prompt ends as completed after a tool call ran, ask the model once to check
+# its work against the task.
+finish_check = true
