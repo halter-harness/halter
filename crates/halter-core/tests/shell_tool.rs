@@ -445,6 +445,15 @@ async fn bytes_that_are_not_utf8_show_as_the_replacement_mark() {
 }
 
 #[tokio::test]
+async fn a_nul_byte_shows_as_the_replacement_mark() {
+    let scratch = Scratch::new();
+
+    let run = run_to_end(r"printf 'a\000b\000'", scratch.path()).await;
+
+    assert_eq!(run.output, "exit code 0\na\u{FFFD}b\u{FFFD}");
+}
+
+#[tokio::test]
 async fn a_command_that_cannot_start_fails_and_says_why() {
     let scratch = Scratch::new();
     let missing = scratch.path().join("missing");

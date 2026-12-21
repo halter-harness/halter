@@ -1133,7 +1133,7 @@ impl OutputCap {
             let mut all = self.head;
             all.extend_from_slice(&self.tail);
             Capped {
-                text: String::from_utf8_lossy(&all).into_owned(),
+                text: output_text(&all),
                 bytes_left_out: 0,
                 saved,
             }
@@ -1144,9 +1144,9 @@ impl OutputCap {
             Capped {
                 text: format!(
                     "{}\n{}\n{}",
-                    String::from_utf8_lossy(head),
+                    output_text(head),
                     left_out_line(left_out, &saved),
-                    String::from_utf8_lossy(tail)
+                    output_text(tail)
                 ),
                 bytes_left_out: left_out,
                 saved,
@@ -1221,6 +1221,12 @@ fn whole_chars_start(bytes: &[u8]) -> usize {
         .take(3)
         .take_while(|&&byte| is_continuation(byte))
         .count()
+}
+
+/// The text the model reads for output bytes. Bytes that are not UTF-8 show as U+FFFD, and so
+/// does a NUL byte, since some providers refuse a request that holds one.
+fn output_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace('\0', "\u{FFFD}")
 }
 
 fn is_continuation(byte: u8) -> bool {
@@ -1537,6 +1543,19 @@ mod tests {
         );
         assert_eq!(whole.text, expected);
         assert_eq!(pieces, whole);
+    }
+
+    #[test]
+    fn a_nul_byte_on_either_side_of_a_cut_shows_as_the_replacement_mark() {
+        let mut bytes = b"\0".to_vec();
+        bytes.extend_from_slice(&vec![b'a'; 3 * KEPT_BYTES]);
+        bytes.push(0);
+
+        let capped = capped(&[&bytes]);
+
+        assert!(capped.text.starts_with('\u{FFFD}'));
+        assert!(capped.text.ends_with('\u{FFFD}'));
+        assert!(!capped.text.contains('\0'));
     }
 
     #[test]
