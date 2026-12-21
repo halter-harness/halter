@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from halter_harness.end_batch import (
+    UPLOAD_SECONDS,
     Refused,
     Server,
     betterstack,
@@ -788,6 +789,12 @@ def test_an_upload_that_outlasts_its_time_is_stopped_and_fails(
     assert hub_upload(tmp_path / "a-job", seconds=90) == 1
     assert limits == [90]
     assert capsys.readouterr().out == "halter-end-batch: a-job: upload stopped after 90 seconds\n"
+
+
+def test_the_time_limit_outlasts_a_real_upload_and_ends_within_the_hour():
+    # A 240-trial DeepSWE job took 2.5 minutes to upload, and a hung upload must not hold the
+    # server for long. The bounds are those two facts, not the limit's own value.
+    assert 5 * 60 < UPLOAD_SECONDS < 60 * 60
 
 
 def test_the_command_keeps_the_server_when_harbor_hub_lacks_part_of_a_job(

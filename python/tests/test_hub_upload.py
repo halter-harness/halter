@@ -328,3 +328,15 @@ def test_an_archive_on_hub_with_no_record_of_what_was_sent_keeps_the_job_unfinis
     (job / ".halter-job-archive.json").unlink()
 
     assert main([str(job)]) == 1
+
+
+def test_state_harbor_keeps_beside_the_archive_copy_is_left_in_place(
+    tmp_path: Path, hub: StandInHub
+):
+    job = write_job(tmp_path, trials=1)
+    (job / ".harbor-upload").mkdir()
+    (job / ".harbor-upload" / "made-up-state").write_text("kept")
+
+    assert main([str(job)]) == 0
+    assert (job / ".harbor-upload" / "made-up-state").read_text() == "kept"
+    assert not (job / ".harbor-upload" / "job-files").exists()
