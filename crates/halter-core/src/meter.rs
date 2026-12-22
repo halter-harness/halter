@@ -10,6 +10,7 @@ use jiff::Timestamp;
 
 use crate::event::{Entry, Line};
 use crate::model::Usage;
+use crate::receipt::RewindKind;
 
 /// The smallest previous request the cache check looks at. Below this a provider may not cache
 /// at all, so a small cache read says nothing.
@@ -79,7 +80,10 @@ struct Previous {
 
 /// Works out one row for each model call in `lines`, in record order.
 ///
-/// `lines` start with line 0, which holds the profile's prices and window. Every reply, failed
+/// `lines` are the whole record, since a call on a branch that a rewind left was paid for too.
+/// The first call after a rewind of the conversation gets no cache check.
+///
+/// They start with line 0, which holds the profile's prices and window. Every reply, failed
 /// call and stopped call gets a row, with or without token counts, and so does each review, on a
 /// row of its own. A review is left out of the cache check and has no window share, since the
 /// reviewer's request is not the session's.
@@ -109,6 +113,15 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         }
         if let Entry::ContextCleared { .. } = &line.entry {
             cleared_since_previous = true;
+        }
+        // The next request holds a shorter conversation than the last one, so the provider's
+        // cache can't serve what follows the rewind's target, and nothing is wrong with it.
+        if let Entry::Rewound {
+            kind: RewindKind::FilesAndConversation | RewindKind::Conversation,
+            ..
+        } = &line.entry
+        {
+            previous = None;
         }
         if let Entry::ApprovalReviewed {
             usage, cost_usd, ..

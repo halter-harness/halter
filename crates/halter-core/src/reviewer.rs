@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::active_path::active_path;
 use crate::approval::{Finding, NoAnswerReason, ReviewAnswer, ScriptFile};
 use crate::boundary::BoundaryReviewer;
 use crate::call_gate::{findings_text, step_text};
@@ -483,7 +484,8 @@ fn taken(checked: QuoteChecked) -> (ReviewAnswer, Vec<String>) {
 
 /// Whether the reviewer is no longer asked in a session with these `lines`: it has denied
 /// `DENIALS_IN_A_ROW` reviews since its last allow, or `DENIALS_IN_A_SESSION` in all. A review
-/// with no answer neither adds to the row nor ends it.
+/// with no answer neither adds to the row nor ends it. Reviews on a branch a rewind left count
+/// too, so a rewind can't be a way to ask again until the answer changes.
 pub(crate) fn reviewer_retired(lines: &[Line]) -> bool {
     let mut in_a_row = 0;
     let mut in_all = 0;
@@ -502,10 +504,11 @@ pub(crate) fn reviewer_retired(lines: &[Line]) -> bool {
     in_a_row >= DENIALS_IN_A_ROW || in_all >= DENIALS_IN_A_SESSION
 }
 
-/// The user's prompts and the messages they sent while a prompt ran, oldest first.
+/// The user's prompts and the messages they sent while a prompt ran, oldest first. What they
+/// asked on a branch they rewound away from is taken back, so it is left out.
 fn users_words(lines: &[Line]) -> Vec<&str> {
-    lines
-        .iter()
+    active_path(lines)
+        .into_iter()
         .filter_map(|line| {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
@@ -517,7 +520,8 @@ fn users_words(lines: &[Line]) -> Vec<&str> {
         .collect()
 }
 
-/// The commands of the calls the reviewer denied, oldest first.
+/// The commands of the calls the reviewer denied, oldest first, on every branch of the record:
+/// a rewind takes back no denial.
 fn denied_commands(lines: &[Line]) -> Vec<String> {
     let mut commands: HashMap<&str, String> = HashMap::new();
     let mut denied = Vec::new();
@@ -603,6 +607,65 @@ mod tests {
     const NOT_AN_ANSWER: ReviewAnswer = ReviewAnswer::None {
         reason: NoAnswerReason::NotAnAnswer,
     };
+
+    fn said(prompt: u32, text: &str) -> Entry {
+        Entry::PromptStarted {
+            prompt,
+            text: text.to_owned(),
+        }
+    }
+
+    fn asked_to_run(call_id: &str, command: &str) -> Entry {
+        let ModelReply {
+            stop,
+            model,
+            provider_content,
+            ..
+        } = reply_of(Vec::new());
+        Entry::AssistantMessage {
+            turn: 1,
+            stop,
+            blocks: vec![Block::ToolCall {
+                id: call_id.to_owned(),
+                name: "shell".to_owned(),
+                input: serde_json::json!({ "command": command }),
+            }],
+            usage: None,
+            cost_usd: None,
+            model,
+            backend: None,
+            provider_content,
+        }
+    }
+
+    #[test]
+    fn a_rewind_takes_back_what_the_user_asked_and_no_denial() {
+        let mut lines = vec![
+            line(0, said(1, "tidy the notes")),
+            line(1, said(2, "publish the notes")),
+            line(2, asked_to_run("call_1", "publish --all")),
+            line(3, reviewed("call_1", ReviewAnswer::Deny)),
+            line(4, said(3, "check the spelling")),
+        ];
+        // Prompt 3 follows a rewind to before prompt 2.
+        lines[4].parent = Some(0);
+        assert_eq!(
+            users_words(&lines),
+            ["tidy the notes", "check the spelling"]
+        );
+        assert_eq!(denied_commands(&lines), ["publish --all"]);
+    }
+
+    #[test]
+    fn denials_on_a_branch_that_was_left_still_retire_the_reviewer() {
+        let mut lines = vec![line(0, said(1, "tidy the notes"))];
+        for seq in 1..=3 {
+            lines.push(line(seq, reviewed("call_1", ReviewAnswer::Deny)));
+        }
+        lines.push(line(4, said(2, "check the spelling")));
+        lines[4].parent = Some(0);
+        assert!(reviewer_retired(&lines));
+    }
 
     #[test]
     fn only_the_one_word_counts_as_an_answer() {

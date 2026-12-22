@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::active_path::active_path;
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
 };
@@ -674,12 +675,12 @@ where
 
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
-/// asked about.
+/// asked about. A host allowed on a branch the user rewound away from is asked about again.
 fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
     // The question a decision answers: the last one asked, which is about hosts or not.
     let mut open: Option<(&str, Option<&[String]>)> = None;
     let mut allowed = Vec::new();
-    for line in lines {
+    for line in active_path(lines) {
         if let Entry::ApprovalRequested {
             call_id, question, ..
         } = &line.entry
@@ -2135,6 +2136,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 }
 
 /// The number of the last turn started in the record, or 0 before any.
+///
+/// It is asked for only inside a prompt, whose lines are the record's last ones: a rewind runs
+/// only between prompts.
 fn last_turn(lines: &[Line]) -> u32 {
     lines
         .iter()
@@ -2508,9 +2512,9 @@ mod tests {
         entries
             .into_iter()
             .zip(0..)
-            .map(|(entry, seq)| Line {
+            .map(|(entry, seq): (Entry, u64)| Line {
                 seq,
-                parent: None,
+                parent: seq.checked_sub(1),
                 ts: Timestamp::UNIX_EPOCH,
                 entry,
             })
@@ -2560,6 +2564,27 @@ mod tests {
         assert_eq!(
             recorded_allowed_hosts(&lines),
             ["allowed.example", "also.example:8443"]
+        );
+    }
+
+    #[test]
+    fn a_host_allowed_on_a_branch_that_was_left_is_asked_about_again() {
+        let mut lines = recorded(vec![
+            asked_hosts("w", &["kept.example"]),
+            decided("w", Decision::Allowed),
+            asked_hosts("x", &["left.example"]),
+            decided("x", Decision::Allowed),
+            asked_hosts("y", &["after.example"]),
+            decided("y", Decision::Allowed),
+        ]);
+        assert_eq!(
+            recorded_allowed_hosts(&lines),
+            ["kept.example", "left.example", "after.example"]
+        );
+        lines[4].parent = Some(1);
+        assert_eq!(
+            recorded_allowed_hosts(&lines),
+            ["kept.example", "after.example"]
         );
     }
 }
