@@ -1,20 +1,15 @@
 //! The line diff of a file edit, with the file's own line numbers when the file still holds
 //! what the edit wrote.
 
-use std::fs::OpenOptions;
-use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use halter_core::sha256::sha256_hex;
-use nix::fcntl::OFlag;
 use similar::{ChangeTag, TextDiff};
+
+use super::small_file::read_small_file;
 
 /// Lines of unchanged text shown around each change.
 const CONTEXT_LINES: usize = 3;
-
-/// The largest file read to number a diff's lines. A bigger one gets a diff without numbers.
-const LARGEST_FILE: u64 = 4 * 1024 * 1024;
 
 /// The most places the new text is tried at to find where the edit went.
 const MOST_PLACES: usize = 64;
@@ -108,20 +103,6 @@ fn file_before_and_after(
     Some((before, after))
 }
 
-/// The file's text, or none when it can't be read, isn't UTF-8 or is too big to be worth it.
-fn read_small_file(path: &Path) -> Option<String> {
-    // The edited file can have become a named pipe since, and a plain open waits for its writer.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(OFlag::O_NONBLOCK.bits())
-        .open(path)
-        .ok()?;
-    let mut text = String::new();
-    // One byte past the limit is read, so a file that grew past it is caught.
-    file.take(LARGEST_FILE + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= LARGEST_FILE).then_some(text)
-}
-
 /// The diff of the whole file, with line numbers and context around each change.
 fn numbered(before: &str, after: &str) -> EditDiff {
     let diff = TextDiff::from_lines(before, after);
@@ -187,6 +168,7 @@ impl EditDiff {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::small_file::LARGEST_FILE;
 
     struct Scratch(std::path::PathBuf);
 
