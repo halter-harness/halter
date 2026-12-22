@@ -3,12 +3,13 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::fd::RawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
+use crate::sandbox::stand_in::{HeldStandIns, StandInLock, is_left_stand_in, remove_stand_in};
 use crate::tool::edit_step::EDIT_MODE;
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
@@ -119,8 +120,7 @@ impl Mount {
 ///
 /// bubblewrap makes an empty file on the real disk where it binds over a path that does not
 /// exist. A blocked protected path leaves such a file in the workspace, so the shell removes
-/// the ones still empty after each command, and the next command's start removes any that a
-/// killed Halter left.
+/// the ones still empty after each command, unless another session's sandbox is using them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bubblewrap {
     program: PathBuf,
@@ -128,12 +128,15 @@ pub struct Bubblewrap {
     rules: FileRules,
     as_root: bool,
     proxy_socket: Option<PathBuf>,
+    stand_in_lock: Option<StandInLock>,
 }
 
 /// The arguments for one command's sandbox, and the empty files its blocked paths will leave.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct BubblewrapStart {
     arguments: Vec<OsString>,
+    /// None when the sandbox shares its workspace with no other session.
+    held: Option<HeldStandIns>,
     leftovers: Vec<PathBuf>,
     undone: Vec<PathBuf>,
 }
@@ -148,7 +151,16 @@ impl Bubblewrap {
             rules: rules.clone(),
             as_root: nix::unistd::geteuid().is_root(),
             proxy_socket: None,
+            stand_in_lock: None,
         }
+    }
+
+    /// The same sandbox for a workspace where other sessions may run commands too, which `lock`
+    /// keeps from removing each other's empty files.
+    #[must_use]
+    pub fn sharing_the_workspace(mut self, lock: StandInLock) -> Bubblewrap {
+        self.stand_in_lock = Some(lock);
+        self
     }
 
     /// The same sandbox with the proxy's Unix socket at `socket` bound inside, and a bridge
@@ -173,12 +185,13 @@ impl Bubblewrap {
     /// Fails, saying why, when the workspace's `.git` folder holds a `commondir` file. Git
     /// never makes one there, and it would point Git outside the sandbox at another folder's
     /// settings and hooks, so it is left for the user to look at and remove. Fails in the same
-    /// way while the workspace looks like a bare Git repository.
+    /// way while the workspace looks like a bare Git repository. Fails too when the lock that
+    /// other sessions in the workspace look at cannot be taken.
     ///
     /// bubblewrap and the halter binary inside are told the numbers of the `pipes`.
     pub fn start(&self, grace_ms: u128, pipes: PassedPipes) -> Result<BubblewrapStart, String> {
         self.refuse_planted_repository()?;
-        let mut start = self.start_with_rules();
+        let mut start = self.start_with_rules()?;
         start.arguments.push("--info-fd".into());
         start.arguments.push(pipes.info.to_string().into());
         if let Some(socket) = &self.proxy_socket {
@@ -212,19 +225,20 @@ impl Bubblewrap {
     /// halter binary's edit mode. Fails as `start` does.
     pub fn start_edit(&self) -> Result<BubblewrapStart, String> {
         self.refuse_planted_repository()?;
-        Ok(self.start_mode(EDIT_MODE))
+        self.start_mode(EDIT_MODE)
     }
 
     /// Every argument for a sandbox that runs `mode`, one of the halter binary's hidden modes
     /// that read their requests on standard input, under the same file rules as a command.
     ///
     /// Unlike `start` it does not look for a planted repository, so it is for a mode that
-    /// starts no Git there. That lets a restore remove such a repository.
-    pub fn start_mode(&self, mode: &str) -> BubblewrapStart {
-        let mut start = self.start_with_rules();
+    /// starts no Git there. That lets a restore remove such a repository. It fails only when
+    /// the lock that other sessions in the workspace look at cannot be taken.
+    pub fn start_mode(&self, mode: &str) -> Result<BubblewrapStart, String> {
+        let mut start = self.start_with_rules()?;
         start.push_entry(&self.entry);
         start.arguments.push(mode.into());
-        start
+        Ok(start)
     }
 
     /// Fails while Git in the workspace could use settings and hooks a command made.
@@ -241,7 +255,13 @@ impl Bubblewrap {
     }
 
     /// The isolation flags and the mounts, with what the blocked paths will leave.
-    fn start_with_rules(&self) -> BubblewrapStart {
+    fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
+        let held = self
+            .stand_in_lock
+            .as_ref()
+            .map(StandInLock::hold)
+            .transpose()
+            .map_err(|error| format!("the lock on the workspace cannot be taken: {error}"))?;
         let mounts = mounts(&self.rules);
         let leftovers = mounts
             .iter()
@@ -258,11 +278,12 @@ impl Bubblewrap {
                 _ => None,
             })
             .collect();
-        BubblewrapStart {
+        Ok(BubblewrapStart {
             arguments: layout(&self.rules, &mounts, self.as_root),
+            held,
             leftovers,
             undone,
-        }
+        })
     }
 }
 
@@ -286,7 +307,8 @@ impl BubblewrapStart {
     /// nothing may be made. Call it once the command and everything it started have ended.
     ///
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
-    /// file a person made at that path since is kept. Something the command made that cannot
+    /// file a person made at that path since is kept. It also stays while another session's
+    /// sandbox in the workspace needs it, and that session removes it. Something the command made that cannot
     /// be removed stays, and the next start refuses to run while it is there.
     ///
     /// Returns whether the command had made anything where nothing may be made.
@@ -294,8 +316,9 @@ impl BubblewrapStart {
         for path in self.leftovers.iter().chain(&self.undone) {
             open_parent_to_owner(path);
         }
-        for path in &self.leftovers {
-            remove_if_left_over(path);
+        match &self.held {
+            Some(held) => held.remove(&self.leftovers),
+            None => self.leftovers.iter().for_each(|path| remove_stand_in(path)),
         }
         let mut made = false;
         for path in &self.undone {
@@ -333,24 +356,6 @@ fn open_parent_to_owner(path: &Path) {
         // A failure shows as the removal failing next.
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(mode | 0o700));
     }
-}
-
-/// Removes `path` when it is a file bubblewrap left, and says whether it did.
-fn remove_if_left_over(path: &Path) -> bool {
-    // A file that cannot be removed stays as bubblewrap left it, and the next command blocks
-    // the same path again.
-    is_left_over(path) && fs::remove_file(path).is_ok()
-}
-
-/// Whether `path` looks like a file bubblewrap left: a plain empty file nobody may write.
-/// bubblewrap makes it with mode 0444, less whatever the user's umask takes away.
-fn is_left_over(path: &Path) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    metadata.file_type().is_file()
-        && metadata.size() == 0
-        && metadata.permissions().mode() & 0o222 == 0
 }
 
 /// Every flag before the binary that runs inside, in the order bubblewrap needs them.
@@ -415,19 +420,6 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
     mounts
 }
 
-/// Removes a file that a run of Halter killed part way left at `.git` or `.halter`, where it
-/// would break Git and the project's rules. Elsewhere such a file could be the user's own, so
-/// it is left alone, and it only keeps a path from being made.
-fn remove_stale_leftover(rules: &FileRules, path: &Path) {
-    let at_top = path.parent() == Some(rules.workspace.as_path());
-    let named = path
-        .file_name()
-        .is_some_and(|name| name == ".git" || name == ".halter");
-    if at_top && named {
-        remove_if_left_over(path);
-    }
-}
-
 fn is_protected(rules: &FileRules, path: &Path) -> bool {
     rules
         .protected
@@ -440,10 +432,12 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
 fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     let mut mounts = Vec::new();
     for folder in rules.folders_between(path) {
-        remove_stale_leftover(rules, &folder);
-        let Ok(metadata) = fs::symlink_metadata(&folder) else {
-            mounts.push(Mount::Blocked(folder));
-            return mounts;
+        let metadata = match fs::symlink_metadata(&folder) {
+            Ok(metadata) if !is_left_stand_in(&rules.workspace, &folder) => metadata,
+            _ => {
+                mounts.push(Mount::Blocked(folder));
+                return mounts;
+            }
         };
         // A file on the way, such as the `.git` file of a linked worktree, has nothing under
         // it. It names where Git finds its settings, so it is kept read-only itself.
@@ -457,11 +451,10 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
             mounts.push(Mount::Pinned(folder));
         }
     }
-    remove_stale_leftover(rules, path);
     // `start` refuses to run while Git's pointer exists, so it is always undone after.
     if *path == rules.workspace.join(GIT_COMMON_FOLDER_FILE) {
         mounts.push(Mount::Undone(path.to_owned()));
-    } else if fs::symlink_metadata(path).is_ok() {
+    } else if fs::symlink_metadata(path).is_ok() && !is_left_stand_in(&rules.workspace, path) {
         mounts.push(Mount::Protected(path.to_owned()));
     } else {
         mounts.push(Mount::Blocked(path.to_owned()));
@@ -623,31 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn only_an_empty_read_only_file_is_taken_for_a_leftover() {
-        let scratch = Scratch::new("leftover");
-        let left = scratch.0.join("left");
-        let kept = scratch.0.join("kept");
-        for path in [&left, &kept] {
-            fs::write(path, "").unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
-        }
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(remove_if_left_over(&left));
-        assert!(!remove_if_left_over(&kept));
-        assert!(!left.exists());
-        assert!(kept.exists());
-    }
-
-    #[test]
-    fn a_leftover_made_under_a_strict_umask_is_taken_for_one_too() {
-        let scratch = Scratch::new("umask");
-        let left = scratch.0.join("left");
-        fs::write(&left, "").unwrap();
-        fs::set_permissions(&left, fs::Permissions::from_mode(0o400)).unwrap();
-        assert!(remove_if_left_over(&left));
-    }
-
-    #[test]
     fn a_frozen_path_inside_a_protected_folder_does_not_open_that_folder() {
         let scratch = Scratch::new("frozen-inside");
         fs::create_dir_all(scratch.0.join(".git/hooks")).unwrap();
@@ -663,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn a_git_file_left_by_a_killed_run_is_removed_before_the_next_command() {
+    fn a_git_file_left_by_a_killed_run_is_blocked_as_if_it_were_missing() {
         let scratch = Scratch::new("stale");
         let git = scratch.0.join(".git");
         fs::write(&git, "").unwrap();
@@ -672,7 +640,7 @@ mod tests {
         rules.protected = vec![git.join("hooks")];
         let mounts = mounts(&rules);
         assert!(mounts.contains(&Mount::Blocked(git.clone())));
-        assert!(!git.exists());
+        assert!(!mounts.contains(&Mount::Protected(git)));
     }
 
     #[test]

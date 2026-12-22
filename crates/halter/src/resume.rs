@@ -21,7 +21,9 @@ use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -165,7 +167,9 @@ fn prepare(
     granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
     check_granted_at_start(manifest, granted)?;
-    let policy = check_policy(Path::new(&manifest.workspace))?;
+    let workspace = Path::new(&manifest.workspace);
+    clear_left_stand_ins(workspace);
+    let policy = check_policy(workspace)?;
     let setting = manifest
         .boundary
         .as_ref()

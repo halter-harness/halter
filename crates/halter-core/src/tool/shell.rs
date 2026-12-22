@@ -597,7 +597,7 @@ impl Shell {
                 Restoration::in_sandbox(program, None)
             }
             Launch::Bubblewrap { bubblewrap, .. } => {
-                let start = bubblewrap.start_mode(RESTORE_MODE);
+                let start = bubblewrap.start_mode(RESTORE_MODE)?;
                 let mut program = Command::new(bubblewrap.program());
                 program.args(start.arguments());
                 Restoration::in_sandbox(program, Some(start))

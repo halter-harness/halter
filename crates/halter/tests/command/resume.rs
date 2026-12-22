@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -228,11 +229,15 @@ fn resumed_boundaries(scratch: &Scratch) -> Vec<Option<Box<Boundary>>> {
 }
 
 #[test]
-fn an_empty_file_left_at_the_projects_folder_does_not_stop_the_resume() {
+fn the_empty_files_of_a_killed_command_are_gone_after_a_resume_and_change_no_boundary() {
     let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
     let scratch = Scratch::new(&server.base_url);
     assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
-    fs::write(scratch.workspace().join(".halter"), "").unwrap();
+    let left = [".git", ".halter"].map(|name| scratch.workspace().join(name));
+    for path in &left {
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+    }
 
     let second = output(scratch.resume(&[SECOND]));
 
@@ -242,6 +247,8 @@ fn an_empty_file_left_at_the_projects_folder_does_not_stop_the_resume() {
         "{}",
         last_error_line(&second)
     );
+    assert!(left.iter().all(|path| !path.exists()));
+    assert_eq!(resumed_boundaries(&scratch), vec![None]);
 }
 
 #[test]

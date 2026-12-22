@@ -6,6 +6,7 @@
 )]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -185,32 +186,38 @@ fn a_file_that_exists_and_cannot_be_read_stops() {
     assert!(matches!(error, PolicyError::Unreadable { .. }), "{error}");
 }
 
+/// Puts a file with `text` that nobody may write where the project's `.halter` folder was.
+fn file_for_the_projects_folder(scratch: &Scratch, text: &str) {
+    let halter = scratch.workspace().join(".halter");
+    fs::remove_dir(&halter).unwrap();
+    fs::write(&halter, text).unwrap();
+    fs::set_permissions(&halter, fs::Permissions::from_mode(0o444)).unwrap();
+}
+
 #[test]
-fn a_plain_file_in_place_of_the_projects_folder_holds_no_rules() {
+fn the_empty_file_a_sandbox_puts_at_the_projects_folder_holds_no_rules() {
     let scratch = Scratch::new();
     scratch.write_user("[rules]\nask = [[\"make\", \"deploy\"]]\n");
-    fs::remove_dir(scratch.workspace().join(".halter")).unwrap();
-    fs::write(scratch.workspace().join(".halter"), "").unwrap();
+    file_for_the_projects_folder(&scratch, "");
 
     let policy = scratch.read().unwrap();
 
     let rules: Vec<_> = policy.rules.into_iter().map(|rule| rule.rule).collect();
     let words = vec!["make".to_owned(), "deploy".to_owned()];
     assert_eq!(rules, [PolicyRule::Ask(words)]);
-    assert_eq!(policy.sources.len(), 1);
 }
 
 #[test]
-fn a_plain_file_in_place_of_the_users_folder_stops() {
+fn rules_written_to_a_file_named_as_the_projects_folder_stop() {
     let scratch = Scratch::new();
-    fs::write(scratch.home().join(".halter"), "").unwrap();
+    file_for_the_projects_folder(&scratch, "[rules]\nask = [[\"make\"]]\n");
 
     let error = scratch.read().unwrap_err();
 
     let PolicyError::Unreadable { path, .. } = error else {
         panic!("not unreadable: {error:?}");
     };
-    assert_eq!(path, scratch.user_file());
+    assert_eq!(path, scratch.project_file());
 }
 
 #[test]

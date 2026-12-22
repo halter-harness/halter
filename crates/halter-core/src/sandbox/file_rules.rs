@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::policy::{Policy, PolicyRule};
 use crate::sandbox::hidden_paths::built_in_hidden;
+use crate::sandbox::stand_in::is_left_stand_in;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
 /// by a command would run outside the sandbox the next time the user runs Git, and `.halter`
@@ -308,10 +309,10 @@ fn resolved(path: &Path) -> PathBuf {
 ///
 /// When `.git` is a file, as in a worktree, it names the Git folder elsewhere, which lies
 /// outside the writable folders; the file itself is protected so it cannot be pointed at
-/// another folder.
+/// another folder. A `.git` file bubblewrap left counts as missing.
 fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
     let git = workspace.join(".git");
-    let mut protected = if git.is_file() {
+    let mut protected = if git.is_file() && !is_left_stand_in(workspace, &git) {
         vec![git, workspace.join(".halter")]
     } else {
         ALWAYS_PROTECTED
@@ -327,6 +328,7 @@ fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     fn rules() -> FileRules {
         FileRules {
@@ -540,6 +542,24 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_git_file_is_protected_whole_unless_a_sandbox_put_it_there() {
+        let workspace =
+            std::env::temp_dir().join(format!("halter-file-rules-{}", std::process::id()));
+        fs::create_dir_all(&workspace).unwrap();
+        let git = workspace.join(".git");
+        fs::write(&git, "gitdir: ../elsewhere\n").unwrap();
+        let of_a_worktree = protected_paths(&workspace, &[]);
+        fs::write(&git, "").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
+        let of_a_stand_in = protected_paths(&workspace, &[]);
+        fs::remove_dir_all(&workspace).unwrap();
+
+        assert_eq!(of_a_worktree, [git.clone(), workspace.join(".halter")]);
+        assert!(!of_a_stand_in.contains(&git));
+        assert!(of_a_stand_in.contains(&git.join("hooks")));
     }
 
     #[test]
