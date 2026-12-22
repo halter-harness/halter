@@ -985,7 +985,7 @@ async fn a_cut_off_command_gets_its_second_snapshot_and_a_list_of_what_changed()
     )
     .unwrap();
 
-    let lines = carry_on(&scratch, "true").await;
+    let lines = end_after_the_wait(take_over(&scratch).await).await;
 
     assert!(matches!(
         checkpoints_of_the_resume(&lines),
