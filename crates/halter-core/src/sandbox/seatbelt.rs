@@ -353,7 +353,8 @@ impl Profile {
     /// What stands at a writable folder's path stays there, and no link can take its place. The
     /// next session follows links to find its writable folders, so its commands could then
     /// write whatever the link points at. The same holds for a folder above it that is still
-    /// missing and that a command may make.
+    /// missing and that a command may make. A link inside a folder that is moved into place
+    /// gets by, since only the folder is checked, and the next session refuses to start on it.
     ///
     /// Both rules are needed. A path with nothing at it has nothing to keep, so only the second
     /// stops a link there. When a folder and a link swap places, macOS 15 checks what is made
