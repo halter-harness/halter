@@ -13,6 +13,7 @@ use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, Store
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use crate::checkpoint_store::stored_contents::StoredContents;
+use crate::checkpoint_store::tidying::Tidied;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::sandbox::bubblewrap::Bubblewrap;
@@ -32,6 +33,9 @@ pub const LONG_SNAPSHOT_LIMIT: Duration = Duration::from_mins(10);
 
 /// How long comparing snapshots, or reading back the contents of one file, may take.
 pub const READ_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long tidying may take. Packing a store of 300,000 files takes minutes.
+pub const TIDY_LIMIT: Duration = Duration::from_hours(1);
 
 /// Where the process that runs git on a store is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +162,26 @@ impl StoreJobs {
             biased;
             answer = self.run(&job, &mut report) => answer,
             () = limit => Err(JobFailure::TimedOut),
+        };
+        answer.unwrap_or_else(|failure| Err(failure.into()))
+    }
+
+    /// Drops the snapshots of every session that took its last one more than `keep_days` ago, at
+    /// most once a day, and packs the store when it needs it. It ends within [`TIDY_LIMIT`].
+    ///
+    /// Other jobs can run beside it: it holds the store's lock only for its first and its last
+    /// part, which are short.
+    pub async fn tidy(
+        &self,
+        keep_days: u32,
+        clock: &impl Clock,
+    ) -> Result<Tidied, CheckpointFailure> {
+        let job = StoreJob::Tidy { keep_days };
+        let mut ignore = |_| ();
+        let answer: Result<Result<Tidied, CheckpointFailure>, JobFailure> = tokio::select! {
+            biased;
+            answer = self.run(&job, &mut ignore) => answer,
+            () = clock.sleep(TIDY_LIMIT) => Err(JobFailure::TimedOut),
         };
         answer.unwrap_or_else(|failure| Err(failure.into()))
     }
