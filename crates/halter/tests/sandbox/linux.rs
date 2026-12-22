@@ -530,28 +530,65 @@ async fn a_link_in_place_of_a_missing_folder_above_a_hidden_path_shows_no_hidden
     assert!(!read.output.contains(SECRET), "{}", read.output);
 }
 
+/// Runs `command`, which must be refused because `folder` leads somewhere else.
+async fn assert_refused(shell: &mut Shell, command: &str, folder: &str) {
+    let refused = run(shell, command).await;
+    let Ending::CouldNotStart(message) = refused.ending else {
+        panic!("it ran: {:?}, {}", refused.ending, refused.output);
+    };
+    assert!(
+        message.contains(&format!("{folder} now leads to")),
+        "{message}"
+    );
+}
+
 #[tokio::test]
-async fn a_link_another_session_put_on_the_way_to_a_writable_folder_stops_the_next_command() {
+async fn a_link_another_session_put_on_the_way_to_a_writable_folder_stops_commands_until_it_goes() {
     let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.path("work/.git")).unwrap();
     fs::create_dir_all(scratch.path("work/build/out")).unwrap();
     fs::create_dir(scratch.path("outside/out")).unwrap();
     let mut rules = scratch.rules();
     rules.writable = vec![scratch.path("work/build/out")];
-    let mut shell = scratch.sandboxed_with(&rules);
-    let elsewhere = run(
-        &mut scratch.sandboxed(),
+    let mut shell = sharing(&scratch, &rules);
+    let swap = run(
+        &mut scratch.unsandboxed(),
         "mv build aside && ln -s ../outside build",
     )
     .await;
-    assert_eq!(exit_code(&elsewhere), 0, "{}", elsewhere.output);
+    assert_eq!(exit_code(&swap), 0, "{}", swap.output);
 
-    let next = run(&mut shell, "touch build/out/written").await;
+    assert_refused(&mut shell, "touch build/out/written", "build/out").await;
 
     assert!(!scratch.path("outside/out/written").exists());
-    let Ending::CouldNotStart(message) = next.ending else {
-        panic!("the next command ran: {:?}, {}", next.ending, next.output);
-    };
-    assert!(message.contains("build/out now leads to"), "{message}");
+    let back = run(&mut scratch.unsandboxed(), "rm build && mv aside build").await;
+    assert_eq!(exit_code(&back), 0, "{}", back.output);
+    let write = run(&mut shell, "touch build/out/written").await;
+    assert_eq!(exit_code(&write), 0, "{}", write.output);
+    // The refused command holds nothing back that would keep the empty file at `.git`.
+    assert!(!scratch.path("work/.git").exists());
+}
+
+#[tokio::test]
+async fn a_link_another_session_put_above_a_protected_path_stops_the_next_command() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("work/config/prod")).unwrap();
+    fs::create_dir(scratch.path("outside/prod")).unwrap();
+    let mut rules = scratch.rules();
+    rules
+        .protected
+        .push(scratch.path("work/config/prod/app.toml"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let swap = run(
+        &mut scratch.unsandboxed(),
+        "mv config aside && ln -s ../outside config",
+    )
+    .await;
+    assert_eq!(exit_code(&swap), 0, "{}", swap.output);
+
+    assert_refused(&mut shell, "touch config/written", "work/config").await;
+
+    assert!(!scratch.path("outside/written").exists());
 }
 
 /// A stand-in for bubblewrap that runs the real one without the flags in `dropped` and with

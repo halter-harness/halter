@@ -106,10 +106,11 @@ pub enum FileRulesError {
         /// The writable folder it lies in.
         writable: PathBuf,
     },
-    /// A folder on the way to a protected path, or the path itself, is a link. The sandbox
-    /// would protect what the link points at, and a command could swap the link.
+    /// A folder on the way to a protected path, or to a hidden one in the workspace, or the path
+    /// itself, is a link. The sandbox would close what the link points at, and a command could
+    /// swap the link.
     #[error(
-        "{path} is a link, and a protected path cannot go through one; replace the link with \
+        "{path} is a link, and a protected or hidden path cannot go through one; replace the link with \
          what it points at, or run with --sandbox outside"
     )]
     LinkInProtectedPath {
@@ -171,8 +172,8 @@ impl FileRules {
     ///
     /// Fails when Halter's home folder, the sessions folder or the profile lies inside a
     /// writable folder, since a command could then write a record line or a policy, when a
-    /// protected path goes through a link, and when a writable folder of the policy goes through
-    /// a link that a command can change.
+    /// protected path, or a hidden one in the workspace, goes through a link, and when a writable
+    /// folder of the policy goes through a link that a command can change.
     pub fn for_session(
         given: &SessionPaths,
         policy: &PolicyPaths,
@@ -197,7 +198,15 @@ impl FileRules {
         if !paths.sessions.starts_with(&paths.halter_home) {
             hidden.push(paths.sessions.clone());
         }
-        hidden.extend(policy.hidden.iter().map(|path| resolved(path)));
+        for path in &policy.hidden {
+            // A command could swap the link, and the next session would hide another file.
+            if let Err(link) = follow_fixed_links(path)
+                && link.starts_with(&paths.workspace)
+            {
+                return Err(FileRulesError::LinkInProtectedPath { path: link });
+            }
+            hidden.push(resolved(path));
+        }
         let rules = FileRules {
             workspace: paths.workspace.clone(),
             workspace_access,
@@ -313,11 +322,11 @@ fn extra_writable(policy: &PolicyPaths) -> Result<Vec<PathBuf>, FileRulesError> 
         };
         let followed = follow_fixed_links(path).map_err(through)?;
         // A Mac takes `Work` for `work`, and every other path is compared by its name on disk.
-        let on_disk = resolved(&followed);
-        if !on_disk.as_os_str().eq_ignore_ascii_case(&followed) {
-            return Err(through(followed));
-        }
-        folders.push(on_disk);
+        folders.push(if cfg!(target_os = "macos") {
+            resolved(&followed)
+        } else {
+            followed
+        });
     }
     Ok(folders)
 }
@@ -524,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn a_protected_path_through_a_link_is_refused() {
+    fn a_protected_or_hidden_path_through_a_link_is_refused() {
         let scratch =
             std::env::temp_dir().join(format!("halter-rules-link-{}", std::process::id()));
         let elsewhere = scratch.join("elsewhere");
@@ -536,18 +545,24 @@ mod tests {
             workspace: workspace.clone(),
             ..session_paths()
         };
-        let policy = PolicyPaths {
+        let frozen = PolicyPaths {
             frozen: vec![PathBuf::from("vendor/lock.json")],
             ..PolicyPaths::default()
         };
-        let result = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable);
+        let hidden = PolicyPaths {
+            hidden: vec![workspace.canonicalize().unwrap().join("vendor/key")],
+            ..PolicyPaths::default()
+        };
+        let results = [frozen, hidden]
+            .map(|policy| FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable));
         std::fs::remove_dir_all(&scratch).unwrap();
-        let workspace = workspace.canonicalize().unwrap_or(workspace);
-        match result {
-            Err(FileRulesError::LinkInProtectedPath { path }) => {
-                assert!(path.ends_with("work/vendor"), "{}", path.display());
+        for result in results {
+            match result {
+                Err(FileRulesError::LinkInProtectedPath { path }) => {
+                    assert!(path.ends_with("work/vendor"), "{}", path.display());
+                }
+                other => panic!("{other:?} for {}", workspace.display()),
             }
-            other => panic!("{other:?} for {}", workspace.display()),
         }
     }
 

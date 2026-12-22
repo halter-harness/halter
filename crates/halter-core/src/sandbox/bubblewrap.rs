@@ -264,14 +264,22 @@ impl Bubblewrap {
         refuse_bare_repository(&self.rules.workspace)
     }
 
-    /// Fails while a folder commands may use leads somewhere else than at the session's start,
-    /// or can't be looked at. bubblewrap follows links for every command anew, and a session in
+    /// Fails while a folder commands may use, or one on the way to a protected path, leads
+    /// somewhere else than at the session's start or can't be looked at. bubblewrap follows links for every command anew, and a session in
     /// a folder above can have put a link on the way.
     ///
     /// A session that does so between this look and bubblewrap's is not caught.
     fn refuse_moved_folders(&self) -> Result<(), String> {
-        let folders = self.rules.all_writable();
-        for folder in folders.chain([self.rules.workspace.as_path()]) {
+        let rules = &self.rules;
+        let writable = rules.all_writable().map(Path::to_owned);
+        let above_protected = rules
+            .protected
+            .iter()
+            .flat_map(|path| rules.folders_between(path));
+        for folder in writable
+            .chain([rules.workspace.clone()])
+            .chain(above_protected)
+        {
             match folder.canonicalize() {
                 Ok(real) if real == folder => {}
                 Ok(real) => {
@@ -295,6 +303,7 @@ impl Bubblewrap {
 
     /// The isolation flags and the mounts, with what the blocked paths will leave.
     fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
+        self.refuse_moved_folders()?;
         let cannot_lock =
             |error: io::Error| format!("the lock on the workspace cannot be taken: {error}");
         let held = self
@@ -303,7 +312,6 @@ impl Bubblewrap {
             .map(StandInLock::hold)
             .transpose()
             .map_err(cannot_lock)?;
-        self.refuse_moved_folders()?;
         let mounts = mounts(&self.rules);
         let leftovers: Vec<PathBuf> = mounts
             .iter()
@@ -444,6 +452,7 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
         .iter()
         .map(PathBuf::as_path)
         .chain(rules.all_writable())
+        .chain([rules.workspace.as_path()])
     {
         mounts.extend(pins_above(rules, path));
     }
@@ -468,18 +477,9 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
 fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
     path.ancestors()
         .skip(1)
-        .filter(|folder| {
-            rules
-                .all_writable()
-                .any(|writable| folder.starts_with(writable) && *folder != writable)
-        })
         // A pin is writable, so there is none where the folder is closed.
-        .filter(|folder| {
-            let is_read_only = rules.workspace_access == WorkspaceAccess::ReadOnly
-                && folder.starts_with(&rules.workspace);
-            let is_hidden = rules.hidden.iter().any(|hidden| folder.starts_with(hidden));
-            !is_read_only && !is_hidden && !is_protected(rules, folder)
-        })
+        .filter(|folder| is_open_for_writing(rules, folder))
+        .filter(|folder| rules.all_writable().all(|writable| writable != *folder))
         // bubblewrap follows links, so a pin on one would open the folder it leads to.
         .filter(|folder| {
             folder.is_dir()
@@ -489,6 +489,24 @@ fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
         })
         .map(|folder| Mount::Pinned(folder.to_owned()))
         .collect()
+}
+
+/// Whether commands may write in `folder`. The deepest rule above it decides, as the order of
+/// the mounts has it, and of two rules for the same folder the closed one.
+fn is_open_for_writing(rules: &FileRules, folder: &Path) -> bool {
+    let depth = |path: &Path| folder.starts_with(path).then(|| path.components().count());
+    let open = rules.all_writable().filter_map(depth).max();
+    let read_only_workspace =
+        (rules.workspace_access == WorkspaceAccess::ReadOnly).then_some(&rules.workspace);
+    let closed = rules
+        .hidden
+        .iter()
+        .chain(&rules.readable)
+        .chain(&rules.protected)
+        .chain(read_only_workspace)
+        .filter_map(|path| depth(path))
+        .max();
+    open > closed
 }
 
 /// The mounts that keep one protected path read-only: every folder on the way is pinned, and
@@ -597,6 +615,48 @@ mod tests {
             protected: Vec::new(),
             hidden: Vec::new(),
         }
+    }
+
+    fn pinned(rules: &FileRules) -> Vec<PathBuf> {
+        let mounts = mounts(rules).into_iter();
+        mounts
+            .filter_map(|mount| match mount {
+                Mount::Pinned(path) => Some(path),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_above_a_hidden_file_is_pinned_where_the_deepest_rule_lets_commands_write() {
+        let scratch = Scratch::new("pins");
+        let notes = scratch.0.join("notes");
+        let config = notes.join("site/config");
+        fs::create_dir_all(&config).unwrap();
+        let mut rules = rules(&notes.join("site"));
+        rules.hidden = vec![notes.clone(), config.join("secret.env")];
+        assert_eq!(pinned(&rules), [config.clone()]);
+
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+        rules.workspace_access = WorkspaceAccess::Writable;
+        rules.protected = vec![config.clone()];
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+        rules.protected.clear();
+        rules.hidden.push(config);
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn a_folder_between_a_writable_one_and_a_read_only_workspace_is_pinned() {
+        let scratch = Scratch::new("above-read-only");
+        let workspace = scratch.0.join("team/shop");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut rules = rules(&workspace);
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        rules.writable = vec![scratch.0.clone()];
+        rules.temp = scratch.0.join("tmp");
+        assert!(pinned(&rules).contains(&scratch.0.join("team")));
     }
 
     #[test]
