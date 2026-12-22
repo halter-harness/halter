@@ -25,9 +25,9 @@ use crate::reviewer::Reviewer;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Asked, Parts, Review, SessionError, SessionHandle, StartingCall, boundary_with_sandbox,
-    checks_finish, end_after, gate_environment, granted_uses, hidden_keys, os_sandbox,
-    review_setup, spawn, workspace_folder,
+    Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, StartingCall,
+    boundary_with_sandbox, checks_finish, end_after, gate_environment, granted_uses, hidden_keys,
+    os_sandbox, review_setup, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -66,7 +66,8 @@ pub struct ResumeSetup<C> {
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
-    /// The person's answer to the question the record waits on, if one was given.
+    /// The person's answer to the question the record waits on, if one was given. Only `resume`
+    /// uses it.
     pub decision: Option<ResumeDecision>,
 }
 
@@ -135,14 +136,103 @@ where
     C: Clock + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
+    let decision = setup.decision.take();
+    let step = next_step(stopped.lines(), prompt).and_then(|mut step| {
+        answer_open_question(&mut step, decision, setup.when_asked)?;
+        let in_doubt = call_in_doubt(&step);
+        Ok((step, in_doubt))
+    });
+    let (parts, resumed, step) = take_over(stopped, setup, step, model, reviewer)?;
+    Ok(spawn(parts, move |mut session| async move {
+        session.resume(resumed, step).await
+    }))
+}
+
+/// Opens a stopped session again in a task of its own, so that it stays open for more prompts,
+/// with the model its manifest names.
+///
+/// A caller can rely on this:
+/// - The first line written is `session_resumed`. Nothing of the session's earlier prompts is
+///   sent as an event: `StoppedSession::lines` has it.
+/// - When the last prompt was cut off, nothing more happens until the client says what to do
+///   with it. `CarryOn` does what `resume` with no prompt does, and a `Message` does the same
+///   with one more message for the model. `Cancel` ends the prompt as cancelled and runs nothing
+///   more of it. `Close`, or every sender of commands going away, leaves it cut off.
+/// - A question that was open when the session stopped is answered, under `ask`, with a
+///   `Decide` once the prompt is carried on. The setup's `decision` is not used, since the
+///   person is there to give one.
+/// - From then on the session is one that `session::open` started: the prompts keep counting
+///   from the record's last, and the hosts the person allowed, the reviewer's denials and the
+///   totals are the record's.
+/// - Anything wrong with the setup or the record is an `Err`, and the only line written then is
+///   a `session_resumed` that keeps the count of torn bytes `StoppedSession::open` cut, when it
+///   cut any.
+///
+/// # Panics
+///
+/// When called outside a Tokio runtime, as `tokio::spawn` does.
+pub fn reopen<C, M>(
+    stopped: StoppedSession,
+    setup: ResumeSetup<C>,
+    model: M,
+    reviewer: Option<Reviewer<M>>,
+) -> Result<OpenSessionHandle, SessionError>
+where
+    C: Clock + 'static,
+    M: ModelClient + Send + Sync + 'static,
+{
+    let cut_off = match next_step(stopped.lines(), None) {
+        Ok(step) => Ok(Some(step)),
+        Err(SessionError::NoPrompt | SessionError::NothingToResume { .. }) => Ok(None),
+        Err(error) => Err(error),
+    };
+    let cut_off = cut_off.and_then(|mut step| {
+        // Under `ask` the question stays open, and the person answers it in the open session.
+        if let Some(step) = &mut step
+            && setup.when_asked != WhenAsked::Ask
+        {
+            answer_open_question(step, None, setup.when_asked)?;
+        }
+        let in_doubt = step.as_ref().and_then(call_in_doubt);
+        Ok((step, in_doubt))
+    });
+    let (mut parts, resumed, cut_off) = take_over(stopped, setup, cut_off, model, reviewer)?;
+    parts.finish_check = false;
+    parts.asks_about_hosts = true;
+    Ok(spawn_open(parts, move |mut session| async move {
+        session.reopen(resumed, cut_off).await
+    }))
+}
+
+/// The id of the call that was running when the harness stopped, if one was.
+fn call_in_doubt(step: &Step) -> Option<String> {
+    match step {
+        Step::CloseCalls { in_doubt, .. } => {
+            in_doubt.as_ref().map(|in_doubt| in_doubt.call.id.clone())
+        }
+        Step::NewPrompt { .. } | Step::EndPrompt { .. } | Step::CallModel { .. } => None,
+    }
+}
+
+/// Makes a stopped session ready to run in this process: checks the setup against its record,
+/// and gives the parts of its task, set as for a session with nobody at the terminal, the
+/// `session_resumed` line to write first, and what was `planned` for it to do.
+///
+/// `planned` comes with the id of the call in doubt, if there is one. When it, or anything in
+/// the setup, is an error, the count of torn bytes is kept as `keep_cut_count` says.
+fn take_over<C: Clock, M, T>(
+    stopped: StoppedSession,
+    mut setup: ResumeSetup<C>,
+    planned: Result<(T, Option<String>), SessionError>,
+    model: M,
+    reviewer: Option<Reviewer<M>>,
+) -> Result<(Parts<C, M>, Entry, T), SessionError> {
     let StoppedSession {
         mut reopened,
         manifest,
     } = stopped;
     let given_sandbox = setup.os_sandbox.take();
-    let decision = setup.decision.take();
-    let checked = next_step(&reopened.lines, prompt).and_then(|mut step| {
-        answer_open_question(&mut step, decision, setup.when_asked)?;
+    let checked = planned.and_then(|(planned, in_doubt)| {
         check_cost_cap(&manifest.profile, &setup.limits)?;
         let workspace = workspace_folder(Path::new(&manifest.workspace))?;
         let setting = manifest
@@ -151,24 +241,14 @@ where
             .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
         let sandbox = os_sandbox(setting, given_sandbox)?;
         let review = review_setup(setup.when_asked, setting, &setup.policy, reviewer)?;
-        Ok((step, workspace, setting, sandbox, review))
+        Ok((planned, in_doubt, workspace, setting, sandbox, review))
     });
-    let (step, workspace, setting, sandbox, review) = match checked {
+    let (planned, in_doubt, workspace, setting, sandbox, review) = match checked {
         Ok(checked) => checked,
         Err(refused) => {
             keep_cut_count(&mut reopened, &setup)?;
             return Err(refused);
         }
-    };
-    let calls_in_doubt = match &step {
-        Step::CloseCalls {
-            in_doubt: Some(in_doubt),
-            ..
-        } => vec![in_doubt.call.id.clone()],
-        Step::NewPrompt { .. }
-        | Step::EndPrompt { .. }
-        | Step::CallModel { .. }
-        | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
     let hidden_env = hidden_keys(&manifest.profile, review.as_ref());
     let boundary = changed_boundary(
@@ -191,7 +271,7 @@ where
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
-        calls_in_doubt,
+        calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
         checkpoints: None,
@@ -219,9 +299,7 @@ where
         // Nobody is at a terminal to answer a question about a host.
         asks_about_hosts: false,
     };
-    Ok(spawn(parts, move |mut session| async move {
-        session.resume(resumed, step).await
-    }))
+    Ok((parts, resumed, planned))
 }
 
 /// Answers the question the record waits on with `given`, or else with the `refuse` or
@@ -445,7 +523,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
 
 /// The highest number a prompt of the record has, on any branch, or 0 before the first prompt.
 /// A number is never used twice, so a prompt's number names it in the whole record.
-fn last_prompt_number(lines: &[Line]) -> u32 {
+pub(crate) fn last_prompt_number(lines: &[Line]) -> u32 {
     lines
         .iter()
         .filter_map(|line| {

@@ -21,7 +21,7 @@ use halter_core::model::{
 use halter_core::network_use::HostRefusal;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
-use halter_core::resume::{ResumeSetup, StoppedSession, resume};
+use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
 use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
@@ -462,25 +462,32 @@ async fn the_prompts_time_does_not_run_while_the_question_is_open() {
     .await;
 }
 
-/// Resumes the session with one more prompt that asks for `localhost:port`, under `policy`,
-/// and returns why the proxy refused it.
-async fn resume_fetching(scratch: &Scratch, port: u16, policy: Policy) -> Option<HostRefusal> {
-    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
-    let setup = ResumeSetup {
+fn resume_setup(
+    scratch: &Scratch,
+    policy: Policy,
+    when_asked: WhenAsked,
+) -> ResumeSetup<ManualClock> {
+    ResumeSetup {
         limits: limits(),
         halter: build(),
         clock: clock(),
         os_sandbox: Some(scratch.sandbox(&policy)),
         policy,
-        when_asked: WhenAsked::Wait,
+        when_asked,
         environment_names: vec!["PATH".to_owned()],
         gate_environment: GateEnvironment::default(),
         decision: None,
-    };
+    }
+}
+
+/// Resumes the session with one more prompt that asks for `localhost:port`, under `policy`,
+/// and returns why the proxy refused it.
+async fn resume_fetching(scratch: &Scratch, port: u16, policy: Policy) -> Option<HostRefusal> {
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
     let model = ScriptedModel::new(vec![fetch("call_3", port), done()]);
     let session = resume(
         stopped,
-        setup,
+        resume_setup(scratch, policy, WhenAsked::Wait),
         Some("fetch it again".to_owned()),
         model,
         None,
@@ -506,6 +513,46 @@ async fn a_resume_allows_again_what_the_person_allowed() {
         let refused = resume_fetching(&scratch, port, Policy::default()).await;
 
         assert_eq!(refused, Some(HostRefusal::PrivateAddress));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_session_opened_again_asks_about_a_new_host_and_not_about_an_allowed_one() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let session = open(
+            scratch.setup(Policy::default()),
+            ScriptedModel::new(vec![]),
+            None,
+        )
+        .expect("the session opens");
+        session.finish().await.expect("the session ends cleanly");
+
+        for (calls, asked) in [(["call_1", "call_2"], true), (["call_3", "call_4"], false)] {
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+            let model =
+                ScriptedModel::new(vec![fetch(calls[0], port), fetch(calls[1], port), done()]);
+            let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Ask);
+            let mut session = reopen(stopped, setup, model, None).expect("the session opens again");
+            send(&session, Command::Message("fetch the page".to_owned())).await;
+            if asked {
+                let (call_id, hosts) = next_host_question(&mut session.events).await;
+                assert_eq!(hosts, [format!("localhost:{port}")]);
+                let decision = Decision::Allowed;
+                send(&session, Command::Decide { call_id, decision }).await;
+            }
+            assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+            send(&session, Command::Close).await;
+            session.finish().await.expect("the session ends cleanly");
+        }
+
+        assert_eq!(
+            decisions(&scratch.lines()),
+            [(Decision::Allowed, DecidedBy::Person)]
+        );
     })
     .await;
 }
