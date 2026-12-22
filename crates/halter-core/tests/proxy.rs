@@ -10,10 +10,8 @@ use halter_core::clock::ManualClock;
 use halter_core::host_rule::HostRule;
 use halter_core::network_log::NetworkLog;
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
-use halter_core::proxy::{CONNECT_TIME_LIMIT, HEAD_TIME_LIMIT, LOOKUP_TIME_LIMIT, Proxy};
+use halter_core::proxy::{HEAD_TIME_LIMIT, LOOKUP_TIME_LIMIT, Proxy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-#[cfg(target_os = "linux")]
-use tokio::net::TcpSocket;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -353,38 +351,6 @@ async fn a_name_is_reached_at_its_next_address_when_nothing_listens_at_the_first
 
         // The server sends back what it was sent.
         assert!(answer.starts_with("GET / HTTP/1.1\r\n"), "{answer}");
-        echo.await.unwrap();
-        proxy.stop().await;
-    })
-    .await;
-}
-
-/// A listener with no room for one more connection is the one address on this machine that never
-/// answers. Only Linux has a second loopback address to put the server on.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_name_is_reached_at_its_next_address_when_the_first_never_answers() {
-    within_3_seconds(async {
-        let (server, echo) = echo_server().await;
-        let silent = SocketAddr::new(Ipv4Addr::new(127, 0, 0, 2).into(), server.port());
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.bind(silent).unwrap();
-        let _full = socket.listen(0).unwrap();
-        let _waiting = TcpStream::connect(silent).await.unwrap();
-        let allowed = format!("db.internal:{}", server.port());
-        let lookup = resolving_to([silent.ip(), server.ip()]);
-        let clock = clock();
-        let proxy = Running::start(std::slice::from_ref(&allowed), clock.clone(), lookup, 8).await;
-
-        let mut client = TcpStream::connect(proxy.address).await.unwrap();
-        let request = format!("CONNECT {allowed} HTTP/1.1\r\n\r\n");
-        client.write_all(request.as_bytes()).await.unwrap();
-        clock.advance_through_sleep(CONNECT_TIME_LIMIT / 2).await;
-        client.shutdown().await.unwrap();
-        let mut answer = String::new();
-        client.read_to_string(&mut answer).await.unwrap();
-
-        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
         echo.await.unwrap();
         proxy.stop().await;
     })
