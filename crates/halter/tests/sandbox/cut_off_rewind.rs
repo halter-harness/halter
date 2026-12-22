@@ -24,6 +24,7 @@ use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
+use crate::failed_snapshot::{TOKEN, failing_store, failures, hidden_failure};
 use crate::host_question::program;
 use crate::store::{both_places, halter};
 use crate::support::{Scratch, within_3_seconds};
@@ -78,10 +79,7 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
         .expect("the scratch folder is writable");
 }
 
-/// A made-up credential that was granted to the session at its start.
-const TOKEN: &str = "made-up-token-0123456789";
-
-/// The session's sandbox in a process that was not granted `TOKEN` again.
+/// The session's sandbox in a process that was not granted again what it was at its start, `TOKEN`.
 fn sandbox(scratch: &Scratch) -> SessionSandbox {
     let halter_home = scratch.path("home/.halter");
     let (temp, cache) = (halter_home.join("temp"), halter_home.join("cache"));
@@ -106,7 +104,12 @@ fn sandbox(scratch: &Scratch) -> SessionSandbox {
 }
 
 /// Rewinds the session to before its prompt and returns the receipt.
-async fn rewound(scratch: &Scratch, store: CheckpointStore, clock: &ManualClock) -> Receipt {
+async fn rewound(
+    scratch: &Scratch,
+    store: CheckpointStore,
+    clock: &ManualClock,
+    kind: RewindKind,
+) -> Receipt {
     let setup = ResumeSetup {
         limits: Limits {
             max_turns: 0,
@@ -129,7 +132,7 @@ async fn rewound(scratch: &Scratch, store: CheckpointStore, clock: &ManualClock)
     };
     let to = RewindTo {
         target: 0,
-        kind: RewindKind::FilesAndConversation,
+        kind,
         include_interrupted: true,
     };
     let stopped = StoppedSession::open(&sessions(scratch), ID).expect("the session opens");
@@ -168,7 +171,7 @@ async fn a_rewind_puts_back_what_a_cut_off_command_changed_when_it_is_asked_to()
     write("made.txt", "new");
     write(&format!("token {TOKEN}"), "held");
 
-    let receipt = rewound(&scratch, store, &clock).await;
+    let receipt = rewound(&scratch, store, &clock, RewindKind::FilesAndConversation).await;
 
     let restored: Vec<_> = receipt
         .restored
@@ -204,4 +207,17 @@ async fn a_rewind_puts_back_what_a_cut_off_command_changed_when_it_is_asked_to()
     let changed = "between its start and now: \"kept.txt\" (changed), \"made.txt\" (created), \
                    \"token [CI_TOKEN]\" (created).";
     assert!(output.contains(changed), "{output}");
+}
+
+#[tokio::test]
+async fn a_credential_in_what_git_says_when_a_cut_off_command_is_closed_is_hidden() {
+    let scratch = Scratch::new();
+    let store = failing_store(&scratch.path("home"), scratch.path("work")).await;
+    let clock = ManualClock::new("2027-01-12T10:00:00Z".parse().expect("the time is valid"));
+    stop_during_the_command(&scratch, "1".repeat(40));
+
+    rewound(&scratch, store, &clock, RewindKind::Conversation).await;
+
+    let lines = read_lines(&sessions(&scratch), ID).expect("the record reads");
+    assert_eq!(failures(lines), [hidden_failure(), hidden_failure()]);
 }

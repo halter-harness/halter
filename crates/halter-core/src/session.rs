@@ -2413,11 +2413,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
         };
         if let Some(failure) = first_failure {
-            self.write(Entry::CheckpointFailed {
-                call_id: None,
-                failure,
-            })
-            .await?;
+            self.write_failed_checkpoint(None, failure).await?;
         }
         let after = self.checkpoint_after(call_id).await?;
         if after.stopped {
