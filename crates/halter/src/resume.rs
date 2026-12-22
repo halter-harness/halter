@@ -21,7 +21,9 @@ use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, make_session_temp, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -117,6 +119,11 @@ pub(crate) fn get_ready(
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), sessions_dir, granted)?,
     };
+    // A Halter that was closing the session can have removed the folder after the sandbox was
+    // checked and before the record was locked.
+    if os_sandbox.is_some() {
+        make_session_temp(session_id)?;
+    }
     let (when_asked, reviewer) = match who {
         Some(who) => who,
         None => who_answers(&policy)?,

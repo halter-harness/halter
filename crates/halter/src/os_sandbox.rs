@@ -78,6 +78,15 @@ const READ_ONLY_OUTSIDE: &str = "--read-only needs --sandbox os: only the sandbo
 const GRANT_OUTSIDE: &str = "--grant needs --sandbox os: with the sandbox outside, every command \
     gets Halter's whole environment, so there is nothing to grant";
 
+/// Makes the session's temporary folder when it is not there. While the session's record is
+/// locked, no other Halter removes it.
+pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
+    let cannot = |problem: String| Outcome::CannotRun(format!("the os sandbox: {problem}"));
+    let temp = temp_folder(&halter_home().map_err(cannot)?, session_id);
+    private_folder(&temp)
+        .map_err(|error| cannot(format!("cannot make {}: {error}", temp.display())))
+}
+
 /// Removes the session's temporary folder, once the session no longer runs commands. A failure
 /// leaves a folder in Halter's home, which the next run of the same session uses again.
 pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
