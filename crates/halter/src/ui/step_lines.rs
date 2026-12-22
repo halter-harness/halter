@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
 use crate::ui::layout::View;
-use crate::ui::rewind_receipt;
+use crate::ui::rewind_receipt::{self, Tense};
 use crate::ui::state::{StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
 
@@ -213,7 +213,12 @@ pub(crate) fn rewound_lines(
         .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
         .collect();
     if view == View::Full {
-        rows.extend(rewind_receipt::rows(receipt, text_width(width), theme));
+        rows.extend(rewind_receipt::rows(
+            receipt,
+            Tense::Past,
+            text_width(width),
+            theme,
+        ));
     }
     header(marks::REWOUND, rows, theme)
 }

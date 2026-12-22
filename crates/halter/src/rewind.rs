@@ -157,7 +157,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
 
 /// Whether a rewind that left this `receipt` changed files and has no snapshot from which they
 /// could be taken back again.
-fn cannot_be_undone(receipt: &Receipt, workspace_after: Option<&str>) -> bool {
+pub(crate) fn cannot_be_undone(receipt: &Receipt, workspace_after: Option<&str>) -> bool {
     !receipt.restored.is_empty() && workspace_after.is_none()
 }
 
