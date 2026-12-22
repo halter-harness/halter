@@ -26,9 +26,9 @@ jobs:
           ref: 6e725d86368ec477d03575ad2260f17fdfef5fb3
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: git status --short && cargo build --locked -p halter-harness --features crash-points
-      - run: git rev-parse HEAD && shasum -a 256 target/debug/halter && sw_vers && uname -srm && git --version
-      - run: cd python && uv run halter-crash-table --halter ../target/debug/halter --out ../../crash-out
+      - run: git status --short && cargo build --release --locked -p halter-harness --features crash-points
+      - run: git rev-parse HEAD && shasum -a 256 target/release/halter && sw_vers && uname -srm && git --version
+      - run: cd python && uv run halter-crash-table --halter ../target/release/halter --out ../../crash-out
       - if: always()
         run: |
           find ../crash-out -maxdepth 1 -type f
