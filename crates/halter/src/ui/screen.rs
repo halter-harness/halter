@@ -123,6 +123,11 @@ fn draw_everything(
     let theme = &look.theme;
     let buffer = frame.buffer_mut();
     buffer.set_style(area, Style::new().bg(theme.background).fg(theme.text));
+    // Kept only when the bar is drawn below, so its keys settle again after a page hid it.
+    let bar_seen_since = state
+        .cut_off
+        .as_mut()
+        .and_then(|cut_off| cut_off.shown_at.take());
     if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
         let line = Line::styled(
             "Make the window bigger to use Halter.",
@@ -207,7 +212,11 @@ fn draw_everything(
     if let Some(question) = &mut state.question {
         question.shown_at.get_or_insert(now);
     }
-    draw_writing(frame, state, writing_top, writing_rows, pad, look);
+    if let Some(cut_off) = &mut state.cut_off {
+        cut_off.shown_at = bar_seen_since;
+        cut_off.drawn_at(now);
+    }
+    draw_writing(frame, state, writing_top, writing_rows, pad, now, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
@@ -531,6 +540,9 @@ fn cell(text: &str, width: usize) -> String {
     out + &" ".repeat(pad)
 }
 
+/// The rows of the bar about a prompt that was cut off: what was cut off and the keys.
+const CUT_OFF_ROWS: u16 = 2;
+
 /// How many rows the writing area takes: what is written plus an empty row above and below,
 /// up to a third of the window.
 fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
@@ -540,6 +552,9 @@ fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
             .lines
             .len();
         return u16::try_from(rows).unwrap_or(u16::MAX) + 2 * spacing.padding();
+    }
+    if state.cut_off.is_some() {
+        return CUT_OFF_ROWS + 2 * spacing.padding();
     }
     let wrapped: usize = state
         .writing
@@ -664,7 +679,15 @@ fn writing_text_width(width: usize) -> usize {
 }
 
 /// The writing area: a quiet panel with a bar on its left whose colour says whose turn it is.
-fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: u16, look: &Look) {
+fn draw_writing(
+    frame: &mut Frame,
+    state: &mut State,
+    top: u16,
+    rows: u16,
+    pad: u16,
+    now: Timestamp,
+    look: &Look,
+) {
     let theme = &look.theme;
     let area = frame.area();
     let fill = Style::new().bg(theme.writing_fill);
@@ -723,6 +746,15 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
         }
         return;
     }
+    if let Some(cut_off) = &state.cut_off {
+        let [said, keys] = cut_off.lines(now, usize::from(text.width), &look.keys);
+        let said = Line::styled(said, fill.fg(theme.red).add_modifier(Modifier::BOLD));
+        let keys = Line::styled(keys, fill.fg(theme.faint));
+        for (row, line) in (text.y..text.bottom()).zip([said, keys]) {
+            buffer.set_line(text.x, row, &line, text.width);
+        }
+        return;
+    }
     let cursor = cursor_style(theme);
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
@@ -752,9 +784,8 @@ fn cursor_style(theme: &Theme) -> Style {
 /// What an empty writing area says Enter, or a second Esc, will do.
 fn placeholder(state: &State) -> &'static str {
     match (state.activity, state.has_prompts()) {
-        (Activity::Idle, false) => "Say what you want done",
-        (Activity::Idle, true) => "Say what you want done next",
-        (Activity::CutOff, _) => "The last prompt was cut off. A message carries it on.",
+        (Activity::Idle | Activity::CutOff, false) => "Say what you want done",
+        (Activity::Idle | Activity::CutOff, true) => "Say what you want done next",
         (Activity::Waiting(_) | Activity::Working, _) if state.stop_armed => "esc again to stop",
         (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
@@ -853,7 +884,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         )
     } else {
         match state.activity {
-            Activity::Idle | Activity::CutOff => format!(
+            Activity::CutOff => format!("{} scroll · ? keys", keys.page),
+            Activity::Idle => format!(
                 "{} send · {} new line · / commands · ? keys",
                 keys.send, keys.new_line
             ),
@@ -1008,6 +1040,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::ui::cut_off_bar::CutOffPrompt;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::sample::{
@@ -2968,6 +3001,58 @@ mod tests {
         let question = state.question.as_ref().unwrap();
         assert_eq!(question.shown_at, Some(at("00:30.000")));
     }
+
+    #[test]
+    fn a_compact_window_gives_the_cut_off_bar_its_two_rows_alone() {
+        let mut state = questioned("true");
+        state.question = None;
+        state.cut_off = Some(CutOffPrompt {
+            number: 1,
+            last_line: at("00:20.000"),
+            doing: None,
+            question: None,
+            open: false,
+            shown_at: None,
+            stop_armed: false,
+        });
+        for (spacing, rows) in [(Spacing::Roomy, 4), (Spacing::Compact, 2)] {
+            state.spacing = Some(spacing);
+            let buffer = drawn(&mut state, 100, 38, "00:30.000");
+            let filled = fills(&buffer);
+            let bar_rows = filled.lines().filter(|row| row.contains('w')).count();
+            assert_eq!(bar_rows, rows, "{spacing:?}");
+            assert!(text(&buffer).contains("return carry on"));
+        }
+    }
+
+    #[test]
+    fn the_cut_off_bars_keys_settle_again_after_something_hid_it() {
+        let mut state = State::new();
+        let recorded = |event| match event {
+            halter_core::session::Event::Recorded(line) => line,
+            other => unreachable!("only recorded lines are made here, not {other:?}"),
+        };
+        state.show_earlier(&[
+            recorded(session_started()),
+            recorded(prompt_started(1, "00:00.000", "build the site")),
+        ]);
+        let seen_since = |state: &State| state.cut_off.as_ref().and_then(|bar| bar.shown_at);
+        state.cut_off.as_mut().unwrap().open = true;
+        drawn(&mut state, 100, 38, "00:01.000");
+        drawn(&mut state, 100, 38, "00:02.000");
+        assert_eq!(seen_since(&state), Some(at("00:01.000")));
+
+        state.page = Some(Page::Keys);
+        drawn(&mut state, 100, 38, "00:03.000");
+        assert_eq!(seen_since(&state), None);
+        state.page = None;
+        drawn(&mut state, 100, 38, "00:04.000");
+        assert_eq!(seen_since(&state), Some(at("00:04.000")));
+
+        drawn(&mut state, SMALLEST.0 - 1, 38, "00:05.000");
+        assert_eq!(seen_since(&state), None);
+    }
+
     #[test]
     fn a_session_opened_on_a_cut_off_command_says_so_beside_a_red_bar() {
         let command = json!({"command": "npm run build"});
