@@ -6,6 +6,7 @@ use std::path::Path;
 
 use halter_core::clock::SystemClock;
 use halter_core::event::{Entry, Line};
+use halter_core::grant::SHORTEST_MASKED;
 use halter_core::limits::Limits;
 use halter_core::manifest::Manifest;
 use halter_core::receipt::{Receipt, RewindKind};
@@ -168,8 +169,8 @@ fn warn_of_no_undo() {
     );
 }
 
-/// Warns of each credential the session was granted that is not set here. Without its value it
-/// can't be found in a file's name.
+/// Warns of each credential the session was granted whose value here can't be looked for in a
+/// file's name.
 #[expect(
     clippy::print_stderr,
     reason = "the warning goes to the terminal beside the receipt"
@@ -180,10 +181,10 @@ fn warn_of_unset_credentials(lines: &[Line]) {
     };
     let boundary = manifest.boundary.iter();
     for name in boundary.flat_map(|boundary| &boundary.environment.granted) {
-        if std::env::var_os(name).is_none() {
+        if std::env::var_os(name).is_none_or(|value| value.len() < SHORTEST_MASKED) {
             eprintln!(
-                "halter: warning: {} was granted to this session and isn't set here, so a file \
-                 with its value in the name is shown as it is",
+                "halter: warning: {} was granted to this session and here is not set or too short to \
+                 look for, so a file with its value in the name is shown as it is",
                 shown(name)
             );
         }
