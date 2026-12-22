@@ -345,7 +345,7 @@ async fn a_writable_folder_that_is_missing_cannot_be_made_as_a_link() {
 }
 
 /// Exchanges the link `work/link`, which leads outside, and the folder `name` in one step.
-/// renamex_np does that with RENAME_SWAP, which is 2.
+/// `renamex_np` does that with `RENAME_SWAP`, which is 2.
 fn exchange_with_a_link(scratch: &Scratch, name: &str) -> String {
     std::os::unix::fs::symlink(scratch.path("outside"), scratch.path("work/link"))
         .expect("the link can be made");
