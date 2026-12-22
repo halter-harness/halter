@@ -21,15 +21,19 @@ def end_session(home: Path, started: int | None = None) -> None:
 
     Each one is stopped as soon as it is seen, so none can start another or do anything about the
     end of one it started. Only when a look finds no new one are they all killed. The caller still
-    has to wait for those it started itself.
+    has to wait for those it started itself. Raises ValueError, and signals nothing, when this
+    program itself would be one of them.
     """
+    roots: set[int] = {started} if started is not None else set()
     seen: set[int] = set()
     stopped: set[int] = set()
-    found = {started} if started is not None else _belonging(_processes(), home, None)
+    found = roots or _belonging(_processes(), home, roots)
     while found:
+        if os.getpid() in found:
+            raise ValueError(f"{home} is the home folder of this program too")
         seen |= found
         stopped |= {process for process in found if _signalled(process, signal.SIGSTOP)}
-        found = _belonging(_processes(), home, started) - seen
+        found = _belonging(_processes(), home, roots) - seen
     for process in stopped:
         _signalled(process, signal.SIGKILL)
 
@@ -61,17 +65,15 @@ def _processes() -> list[tuple[int, int, str]]:
     return processes
 
 
-def _belonging(
-    processes: Iterable[tuple[int, int, str]], home: Path, started: int | None
-) -> set[int]:
-    """The ids of `started`, of the processes whose home folder is `home`, and of all that these
+def _belonging(processes: Iterable[tuple[int, int, str]], home: Path, roots: set[int]) -> set[int]:
+    """The ids of `roots`, of the processes whose home folder is `home`, and of all that these
     started."""
     children: dict[int, list[int]] = {}
     belonging: set[int] = set()
     waiting: list[int] = []
     for process, parent, command in processes:
         children.setdefault(parent, []).append(process)
-        if process == started or f" HOME={home} " in f"{command} ":
+        if process in roots or f" HOME={home} " in f"{command} ":
             waiting.append(process)
     while waiting:
         process = waiting.pop()

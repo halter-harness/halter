@@ -6,6 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from halter_harness import session_processes
 from halter_harness.session_processes import end_session
 
 # Starts a process in a terminal session of its own, which starts one more and ends when it is told
@@ -64,6 +67,17 @@ def test_a_session_ends_with_what_moved_away_and_what_was_orphaned(tmp_path: Pat
             for family, reading in families:
                 os.close(reading)
                 family.wait()
+
+
+def test_this_program_is_never_ended(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    signalled: list[int] = []
+    monkeypatch.setattr(os, "kill", lambda process, _: signalled.append(process))
+    monkeypatch.setattr(
+        session_processes, "_processes", lambda: [(os.getpid(), 1, f"pytest HOME={tmp_path}")]
+    )
+    with pytest.raises(ValueError, match="home folder of this program"):
+        end_session(tmp_path)
+    assert signalled == []
 
 
 def test_a_command_that_dropped_its_environment_goes_with_its_parent(tmp_path: Path) -> None:
