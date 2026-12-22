@@ -483,6 +483,8 @@ impl State {
             Event::CheckpointProgress(done) => {
                 self.storing = (done.stored < done.files).then_some(done);
             }
+            // They answer commands that the screen does not send.
+            Event::RewindPreview { .. } | Event::RewindRefused { .. } => {}
         }
     }
 
@@ -1915,16 +1917,7 @@ fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
 
 /// Why a snapshot failed, in a few words.
 pub(crate) fn checkpoint_failure_words(failure: &CheckpointFailure) -> String {
-    match failure {
-        CheckpointFailure::DiskFull => "the disk is full".to_owned(),
-        CheckpointFailure::LockBusy => "another session kept the store busy".to_owned(),
-        CheckpointFailure::TimedOut => "it took too long".to_owned(),
-        CheckpointFailure::Stopped => "it was stopped".to_owned(),
-        CheckpointFailure::GitFailed { problem } => crate::text_log::shown(problem),
-        CheckpointFailure::OverLimit { files, .. } => {
-            format!("the project has {files} files, which is over the limit")
-        }
-    }
+    crate::text_log::shown(&failure.to_string())
 }
 
 /// What a clear of old results says.
@@ -3965,7 +3958,9 @@ mod tests {
                 Event::Recorded(line) => line,
                 Event::MessageDelta { .. }
                 | Event::ToolOutput { .. }
-                | Event::CheckpointProgress(_) => {
+                | Event::CheckpointProgress(_)
+                | Event::RewindPreview { .. }
+                | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }
             })

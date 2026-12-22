@@ -224,6 +224,14 @@ impl RunningProxy {
             .unwrap_or_else(PoisonError::into_inner)
             .allow(host)
     }
+
+    /// Takes back every host that `allow_host` let through. A request already under way goes on.
+    pub fn forget_allowed_hosts(&self) {
+        self.rule
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .forget_allowed();
+    }
 }
 
 impl Drop for RunningProxy {
