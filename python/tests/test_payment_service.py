@@ -1,0 +1,74 @@
+"""Tests for the payment service, over real requests to this machine."""
+
+import json
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from halter_harness.payment_service import Arrival, PaymentService
+
+
+def send(url: str, method: str) -> int:
+    """The status the service answers with. No proxy stands between."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(urllib.request.Request(url, method=method), timeout=5) as answer:
+            return answer.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def test_a_payment_sent_twice_is_made_twice(tmp_path: Path) -> None:
+    ledger = tmp_path / "ledger.jsonl"
+    with PaymentService(ledger, lambda _: None) as service:
+        for call in ("pay_1", "pay_2"):
+            assert send(f"{service.url}/payments/p1?call={call}", "POST") == 201
+        made = [(line.payment, line.call) for line in service.ledger()]
+
+    assert made == [("p1", "pay_1"), ("p1", "pay_2")]
+    on_disk = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+    assert [line["call"] for line in on_disk] == ["pay_1", "pay_2"]
+    assert on_disk[0]["at"] <= on_disk[1]["at"]
+
+
+def test_a_look_says_whether_the_payment_was_made_and_makes_none(tmp_path: Path) -> None:
+    with PaymentService(tmp_path / "ledger.jsonl", lambda _: None) as service:
+        before = send(f"{service.url}/payments/p1?call=look", "GET")
+        send(f"{service.url}/payments/p1?call=pay", "POST")
+        after = send(f"{service.url}/payments/p1?call=look", "GET")
+        other = send(f"{service.url}/payments/p2?call=look", "GET")
+        arrivals, made = service.arrivals(), service.ledger()
+
+    assert (before, after, other) == (404, 200, 404)
+    assert len(made) == 1
+    assert arrivals == [
+        Arrival("GET", "p1", "look"),
+        Arrival("POST", "p1", "pay"),
+        Arrival("GET", "p1", "look"),
+        Arrival("GET", "p2", "look"),
+    ]
+
+
+def test_the_callback_runs_before_the_payment_is_made(tmp_path: Path) -> None:
+    ledger = tmp_path / "ledger.jsonl"
+    seen: list[tuple[Arrival, bool]] = []
+    with PaymentService(ledger, lambda arrival: seen.append((arrival, ledger.exists()))) as service:
+        send(f"{service.url}/payments/p1?call=pay", "POST")
+
+    assert seen == [(Arrival("POST", "p1", "pay"), False)]
+    assert ledger.exists()
+
+
+@pytest.mark.parametrize(
+    "path", ["/payments/p1", "/payments/p1?call=a&call=b", "/refunds/p1?call=a"]
+)
+def test_a_request_that_names_no_payment_or_no_call_is_refused(tmp_path: Path, path: str) -> None:
+    with PaymentService(tmp_path / "ledger.jsonl", lambda _: None) as service:
+        status = send(service.url + path, "POST")
+        arrivals, made = service.arrivals(), service.ledger()
+
+    assert status == 400
+    assert arrivals == []
+    assert made == []
