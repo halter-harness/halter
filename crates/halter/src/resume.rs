@@ -15,6 +15,7 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::reviewer::Reviewer;
 
 use crate::adapter::Adapter;
+use crate::checkpoint_choice::switched_off;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
@@ -54,6 +55,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         &args.grant,
         args.when_asked,
         Answering::Later,
+        args.no_checkpoints,
         &args.common.caps,
     )?;
     if let Some(sandbox) = &setup.os_sandbox {
@@ -85,7 +87,8 @@ pub(crate) struct ReadyToResume {
 }
 
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
-/// sandbox its first line names, credentials it started with and who answers.
+/// sandbox its first line names, credentials it started with and who answers. `no_checkpoints` is
+/// the flag of that name.
 ///
 /// Everything that can be refused is refused before the record is opened when it can be, since
 /// opening cuts a torn last line and a resume refused after that leaves no line that says so.
@@ -95,6 +98,7 @@ pub(crate) fn get_ready(
     granted: &[String],
     when_asked: Option<WhenAskedChoice>,
     answering: Answering,
+    no_checkpoints: bool,
     caps: &CapArgs,
 ) -> Result<ReadyToResume, Outcome> {
     let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
@@ -136,6 +140,7 @@ pub(crate) fn get_ready(
     warn_of_allow(when_asked, sandbox);
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
+    let checkpoints = switched_off(no_checkpoints, &policy);
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -145,6 +150,7 @@ pub(crate) fn get_ready(
         environment_names: environment_names(),
         gate_environment: gate_environment(),
         os_sandbox,
+        checkpoints,
         decision: None,
     };
     Ok(ReadyToResume {

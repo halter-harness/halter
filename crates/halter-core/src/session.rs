@@ -21,6 +21,7 @@ use crate::call_gate::{
     CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER,
     REFUSED_SCRIPTS_UNREAD, REFUSED_WITH_NOBODY_TO_ASK, findings_text, refusal, scripts_changed,
 };
+use crate::checkpoints::Checkpoints;
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
@@ -108,6 +109,9 @@ pub struct SessionSetup<C> {
     pub os_sandbox: Option<SessionSandbox>,
     /// The credential files found in the workspace, which line 0 lists.
     pub credential_files: CredentialFiles,
+    /// Whether this process takes checkpoints of the workspace, for line 0, or none when the
+    /// record is not to say.
+    pub checkpoints: Option<Checkpoints>,
 }
 
 /// What a session tells its client.
@@ -446,6 +450,7 @@ fn create<C: Clock, M>(
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
+    manifest.checkpoints = setup.checkpoints;
     let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
     let gate = CallGate {
         sandbox: setup.sandbox,

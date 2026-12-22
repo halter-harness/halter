@@ -136,6 +136,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
+        checkpoints: None,
     }
 }
 
@@ -1023,6 +1024,7 @@ fn resume_setup(when_asked: WhenAsked) -> ResumeSetup<ManualClock> {
         environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
+        checkpoints: None,
         decision: None,
     }
 }

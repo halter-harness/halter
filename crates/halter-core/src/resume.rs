@@ -11,9 +11,10 @@ use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
+use crate::checkpoints::Checkpoints;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
-use crate::event::{EndReason, Entry, Line};
+use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
 use crate::gate_environment::GateEnvironment;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
@@ -66,6 +67,10 @@ pub struct ResumeSetup<C> {
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
+    /// Whether this process takes checkpoints of the workspace, for the `session_resumed` line,
+    /// or none when the record is not to say. The record of a session that an older Halter
+    /// started has no place for it, so there it is left out.
+    pub checkpoints: Option<Checkpoints>,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -278,7 +283,9 @@ fn take_over<C: Clock, M, T>(
         calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
-        checkpoints: None,
+        checkpoints: setup
+            .checkpoints
+            .filter(|_| manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS),
     };
     let started = reopened
         .lines
