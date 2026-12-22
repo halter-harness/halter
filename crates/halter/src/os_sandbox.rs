@@ -16,6 +16,7 @@ use halter_core::tool::output_file::OUTPUTS_FOLDER;
 
 use crate::exit::Outcome;
 use crate::halter_home::{halter_home, home_folder};
+use crate::own_runtime::wait_here;
 
 /// Where a session's sandbox is, and what it holds.
 pub(crate) struct SandboxPlaces<'a> {
@@ -178,11 +179,7 @@ fn session_sandbox(
 /// Runs the start-up checks on a runtime of their own, on this thread, so every sandbox they
 /// start is tied to a thread that waits for it.
 fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
-    let checked = runtime.block_on(sandbox.check(&SystemClock));
+    let checked = wait_here(sandbox.check(&SystemClock)).map_err(Outcome::CannotRun)?;
     checked.map_err(|error| Outcome::CannotRun(error.to_string()))
 }
 
@@ -191,9 +188,15 @@ fn temp_folder(halter_home: &Path, session_id: &str) -> PathBuf {
     halter_home.join("temp").join(session_id)
 }
 
-/// The project's cache folder: the workspace's name, for a person reading the folder, and a
-/// hash of its whole path, so two projects with the same name never share packages.
+/// The project's cache folder.
 fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
+    halter_home.join("cache").join(project_name(workspace))
+}
+
+/// The name of a project's own folders in Halter's home: the workspace's name, for a person
+/// reading the folder, and a hash of its whole path, so two projects with the same name never
+/// share one.
+pub(crate) fn project_name(workspace: &Path) -> String {
     let name: String = workspace
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
@@ -207,9 +210,7 @@ fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
         })
         .collect();
     let hash = sha256_hex(workspace.as_os_str().as_encoded_bytes());
-    halter_home
-        .join("cache")
-        .join(format!("{name}-{}", &hash[..12]))
+    format!("{name}-{}", &hash[..12])
 }
 
 /// Makes `folder` and its parents, readable by the user only.

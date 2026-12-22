@@ -5,14 +5,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use halter_core::checkpoint_store::StoreError;
 use halter_core::checkpoint_store::git_program::{find_git, usable_version};
 use halter_core::checkpoint_store::letter_case::ignores_letter_case;
+use halter_core::checkpoint_store::serve_job::{JobLine, StoreJob, StorePaths, serve_job};
 use halter_core::checkpoint_store::store_folder::{check_place, make_store_folder, prepare_store};
 use halter_core::checkpoint_store::store_git::StoreGit;
+use halter_core::checkpoint_store::store_lock::StoreLock;
 use halter_core::checkpoint_store::user_repository::exclude_file;
 use halter_core::checkpoint_store::workspace_git::WorkspaceGit;
+use halter_core::clock::ManualClock;
 
 /// A made-up project beside a made-up Halter home, removed when the test ends.
 struct Scratch(PathBuf);
@@ -325,6 +329,30 @@ fn the_store_stays_locked_while_a_git_still_runs() {
     drop(child.stdin.take());
     child.wait().unwrap();
     assert!(is_locked);
+}
+
+#[tokio::test]
+async fn a_store_that_another_session_is_using_opens_at_once() {
+    let scratch = Scratch::new();
+    make_store_folder(&scratch.store()).unwrap();
+    // Nobody moves this clock, so any wait would never end.
+    let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+    let _held = StoreLock::take(&scratch.store(), &clock).await.unwrap();
+    let paths = StorePaths {
+        git: find_git().unwrap(),
+        store: scratch.store(),
+        workspace: scratch.work(),
+    };
+    let job = serde_json::to_vec(&StoreJob::Open).unwrap();
+    let (mut input, mut answer) = (job.as_slice(), Vec::new());
+
+    let serving = serve_job(&paths, &clock, &mut input, &mut answer);
+    let served = tokio::time::timeout(Duration::from_secs(3), serving).await;
+
+    assert_eq!(served.expect("it does not wait"), Ok(()));
+    let answer: JobLine<Result<String, StoreError>> = serde_json::from_slice(&answer).unwrap();
+    let version = usable_version(&find_git().unwrap()).unwrap();
+    assert_eq!(answer, JobLine::Answer(Ok(version)));
 }
 
 #[test]

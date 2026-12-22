@@ -61,7 +61,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
-use crate::checkpoint_choice::switched_off;
+use crate::checkpoint_setup::checkpoint_setup;
 use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
@@ -302,6 +302,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         setup,
         model,
         reviewer,
+        no_checkpoints,
     } = get_ready(
         &sessions_folder,
         session_id,
@@ -316,6 +317,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
     if let Some(sandbox) = &setup.os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }
+    start_notices.extend(no_checkpoints);
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),
@@ -414,7 +416,13 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         &session_id,
         session_dir.as_deref(),
     );
-    let checkpoints = switched_off(args.no_checkpoints, &policy);
+    let (checkpoints, no_checkpoints) = checkpoint_setup(
+        args.no_checkpoints,
+        &policy,
+        &workspace,
+        os_sandbox.as_ref(),
+    );
+    start_notices.extend(no_checkpoints);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
