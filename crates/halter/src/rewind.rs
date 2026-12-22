@@ -6,6 +6,7 @@ use std::path::Path;
 
 use halter_core::clock::SystemClock;
 use halter_core::event::{Entry, Line};
+use halter_core::grant::SHORTEST_MASKED;
 use halter_core::limits::Limits;
 use halter_core::manifest::Manifest;
 use halter_core::receipt::{Receipt, RewindKind};
@@ -60,50 +61,30 @@ fn try_rewind(args: &RewindArgs) -> Result<Outcome, Outcome> {
         include_interrupted: args.what.include_interrupted,
     };
     let title = format!("{} · {}\n", place_words(&place.place), kind_words(to.kind));
-    let granted = granted_and_set(&lines);
+    warn_of_unset_credentials(&lines);
     if args.preview {
-        preview(&sessions_dir, id, &lines, &granted, to).and_then(|text| {
+        preview(&sessions_dir, id, &lines, to).and_then(|text| {
             print(&format!("rewind to {title}{text}"))?;
             Ok(Outcome::Shown("nothing was changed".to_owned()))
         })
     } else {
-        do_rewind(&sessions_dir, id, &granted, to).and_then(|text| {
+        do_rewind(&sessions_dir, id, to).and_then(|text| {
             print(&format!("rewound to {title}{text}"))?;
             Ok(Outcome::Shown(format!("session {id} is rewound")))
         })
     }
 }
 
-/// The credentials the session was granted that are set here too. No command runs during a
-/// rewind, so none gets one. Their values are needed to hide them in the names of files.
-fn granted_and_set(lines: &[Line]) -> Vec<String> {
-    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
-        return Vec::new();
-    };
-    let boundary = manifest.boundary.iter();
-    boundary
-        .flat_map(|boundary| &boundary.environment.granted)
-        .filter(|name| std::env::var_os(name).is_some())
-        .cloned()
-        .collect()
-}
-
 /// What the rewind `to` would do. The session's lock is held meanwhile, since the sandbox and
 /// its temporary folder are the session's.
-fn preview(
-    sessions_dir: &Path,
-    id: &str,
-    lines: &[Line],
-    granted: &[String],
-    to: RewindTo,
-) -> Result<String, Outcome> {
+fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Result<String, Outcome> {
     let lock = lock_session(sessions_dir, id)?;
     let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
         return Err(Outcome::RecordFailed(
             "line 0 is not the run manifest".to_owned(),
         ));
     };
-    let (policy, sandbox) = prepare(manifest, sessions_dir, granted)?;
+    let (policy, sandbox) = prepare(manifest, sessions_dir, &[])?;
     let workspace = Path::new(&manifest.workspace);
     let (checkpoints, warning) = checkpoint_setup(false, &policy, workspace, sandbox.as_ref());
     warn_of_no_checkpoints(warning);
@@ -122,17 +103,12 @@ fn preview(
 }
 
 /// Does the rewind `to` and returns its receipt.
-fn do_rewind(
-    sessions_dir: &Path,
-    id: &str,
-    granted: &[String],
-    to: RewindTo,
-) -> Result<String, Outcome> {
-    let prepared = prepare_before_opening(sessions_dir, id, granted)?;
+fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outcome> {
+    let prepared = prepare_before_opening(sessions_dir, id, &[])?;
     let stopped = StoppedSession::open(sessions_dir, id)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), sessions_dir, granted)?,
+        None => prepare(stopped.manifest(), sessions_dir, &[])?,
     };
     // As with a resume, another Halter can have removed the folder before the record was locked.
     if os_sandbox.is_some() {
@@ -191,6 +167,28 @@ fn warn_of_no_undo() {
         "halter: warning: no checkpoint could be taken after the rewind, so what it did to the \
          files can't be undone"
     );
+}
+
+/// Warns of each credential the session was granted whose value here can't be looked for in a
+/// file's name.
+#[expect(
+    clippy::print_stderr,
+    reason = "the warning goes to the terminal beside the receipt"
+)]
+fn warn_of_unset_credentials(lines: &[Line]) {
+    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
+        return;
+    };
+    let boundary = manifest.boundary.iter();
+    for name in boundary.flat_map(|boundary| &boundary.environment.granted) {
+        if std::env::var_os(name).is_none_or(|value| value.len() < SHORTEST_MASKED) {
+            eprintln!(
+                "halter: warning: {} was granted to this session and here is not set or too short to \
+                 look for, so a file with its value in the name is shown as it is",
+                shown(name)
+            );
+        }
+    }
 }
 
 /// Who answered the gate's questions when the session began. Nothing is asked during a rewind,

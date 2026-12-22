@@ -6,7 +6,7 @@
 //! what differs between two calls is someone else's.
 
 mod disk_history;
-mod not_covered;
+pub(crate) mod not_covered;
 pub mod other_calls;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -186,6 +186,8 @@ pub(crate) struct ChangedBySession {
     pub(crate) not_tracked: NotTracked,
     /// How the user's own repository moved, or none when it did not.
     pub(crate) repository: Option<RepositoryChange>,
+    /// Whether the last two are empty because the snapshots could not tell them.
+    pub(crate) not_covered_unread: bool,
 }
 
 /// Works out which paths the session of `lines` changed after the line `target`, from the
@@ -206,12 +208,15 @@ pub(crate) async fn changed_by_session(
     let mut paths: Vec<WorkspacePath> = put_back.chain(left).collect();
     paths.sort();
     let told = paths.iter().collect();
-    let (not_tracked, repository) =
-        not_covered_between(&history.overall, &told, jobs, clock).await?;
+    // The paths are worth telling without what the snapshots don't cover.
+    let not_covered = not_covered_between(&history.overall, &told, jobs, clock).await;
+    let not_covered_unread = not_covered.is_err();
+    let (not_tracked, repository) = not_covered.unwrap_or_default();
     Ok(ChangedBySession {
         paths,
         not_tracked,
         repository,
+        not_covered_unread,
         calls_without_checkpoint: plan.calls_without_checkpoint,
     })
 }

@@ -4,7 +4,7 @@ Halter changed these files after this point, and they still hold those changes: 
 
 No checkpoint holds these, so they may have changed: {not_tracked}
 
-The git repository stays as it is now: {repository}
+The git repository was not taken back. This is how it had moved when the last call ended: {repository}
 
 {calls_without_checkpoint} ran after this point without a checkpoint, so anything changed then is still there and isn't named here.
 

@@ -270,8 +270,10 @@ fn outside_words(action: &OutsideAction) -> String {
     }
     match action.requests_unnamed {
         0 => {}
-        1 => facts.push("sent 1 request to a host not named here".to_owned()),
-        more => facts.push(format!("sent {more} requests to hosts not named here")),
+        1 => facts.push("sent up to 1 request to a host not named here".to_owned()),
+        more => facts.push(format!(
+            "sent up to {more} requests to hosts not named here"
+        )),
     }
     if !action.credentials.is_empty() {
         facts.push(format!("held {}", action.credentials.join(", ")));
@@ -519,7 +521,7 @@ mod tests {
                 "               vendor/lib/   a repository of its own",
                 "               /tmp/made-up   outside the workspace",
                 "               and 3 more",
-                "outside        `pip install example`   reached pypi.org, example.com, sent 7 requests to hosts not named here, held EXAMPLE_TOKEN",
+                "outside        `pip install example`   reached pypi.org, example.com, sent up to 7 requests to hosts not named here, held EXAMPLE_TOKEN",
                 "               `make \\ …`   was asked about and allowed, was cut off, so what it reached is not known",
                 "network        the hosts that commands reached are not known",
                 "no checkpoint  2 calls ran without one, so what they changed was left",

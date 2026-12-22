@@ -1,7 +1,8 @@
 //! Hides granted credentials in the names that a rewind records and tells the model.
 
+use crate::checkpoints::CheckpointFailure;
 use crate::grant::Mask;
-use crate::receipt::{LeftAloneReason, NotTracked, Receipt, RepositoryChange};
+use crate::receipt::{FilesUntouched, LeftAloneReason, NotTracked, Receipt, RepositoryChange};
 use crate::rewind_plan::ChangedBySession;
 use crate::workspace_path::WorkspacePath;
 
@@ -26,7 +27,39 @@ pub(crate) fn masked_receipt(mut receipt: Receipt, mask: &Mask) -> Receipt {
     }
     mask_not_tracked(&mut receipt.not_tracked, mask);
     mask_repository(receipt.repository.as_mut(), mask);
+    receipt.files_untouched = receipt.files_untouched.map(|why| masked_reason(why, mask));
+    receipt.files_unfinished = receipt.files_unfinished.map(|why| masked_reason(why, mask));
     receipt
+}
+
+/// The same for why no file was touched. What git says can name a file.
+pub(super) fn masked_reason(reason: FilesUntouched, mask: &Mask) -> FilesUntouched {
+    match reason {
+        FilesUntouched::CheckpointsOff | FilesUntouched::SnapshotGone => reason,
+        FilesUntouched::RecordsUnread { problem } => FilesUntouched::RecordsUnread {
+            problem: mask.text(&problem),
+        },
+        FilesUntouched::SnapshotFailed { failure } => FilesUntouched::SnapshotFailed {
+            failure: masked_failure(failure, mask),
+        },
+        FilesUntouched::StoreFailed { failure } => FilesUntouched::StoreFailed {
+            failure: masked_failure(failure, mask),
+        },
+    }
+}
+
+/// The same for why a snapshot failed.
+pub(crate) fn masked_failure(failure: CheckpointFailure, mask: &Mask) -> CheckpointFailure {
+    match failure {
+        CheckpointFailure::GitFailed { problem } => CheckpointFailure::GitFailed {
+            problem: mask.text(&problem),
+        },
+        CheckpointFailure::DiskFull
+        | CheckpointFailure::LockBusy
+        | CheckpointFailure::TimedOut
+        | CheckpointFailure::Stopped
+        | CheckpointFailure::OverLimit { .. } => failure,
+    }
 }
 
 /// The same for what a session changed.
@@ -76,20 +109,15 @@ fn mask_repository(repository: Option<&mut RepositoryChange>, mask: &Mask) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::ffi::OsString;
-
     use super::*;
-    use crate::grant::Grants;
+    use crate::grant::mask_for_names;
     use crate::receipt::{LeftAlonePath, RepositoryPlace, RestoreAction, RestoredPath};
 
     const TOKEN: &str = "made-up-token-0123456789";
 
     fn mask() -> Mask {
         let names = ["CI_TOKEN".to_owned()];
-        let environment = vec![(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
-        let grants = Grants::new(&names, environment, &BTreeMap::new(), &[], &[]);
-        grants.expect("the credential can be granted").mask()
+        mask_for_names(&names, &[("CI_TOKEN".into(), TOKEN.into())])
     }
 
     /// A list of one name for each of its kinds, and both places of a repository.
@@ -115,6 +143,12 @@ mod tests {
         (not_tracked, repository)
     }
 
+    fn git_failed(name: &str) -> CheckpointFailure {
+        CheckpointFailure::GitFailed {
+            problem: format!("git cannot forget {name}"),
+        }
+    }
+
     fn receipt(name: &str) -> Receipt {
         let (not_tracked, repository) = not_covered(name);
         let left = |reason| LeftAlonePath {
@@ -137,6 +171,12 @@ mod tests {
             ],
             not_tracked,
             repository: Some(repository),
+            files_untouched: Some(FilesUntouched::SnapshotFailed {
+                failure: git_failed(name),
+            }),
+            files_unfinished: Some(FilesUntouched::StoreFailed {
+                failure: git_failed(name),
+            }),
             ..Receipt::default()
         }
     }
@@ -145,6 +185,14 @@ mod tests {
     fn a_credential_is_hidden_in_every_name_of_a_receipt() {
         let masked = masked_receipt(receipt(TOKEN), &mask());
         assert_eq!(masked, receipt("[CI_TOKEN]"));
+    }
+
+    #[test]
+    fn a_credential_is_hidden_in_why_the_records_could_not_be_read() {
+        let unread = |name: &str| FilesUntouched::RecordsUnread {
+            problem: format!("{name}: no such folder"),
+        };
+        assert_eq!(masked_reason(unread(TOKEN), &mask()), unread("[CI_TOKEN]"));
     }
 
     #[test]
@@ -158,6 +206,7 @@ mod tests {
                 calls_without_checkpoint: 0,
                 not_tracked,
                 repository: Some(repository),
+                not_covered_unread: true,
             }
         };
         assert_eq!(

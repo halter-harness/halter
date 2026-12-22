@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
 use crate::event::{Entry, Line, ToolStatus};
+use crate::network_log::HOSTS_KEPT;
 use crate::receipt::OutsideAction;
 use crate::sandbox_setting::SandboxSetting;
 use crate::tool_call::{Checked, check};
@@ -107,7 +108,11 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     action.cut_off = *status == ToolStatus::Unknown;
                     if let Some(network) = network {
                         action.hosts.clone_from(&network.reached);
-                        action.requests_unnamed = network.left_out;
+                        // Requests that were refused are among those left out. With room for
+                        // more hosts, every one of them was.
+                        if network.reached.len() >= HOSTS_KEPT {
+                            action.requests_unnamed = network.left_out;
+                        }
                     }
                     reach.actions.extend(worth_naming(action));
                 }
@@ -336,15 +341,22 @@ mod tests {
     }
 
     #[test]
-    fn requests_to_hosts_that_are_not_named_are_counted() {
-        let mut end = finished("c1", "completed", &[]);
-        end["network"]["left_out"] = json!(15);
-        let reach = reach(vec![started("c1", &json!({"command": "crawl"})), end]);
+    fn requests_are_counted_only_when_a_host_with_no_name_can_be_among_them() {
+        let hosts: Vec<String> = (0..HOSTS_KEPT).map(|at| format!("h{at}.example")).collect();
+        let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let crawl = |reached: &[&str]| {
+            let mut end = finished("c1", "completed", reached);
+            end["network"]["left_out"] = json!(15);
+            reach(vec![started("c1", &json!({"command": "crawl"})), end]).actions
+        };
         let crawled = OutsideAction {
+            hosts: hosts.iter().map(|&host| host.to_owned()).collect(),
             requests_unnamed: 15,
             ..action(1, "crawl")
         };
-        assert_eq!(reach.actions, [crawled]);
+        assert_eq!(crawl(&hosts), [crawled]);
+        assert_eq!(crawl(&hosts[1..])[0].requests_unnamed, 0);
+        assert_eq!(crawl(&[]), []);
     }
 
     #[test]

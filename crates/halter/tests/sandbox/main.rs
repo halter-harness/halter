@@ -3,7 +3,9 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod both;
+mod cut_off_rewind;
 mod edits;
+mod failed_snapshot;
 mod host_question;
 #[cfg(target_os = "linux")]
 mod linux;

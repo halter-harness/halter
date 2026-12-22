@@ -119,13 +119,15 @@ def test_a_halter_that_rewinds_as_designed_passes(
     out = tmp_path / "out"
     arguments = ["--halter", str(halter(tmp_path)), "--out", str(out)]
 
-    assert main([*arguments, "--files", str(FEWEST_FILES)]) == 0
+    assert main([*arguments, "--files", str(FEWEST_FILES), str(FEWEST_FILES + 1)]) == 0
 
     said = capsys.readouterr().out
-    assert "| The user edits a file while a command runs | damaged | damaged |" in said
+    assert "| The user edits a file while a command runs | damaged | damaged | damaged |" in said
     assert said.endswith("\nEverything went as the design says.\n")
-    [size] = [json.loads(line) for line in (out / "sizes.jsonl").read_text().splitlines()]
-    assert size["files"] == FEWEST_FILES
+    sizes = [json.loads(line) for line in (out / "sizes.jsonl").read_text().splitlines()]
+    assert [size["files"] for size in sizes] == [FEWEST_FILES, FEWEST_FILES + 1]
+    size = sizes[0]
+    assert 0 < size["rewind_seconds"] < 60
     assert len(size["rows"]) == len(CHANGES)
     assert size["strays"] == size["not_undone"] == size["not_rewound_again"] == []
     # A wait before and after each of the 28 calls, but not after the one that was cut off, nor

@@ -231,6 +231,69 @@ async fn what_a_job_that_died_had_started_is_stopped_too() {
     }
 }
 
+/// The jobs of a bubblewrap that has started the mode and has not tied the sandbox's life to its
+/// own yet. The first process inside has `held` open for as long as it runs, and `ready` until it
+/// has started. Each is a named pipe in the store. Then bubblewrap itself does `then`.
+#[cfg(target_os = "linux")]
+fn starting_bubblewrap(scratch: &Scratch, then: &str) -> StoreJobs {
+    let store = store(scratch);
+    let [ready, held] = ["ready", "held"].map(|name| store.join(name));
+    let made = std::process::Command::new("mkfifo")
+        .args([&ready, &held])
+        .status();
+    assert!(made.expect("mkfifo starts").success());
+    let program = scratch.path("outside/bwrap");
+    let script = format!(
+        "#!/bin/sh\nsetsid sh -c \"exec 3>'{}'; echo x > '{}'; exec sleep 60\" >/dev/null &\n{then}\n",
+        held.display(),
+        ready.display()
+    );
+    write_program(&program, &script);
+    let rules = rules(scratch).for_checkpoint_store(&store);
+    StoreJobs::new(
+        StorePlace::Bubblewrap(Bubblewrap::new(program, halter().to_owned(), &rules)),
+        StorePaths {
+            git: find_git().expect("git is installed"),
+            store,
+            workspace: scratch.path("work"),
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sandbox_that_is_still_starting_is_stopped_at_the_time_limit() {
+    let scratch = Scratch::new();
+    let [ready, held] = ["ready", "held"].map(|name| store(&scratch).join(name));
+    let jobs = starting_bubblewrap(&scratch, "wait");
+    let gone = all_written_to(&held);
+    let clock = clock();
+    let mut stored = jobs.read(vec!["1".repeat(40)], &clock).await.unwrap();
+    let reading = stored.next(&clock);
+    let pass_time = async {
+        all_written_to(&ready).await;
+        clock.advance_through_sleep(READ_LIMIT).await;
+    };
+    let (read, ()) = within_3_seconds(async { tokio::join!(reading, pass_time) }).await;
+    assert_eq!(read, Err(CheckpointFailure::TimedOut));
+    within_3_seconds(gone).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sandbox_that_is_still_starting_is_stopped_when_its_answer_ends() {
+    let scratch = Scratch::new();
+    let [ready, held] = ["ready", "held"].map(|name| store(&scratch).join(name));
+    let jobs = starting_bubblewrap(
+        &scratch,
+        &format!("read -r _ < '{}'; exec >/dev/null; wait", ready.display()),
+    );
+    let gone = all_written_to(&held);
+    let opened = within_3_seconds(jobs.open(&clock())).await;
+    assert!(opened.is_err());
+    within_3_seconds(gone).await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_workspace_below_the_real_temporary_folder_leaves_nothing_among_the_stores_files() {
