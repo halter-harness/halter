@@ -205,6 +205,14 @@ fn finding_words(finding: &Finding) -> String {
             format!("{} ({})", wire_name(effect), shown(&words.join(" ")))
         }
         Finding::Unreadable { reason } => format!("unreadable, {}", wire_name(reason)),
+        Finding::RepeatsCutOff { held, .. } => format!(
+            "repeats a command that was cut off with {}",
+            shown(&held.join(" "))
+        ),
+        Finding::SharesCutOffGrant { names, .. } => format!(
+            "shares {} with a command that was cut off",
+            shown(&names.join(" "))
+        ),
     }
 }
 
@@ -319,6 +327,7 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
     use halter_core::model::ModelFailure;
+    use jiff::Timestamp;
 
     use super::*;
 
@@ -378,6 +387,15 @@ mod tests {
                 Finding::Unreadable {
                     reason: UnreadableReason::RunsBuiltText,
                 },
+                Finding::RepeatsCutOff {
+                    held: vec!["CI_TOKEN".to_owned(), "DEPLOY_TOKEN".to_owned()],
+                    started_at: Timestamp::UNIX_EPOCH,
+                },
+                Finding::SharesCutOffGrant {
+                    names: vec!["CI_TOKEN".to_owned()],
+                    started_at: Timestamp::UNIX_EPOCH,
+                    command: "./deploy.sh".to_owned(),
+                },
             ],
             script_files: vec![
                 ScriptFile {
@@ -403,7 +421,9 @@ mod tests {
         assert_eq!(
             approval_requested(&question),
             "  needs a decision: asks for DEPLOY_TOKEN; ask rule (npm publish); \
-             infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text\n\
+             infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text; \
+             repeats a command that was cut off with CI_TOKEN DEPLOY_TOKEN; \
+             shares CI_TOKEN with a command that was cut off\n\
              \x20 runs scripts/clean.sh (120 bytes, changed in this session)\n\
              \x20 runs Makefile\\u{7} (4096 bytes)\n\
              \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x, 2 more\n\

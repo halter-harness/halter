@@ -1890,6 +1890,65 @@
             "finding",
             "reason"
           ]
+        },
+        {
+          "description": "The command is word for word one that was cut off while it held a credential, so it may\nalready have run.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "repeats_cut_off"
+            },
+            "held": {
+              "description": "The variable names of the credentials the cut-off command held.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "started_at": {
+              "description": "When the cut-off command started.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "finding",
+            "held",
+            "started_at"
+          ]
+        },
+        {
+          "description": "The call asks for a credential that another command held when it was cut off, and that\ncommand may already have run. It comes only beside another finding.",
+          "type": "object",
+          "properties": {
+            "command": {
+              "description": "The start of the cut-off command on one line, 60 columns at most, with `…` after it\nwhen more was left out.",
+              "type": "string"
+            },
+            "finding": {
+              "type": "string",
+              "const": "shares_cut_off_grant"
+            },
+            "names": {
+              "description": "The variable names of the credentials both ask for.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "started_at": {
+              "description": "When the cut-off command started.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "finding",
+            "names",
+            "started_at",
+            "command"
+          ]
         }
       ]
     },

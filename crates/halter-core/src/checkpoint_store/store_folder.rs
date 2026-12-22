@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -57,7 +56,7 @@ pub fn make_store_folder(store: &Path) -> io::Result<()> {
 /// The caller holds the store's lock. A store that an earlier call was killed part way through
 /// making is finished, and what a store already holds is kept.
 pub fn prepare_store(git: &StoreGit) -> Result<(), StoreError> {
-    remove_leftovers(git.store())?;
+    remove_left_locks(git.store())?;
     remove_empty_head(git.store()).map_err(|error| StoreError::Failed {
         problem: format!("cannot repair the checkpoint store: {error}"),
     })?;
@@ -86,10 +85,10 @@ fn remove_empty_head(store: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes the lock files and the half-stored files that a killed git left in `store`.
+/// Removes the lock files that a killed git left in `store`.
 ///
-/// The caller holds the store's own lock, so no git that writes these is running.
-pub(crate) fn remove_leftovers(store: &Path) -> Result<(), StoreError> {
+/// The caller holds the store's own lock, so no git that writes these files is running.
+pub(crate) fn remove_left_locks(store: &Path) -> Result<(), StoreError> {
     let mut locks: Vec<_> = GIT_LOCKS.iter().map(|name| store.join(name)).collect();
     // A new store has no references yet.
     if let Ok(references) = fs::read_dir(store.join(SESSION_REFERENCES)) {
@@ -103,28 +102,20 @@ pub(crate) fn remove_leftovers(store: &Path) -> Result<(), StoreError> {
         );
     }
     for lock in locks {
-        removed(&lock, fs::remove_file(&lock))?;
-    }
-    // Git gathers new files in a folder of its own until it has flushed them. A new store has
-    // no objects yet.
-    for entry in fs::read_dir(store.join("objects")).into_iter().flatten() {
-        let Ok(entry) = entry else { continue };
-        if entry.file_name().as_bytes().starts_with(b"tmp_objdir-") {
-            removed(&entry.path(), fs::remove_dir_all(entry.path()))?;
+        match fs::remove_file(&lock) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(StoreError::Failed {
+                    problem: format!("cannot remove {}: {error}", lock.display()),
+                });
+            }
         }
     }
     Ok(())
 }
 
-fn removed(path: &Path, result: io::Result<()>) -> Result<(), StoreError> {
-    match result {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(StoreError::Failed {
-            problem: format!("cannot remove {}: {error}", path.display()),
-        }),
-        _ => Ok(()),
-    }
-}
-
+/// Writes the store's attributes file whole, so that no git ever reads half of it.
 fn write_attributes(store: &Path) -> io::Result<()> {
     let folder = store.join("info");
     let file = folder.join("attributes");
@@ -132,16 +123,10 @@ fn write_attributes(store: &Path) -> io::Result<()> {
         return Ok(());
     }
     fs::create_dir_all(&folder)?;
-    write_whole(&file, ATTRIBUTES.as_bytes())
-}
-
-/// Writes one of the store's files so that a reader finds the old contents or the new, and
-/// never a part.
-pub(crate) fn write_whole(file: &Path, contents: &[u8]) -> io::Result<()> {
-    let temporary = file.with_extension("new");
-    fs::write(&temporary, contents)?;
+    let temporary = folder.join("attributes.new");
+    fs::write(&temporary, ATTRIBUTES)?;
     fs::File::open(&temporary)?.sync_all()?;
-    fs::rename(&temporary, file)
+    fs::rename(&temporary, &file)
 }
 
 /// `path` made absolute, with links and `..` followed as far as it exists.

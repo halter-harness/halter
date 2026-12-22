@@ -16,11 +16,9 @@ use crate::checkpoint_store::StoreError;
 /// The first group keeps git from running a program or changing bytes because some file asks
 /// for it. The second keeps the names in the store the ones on disk: with the two protections
 /// on, git leaves out a name that another system reads as `.git`, and reports success. The
-/// index stays in the one form Halter reads. The last group has a snapshot flushed to disk in
-/// one batch before the command ends, and leaves packing to Halter. Packing then touches
-/// neither the references, which a snapshot may be changing, nor a list of commits whose lock
-/// file a killed git would leave.
-const SETTINGS: [(&str, &str); 22] = [
+/// last has a snapshot flushed to disk in one batch before the command ends, and leaves packing
+/// to Halter.
+const SETTINGS: [(&str, &str); 20] = [
     ("core.hooksPath", "/dev/null"),
     ("core.fsmonitor", "false"),
     ("core.attributesFile", "/dev/null"),
@@ -35,13 +33,11 @@ const SETTINGS: [(&str, &str); 22] = [
     ("core.sparseCheckout", "false"),
     ("core.untrackedCache", "false"),
     ("core.splitIndex", "false"),
-    ("index.version", "2"),
     ("core.logAllRefUpdates", "false"),
     ("core.fsync", "all"),
     ("core.fsyncMethod", "batch"),
     ("gc.auto", "0"),
     ("gc.packRefs", "false"),
-    ("gc.writeCommitGraph", "false"),
     ("maintenance.auto", "false"),
 ];
 
@@ -50,7 +46,7 @@ const SETTINGS: [(&str, &str); 22] = [
 pub struct StoreGit {
     program: PathBuf,
     store: PathBuf,
-    lock: Option<File>,
+    lock: File,
 }
 
 impl StoreGit {
@@ -62,17 +58,7 @@ impl StoreGit {
         StoreGit {
             program,
             store,
-            lock: Some(lock),
-        }
-    }
-
-    /// A git that only reads the store, which needs no lock: what is in it never changes, and
-    /// the tidying keeps what a session's snapshots hold.
-    pub(crate) fn reading(program: PathBuf, store: PathBuf) -> StoreGit {
-        StoreGit {
-            program,
-            store,
-            lock: None,
+            lock,
         }
     }
 
@@ -93,10 +79,8 @@ impl StoreGit {
     /// As [`StoreGit::command`], with `more` settings beside the fixed ones.
     pub(crate) fn command_with_settings(&self, more: &[(&str, &OsStr)]) -> io::Result<Command> {
         let mut command = Command::new(&self.program);
-        if let Some(lock) = &self.lock {
-            command.preserved_fds(vec![lock.try_clone()?.into()]);
-        }
         command
+            .preserved_fds(vec![self.lock.try_clone()?.into()])
             .env_clear()
             .env("GIT_DIR", &self.store)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

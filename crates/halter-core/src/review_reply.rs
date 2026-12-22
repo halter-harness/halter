@@ -189,7 +189,11 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
         .collect();
     let mut rules = findings.iter().filter_map(|finding| match finding {
         Finding::AskRule { words, .. } => Some(rule_words(words)),
-        Finding::Grant { .. } | Finding::Listed { .. } | Finding::Unreadable { .. } => None,
+        Finding::Grant { .. }
+        | Finding::Listed { .. }
+        | Finding::Unreadable { .. }
+        | Finding::RepeatsCutOff { .. }
+        | Finding::SharesCutOffGrant { .. } => None,
     });
     let first = rules.next()?;
     Some(std::iter::once(first).chain(rules).all(|words| {

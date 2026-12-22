@@ -4,24 +4,13 @@
 //! anything with the user's own repository: nothing is written into the workspace, and neither
 //! the user's git settings nor the workspace's reach the git commands run here.
 
-pub mod difference;
 pub mod git_program;
-mod index_file;
-mod index_update;
 pub mod letter_case;
-mod listing;
-mod object_reader;
-pub mod repository_state;
 pub mod serve_job;
-pub mod snapshot;
-pub mod snapshot_note;
-pub mod sorting;
 pub mod store_folder;
 pub mod store_git;
 pub mod store_jobs;
 pub mod store_lock;
-pub mod stored_contents;
-pub mod tidying;
 pub mod user_repository;
 pub mod workspace_git;
 
