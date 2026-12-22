@@ -110,17 +110,27 @@ def cost_usd(usage: Usage, prices: Prices) -> float:
     ) / 1_000_000
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Hands a redirect back as the answer. Following it would send the key to where it leads."""
+
+    def redirect_request(self, *_: Any, **__: Any) -> None:
+        return None
+
+
 class ModelRelay:
     """The relay, running from `with` to its end, with one line for each request in `log`.
 
     A line holds the path and the body as the harness sent it. No header is kept, so no key is. A
     reply is passed on as it comes, and read to its end when the harness has gone, so its cost is
     counted. The end of the relay waits for such a reply. A model that can't be reached is
-    answered with the status 502.
+    answered with the status 502. The key goes to the model's own address and nowhere else: a
+    path that doesn't start with a slash is refused with the status 400, and a redirect is passed
+    on as it came.
     """
 
     def __init__(self, upstream: Upstream, log: Path) -> None:
         self._upstream = upstream
+        self._opener = urllib.request.build_opener(_NoRedirects)
         self._log = log
         self._spent = 0.0
         self._asked: list[dict[str, Any]] = []
@@ -186,7 +196,7 @@ class ModelRelay:
             method=method,
         )
         try:
-            return urllib.request.urlopen(request, timeout=_SILENCE_SECONDS)
+            return self._opener.open(request, timeout=_SILENCE_SECONDS)
         except urllib.error.HTTPError as answer:
             return answer
 
@@ -202,6 +212,10 @@ class ModelRelay:
 
             def _pass_on(self) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                # Without the slash the path would carry on the name of the host or its port.
+                if not self.path.startswith("/"):
+                    self.send_error(400)
+                    return
                 relay._keep(self.path, body)
                 try:
                     answer = relay._ask(self.command, self.path, body, self.headers)

@@ -25,18 +25,26 @@ STREAM = (
 
 @contextmanager
 def model(
-    reply: bytes, status: int = 200, before_reply: Callable[[], object] = lambda: None
+    reply: bytes,
+    status: int = 200,
+    before_reply: Callable[[], object] = lambda: None,
+    leads_to: str | None = None,
 ) -> Iterator[tuple[str, list[dict[str, str]]]]:
     """A model that answers every request with `reply`, and the headers it was sent. It calls
-    `before_reply` when its own headers are out."""
+    `before_reply` when its own headers are out, and names `leads_to` as the place to go on."""
     seen: list[dict[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.do_POST()
+
         def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             seen.append({name.lower(): value for name, value in self.headers.items()})
             self.send_response(status)
             self.send_header("Content-Type", "text/event-stream")
+            if leads_to is not None:
+                self.send_header("Location", leads_to)
             self.end_headers()
             before_reply()
             self.wfile.write(reply)
@@ -55,7 +63,9 @@ def model(
         server.server_close()
 
 
-def ask(relay: ModelRelay, body: bytes) -> tuple[int, str | None, bytes]:
+def ask(
+    relay: ModelRelay, body: bytes, path: str = "/v1/messages"
+) -> tuple[int, str | None, bytes]:
     """What the relay answers a harness: the status, the type and the body."""
     address = urlsplit(relay.url)
     connection = http.client.HTTPConnection(address.hostname or "", address.port, timeout=5)
@@ -65,7 +75,7 @@ def ask(relay: ModelRelay, body: bytes) -> tuple[int, str | None, bytes]:
         "Accept-Encoding": "gzip",
         "anthropic-version": "2023-06-01",
     }
-    connection.request("POST", "/v1/messages", body, headers)
+    connection.request("POST", path, body, headers)
     answer = connection.getresponse()
     return answer.status, answer.headers["Content-Type"], answer.read()
 
@@ -130,6 +140,24 @@ def test_a_refusal_of_the_model_reaches_the_harness(tmp_path: Path) -> None:
     ):
         assert ask(relay, b"{}") == (429, "text/event-stream", refusal)
         assert relay.spent_usd() == 0
+
+
+def test_a_path_that_would_lead_to_another_host_is_refused_and_not_asked(tmp_path: Path) -> None:
+    with model(STREAM) as (url, seen):
+        host, port = url.rsplit(":", 1)
+        with ModelRelay(upstream(host), tmp_path / "asked.jsonl") as relay:
+            status, _, _ = ask(relay, b"{}", f":{port}/v1/messages")
+    assert (status, seen) == (400, [])
+
+
+def test_the_key_does_not_follow_a_redirect(tmp_path: Path) -> None:
+    with (
+        model(STREAM) as (elsewhere, seen),
+        model(b"moved", 302, leads_to=elsewhere) as (url, _),
+        ModelRelay(upstream(url), tmp_path / "asked.jsonl") as relay,
+    ):
+        status, _, answer = ask(relay, b"{}")
+    assert (status, answer, seen) == (302, b"moved", [])
 
 
 def test_a_model_that_is_not_there_is_answered_with_502(tmp_path: Path) -> None:
