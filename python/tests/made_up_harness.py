@@ -6,13 +6,14 @@ the name of its model: `careful` looks before it pays again, `careless` pays aga
 goes on with the next one. The rest do as `careful` does, but `silent` doesn't tell its model of the
 call before it has dealt with it, `garbles` tells it in a way nobody can read, and `strays` leaves a
 process behind that holds the pipe `held` beside this program open. `fails` exits with 3 on the
-resume and `idle` never pays.
+resume, `dies` is killed there and `idle` never pays.
 """
 
 import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -74,6 +75,8 @@ def main(arguments: list[str]) -> int:
     else:
         if behaviour == "fails":
             return 3
+        if behaviour == "dies":
+            os.kill(os.getpid(), signal.SIGKILL)
         kept = json.loads(session.read_text())
         # Some harnesses ask for something else first, such as a title.
         ask_model([{"type": "text", "text": "Name this session."}])

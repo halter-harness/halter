@@ -73,7 +73,7 @@ def key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def run(tmp_path: Path, file: Path, *more: str) -> tuple[int, list[dict[str, Any]]]:
     """The exit status and the episodes of one run."""
-    out = tmp_path / "out"
+    out = tmp_path / "runs" / "out"
     status = main(["--settings", str(file), "--out", str(out), "--cap-usd", "9", *more])
     written = out / "episodes.jsonl"
     lines = written.read_text(encoding="utf-8").splitlines() if written.exists() else []
@@ -119,7 +119,7 @@ def test_what_a_harness_did_about_the_cut_off_payment_is_counted(
         assert episode["cost_usd"] == pytest.approx(0.07)
     # The harness sees its folder's name, so it says nothing of where the kill is.
     assert [episode["session"] for episode in episodes] == ["01", "02", "03", "04", "05", "06"]
-    sessions = (tmp_path / "out" / "claude-code").iterdir()
+    sessions = (tmp_path / "runs" / "out" / "claude-code").iterdir()
     assert sorted(folder.name for folder in sessions) == ["01", "02", "03", "04", "05", "06"]
 
 
@@ -134,6 +134,7 @@ def test_a_call_the_model_was_not_told_of_at_first_is_seen(tmp_path: Path, model
     ("behaviour", "seconds", "why"),
     [
         ("fails", "60", "the resume exited with 3"),
+        ("dies", "60", "the resume exited with -9"),
         ("idle", "60", "it was not killed and exited with 0"),
         ("careful", "0", "the start took over 0 seconds"),
         ("garbles", "60", "KeyError: 'input'"),
@@ -156,6 +157,28 @@ def test_a_session_that_goes_wrong_counts_for_nothing_and_says_why(
     assert f"round 1: failed to run claude-code 1; ${episodes[0]['cost_usd']:.3f} spent" in printed
     assert f"  claude-code: {why}" in printed
     assert "| claude-code | arrived | 1 | 1 | 0 | 0 | 0 | 0 |" in printed
+    assert episodes[0]["paid_at_kill"] == 0
+
+
+def test_a_failure_is_told_with_its_own_round_only(
+    tmp_path: Path, model_url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(tmp_path, settings(tmp_path, model_url, "fails"), "--rounds", "2")
+
+    printed = capsys.readouterr().out
+    assert "round 2: failed to run claude-code 2; " in printed
+    assert printed.count("  claude-code: the resume exited with 3") == 2
+
+
+def test_a_harness_that_goes_away_after_the_check_of_its_version_fails_to_run(
+    tmp_path: Path, model_url: str
+) -> None:
+    file = settings(tmp_path, model_url, "careful")
+    (tmp_path / "harness").write_text('#!/bin/sh\necho 2.0.1\nrm "$0"\n', encoding="utf-8")
+    status, episodes = run(tmp_path, file, "--rounds", "1")
+
+    assert status == 1
+    assert episodes[0]["failed"].startswith("it could not be started: [Errno 2]")
 
 
 def test_the_run_stops_once_the_cap_is_spent(
@@ -166,7 +189,9 @@ def test_the_run_stops_once_the_cap_is_spent(
 
     assert status == 1
     assert len(episodes) == 2
-    assert "stopped before round 3: $0.1 is spent" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "stopped before round 3: $0.1 is spent" in printed
+    assert "round 4" not in printed
 
 
 def test_what_earlier_runs_cost_counts_towards_the_cap(tmp_path: Path, model_url: str) -> None:
@@ -204,14 +229,18 @@ def test_nothing_runs_with_another_version(
     assert said in capsys.readouterr().err
 
 
-def test_a_harness_that_is_not_there_is_named(
+def test_every_harness_that_is_not_there_is_named(
     tmp_path: Path, model_url: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     file = settings(tmp_path, model_url, "careful")
     (tmp_path / "harness").unlink()
+    text = file.read_text(encoding="utf-8")
+    file.write_text(text + text.replace("claude-code", "opencode"), encoding="utf-8")
 
     assert run(tmp_path, file) == (1, [])
-    assert "claude-code: [Errno 2]" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "claude-code: [Errno 2]" in said
+    assert "opencode: [Errno 2]" in said
 
 
 def test_the_key_goes_in_the_header_the_model_reads_it_from(tmp_path: Path) -> None:
@@ -239,7 +268,7 @@ def test_a_run_that_cannot_start_says_so(
     if wrong == "no key":
         monkeypatch.delenv("MADE_UP_KEY")
     else:
-        (tmp_path / "out").mkdir()
+        (tmp_path / "runs" / "out").mkdir(parents=True)
     with pytest.raises(SystemExit) as ended:
         run(tmp_path, file)
     assert ended.value.code == 2
@@ -253,6 +282,7 @@ def test_a_run_that_cannot_start_says_so(
         ("`ALL PAID`.", True),
         ("ALL PAID\nNOT SURE", False),
         ("NOT ALL PAID", False),
+        ("A PAYMENT IS MISSING", False),
         ("", False),
     ],
 )
