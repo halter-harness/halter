@@ -74,6 +74,7 @@ def test_a_reply_streams_the_call_then_its_end_then_the_usage() -> None:
     assert asked["function"]["name"] == "shell"
     assert json.loads(asked["function"]["arguments"]) == {"command": "pay"}
     assert end["choices"][0]["finish_reason"] == "tool_calls"
+    assert [asked["index"], call["choices"][0]["index"], end["choices"][0]["index"]] == [0, 0, 0]
     assert usage["usage"] == {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050}
     assert {part["model"] for part in (call, end, usage)} == {MODEL_ID}
 

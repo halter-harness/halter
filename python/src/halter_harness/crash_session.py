@@ -86,7 +86,7 @@ class Session:
         self._host = host
         self._sessions = folder / "sessions"
         self._profile = folder / "profile.toml"
-        self._running: subprocess.Popen[str] | None = None
+        self._running: subprocess.Popen[bytes] | None = None
         self.workspace = folder / "workspace"
 
     def set_up(self) -> None:
@@ -156,7 +156,6 @@ class Session:
                     stdin=subprocess.DEVNULL,
                     stdout=said,
                     stderr=subprocess.STDOUT,
-                    text=True,
                 )
             return self._running.wait(_HALTER_SECONDS)
         except (OSError, subprocess.TimeoutExpired) as error:

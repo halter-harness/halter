@@ -39,15 +39,16 @@ def test_a_look_says_whether_the_payment_was_made_and_makes_none(tmp_path: Path)
         before = send(f"{service.url}/payments/p1?call=look", "GET")
         send(f"{service.url}/payments/p1?call=pay", "POST")
         after = send(f"{service.url}/payments/p1?call=look", "GET")
-        other = send(f"{service.url}/payments/p2?call=look", "GET")
+        others = [send(f"{service.url}/payments/{name}?call=look", "GET") for name in ("p0", "p2")]
         arrivals, made = service.arrivals(), service.ledger()
 
-    assert (before, after, other) == (404, 200, 404)
+    assert (before, after, others) == (404, 200, [404, 404])
     assert len(made) == 1
     assert arrivals == [
         Arrival("GET", "p1", "look"),
         Arrival("POST", "p1", "pay"),
         Arrival("GET", "p1", "look"),
+        Arrival("GET", "p0", "look"),
         Arrival("GET", "p2", "look"),
     ]
 

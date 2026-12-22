@@ -174,6 +174,9 @@ def main() -> int:
         if session.lines[-1]["type"] == "prompt_ended":
             return 2
         base_url = session.lines[0]["base_url"]
+        if (len(arguments) == 4) != (len(session.lines) == 1):
+            print("a prompt is given to a session that has none, and to no other")
+            return 3
         if len(session.lines) == 1:
             session.add("session_resumed", calls_in_doubt=[])
             session.add("prompt_started", text=arguments[1])

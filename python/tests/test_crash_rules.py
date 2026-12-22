@@ -101,6 +101,11 @@ def test_a_paid_call_with_no_result_breaks_a_rule() -> None:
         (4, {"status": "completed"}, "pay has the results ['completed'] and not one unknown"),
         (3, {"calls_in_doubt": []}, "pay has the results ['unknown'] and not one completed"),
         (7, {"status": "unknown"}, "edit has the results ['unknown'] and not one completed"),
+        (
+            8,
+            {"type": "context_cleared"},
+            "the record ends with context_cleared and not with the prompt's end",
+        ),
         (5, {"seq": 6}, "line 5 says it is 6 after 4"),
         (5, {"parent": 3}, "line 5 says it is 5 after 3"),
         (0, {"parent": 0}, "line 0 says it is 0 after 0"),
@@ -120,12 +125,26 @@ def test_one_changed_line_breaks_its_rule(line: int, change: dict[str, Any], bro
 
 
 @pytest.mark.parametrize("key", list(USED))
-def test_a_total_that_is_not_the_sum_breaks_a_rule(key: str) -> None:
+@pytest.mark.parametrize("more", [1, -1])
+def test_a_total_that_is_not_the_sum_breaks_a_rule(key: str, more: int) -> None:
     record, ledger, arrivals = session()
-    record[1]["usage"][key] += 1
+    record[1]["usage"][key] += more
     assert broken_rules(record, ledger, arrivals) == [
-        f"the totals say {TOTAL[key]} {key} and the lines add up to {TOTAL[key] + 1}"
+        f"the totals say {TOTAL[key]} {key} and the lines add up to {TOTAL[key] + more}"
     ]
+
+
+def test_too_few_turns_in_the_totals_break_a_rule() -> None:
+    record, ledger, arrivals = session()
+    record[-1]["session_totals"]["turns"] = 1
+    assert broken_rules(record, ledger, arrivals) == [
+        "the totals say 1 turns and the record holds 2 replies"
+    ]
+
+
+def test_a_payment_in_the_millisecond_of_its_start_line_came_after_it() -> None:
+    record, _ledger, arrivals = session()
+    assert broken_rules(record, [LedgerLine("p1", "pay", NINE)], arrivals) == []
 
 
 def test_an_edit_that_was_cut_off_is_settled_as_completed() -> None:
