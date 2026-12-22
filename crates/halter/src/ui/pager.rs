@@ -163,6 +163,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pager_that_opens_after_the_stop_ends_at_once() {
+        let terminal = openpty(None, None).unwrap();
+        let open = OpenProgram::default();
+        open.stop();
+
+        let pager = "exec tail -f /dev/null";
+        let shown = show(pager, "text\n", terminal.slave.as_fd(), &open);
+
+        assert!(shown.is_ok(), "{shown:?}");
+    }
+
+    #[test]
     fn an_open_pager_can_be_ended_from_another_thread() {
         let folder = scratch_folder("stop");
         let ready = folder.join("ready");
