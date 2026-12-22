@@ -884,7 +884,6 @@ impl State {
         }
     }
 
-    /// Adds a line of Halter's own to the conversation.
     /// Shows what a rewind to `place` did, and warns when it changed files and there is no
     /// snapshot `after` it.
     fn rewound(&mut self, place: String, kind: RewindKind, receipt: &Receipt, after: Option<&str>) {
@@ -898,6 +897,7 @@ impl State {
         }
     }
 
+    /// Adds a line of Halter's own to the conversation.
     fn notice(&mut self, text: String) {
         self.items.push(Item::Notice { text });
     }
