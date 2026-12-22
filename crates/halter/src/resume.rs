@@ -20,7 +20,7 @@ use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
-use crate::grant_warning::warn_of_grants;
+use crate::grant_warning::{warn_of_grants, warn_of_unhidden};
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, make_session_temp, remove_session_temp,
@@ -62,6 +62,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     )?;
     if let Some(sandbox) = &setup.os_sandbox {
         warn_of_grants(sandbox.grants());
+        warn_of_unhidden(stopped.manifest(), sandbox.grants());
     }
     warn_of_no_checkpoints(no_checkpoints);
     warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);

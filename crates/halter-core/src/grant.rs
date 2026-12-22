@@ -138,30 +138,13 @@ impl Grants {
             .map(|grant| (OsString::from(&grant.name), grant.value.clone()))
             .collect()
     }
-
-    /// The mask for these grants' values.
-    pub(crate) fn mask(&self) -> Mask {
-        Mask::new(
-            self.0
-                .iter()
-                .filter(|grant| grant.is_masked())
-                .map(|grant| {
-                    (
-                        grant.value.as_encoded_bytes().to_vec(),
-                        format!("[{}]", grant.name).into_bytes(),
-                    )
-                })
-                .collect(),
-        )
-    }
 }
 
-/// The mask for the names of files and branches in a session that was granted the credentials
-/// `names`, with their values from `current`. It finds a value in a name's bytes and in the
-/// escaped text a path is shown as.
+/// The mask for a session that was granted the credentials `names`, with their values from
+/// `current`. It finds a value as it is and in the escaped text a path is shown as.
 ///
 /// No command gets a value by this, so nothing is refused: a name that is not set is left out.
-pub(crate) fn mask_for_names(names: &[String], current: &[(OsString, OsString)]) -> Mask {
+pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Mask {
     let mut values = Vec::new();
     for (name, value) in current {
         let value = value.as_encoded_bytes();
@@ -362,10 +345,16 @@ mod tests {
         )
     }
 
-    fn mask_for(value: &str) -> Mask {
-        granted(&[("CI_TOKEN", value)], &["CI_TOKEN"])
-            .unwrap()
-            .mask()
+    /// The mask for a session that was granted each name in `values`.
+    fn masking(values: &[(&str, &str)]) -> Mask {
+        let names: Vec<String> = values.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let value = |(name, value): &(&str, &str)| (OsString::from(name), OsString::from(value));
+        let current: Vec<(OsString, OsString)> = values.iter().map(value).collect();
+        mask_for(&names, &current)
+    }
+
+    fn masking_token(value: &str) -> Mask {
+        masking(&[("CI_TOKEN", value)])
     }
 
     #[test]
@@ -378,7 +367,7 @@ mod tests {
         ];
         let current = current.map(|(name, value)| (OsString::from(name), OsString::from(value)));
         let names = ["CI_TOKEN", "PIN", "CODE", "GONE"].map(str::to_owned);
-        let mask = mask_for_names(&names, &current);
+        let mask = mask_for(&names, &current);
         assert_eq!(mask.text("a/made\\up\ntoken.txt"), "a/[CI_TOKEN].txt");
         assert_eq!(mask.text("a/made\\x5cup\\x0atoken.txt"), "a/[CI_TOKEN].txt");
         assert_eq!(
@@ -440,7 +429,7 @@ mod tests {
     #[test]
     fn debug_output_shows_no_value() {
         let grants = granted(&[("CI_TOKEN", TOKEN)], &["CI_TOKEN"]).unwrap();
-        let shown = format!("{grants:?} {:?}", grants.mask());
+        let shown = format!("{grants:?} {:?}", masking_token(TOKEN));
         assert!(!shown.contains(TOKEN), "{shown}");
         assert!(shown.contains("CI_TOKEN"), "{shown}");
         assert!(shown.contains("Mask { values: 1"), "{shown}");
@@ -448,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_value_is_replaced_by_its_name() {
-        let mut mask = mask_for(TOKEN);
+        let mut mask = masking_token(TOKEN);
         let mut out = mask.push(format!("token={TOKEN} and {TOKEN}\n").as_bytes());
         out.extend(mask.end());
         assert_eq!(out, b"token=[CI_TOKEN] and [CI_TOKEN]\n");
@@ -456,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_value_written_twice_with_nothing_between_gets_two_names() {
-        let mut mask = mask_for(TOKEN);
+        let mut mask = masking_token(TOKEN);
         let mut out = mask.push(format!("{TOKEN}{TOKEN}").as_bytes());
         out.extend(mask.end());
         assert_eq!(out, b"[CI_TOKEN][CI_TOKEN]");
@@ -464,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_whole_value_at_the_end_of_a_read_is_passed_on_at_once() {
-        let mut mask = mask_for(TOKEN);
+        let mut mask = masking_token(TOKEN);
         let out = mask.push(format!("token={TOKEN}").as_bytes());
         assert_eq!(out, b"token=[CI_TOKEN]");
         assert_eq!(mask.end(), Vec::<u8>::new());
@@ -474,7 +463,7 @@ mod tests {
     fn a_value_split_across_reads_is_replaced() {
         let whole = format!("before {TOKEN} after");
         for split in 0..=whole.len() {
-            let mut mask = mask_for(TOKEN);
+            let mut mask = masking_token(TOKEN);
             let mut out = mask.push(&whole.as_bytes()[..split]);
             out.extend(mask.push(&whole.as_bytes()[split..]));
             out.extend(mask.end());
@@ -484,7 +473,7 @@ mod tests {
 
     #[test]
     fn a_start_of_a_value_that_never_finishes_comes_out_at_the_end() {
-        let mut mask = mask_for(TOKEN);
+        let mut mask = masking_token(TOKEN);
         let mut out = mask.push(b"ends with made-up-tok");
         assert_eq!(out, b"ends with ");
         out.extend(mask.end());
@@ -495,48 +484,25 @@ mod tests {
     fn a_short_value_is_not_masked() {
         let grants = granted(&[("PIN", "1234567")], &["PIN"]).unwrap();
         assert!(!grants.iter().next().unwrap().is_masked());
-        let mut mask = grants.mask();
+        let mut mask = masking(&[("PIN", "1234567")]);
         assert_eq!(mask.push(b"pin 1234567"), b"pin 1234567");
         let eight = granted(&[("PIN", "12345678")], &["PIN"]).unwrap();
         assert!(eight.iter().next().unwrap().is_masked());
-        assert_eq!(eight.mask().text("pin 12345678"), "pin [PIN]");
+        let mask = masking(&[("PIN", "12345678")]);
+        assert_eq!(mask.text("pin 12345678"), "pin [PIN]");
     }
 
     #[test]
     fn a_value_that_holds_another_is_replaced_whole() {
-        let grants = Grants::new(
-            &["SHORT".to_owned(), "LONG".to_owned()],
-            [
-                (OsString::from("SHORT"), OsString::from("made-up-key")),
-                (
-                    OsString::from("LONG"),
-                    OsString::from("made-up-key-and-more"),
-                ),
-            ],
-            &BTreeMap::new(),
-            &[],
-            &[],
-        )
-        .unwrap();
         assert_eq!(
-            grants.mask().text("a made-up-key-and-more b made-up-key"),
+            two_values("made-up-key", "made-up-key-and-more")
+                .text("a made-up-key-and-more b made-up-key"),
             "a [LONG] b [SHORT]"
         );
     }
 
     fn two_values(short: &str, long: &str) -> Mask {
-        Grants::new(
-            &["SHORT".to_owned(), "LONG".to_owned()],
-            [
-                (OsString::from("SHORT"), OsString::from(short)),
-                (OsString::from("LONG"), OsString::from(long)),
-            ],
-            &BTreeMap::new(),
-            &[],
-            &[],
-        )
-        .unwrap()
-        .mask()
+        masking(&[("SHORT", short), ("LONG", long)])
     }
 
     #[test]
@@ -561,7 +527,7 @@ mod tests {
 
     #[test]
     fn a_fresh_mask_holds_nothing_of_the_last_stream() {
-        let mut mask = mask_for(TOKEN);
+        let mut mask = masking_token(TOKEN);
         assert_eq!(mask.push(b"made-up"), b"");
         let mut fresh = mask.fresh();
         assert_eq!(fresh.end(), b"");
@@ -569,7 +535,7 @@ mod tests {
 
     #[test]
     fn a_value_in_a_host_is_masked_whatever_its_case() {
-        let mask = mask_for("MadeUpToken42");
+        let mask = masking_token("MadeUpToken42");
         assert_eq!(mask.host("madeuptoken42.example"), "[CI_TOKEN].example");
         assert_eq!(mask.host("x.MADEUPTOKEN42.example"), "x.[CI_TOKEN].example");
         assert_eq!(mask.host("pypi.org"), "pypi.org");

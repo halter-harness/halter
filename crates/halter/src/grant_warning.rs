@@ -1,7 +1,10 @@
-//! The warning before a session that was granted credentials.
+//! The warnings before a session that was granted credentials.
 
 use halter_core::grant::{Grants, SHORTEST_MASKED};
 use halter_core::grant_use::GrantUse;
+use halter_core::manifest::Manifest;
+
+use crate::text_log::shown;
 
 /// The lines of the warning for `grants`, or none when nothing was granted. Each line is a
 /// sentence with no `halter:` in front, so the terminal and the full-screen session can each
@@ -38,6 +41,35 @@ pub(crate) fn grant_warning(grants: &Grants) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// A sentence for each credential the session of `manifest` was granted when it started that this
+/// process can't look for: it is not among `grants`, and it is not set here or too short.
+pub(crate) fn unhidden_warning(manifest: &Manifest, grants: &Grants) -> Vec<String> {
+    let at_start = manifest.boundary.iter();
+    at_start
+        .flat_map(|boundary| &boundary.environment.granted)
+        .filter(|name| !grants.names().contains(name))
+        .filter(|name| std::env::var_os(name).is_none_or(|value| value.len() < SHORTEST_MASKED))
+        .map(|name| {
+            format!(
+                "{} was granted to this session at its start and here is not set or too short to \
+                 look for, so its value is not masked where an earlier command left it.",
+                shown(name)
+            )
+        })
+        .collect()
+}
+
+/// Prints [`unhidden_warning`] on standard error, if there is any.
+#[expect(
+    clippy::print_stderr,
+    reason = "the warning goes to the terminal beside what the command prints"
+)]
+pub(crate) fn warn_of_unhidden(manifest: &Manifest, grants: &Grants) {
+    for line in unhidden_warning(manifest, grants) {
+        eprintln!("halter: warning: {line}");
+    }
 }
 
 /// Prints the warning for `grants`, if any, on standard error before the session starts. The

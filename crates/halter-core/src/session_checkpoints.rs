@@ -14,7 +14,9 @@ use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::{CheckpointFailure, Checkpoints, CheckpointsOff};
 use crate::clock::Clock;
 use crate::event::FIRST_VERSION_WITH_CHECKPOINTS;
+use crate::grant::Mask;
 use crate::policy::CheckpointSettings;
+use crate::rewind::{masked_failure, masked_summary};
 use crate::session::Event;
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -216,7 +218,8 @@ impl SessionCheckpoints {
     /// Tells the client what the store holds from now on: after the first snapshot, after the
     /// tidying, and each time [`SessionCheckpoints::tell_newest`] is called. It looks at the store
     /// in the background, so nothing waits for it, and skips what is out of date by its turn.
-    pub(crate) fn keep_telling<C: Clock + Clone + 'static>(&mut self, clock: &C) {
+    /// Credentials that `mask` knows are hidden in the names it tells.
+    pub(crate) fn keep_telling<C: Clock + Clone + 'static>(&mut self, clock: &C, mask: Mask) {
         let Some(store) = self.store.clone() else {
             return;
         };
@@ -228,7 +231,7 @@ impl SessionCheckpoints {
             while told.changed().await.is_ok() {
                 let newest = told.borrow_and_update().clone();
                 if let Some(newest) = newest {
-                    store.tell(newest, &clock, &events).await;
+                    store.tell(newest, &mask, &clock, &events).await;
                 }
             }
         });
@@ -348,19 +351,20 @@ impl CheckpointStore {
     async fn tell(
         &self,
         taken: Result<String, CheckpointFailure>,
+        mask: &Mask,
         clock: &impl Clock,
         events: &Sender<Event>,
     ) {
         let told = match taken {
             // The snapshots are none the worse when the store can't be looked at.
             Ok(snapshot) => Ok(self.jobs.summary(&snapshot, clock).await.ok().flatten()),
-            Err(failure) => Err(failure),
+            Err(failure) => Err(masked_failure(failure, mask)),
         };
         // It fails when the client has gone.
         let _ = events
-            .send(Event::CheckpointStore(
-                told.map(|store| store.map(Box::new)),
-            ))
+            .send(Event::CheckpointStore(told.map(|store| {
+                store.map(|store| Box::new(masked_summary(store, mask)))
+            })))
             .await;
     }
 
