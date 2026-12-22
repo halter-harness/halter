@@ -9,6 +9,7 @@ use halter_core::receipt::{
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 
+use crate::text_log::shown;
 use crate::ui::item_lines::{plain, wrap};
 use crate::ui::short_id::short_id;
 use crate::ui::state::checkpoint_failure_words;
@@ -56,6 +57,12 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
     };
     if let Some(why) = &receipt.files_untouched {
         return format!("{start} · no file restored: {}", untouched_words(why));
+    }
+    if let Some(why) = &receipt.files_unfinished {
+        return format!(
+            "{start} · it was cut off, and some files may not be restored: {}",
+            untouched_words(why)
+        );
     }
     let restored = receipt.restored.len() as u64 + receipt.more_restored;
     let left = receipt.left_alone.len() as u64 + receipt.more_left_alone;
@@ -285,6 +292,10 @@ fn untouched_words(why: &FilesUntouched) -> String {
             checkpoint_failure_words(failure)
         ),
         FilesUntouched::SnapshotGone => "a snapshot it needs is no longer kept".to_owned(),
+        FilesUntouched::RecordsUnread { problem } => format!(
+            "the other sessions' records can't be listed, {}",
+            shown(problem)
+        ),
         FilesUntouched::StoreFailed { failure } => format!(
             "the checkpoint store could not be read, {}",
             checkpoint_failure_words(failure)
@@ -377,6 +388,12 @@ mod tests {
                     failure: CheckpointFailure::TimedOut,
                 },
                 "the checkpoint store could not be read, it took too long",
+            ),
+            (
+                FilesUntouched::RecordsUnread {
+                    problem: "permission\u{1b}denied".to_owned(),
+                },
+                "the other sessions' records can't be listed, permission\\u{1b}denied",
             ),
         ] {
             receipt.files_untouched = Some(why);

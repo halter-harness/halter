@@ -1804,6 +1804,24 @@
           ]
         },
         {
+          "description": "The records of the other sessions could not be listed, so what they changed is not known.",
+          "type": "object",
+          "properties": {
+            "problem": {
+              "description": "What went wrong, in one line.",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "records_unread"
+            }
+          },
+          "required": [
+            "reason",
+            "problem"
+          ]
+        },
+        {
           "description": "The checkpoint store could not be read.",
           "type": "object",
           "properties": {
@@ -3038,6 +3056,17 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "files_unfinished": {
+          "description": "Why the files of a rewind that was cut off could not be finished, so that some of its\npaths may be back and others not. None when they were finished, or nothing cut it off.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilesUntouched"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "files_untouched": {
           "description": "Why a rewind that takes back files touched none, or none when it ran.",
