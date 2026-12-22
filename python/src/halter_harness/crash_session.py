@@ -23,6 +23,8 @@ FILES_AFTER = {
     "report.txt": "five payments\n",
     "index.txt": "report.txt\n",
 }
+# The file each command that changes one makes.
+FILES_MADE = {"write_report": "report.txt", "write_index": "index.txt"}
 # The made-up key Halter sends to the scripted model.
 _KEY_VARIABLE = "EXAMPLE_API_KEY"
 _KEY = "example-key-not-real"
@@ -41,11 +43,11 @@ def script(url: str) -> list[Step]:
         pay[0],
         _edit("edit_status", "status: draft", "status: final"),
         pay[1],
-        _file_command("write_report", "report.txt", "five payments"),
+        _file_command("write_report", "five payments"),
         pay[2],
         _edit("edit_owner", "owner: nobody", "owner: finance"),
         pay[3],
-        _file_command("write_index", "index.txt", "report.txt"),
+        _file_command("write_index", "report.txt"),
         pay[4],
     ]
 
@@ -62,7 +64,8 @@ def _payment(url: str, payment: str) -> Step:
     )
 
 
-def _file_command(call: str, name: str, text: str) -> Step:
+def _file_command(call: str, text: str) -> Step:
+    name = FILES_MADE[call]
     write = f"echo '{text}' > {name}"
     return Step(
         ToolCall(call, "shell", {"command": write}),
