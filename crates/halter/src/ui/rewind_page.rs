@@ -229,10 +229,10 @@ impl RewindPage {
             Known::Underway => lines.extend(said("Rewinding …", theme.quiet)),
             Known::Cannot(why) => lines.extend(said(&format!("{}.", sentence(why)), theme.amber)),
             Known::Would(receipt) => {
-                let rows = rewind_receipt::rows(receipt, Tense::Future, room, theme);
-                if rows.is_empty() {
-                    lines.extend(said("No file changed since then.", theme.quiet));
+                if receipt.restored.is_empty() && receipt.files_untouched.is_none() {
+                    lines.extend(said("No file to put back.", theme.quiet));
                 }
+                let rows = rewind_receipt::rows(receipt, Tense::Future, room, theme);
                 lines.extend(rows.into_iter().map(indented));
             }
         }
@@ -332,4 +332,94 @@ fn sentence(why: &RewindRefused) -> String {
     characters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(characters).collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use halter_core::receipt::FilesUntouched;
+    use halter_core::rewind_targets::rewind_targets;
+
+    use super::*;
+    use crate::ui::key_names::MAC;
+    use crate::ui::theme::DARK;
+
+    fn page() -> RewindPage {
+        let record: Vec<halter_core::event::Line> =
+            include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+                .lines()
+                .map(|line| {
+                    serde_json::from_str(line).expect("the fixture's lines are record lines")
+                })
+                .collect();
+        let targets = rewind_targets(&record).expect("the record is a new one");
+        RewindPage::new(RewindMenu::new(&targets, &record).expect("there are places"))
+    }
+
+    fn asked(page: &mut RewindPage) -> RewindTo {
+        match page.take_key(KeyCode::Enter) {
+            Asked::Preview(to) => to,
+            other => panic!("the send key asks for a preview, not {other:?}"),
+        }
+    }
+
+    /// What the page says below its heading.
+    fn said(page: &RewindPage) -> String {
+        let (lines, _) = page.lines(Timestamp::UNIX_EPOCH, 100, &DARK);
+        let rows = lines[2..].iter().map(|line| {
+            let text: String = line.iter().map(|span| span.content.as_ref()).collect();
+            text.trim().to_owned()
+        });
+        rows.collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn an_answer_about_another_place_is_dropped() {
+        let mut page = page();
+        let first = asked(&mut page);
+        page.take_key(KeyCode::Esc);
+        page.take_key(KeyCode::Down);
+        let second = asked(&mut page);
+        assert_ne!(first.target, second.target);
+
+        page.would(first, Box::default());
+        assert_eq!(said(&page), "Looking at what it would do …");
+        assert_eq!(page.take_key(KeyCode::Enter), Asked::Nothing);
+
+        page.would(second, Box::default());
+        assert!(said(&page).starts_with("No file to put back."));
+    }
+
+    #[test]
+    fn why_the_files_stay_is_said_and_the_conversation_can_still_go_back() {
+        let mut page = page();
+        let to = asked(&mut page);
+        page.cannot(to, RewindRefused::Files(FilesUntouched::SnapshotGone));
+        assert_eq!(
+            said(&page),
+            "The files can't be put back: the checkpoint store no longer has the snapshots."
+        );
+        assert_eq!(page.keys(&MAC), ["return conversation only"]);
+        assert_eq!(page.take_key(KeyCode::Char('f')), Asked::Nothing);
+        assert_eq!(
+            page.take_key(KeyCode::Enter),
+            Asked::Rewind(RewindTo {
+                kind: RewindKind::Conversation,
+                ..to
+            })
+        );
+        assert_eq!(said(&page), "Rewinding …");
+        assert_eq!(page.keys(&MAC), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_place_that_is_gone_offers_nothing_but_the_way_back() {
+        let mut page = page();
+        let to = asked(&mut page);
+        page.cannot(to, RewindRefused::NotATarget(to.target));
+        assert_eq!(page.keys(&MAC), [] as [String; 0]);
+        for key in [KeyCode::Enter, KeyCode::Char('c'), KeyCode::Char('i')] {
+            assert_eq!(page.take_key(key), Asked::Nothing);
+        }
+        assert!(page.goes_back());
+    }
 }

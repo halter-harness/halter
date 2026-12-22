@@ -300,3 +300,102 @@ fn padded(words: &str, width: usize) -> String {
     let gap = width.saturating_sub(display_width(words));
     format!("{words}{}", " ".repeat(gap))
 }
+
+#[cfg(test)]
+mod tests {
+    use halter_core::rewind_targets::rewind_targets;
+
+    use super::*;
+    use crate::ui::theme::DARK;
+
+    /// A session that was rewound twice, with a prompt after each.
+    fn record() -> Vec<RecordLine> {
+        include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the fixture's lines are record lines"))
+            .collect()
+    }
+
+    fn menu() -> RewindMenu {
+        let record = record();
+        let targets = rewind_targets(&record).expect("the record is a new one");
+        RewindMenu::new(&targets, &record).expect("there are places")
+    }
+
+    /// The menu's rows as text, ten minutes after the record's last line.
+    fn rows(menu: &RewindMenu, width: usize) -> Vec<String> {
+        let last = record().last().expect("the record has lines").ts;
+        let now = last + jiff::SignedDuration::from_mins(10);
+        let (lines, _) = menu.lines(now, width, &DARK);
+        lines
+            .iter()
+            .map(|line| {
+                let text: String = line.iter().map(|span| span.content.as_ref()).collect();
+                text.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_narrow_window_loses_the_time_first_and_then_what_is_taken_back() {
+        let menu = menu();
+        let first = |width| rows(&menu, width)[2].clone();
+        assert!(first(100).ends_with("ago   1 command"), "{}", first(100));
+        assert_eq!(
+            first(67),
+            "   ❯  before prompt 4   run the tests onc…   1 command"
+        );
+        assert_eq!(first(45), "   ❯  before prompt 4   run the tests onc…");
+        for width in 36..120 {
+            let widest = rows(&menu, width)
+                .iter()
+                .map(|row| display_width(row))
+                .max();
+            assert!(widest <= Some(width), "{width}");
+        }
+    }
+
+    #[test]
+    fn the_chosen_row_stays_within_the_list_and_is_filled_to_the_edge() {
+        let mut menu = menu();
+        let chosen = |menu: &RewindMenu| {
+            let (lines, chosen) = menu.lines(record()[0].ts, 80, &DARK);
+            let line = &lines[chosen];
+            assert_eq!(line.style.bg, Some(DARK.chosen_fill));
+            assert_eq!(line.width(), 80);
+            (chosen, menu.chosen().line)
+        };
+        let top = chosen(&menu);
+        assert_eq!(top.0, 2);
+        menu.up();
+        assert_eq!(chosen(&menu), top);
+        for _ in 0..10 {
+            menu.down();
+        }
+        // Three prompts, an empty row, and the two ends that rewinds left.
+        assert_eq!(chosen(&menu).0, 7);
+        menu.up();
+        assert_eq!(chosen(&menu).0, 6);
+    }
+
+    #[test]
+    fn what_goes_back_is_counted_from_the_place_on() {
+        let record = record();
+        let path = active_path(&record);
+        for (target, words) in [
+            (0, "1 edit · 2 commands"),
+            (u64::MAX, "no edits or commands"),
+        ] {
+            assert_eq!(Since::calls(&path, target).words(), words);
+        }
+        let calls = |edits, commands| Since::Calls { edits, commands }.words();
+        assert_eq!(calls(2, 0), "2 edits");
+        assert_eq!(calls(0, 1), "1 command");
+        assert_eq!(calls(1, 1), "1 edit · 1 command");
+    }
+
+    #[test]
+    fn a_session_with_no_place_has_no_menu() {
+        assert_eq!(RewindMenu::new(&[], &record()), None);
+    }
+}

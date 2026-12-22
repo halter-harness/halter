@@ -1180,9 +1180,9 @@ fn a_flag_that_would_change_an_earlier_session_is_refused_with_resume() {
 
 #[test]
 fn a_prompt_is_rewound_with_its_file_from_the_screen() {
-    let make = json!({"command": "echo new > made.txt"});
+    let command = json!({"command": "echo new > made.txt"});
     let server = ModelServer::start(vec![
-        tool_call("call_1", "shell", &make),
+        tool_call("call_1", "shell", &command),
         text("The file is made."),
     ]);
     let scratch = Scratch::with_checkpoints(&server.base_url);

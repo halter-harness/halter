@@ -852,6 +852,21 @@ fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>>
     lines
 }
 
+/// The keys that leave a page or move in it. The menu moves its choice and scrolls by itself.
+fn page_hints(page: &Page, fits: bool, keys: &KeyNames) -> String {
+    let (escape, scrolls) = match page {
+        Page::Rewind(page) if page.goes_back() => ("goes back", true),
+        Page::Rewind(_) => ("closes", false),
+        Page::Keys | Page::Status => ("closes", true),
+    };
+    let scroll = if scrolls && !fits {
+        format!(" · ↑ ↓ {} scroll", keys.page)
+    } else {
+        String::new()
+    };
+    format!("{} {escape}{scroll}", keys.escape)
+}
+
 /// The status line: key hints on the left, and the meter on the right.
 fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
     let theme = &look.theme;
@@ -878,22 +893,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             "↑ ↓ show more of {shown} · {} {} stop",
             keys.escape, keys.escape
         )
-    } else if let Some(Page::Rewind(page)) = &state.page {
-        let escape = if page.goes_back() {
-            "goes back"
-        } else {
-            "closes"
-        };
-        let scroll = if page.goes_back() && !state.page_fits {
-            format!(" · ↑ ↓ {} scroll", keys.page)
-        } else {
-            String::new()
-        };
-        format!("{} {escape}{scroll}", keys.escape)
-    } else if state.page.is_some() && !state.page_fits {
-        format!("{} closes · ↑ ↓ {} scroll", keys.escape, keys.page)
-    } else if state.page.is_some() {
-        format!("{} closes", keys.escape)
+    } else if let Some(page) = &state.page {
+        page_hints(page, state.page_fits, keys)
     } else if !state.command_list().0.is_empty() {
         format!("↑ ↓ choose · {} run · {} close", keys.send, keys.escape)
     } else if state.typing_command() {
