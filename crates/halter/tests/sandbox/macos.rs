@@ -344,19 +344,41 @@ async fn a_writable_folder_that_is_missing_cannot_be_made_as_a_link() {
     assert!(!scratch.path("missing").is_symlink(), "{}", run.output);
 }
 
+/// Exchanges the link `work/link`, which leads outside, and the folder `name` in one step.
+/// renamex_np does that with RENAME_SWAP, which is 2.
+fn exchange_with_a_link(scratch: &Scratch, name: &str) -> String {
+    std::os::unix::fs::symlink(scratch.path("outside"), scratch.path("work/link"))
+        .expect("the link can be made");
+    format!(
+        "python3 -c 'import ctypes, sys; \
+         sys.exit(ctypes.CDLL(None).renamex_np(b\"link\", b\"{}\", 2))'",
+        scratch.path(name).display()
+    )
+}
+
 #[tokio::test]
 async fn the_temporary_folder_cannot_be_swapped_for_a_link() {
     let scratch = Scratch::new();
-    let link = scratch.path("work/link");
-    std::os::unix::fs::symlink(scratch.path("outside"), &link).unwrap();
-    // renamex_np with RENAME_SWAP, which is 2, exchanges the two in one step.
-    let command = format!(
-        "python3 -c 'import ctypes, sys; \
-         sys.exit(ctypes.CDLL(None).renamex_np(b\"link\", b\"{}\", 2))'",
-        scratch.path("temp").display()
-    );
+    let command = exchange_with_a_link(&scratch, "temp");
     let run = run(&mut scratch.sandboxed(), &command).await;
+    assert_ne!(exit_code(&run), 0, "{}", run.output);
     assert!(!scratch.path("temp").is_symlink(), "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_writable_folder_a_command_made_cannot_be_swapped_for_a_link() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("missing")];
+    let command = format!(
+        "mkdir '{}' && {}",
+        scratch.path("missing").display(),
+        exchange_with_a_link(&scratch, "missing")
+    );
+    let run = run(&mut scratch.sandboxed_with(&rules), &command).await;
+    assert_ne!(exit_code(&run), 0, "{}", run.output);
+    assert!(scratch.path("missing").is_dir(), "{}", run.output);
+    assert!(!scratch.path("missing").is_symlink(), "{}", run.output);
 }
 
 /// Binds every address, then a client on the loopback address talks to it, in one command.

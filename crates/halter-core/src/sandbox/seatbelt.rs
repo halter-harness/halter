@@ -124,7 +124,7 @@ impl Seatbelt {
         profile.place_rules(rules);
         profile.show_ways_in(rules);
         profile.pin_folders(rules);
-        profile.keep_links_out(rules);
+        profile.keep_writable_folders(rules);
         profile.allow_unix_sockets(rules);
         profile.allow_network(network);
         // The binary has to load even when it is installed in a hidden folder. Reading it
@@ -350,14 +350,21 @@ impl Profile {
         }
     }
 
-    /// No link can take the place of a writable folder. The next session follows links to find
-    /// its writable folders, so its commands could then write whatever the link points at.
-    fn keep_links_out(&mut self, rules: &FileRules) {
+    /// A writable folder stays where it is, and no link can take its place. The next session
+    /// follows links to find its writable folders, so its commands could then write whatever
+    /// the link points at.
+    ///
+    /// Both rules are needed. A folder that is missing has nothing to keep in place, so only
+    /// the second stops a link there. When a folder and a link swap places, macOS 15 checks
+    /// what is made by the kind of what arrives and macOS 26 by the kind of what leaves, so
+    /// only the first stops that on both.
+    fn keep_writable_folders(&mut self, rules: &FileRules) {
         for folder in rules.all_writable() {
             for name in names_of(folder) {
-                let parameter = format!("NO_LINK_{}", self.parameters.len());
+                let parameter = format!("KEPT_{}", self.parameters.len());
                 self.add(&format!(
-                    "(deny file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type SYMLINK)))"
+                    "(deny file-write-unlink (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))\n\
+                     (deny file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type SYMLINK)))"
                 ));
                 self.parameters.push((parameter, name));
             }
@@ -827,5 +834,37 @@ mod tests {
         assert!(pinned(&seatbelt, "/nonexistent/work/config"));
         assert!(pinned(&seatbelt, "/nonexistent"));
         assert!(!pinned(&seatbelt, "/nonexistent/work/config/secret.txt"));
+    }
+
+    #[test]
+    fn every_writable_folder_is_kept_in_place_after_it_is_opened() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
+        for folder in ["/nonexistent/cache", "/nonexistent/temp"] {
+            let names = parameter_for(&seatbelt, folder);
+            let kept = names
+                .iter()
+                .find(|name| name.starts_with("KEPT"))
+                .expect("the folder has a rule that keeps it");
+            let opened = names
+                .iter()
+                .find(|name| name.starts_with("WRITABLE"))
+                .expect("the folder is writable");
+            let opened_at = seatbelt
+                .profile()
+                .find(&format!(
+                    "(allow file-write* (require-all (subpath (param \"{opened}\"))"
+                ))
+                .expect("the writes are opened");
+            for rule in [
+                format!(
+                    "(deny file-write-unlink (require-all (literal (param \"{kept}\")) (vnode-type DIRECTORY)))"
+                ),
+                format!(
+                    "(deny file-write-create (require-all (literal (param \"{kept}\")) (vnode-type SYMLINK)))"
+                ),
+            ] {
+                assert!(position(seatbelt.profile(), &rule) > opened_at, "{rule}");
+            }
+        }
     }
 }
