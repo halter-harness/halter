@@ -1,6 +1,7 @@
 //! Takes a session back to an earlier line: what a client asks for, what the files get, and the
 //! receipt that says what was done.
 
+mod masked_names;
 pub(crate) mod message;
 mod restoring;
 
@@ -12,6 +13,7 @@ use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::event::Line;
+use crate::grant::Mask;
 use crate::outside_actions::{OutsideReach, outside_reach};
 use crate::receipt::{
     FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, Receipt, RestoredPath, RewindKind,
@@ -22,6 +24,7 @@ use crate::rewind_plan::{
 };
 use crate::rewind_targets::rewind_targets;
 use crate::workspace_path::WorkspacePath;
+use masked_names::{masked_changes, masked_receipt};
 
 pub(crate) use crate::rewind::restoring::restore;
 
@@ -168,40 +171,64 @@ impl RewoundSession<'_> {
     }
 
     /// Finishes the receipt of the rewind `to`, which so far tells only of files, and writes what
-    /// the model is told, if there is anything it has to know.
+    /// the model is told, if there is anything it has to know. A credential that `mask` knows is
+    /// hidden in the names of both.
     pub(crate) async fn conclude(
         self,
         to: RewindTo,
         receipt: Receipt,
+        mask: &Mask,
         clock: &impl Clock,
     ) -> (Receipt, Option<String>) {
         let reach = outside_reach(self.lines, to.target, self.workspace);
         let (calls, commands) = (reach.calls, reach.commands);
-        let receipt = with_outside(receipt, reach);
-        if let Some(reason) = &receipt.files_unfinished {
-            let message = message::after_unfinished_files(reason, &receipt, commands);
-            return (receipt, message);
-        }
-        let message = match (to.kind, &receipt.files_untouched) {
-            (RewindKind::Files, _) => message::after_files(&receipt),
-            (RewindKind::FilesAndConversation, None) => {
-                message::after_files_and_conversation(&receipt, commands)
-            }
-            (RewindKind::FilesAndConversation, Some(_)) | (RewindKind::Conversation, _) => {
-                let mut changed = self.changed_since(to.target, calls, clock).await;
-                changed.not_tracked = by_calls(calls, changed.not_tracked);
-                let folders = &receipt.not_tracked.outside_folders;
-                changed.not_tracked.outside_folders.clone_from(folders);
-                message::after_conversation(&changed, &receipt, commands)
-            }
-        };
+        let own_folders = reach.own_folders.clone();
+        let receipt = masked_receipt(with_outside(receipt, reach), mask);
+        let own_folders: Vec<String> = own_folders.iter().map(|name| mask.text(name)).collect();
+        // What Halter's own folders hold is no part of what the conversation says, so on their
+        // own they are nothing to tell the model.
+        let mut told = receipt.clone();
+        let folders = &mut told.not_tracked.outside_folders;
+        folders.retain(|folder| !own_folders.contains(folder));
+        let message = self
+            .message(to, &told, (calls, commands), mask, clock)
+            .await;
         (receipt, message)
     }
 
+    /// What the model is told after the rewind `to` with this `receipt`. `calls` ran since the
+    /// target, of which `commands` were commands.
+    async fn message(
+        self,
+        to: RewindTo,
+        receipt: &Receipt,
+        (calls, commands): (u32, u32),
+        mask: &Mask,
+        clock: &impl Clock,
+    ) -> Option<String> {
+        if let Some(reason) = &receipt.files_unfinished {
+            return message::after_unfinished_files(reason, receipt, commands);
+        }
+        match (to.kind, &receipt.files_untouched) {
+            (RewindKind::Files, _) => message::after_files(receipt),
+            (RewindKind::FilesAndConversation, None) => {
+                message::after_files_and_conversation(receipt, commands)
+            }
+            (RewindKind::FilesAndConversation, Some(_)) | (RewindKind::Conversation, _) => {
+                let changed = self.changed_since(to.target, calls, clock).await;
+                let mut changed = masked_changes(changed, mask);
+                changed.not_tracked = by_calls(calls, changed.not_tracked);
+                let folders = &receipt.not_tracked.outside_folders;
+                changed.not_tracked.outside_folders.clone_from(folders);
+                message::after_conversation(&changed, receipt, commands)
+            }
+        }
+    }
+
     /// The receipt of the rewind `to`, which does `files`, as if every path goes as planned.
-    pub(crate) fn preview(self, to: RewindTo, files: FilesPart) -> Receipt {
+    pub(crate) fn preview(self, to: RewindTo, files: FilesPart, mask: &Mask) -> Receipt {
         let reach = outside_reach(self.lines, to.target, self.workspace);
-        with_outside(planned_receipt(files), reach)
+        masked_receipt(with_outside(planned_receipt(files), reach), mask)
     }
 
     /// What the session changed after the line `target`. When its snapshots can't tell, each of

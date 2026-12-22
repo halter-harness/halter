@@ -60,29 +60,50 @@ fn try_rewind(args: &RewindArgs) -> Result<Outcome, Outcome> {
         include_interrupted: args.what.include_interrupted,
     };
     let title = format!("{} · {}\n", place_words(&place.place), kind_words(to.kind));
+    let granted = granted_and_set(&lines);
     if args.preview {
-        preview(&sessions_dir, id, &lines, to).and_then(|text| {
+        preview(&sessions_dir, id, &lines, &granted, to).and_then(|text| {
             print(&format!("rewind to {title}{text}"))?;
             Ok(Outcome::Shown("nothing was changed".to_owned()))
         })
     } else {
-        do_rewind(&sessions_dir, id, to).and_then(|text| {
+        do_rewind(&sessions_dir, id, &granted, to).and_then(|text| {
             print(&format!("rewound to {title}{text}"))?;
             Ok(Outcome::Shown(format!("session {id} is rewound")))
         })
     }
 }
 
+/// The credentials the session was granted that are set here too. No command runs during a
+/// rewind, so none gets one. Their values are needed to hide them in the names of files.
+fn granted_and_set(lines: &[Line]) -> Vec<String> {
+    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
+        return Vec::new();
+    };
+    let boundary = manifest.boundary.iter();
+    boundary
+        .flat_map(|boundary| &boundary.environment.granted)
+        .filter(|name| std::env::var_os(name).is_some())
+        .cloned()
+        .collect()
+}
+
 /// What the rewind `to` would do. The session's lock is held meanwhile, since the sandbox and
 /// its temporary folder are the session's.
-fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Result<String, Outcome> {
+fn preview(
+    sessions_dir: &Path,
+    id: &str,
+    lines: &[Line],
+    granted: &[String],
+    to: RewindTo,
+) -> Result<String, Outcome> {
     let lock = lock_session(sessions_dir, id)?;
     let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
         return Err(Outcome::RecordFailed(
             "line 0 is not the run manifest".to_owned(),
         ));
     };
-    let (policy, sandbox) = prepare(manifest, sessions_dir, &[])?;
+    let (policy, sandbox) = prepare(manifest, sessions_dir, granted)?;
     let workspace = Path::new(&manifest.workspace);
     let (checkpoints, warning) = checkpoint_setup(false, &policy, workspace, sandbox.as_ref());
     warn_of_no_checkpoints(warning);
@@ -90,6 +111,7 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
         lines,
         sessions_dir,
         &checkpoints,
+        sandbox.as_ref(),
         to,
         &SystemClock,
     ));
@@ -100,12 +122,17 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
 }
 
 /// Does the rewind `to` and returns its receipt.
-fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outcome> {
-    let prepared = prepare_before_opening(sessions_dir, id, &[])?;
+fn do_rewind(
+    sessions_dir: &Path,
+    id: &str,
+    granted: &[String],
+    to: RewindTo,
+) -> Result<String, Outcome> {
+    let prepared = prepare_before_opening(sessions_dir, id, granted)?;
     let stopped = StoppedSession::open(sessions_dir, id)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), sessions_dir, &[])?,
+        None => prepare(stopped.manifest(), sessions_dir, granted)?,
     };
     // As with a resume, another Halter can have removed the folder before the record was locked.
     if os_sandbox.is_some() {

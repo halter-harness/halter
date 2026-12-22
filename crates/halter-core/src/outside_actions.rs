@@ -21,6 +21,9 @@ pub(crate) struct OutsideReach {
     pub(crate) actions: Vec<OutsideAction>,
     /// The folders outside the workspace that the commands could write to, sorted.
     pub(crate) folders: Vec<String>,
+    /// Those of `folders` that are Halter's own: the session's temporary folder, which goes when
+    /// the session is closed, and the project's cache.
+    pub(crate) own_folders: Vec<String>,
     /// Whether Halter's proxy counted the hosts that every command reached.
     pub(crate) network_known: bool,
 }
@@ -79,7 +82,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 {
                     reach.commands += 1;
                     reach.network_known &= goes_through_the_proxy(boundary);
-                    add_folders(&mut reach.folders, boundary, workspace, session);
+                    add_folders(&mut reach, boundary, workspace, session);
                     let action = OutsideAction {
                         call_seq: line.seq,
                         command,
@@ -127,10 +130,9 @@ fn goes_through_the_proxy(boundary: Option<&Boundary>) -> bool {
 }
 
 /// Adds the folders outside the workspace that commands of the session with the id `session`
-/// could write to. Those in Halter's home are left out: the session's temporary folder goes when
-/// the session is closed, and the other holds only what commands cache.
+/// could write to. Halter's home is known by the session's temporary folder in it.
 fn add_folders(
-    folders: &mut Vec<String>,
+    reach: &mut OutsideReach,
     boundary: Option<&Boundary>,
     workspace: &Path,
     session: &str,
@@ -144,9 +146,12 @@ fn add_folders(
         .and_then(|folder| folder.ancestors().nth(2));
     for folder in writable {
         let path = Path::new(folder);
-        let is_halters = halter_home.is_some_and(|home| path.starts_with(home));
-        if !path.starts_with(workspace) && !is_halters && !folders.contains(folder) {
-            folders.push(folder.clone());
+        if path.starts_with(workspace) || reach.folders.contains(folder) {
+            continue;
+        }
+        reach.folders.push(folder.clone());
+        if halter_home.is_some_and(|home| path.starts_with(home)) {
+            reach.own_folders.push(folder.clone());
         }
     }
 }
@@ -289,7 +294,12 @@ mod tests {
         assert_eq!(reach.actions, expected);
         assert_eq!((reach.calls, reach.commands), (5, 5));
         assert!(reach.network_known);
-        assert_eq!(reach.folders, ["/var/cache"]);
+        let own = [
+            "/home/someone/.halter/temp/s1",
+            "/home/someone/.halter/cache/project",
+        ];
+        assert_eq!(reach.own_folders, own);
+        assert_eq!(reach.folders, [own[1], own[0], "/var/cache"]);
     }
 
     #[test]
@@ -371,12 +381,15 @@ mod tests {
     fn each_command_counts_with_the_boundary_of_the_process_that_ran_it() {
         let mut other = first_line()["boundary"].clone();
         other["writable"] = json!(["/work/project", "/srv/data"]);
-        let reached = reach(vec![
+        let mut reached = reach(vec![
             resumed(Some(&other)),
             ran("c1", "ls", &[]),
             resumed(None),
             ran("c2", "ls", &[]),
         ]);
+        reached
+            .folders
+            .retain(|folder| !reached.own_folders.contains(folder));
         assert_eq!(reached.folders, ["/srv/data", "/var/cache"]);
         assert!(reached.network_known);
 
