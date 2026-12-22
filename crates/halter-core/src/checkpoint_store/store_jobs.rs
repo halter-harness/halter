@@ -154,6 +154,12 @@ impl StoreJobs {
                     .await;
             }
         };
+        // It is first polled once the snapshot mode has started and has its job.
+        #[cfg(feature = "crash-points")]
+        let limit = async {
+            crate::crash_point::snapshot_started();
+            limit.await;
+        };
         let mut report = |done| {
             // Only a long snapshot reports, and it does so before it stores anything.
             is_long.store(true, Ordering::Relaxed);
@@ -164,6 +170,8 @@ impl StoreJobs {
             answer = self.run(&job, &mut report) => answer,
             () = limit => Err(JobFailure::TimedOut),
         };
+        #[cfg(feature = "crash-points")]
+        crate::crash_point::snapshot_taken();
         answer.unwrap_or_else(|failure| Err(failure.into()))
     }
 
