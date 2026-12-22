@@ -541,8 +541,8 @@ fn a_prompt_that_waits_for_a_decision_ends_before_the_session_goes_back() {
 #[test]
 fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
     const TOKEN: &str = "made-up-ci-token-0123456789";
-    let make = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
-    let server = ModelServer::start(vec![tool_call("call_1", "shell", &make), text("Done.")]);
+    let input = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
+    let server = ModelServer::start(vec![tool_call("call_1", "shell", &input), text("Done.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
     let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
     let with_token = |mut command: Command| {
