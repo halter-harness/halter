@@ -4,7 +4,7 @@
 use halter_core::approval::Question;
 use jiff::Timestamp;
 
-use crate::ui::gate_question::settled;
+use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{display_width, plain};
 use crate::ui::key_names::KeyNames;
 use crate::ui::state::seconds_between;
@@ -55,7 +55,7 @@ impl CutOffPrompt {
     /// Whether a key pressed at `now` counts: once the bar has been on the screen a moment, so a
     /// second press of the key that opened the session can't carry the prompt on.
     pub(crate) fn takes_keys_at(&self, now: Timestamp) -> bool {
-        settled(self.shown_at, now)
+        settled(self.shown_at, SETTLE, now)
     }
 
     /// The bar's two lines at `now`: what was cut off, cut to `width` columns, and the keys.
@@ -85,7 +85,7 @@ impl CutOffPrompt {
         };
         [
             cut(&said, width),
-            format!("{} carry on     {stop}", keys.send),
+            format!("{} carry on     {stop}     r rewind", keys.send),
         ]
     }
 }
@@ -101,7 +101,7 @@ fn one_line(text: &str) -> String {
 
 /// How long before `now` the time `then` was, in its largest whole unit, such as `12 minutes
 /// ago`.
-fn time_ago(then: Timestamp, now: Timestamp) -> String {
+pub(crate) fn time_ago(then: Timestamp, now: Timestamp) -> String {
     let minutes = seconds_between(then, now) / 60;
     let (count, unit) = match minutes {
         0 => return "just now".to_owned(),
@@ -139,7 +139,10 @@ mod tests {
         let mut bar = cut_off(None);
         bar.stop_armed = true;
         let [_, keys] = bar.lines(at("2026-12-22T14:14:00Z"), 60, &MAC);
-        assert_eq!(keys, "return carry on     s again to stop it here");
+        assert_eq!(
+            keys,
+            "return carry on     s again to stop it here     r rewind"
+        );
     }
 
     #[test]
@@ -169,7 +172,7 @@ mod tests {
                 cut_off(doing).lines(now, 90, &MAC),
                 [
                     format!("prompt 4 was cut off 12 minutes ago{said}"),
-                    "return carry on     s stop it here".to_owned()
+                    "return carry on     s stop it here     r rewind".to_owned()
                 ]
             );
         }
