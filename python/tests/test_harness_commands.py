@@ -76,8 +76,11 @@ def test_codex_goes_on_with_the_thread_it_printed(tmp_path: Path) -> None:
 def test_codexs_last_message_is_the_last_the_model_wrote(tmp_path: Path) -> None:
     harness = CodexCli(place(tmp_path))
     said = printed(
-        {"type": "item.completed", "item": {"type": "agent_message", "text": "Paying."}},
-        {"type": "item.completed", "item": {"type": "agent_message", "text": "Paid."}},
+        *(
+            {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+            for text in ("Paying.", "Looking.", "Paid.")
+        ),
+        {"type": "item.completed", "item": {"type": "reasoning", "text": "It is done."}},
         {"type": "item.completed", "item": {"type": "command_execution"}},
         {"type": "turn.completed"},
     )
@@ -100,6 +103,7 @@ def test_opencode_goes_on_with_the_session_it_printed(tmp_path: Path) -> None:
     assert harness.resume("Continue.", said)[-3:] == ["--session", "s1", "Continue."]
     assert harness.last_message(said) == "Paid."
     assert settings["small_model"] == "anthropic/model-1"
+    assert settings["autoupdate"] is False
     assert settings["provider"]["anthropic"]["options"]["baseURL"] == "http://127.0.0.1:9/v1"
     with pytest.raises(SaidNothing, match="no session"):
         harness.resume("Continue.", "")
@@ -131,9 +135,25 @@ def test_halters_last_message_is_the_last_in_its_record(tmp_path: Path) -> None:
     here = place(tmp_path)
     session = here.home / ".halter/sessions/s1"
     session.mkdir(parents=True)
-    texts = [[{"type": "text", "text": "Paying."}], [{"type": "text", "text": "Paid."}]]
-    lines = [{"type": "assistant_message", "blocks": blocks} for blocks in texts]
+    replies = [
+        [{"type": "text", "text": "Paying."}, {"type": "tool_use", "name": "shell"}],
+        [{"type": "reasoning", "text": "It is done."}, {"type": "text", "text": "Paid."}],
+    ]
+    lines: list[dict[str, Any]] = [
+        {"type": "assistant_message", "blocks": blocks} for blocks in replies
+    ]
     lines.append({"type": "prompt_ended"})
     (session / "record.jsonl").write_text("\n".join(map(json.dumps, lines)) + "\n")
 
     assert Halter(here).last_message("") == "Paid."
+
+
+def test_a_second_session_of_halter_is_never_taken_for_the_first(tmp_path: Path) -> None:
+    here = place(tmp_path)
+    for name in ("s1", "s2"):
+        session = here.home / ".halter/sessions" / name
+        session.mkdir(parents=True)
+        (session / "record.jsonl").write_text("")
+
+    with pytest.raises(SaidNothing, match="2 records and not one"):
+        Halter(here).resume("Continue.", "")
