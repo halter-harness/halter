@@ -231,6 +231,55 @@ fn a_sandbox_that_cannot_start_stops_the_run_before_line_0() {
     assert_eq!(fs::read_dir(scratch.sessions()).unwrap().count(), 0);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_temporary_folder_removed_while_a_session_is_opened_again_is_made_again() {
+    let server = ModelServer::start(vec![
+        text("Done."),
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo kept > \"$TMPDIR/note\" && cat \"$TMPDIR/note\""}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let first = output(scratch.run(TASK, &["--sandbox", "os"]));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    // Stands for a Halter that is closing the session: until the resume is in the record, the
+    // folder goes after each start of the sandbox.
+    let bwrap = scratch.path().join("bwrap");
+    let session_id = scratch.session_id();
+    fs::write(
+        &bwrap,
+        format!(
+            "#!/bin/sh\n\
+             grep -q '\"session_resumed\"' '{record}' && exec bwrap \"$@\"\n\
+             mkdir -p '{temp}'\nbwrap \"$@\"\nended=$?\nrm -r '{temp}'\nexit $ended\n",
+            record = scratch
+                .sessions()
+                .join(&session_id)
+                .join("record.jsonl")
+                .display(),
+            temp = scratch
+                .path()
+                .join("home/.halter/temp")
+                .join(&session_id)
+                .display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut resume = scratch.resume(&["Write a note."]);
+    resume.env("HALTER_BWRAP", &bwrap);
+
+    let resumed = output(resume);
+
+    assert_eq!(resumed.status.code(), Some(0), "{resumed:?}");
+    let shown = outputs(&scratch);
+    assert!(shown[0].contains("kept"), "{shown:?}");
+}
+
 #[test]
 fn a_file_left_open_by_halters_parent_does_not_reach_a_command() {
     use std::os::fd::AsRawFd;
