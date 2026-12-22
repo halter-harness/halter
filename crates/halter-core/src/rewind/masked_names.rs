@@ -67,8 +67,8 @@ fn mask_not_tracked(not_tracked: &mut NotTracked, mask: &Mask) {
 fn mask_repository(repository: Option<&mut RepositoryChange>, mask: &Mask) {
     if let Some(repository) = repository {
         for place in [&mut repository.before, &mut repository.now] {
-            if let Some(branch) = &mut place.branch {
-                *branch = mask.text(branch);
+            for name in [&mut place.branch, &mut place.commit].into_iter().flatten() {
+                *name = mask.text(name);
             }
         }
     }
@@ -97,7 +97,7 @@ mod tests {
         let names = || vec![format!("{name}/x")];
         let place = || RepositoryPlace {
             branch: Some(name.to_owned()),
-            commit: Some("c0".to_owned()),
+            commit: Some(name.to_owned()),
         };
         let not_tracked = NotTracked {
             ignored_folders: names(),

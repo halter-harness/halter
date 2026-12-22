@@ -69,7 +69,7 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
 use crate::when_asked::WhenAsked;
-use crate::workspace_loss::{tells_of_loss, workspace_loss};
+use crate::workspace_loss::workspace_losses;
 
 /// How long the snapshot after a call may take when the prompt's time is over or nearly so. A
 /// command that ran out of time is one a user may well want undone.
@@ -1502,14 +1502,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 // Whether a command that loses files can be undone is known once the snapshot
                 // before it was tried.
                 let mut before = None;
-                let loss = self.loss_to_ask_about(&command);
-                if let Some(loss) = &loss {
+                let losses = self.losses_to_ask_about(&command);
+                if !losses.is_empty() {
                     before = match self.checkpoint_before(&call.id).await? {
                         Before::Ready(snapshot) => snapshot,
                         Before::Ended(end) => return self.end_before(call.id, end).await,
                     };
                     if before.is_none() {
-                        findings.push(loss.clone());
+                        findings.extend_from_slice(&losses);
                     }
                 }
                 let shown = if findings.is_empty() {
@@ -1530,8 +1530,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         Before::Ended(end) => return self.end_before(call.id, end).await,
                     };
                 }
-                if before.is_none() && loss.is_some() && !shown.as_ref().is_some_and(tells_of_loss)
-                {
+                // An answer covers only what its question named.
+                let was_shown = |loss| {
+                    shown
+                        .as_ref()
+                        .is_some_and(|shown| shown.findings.contains(loss))
+                };
+                if before.is_none() && !losses.iter().all(was_shown) {
                     let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
                     self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
                         .await?;
@@ -1560,14 +1565,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// What a question says about files of the workspace that `command` would lose, or none when
-    /// it loses none or the user chose to go without checkpoints. A checkpoint may still bring
-    /// the files back.
-    fn loss_to_ask_about(&self, command: &str) -> Option<Finding> {
+    /// What a question says about files of the workspace that `command` would lose. Empty when it
+    /// loses none or the user chose to go without checkpoints. A checkpoint may still bring the
+    /// files back.
+    fn losses_to_ask_about(&self, command: &str) -> Vec<Finding> {
         if !self.checkpoints.asks_before_loss {
-            return None;
+            return Vec::new();
         }
-        workspace_loss(command, &self.workspace)
+        workspace_losses(command, &self.workspace)
     }
 
     /// Writes that a call did not run because the prompt ended just before it started.

@@ -106,7 +106,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         else {
             return Ok(());
         };
-        let (seq, began) = (line.seq, line.ts);
+        let began = line.ts;
         let to = RewindTo {
             target,
             kind,
@@ -119,13 +119,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
             (RewindKind::FilesAndConversation | RewindKind::Files, Some(before)) => {
                 self.wait_for_first_snapshot().await?;
+                // The record now also holds the line of the rewind itself. It adds no change to
+                // the plan, since its snapshot is the one the plan starts from.
                 let session = self.rewound_session();
-                let before_it = usize::try_from(seq).unwrap_or(usize::MAX);
-                let as_it_was = RewoundSession {
-                    lines: session.lines.get(..before_it).unwrap_or(session.lines),
-                    ..session
-                };
-                match as_it_was.plan(to, (&before, began), &self.clock).await {
+                match session.plan(to, (&before, began), &self.clock).await {
                     Ok(planned) => FilesPart::Planned(planned),
                     Err(reason) => FilesPart::Unfinished(reason),
                 }
