@@ -446,7 +446,12 @@ pub(crate) fn run_time(milliseconds: u64) -> String {
 }
 
 /// The diff's rows beside the rail, folded after the first thirty unless the view is full.
-fn diff_lines(diff: &EditDiff, view: View, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn diff_lines(
+    diff: &EditDiff,
+    view: View,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let biggest = diff
         .rows
         .iter()

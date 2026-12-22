@@ -56,7 +56,8 @@ use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
     reviewer_retired, scripts_for_review,
 };
-use crate::rewind::{RewindRefused, RewindTo, masked_failure};
+use crate::rewind::differences::FileDifferences;
+use crate::rewind::{PlannedFiles, RewindRefused, RewindTo, masked_failure};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
@@ -182,6 +183,14 @@ pub enum Event {
         /// The receipt it leaves when every path goes as planned.
         receipt: Box<Receipt>,
     },
+    /// What a rewind would change in each file, as `Command::ReadDifferences` asked, or why the
+    /// checkpoint store could not be read.
+    RewindDifferences {
+        /// The rewind.
+        to: RewindTo,
+        /// The files it would put back.
+        differences: Result<Box<FileDifferences>, CheckpointFailure>,
+    },
     /// Why a rewind that a command asked for was not done, or can't be.
     RewindRefused {
         /// The rewind.
@@ -228,6 +237,10 @@ pub enum Command {
     /// Say what a rewind would do, and do none of it. A `RewindPreview` or a `RewindRefused`
     /// answers it. It is dropped while a prompt runs.
     PreviewRewind(RewindTo),
+    /// Say what the rewind that was last previewed would change in each file, as the preview found
+    /// the workspace. A `RewindDifferences` answers it. It is dropped while a prompt runs, and
+    /// when this is not the rewind last previewed or that one touches no files.
+    ReadDifferences(RewindTo),
     /// Take the session back to an earlier line. Its `rewind_started` and `rewound` lines answer
     /// it, or a `RewindRefused`. With a prompt that was cut off waiting, that prompt first ends
     /// as a `Cancel` ends it, unless the line is not one to go back to. It is dropped while a
@@ -753,6 +766,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
     );
     let mut session = Session {
         checkpoints,
+        previewed: None,
         log: Log {
             record: parts.record,
             lines: parts.lines,
@@ -855,6 +869,8 @@ pub(crate) struct Session<C, M> {
     /// branches that a rewind or the result of a cut-off command tells of.
     names_mask: Mask,
     checkpoints: SessionCheckpoints,
+    /// The rewind that was last previewed and what it does to the files, if it touches any.
+    previewed: Option<(RewindTo, Box<PlannedFiles>)>,
     log: Log,
     id: String,
     shell: Shell,
@@ -1001,6 +1017,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     self.run_prompt(self.prompt + 1, text).await?;
                 }
                 WhileIdle::Preview(to) => self.preview_rewind(to).await?,
+                WhileIdle::Differences(to) => self.tell_differences(to).await,
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
             }
         }
@@ -1073,6 +1090,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         loop {
             match self.inbox.next_choice().await {
                 Some(WithCutOff::Preview(to)) => self.preview_rewind(to).await?,
+                Some(WithCutOff::Differences(to)) => self.tell_differences(to).await,
                 // The prompt stays as it is for a rewind that can't be done.
                 Some(WithCutOff::Choice(Choice::Rewind(to))) if !self.is_target(to).await => {}
                 Some(WithCutOff::Choice(choice)) => return Ok(Some(choice)),
@@ -2878,6 +2896,7 @@ enum WhileIdle {
     /// The next prompt's text.
     Prompt(String),
     Preview(RewindTo),
+    Differences(RewindTo),
     Rewind(RewindTo),
 }
 
@@ -2885,6 +2904,7 @@ enum WhileIdle {
 enum WithCutOff {
     Choice(Choice),
     Preview(RewindTo),
+    Differences(RewindTo),
 }
 
 /// What the person wants done with a prompt that was cut off.
@@ -3070,6 +3090,7 @@ impl Inbox {
             match self.commands.recv().await {
                 Some(Command::Message(text)) => return Some(WhileIdle::Prompt(text)),
                 Some(Command::PreviewRewind(to)) => return Some(WhileIdle::Preview(to)),
+                Some(Command::ReadDifferences(to)) => return Some(WhileIdle::Differences(to)),
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
@@ -3088,6 +3109,7 @@ impl Inbox {
                 Some(Command::Cancel) => Choice::Stop,
                 Some(Command::Rewind(to)) => Choice::Rewind(to),
                 Some(Command::PreviewRewind(to)) => return Some(WithCutOff::Preview(to)),
+                Some(Command::ReadDifferences(to)) => return Some(WithCutOff::Differences(to)),
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
                 Some(Command::Close) | None => return None,
@@ -3102,7 +3124,10 @@ impl Inbox {
         match command {
             Command::Message(text) => Some(Arrival::Message(text)),
             Command::Cancel => Some(Arrival::Cancel),
-            Command::CarryOn | Command::PreviewRewind(_) | Command::Rewind(_) => None,
+            Command::CarryOn
+            | Command::PreviewRewind(_)
+            | Command::ReadDifferences(_)
+            | Command::Rewind(_) => None,
             Command::Close => {
                 self.closing = true;
                 Some(Arrival::Cancel)
