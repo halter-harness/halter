@@ -207,15 +207,20 @@ fn prepare(
 /// path, so a command of a session in a folder above can have put one there, and this session's
 /// commands could then write whatever it points at.
 fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Outcome> {
-    match workspace.canonicalize() {
-        Ok(real) if real != workspace => Err(Outcome::CannotRun(format!(
-            "the session's workspace {} is now a link to {}: put the folder back to carry on",
-            workspace.display(),
-            real.display()
-        ))),
+    let problem = match workspace.canonicalize() {
+        Ok(real) if real == workspace => return Ok(()),
         // A missing workspace is reported when the session is opened.
-        Ok(_) | Err(_) => Ok(()),
-    }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(real) => format!(
+            "now leads to {}: put the folder back to carry on",
+            real.display()
+        ),
+        Err(error) => format!("cannot be looked at: {error}"),
+    };
+    Err(Outcome::CannotRun(format!(
+        "the session's workspace {} {problem}",
+        workspace.display()
+    )))
 }
 
 /// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names

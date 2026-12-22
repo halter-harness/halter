@@ -492,15 +492,19 @@ async fn git_still_works_inside_the_sandbox() {
 }
 
 #[tokio::test]
-async fn a_link_on_the_way_to_a_writable_folder_stops_the_next_command() {
+async fn a_link_another_session_put_on_the_way_to_a_writable_folder_stops_the_next_command() {
     let scratch = Scratch::new();
     fs::create_dir_all(scratch.path("work/build/out")).unwrap();
     fs::create_dir(scratch.path("outside/out")).unwrap();
     let mut rules = scratch.rules();
     rules.writable = vec![scratch.path("work/build/out")];
     let mut shell = scratch.sandboxed_with(&rules);
-    let swap = run(&mut shell, "mv build aside && ln -s ../outside build").await;
-    assert_eq!(exit_code(&swap), 0, "{}", swap.output);
+    let elsewhere = run(
+        &mut scratch.sandboxed(),
+        "mv build aside && ln -s ../outside build",
+    )
+    .await;
+    assert_eq!(exit_code(&elsewhere), 0, "{}", elsewhere.output);
 
     let next = run(&mut shell, "touch build/out/written").await;
 

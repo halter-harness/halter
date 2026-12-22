@@ -1,20 +1,24 @@
 //! Finds a link that a command could point somewhere else, on the way to a path.
 
 use std::collections::VecDeque;
+use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+
+use nix::unistd::AccessFlags;
 
 /// The most links followed on the way to one path, as the system's own limit.
 const MOST_LINKS: usize = 40;
 
-/// The first link on the way to `path` that a command can replace in some session. The path
-/// itself counts too. Every link is followed one step at a time, so a link that leads to
-/// another one is no way around this.
+/// The folder `path` leads to, or the first link on the way that a command can replace in some
+/// session. The path itself counts too, and so does a place that can't be looked at, since a
+/// command can close a folder to keep a link from being seen.
 ///
-/// Any folder the user owns may be the workspace of another session, so a link counts wherever
-/// it lies in one. The system's own links, such as `/tmp` on a Mac, do not count. `path` has to
-/// be absolute.
-pub(crate) fn changeable_link(path: &Path) -> Option<PathBuf> {
+/// Any folder the user can write may be the workspace of another session, so a link counts
+/// wherever it lies in one. The system's own links, such as `/tmp` on a Mac, are followed.
+/// `path` has to be absolute. The part of it that does not exist yet is kept as given.
+pub(crate) fn follow_fixed_links(path: &Path) -> Result<PathBuf, PathBuf> {
     let mut ahead: VecDeque<PathBuf> = steps(path).collect();
     let mut reached = PathBuf::from("/");
     let mut links = 0;
@@ -26,16 +30,23 @@ pub(crate) fn changeable_link(path: &Path) -> Option<PathBuf> {
             Some(Component::RootDir) => reached = PathBuf::from("/"),
             _ => {
                 let next = reached.join(&step);
-                let Ok(target) = std::fs::read_link(&next) else {
-                    reached = next;
-                    continue;
+                let target = match fs::read_link(&next) {
+                    Ok(target) => target,
+                    // Not a link, or not there.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::InvalidInput | ErrorKind::NotFound
+                        ) =>
+                    {
+                        reached = next;
+                        continue;
+                    }
+                    Err(_) => return Err(next),
                 };
-                if is_the_users(&reached) {
-                    return Some(next);
-                }
                 links += 1;
-                if links > MOST_LINKS {
-                    return None;
+                if can_be_changed(&reached) || links > MOST_LINKS {
+                    return Err(next);
                 }
                 for step in steps(&target).rev() {
                     ahead.push_front(step);
@@ -43,15 +54,17 @@ pub(crate) fn changeable_link(path: &Path) -> Option<PathBuf> {
             }
         }
     }
-    None
+    Ok(reached)
 }
 
-/// Whether the user can put another link in `folder`. The top folder never counts, since it
-/// belongs to root and Halter can run as root in a container.
-fn is_the_users(folder: &Path) -> bool {
+/// Whether the user, or a command of theirs, can put another link in `folder`. The top folder
+/// never counts, since Halter can run as root in a container.
+fn can_be_changed(folder: &Path) -> bool {
+    let is_owned = || {
+        fs::metadata(folder).is_ok_and(|metadata| metadata.uid() == nix::unistd::geteuid().as_raw())
+    };
     folder != Path::new("/")
-        && std::fs::metadata(folder)
-            .is_ok_and(|metadata| metadata.uid() == nix::unistd::geteuid().as_raw())
+        && (nix::unistd::access(folder, AccessFlags::W_OK).is_ok() || is_owned())
 }
 
 /// Each part of `path` on its own.
@@ -62,17 +75,17 @@ fn steps(path: &Path) -> impl DoubleEndedIterator<Item = PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::os::unix::fs::symlink;
 
     use super::*;
 
     #[test]
-    fn a_link_in_a_folder_of_the_users_is_found_and_the_systems_own_are_not() {
+    fn a_link_in_a_folder_the_user_can_write_is_named_and_the_systems_own_are_followed() {
         let scratch =
             std::env::temp_dir().join(format!("halter-changeable-link-{}", std::process::id()));
         fs::create_dir_all(scratch.join("work/real")).unwrap();
         fs::create_dir_all(scratch.join("outside/deep")).unwrap();
+        fs::write(scratch.join("file"), "").unwrap();
         let scratch = scratch.canonicalize().unwrap();
         let work = scratch.join("work");
         symlink(scratch.join("outside"), work.join("data")).unwrap();
@@ -81,18 +94,29 @@ mod tests {
             work.join("data"),
             work.join("data/deep/new"),
             work.join("real/../data"),
-            work.join("real/new"),
-            // Links on a Mac, and on most Linux systems.
-            PathBuf::from("/tmp/halter-new"),
-            PathBuf::from("/bin/halter-new"),
+            work.join("real/new/deeper"),
+            // A path through a file can't be looked at.
+            scratch.join("file/new"),
         ]
-        .map(|path| changeable_link(&path));
+        .map(|path| follow_fixed_links(&path));
+        // A link on a Mac, and on most Linux systems.
+        let of_the_system = ["/tmp", "/bin"]
+            .map(|name| (follow_fixed_links(Path::new(name)), fs::canonicalize(name)));
 
         fs::remove_dir_all(&scratch).unwrap();
-        let link = Some(work.join("data"));
+        let link = Err(work.join("data"));
         assert_eq!(
             answers,
-            [link.clone(), link.clone(), link, None, None, None]
+            [
+                link.clone(),
+                link.clone(),
+                link,
+                Ok(work.join("real/new/deeper")),
+                Err(scratch.join("file/new")),
+            ]
         );
+        for (followed, real) in of_the_system {
+            assert_eq!(followed.unwrap(), real.unwrap());
+        }
     }
 }

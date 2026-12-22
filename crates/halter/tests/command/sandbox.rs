@@ -272,7 +272,7 @@ fn a_session_whose_workspace_became_a_link_is_not_resumed() {
 
     assert_eq!(resumed.status.code(), Some(2));
     let error = last_error_line(&resumed);
-    assert!(error.contains("is now a link to"), "{error}");
+    assert!(error.contains("now leads to"), "{error}");
 }
 
 #[test]

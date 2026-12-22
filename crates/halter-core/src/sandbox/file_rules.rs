@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::policy::{Policy, PolicyRule};
-use crate::sandbox::changeable_link::changeable_link;
+use crate::sandbox::changeable_link::follow_fixed_links;
 use crate::sandbox::hidden_paths::built_in_hidden;
 use crate::sandbox::stand_in::is_left_stand_in;
 
@@ -116,12 +116,12 @@ pub enum FileRulesError {
         /// The link.
         path: PathBuf,
     },
-    /// A writable folder of the policy is reached through a link in a folder of the user's.
+    /// A writable folder of the policy is reached through a link in a folder the user can write.
     /// Such a folder can be the workspace of another session, whose commands could swap the
     /// link, and this session's commands could then write whatever the new link points at.
     #[error(
-        "the writable folder {path} goes through the link {link}, which a command can change; \
-         name the folder it leads to in the policy instead"
+        "the writable folder {path} goes through {link}, which is a link a command can change or \
+         can't be looked at; name the real folder in the policy"
     )]
     LinkInWritablePath {
         /// The folder, as the policy names it.
@@ -179,8 +179,7 @@ impl FileRules {
         workspace_access: WorkspaceAccess,
     ) -> Result<FileRules, FileRulesError> {
         let paths = &resolved_paths(given);
-        let mut extras: Vec<PathBuf> = policy.writable.iter().map(|path| resolved(path)).collect();
-        check_no_links_to_writable(policy)?;
+        let mut extras = extra_writable(policy)?;
         let protected = match workspace_access {
             WorkspaceAccess::Writable => protected_paths(&paths.workspace, &policy.frozen),
             WorkspaceAccess::ReadOnly => {
@@ -303,17 +302,24 @@ impl FileRules {
     }
 }
 
-/// Fails when a writable folder of the policy goes through a link that a command can change.
-fn check_no_links_to_writable(policy: &PolicyPaths) -> Result<(), FileRulesError> {
+/// The policy's writable folders, with links followed. Fails when one goes through a link that a
+/// command can change.
+fn extra_writable(policy: &PolicyPaths) -> Result<Vec<PathBuf>, FileRulesError> {
+    let mut folders = Vec::new();
     for path in &policy.writable {
-        if let Some(link) = changeable_link(path) {
-            return Err(FileRulesError::LinkInWritablePath {
-                path: path.clone(),
-                link,
-            });
+        let through = |link| FileRulesError::LinkInWritablePath {
+            path: path.clone(),
+            link,
+        };
+        let followed = follow_fixed_links(path).map_err(through)?;
+        // A Mac takes `Work` for `work`, and every other path is compared by its name on disk.
+        let on_disk = resolved(&followed);
+        if !on_disk.as_os_str().eq_ignore_ascii_case(&followed) {
+            return Err(through(followed));
         }
+        folders.push(on_disk);
     }
-    Ok(())
+    Ok(folders)
 }
 
 /// `given` with every path resolved.

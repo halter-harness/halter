@@ -100,6 +100,20 @@ async fn a_writable_folder_cannot_become_a_link_to_another_folder() {
 }
 
 #[tokio::test]
+async fn a_folder_above_a_writable_one_cannot_become_a_link() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("work/build/out")).unwrap();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("work/build/out")];
+    let mut shell = scratch.sandboxed_with(&rules);
+    let swap = run(&mut shell, &swap_for_a_link(&scratch, "work/build")).await;
+    assert!(swap.output.contains("swap ended"), "{}", swap.output);
+    assert!(!scratch.path("work/build").is_symlink(), "{}", swap.output);
+    let write = run(&mut shell, "touch build/new build/out/new").await;
+    assert_eq!(exit_code(&write), 0, "{}", write.output);
+}
+
+#[tokio::test]
 async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
     let scratch = Scratch::new();
     fs::create_dir(scratch.path("work/config")).unwrap();
@@ -107,12 +121,14 @@ async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
     let mut rules = scratch.rules();
     rules.hidden.push(scratch.path("work/config/secret.txt"));
     let mut shell = scratch.sandboxed_with(&rules);
-    let run = run(
-        &mut shell,
+    // The second command gets mounts of its own.
+    for command in [
         "mv config moved; cat moved/secret.txt config/secret.txt",
-    )
-    .await;
-    assert!(!run.output.contains(SECRET), "{}", run.output);
+        "cat moved/secret.txt",
+    ] {
+        let run = run(&mut shell, command).await;
+        assert!(!run.output.contains(SECRET), "{command}: {}", run.output);
+    }
 }
 
 #[tokio::test]

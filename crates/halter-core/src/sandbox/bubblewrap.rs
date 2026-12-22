@@ -264,22 +264,30 @@ impl Bubblewrap {
         refuse_bare_repository(&self.rules.workspace)
     }
 
-    /// Fails while a folder commands may use leads somewhere else than at the session's start.
-    /// bubblewrap follows links for every command anew, and a folder on the way to one of these
-    /// can lie in another writable folder, where a command can put a link in its place.
+    /// Fails while a folder commands may use leads somewhere else than at the session's start,
+    /// or can't be looked at. bubblewrap follows links for every command anew, and a session in
+    /// a folder above can have put a link on the way.
+    ///
+    /// A session that does so between this look and bubblewrap's is not caught.
     fn refuse_moved_folders(&self) -> Result<(), String> {
         let folders = self.rules.all_writable();
         for folder in folders.chain([self.rules.workspace.as_path()]) {
-            // bubblewrap itself says so when one is missing.
-            if let Ok(real) = folder.canonicalize()
-                && real != folder
-            {
-                return Err(format!(
-                    "{} now leads to {}: a command may have put a link there, so no command runs \
-                     until the folder is back in its place",
-                    folder.display(),
-                    real.display()
-                ));
+            match folder.canonicalize() {
+                Ok(real) if real == folder => {}
+                Ok(real) => {
+                    return Err(format!(
+                        "{} now leads to {}: a command may have put a link there, so no command \
+                         runs until the folder is back in its place",
+                        folder.display(),
+                        real.display()
+                    ));
+                }
+                // bubblewrap itself says so when one is missing.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                // bubblewrap can get past a folder that nobody may search, as root in there.
+                Err(error) => {
+                    return Err(format!("{} cannot be looked at: {error}", folder.display()));
+                }
             }
         }
         Ok(())
@@ -287,7 +295,6 @@ impl Bubblewrap {
 
     /// The isolation flags and the mounts, with what the blocked paths will leave.
     fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
-        self.refuse_moved_folders()?;
         let cannot_lock =
             |error: io::Error| format!("the lock on the workspace cannot be taken: {error}");
         let held = self
@@ -296,6 +303,7 @@ impl Bubblewrap {
             .map(StandInLock::hold)
             .transpose()
             .map_err(cannot_lock)?;
+        self.refuse_moved_folders()?;
         let mounts = mounts(&self.rules);
         let leftovers: Vec<PathBuf> = mounts
             .iter()
@@ -431,6 +439,14 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
     for path in &rules.protected {
         mounts.extend(protected_mounts(rules, path));
     }
+    for path in rules
+        .hidden
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(rules.all_writable())
+    {
+        mounts.extend(pins_above(rules, path));
+    }
     // Sorting by the number of parts puts a parent first, and keeps the order above between
     // paths of the same depth. The same folder may come twice, such as a pin shared by two
     // protected paths; binding it twice does no harm.
@@ -444,6 +460,29 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
         .protected
         .iter()
         .any(|protected| path.starts_with(protected))
+}
+
+/// The pins on the folders between `path` and the writable folder it lies in, if it lies in one.
+/// Each command's mounts go by name, so with one of these folders moved aside a hidden path
+/// would show under its new name, and a link in its place would lead a writable one elsewhere.
+fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
+    path.ancestors()
+        .skip(1)
+        .filter(|folder| {
+            rules
+                .all_writable()
+                .any(|writable| folder.starts_with(writable) && *folder != writable)
+        })
+        // A pin is writable, so there is none where the folder is closed.
+        .filter(|folder| {
+            let is_read_only = rules.workspace_access == WorkspaceAccess::ReadOnly
+                && folder.starts_with(&rules.workspace);
+            let is_hidden = rules.hidden.iter().any(|hidden| folder.starts_with(hidden));
+            !is_read_only && !is_hidden && !is_protected(rules, folder)
+        })
+        .filter(|folder| folder.is_dir())
+        .map(|folder| Mount::Pinned(folder.to_owned()))
+        .collect()
 }
 
 /// The mounts that keep one protected path read-only: every folder on the way is pinned, and
@@ -531,7 +570,8 @@ mod tests {
             let path = std::env::temp_dir()
                 .join(format!("halter-bubblewrap-{}-{name}", std::process::id()));
             fs::create_dir_all(&path).unwrap();
-            Scratch(path)
+            // A Mac's temporary folder is reached through a link.
+            Scratch(path.canonicalize().unwrap())
         }
     }
 
