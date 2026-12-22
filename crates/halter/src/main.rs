@@ -70,6 +70,19 @@ struct Cli {
 /// one for the mouse.
 #[derive(Args)]
 struct OpenArgs {
+    /// Open an earlier session again, by its id. With no id, pick one from a list of the
+    /// workspace's sessions. The profile, the sandbox and the workspace stay the session's own
+    #[arg(
+        long,
+        value_name = "SESSION",
+        num_args = 0..=1,
+        conflicts_with_all = ["profile", "model", "base_url", "sandbox", "read_only"]
+    )]
+    #[expect(
+        clippy::option_option,
+        reason = "clap tells a missing flag, a bare flag and a flag with a value apart this way"
+    )]
+    resume: Option<Option<String>>,
     /// The profile to use [default: `$HALTER_HOME/profile.toml`, or `~/.halter/profile.toml`]
     #[arg(long, value_name = "FILE")]
     profile: Option<PathBuf>,
@@ -79,7 +92,7 @@ struct OpenArgs {
     /// Replace the profile's endpoint.
     #[arg(long, value_name = "URL")]
     base_url: Option<String>,
-    /// Where the tools work.
+    /// Where the tools work. With `--resume`, whose sessions are listed
     #[arg(long, value_name = "DIR", default_value = ".")]
     workspace: PathBuf,
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]

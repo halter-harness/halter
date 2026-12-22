@@ -243,6 +243,8 @@ pub(crate) mod marks {
     pub(crate) const METER: &str = "━";
     /// Half a cell of the context bar, its left half lit.
     pub(crate) const METER_HALF: &str = "╸";
+    /// The row of a full-screen list that the send key opens.
+    pub(crate) const CHOSEN: &str = "❯";
 }
 
 #[cfg(test)]

@@ -23,7 +23,10 @@ mod reply_text;
 #[cfg(test)]
 mod sample;
 mod screen;
+#[cfg(test)]
+mod screen_fixture;
 mod selection;
+mod session_picker;
 mod settings;
 mod short_id;
 mod slash_command;
@@ -36,13 +39,21 @@ mod theme;
 use std::io::{IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open as open_session};
+use halter_core::event::Line;
+use halter_core::profile::Profile;
+use halter_core::resume::reopen;
+use halter_core::session::{
+    Command, Event, OpenSessionHandle, SessionError, SessionSetup, open as open_session,
+};
+use halter_core::session_list::{SessionList, sessions_of};
+use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -54,6 +65,7 @@ use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
+use crate::resume::{ReadyToResume, get_ready};
 use crate::run::{profile, utc_day};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 
@@ -66,6 +78,7 @@ use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
+use crate::ui::session_picker::Picker;
 use crate::ui::state::{Action, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
@@ -84,13 +97,251 @@ pub(crate) fn open(args: OpenArgs) -> Outcome {
     }
 }
 
-fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
+fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
     check_terminal(
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         std::env::var_os("TERM")
             .as_deref()
             .and_then(|term| term.to_str()),
     )?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
+    match args.resume.take() {
+        None => show(ready_new(args)?, None, runtime),
+        Some(Some(session_id)) => show(ready_again(args, &session_id)?, None, runtime),
+        Some(None) => match pick_session(&args, &runtime)? {
+            (Some(session_id), taken) => {
+                show(ready_again(args, &session_id)?, Some(taken), runtime)
+            }
+            (None, _) => Ok(Outcome::Shown("no session opened".to_owned())),
+        },
+    }
+}
+
+/// A session ready to start, with what the screen says about it.
+struct Opening {
+    /// Starts the session. It is called inside the async runtime.
+    start: Box<dyn FnOnce() -> Result<OpenSessionHandle, SessionError>>,
+    /// What the header and the start table say.
+    facts: Facts,
+    /// Warnings found before the session started, which the screen shows first.
+    start_notices: Vec<String>,
+    /// The record so far of a session opened again, and empty for a new one.
+    earlier: Vec<Line>,
+    /// The sessions folder, when it is not the default one.
+    session_dir: Option<PathBuf>,
+    /// Who gets the mouse.
+    mouse: Mouse,
+}
+
+/// What a screen before the session's found out and took hold of, which the session's screen
+/// goes on with.
+struct Taken {
+    /// The signals, listened to since before that screen, so none goes unheard between the two.
+    signals: Signals,
+    /// What the terminal can show.
+    looks: Looks,
+}
+
+/// What the terminal can show, and its background.
+#[derive(Debug, Clone, Copy)]
+struct Looks {
+    colour_support: ColourSupport,
+    glyphs: Glyphs,
+    background: Shade,
+}
+
+impl Looks {
+    /// Reads what the environment says of the terminal and asks the terminal for its
+    /// background, which leaves raw mode on for the screen to be taken over at once.
+    fn ask() -> Looks {
+        let variable = |name| std::env::var(name).ok();
+        let colour_support = ColourSupport::from_environment(
+            variable("NO_COLOR").as_deref(),
+            variable("COLORTERM").as_deref(),
+            variable("TERM").as_deref(),
+        );
+        let glyphs = Glyphs::from_locale(
+            variable("LC_ALL").as_deref(),
+            variable("LC_CTYPE").as_deref(),
+            variable("LANG").as_deref(),
+        );
+        // Asked for whatever the theme, so a later /theme auto has the answer. The screen's
+        // other settings, the mouse above all, come after, so nothing else is reported
+        // meanwhile.
+        let background = match colour_support {
+            ColourSupport::Full => terminal::ask_background(BACKGROUND_WAIT),
+            ColourSupport::Sixteen | ColourSupport::None => Shade::default(),
+        };
+        Looks {
+            colour_support,
+            glyphs,
+            background,
+        }
+    }
+}
+
+/// Lets the user pick one of the workspace's sessions on a full-screen list, and gives the
+/// terminal back. Returns the session's id, or none when they left without picking one or a
+/// signal closed the list. Fails when there is no session to pick.
+fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, Taken), Outcome> {
+    let workspace = absolute_workspace(&args.workspace);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let folder = with_home_as_tilde(&workspace, home.as_deref());
+    let sessions_folder = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let list = sessions_of(&sessions_folder, &workspace).map_err(|error| {
+        Outcome::CannotRun(format!(
+            "cannot list the sessions in {}: {error}",
+            sessions_folder.display()
+        ))
+    })?;
+    if list.sessions.is_empty() {
+        return Err(Outcome::CannotRun(no_sessions(&folder, &list)));
+    }
+    let mut list = Picker::new(list, folder);
+    let (settings, _) = match ui_settings_path() {
+        Ok(path) => settings::read(&path),
+        Err(_) => (settings::Settings::default(), None),
+    };
+    runtime.block_on(async move {
+        let mut signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
+        let looks = Looks::ask();
+        let mut screen = take_the_screen(Mouse::LeftToTerminal)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let mut picking = tokio::task::spawn_blocking(move || {
+            let look = session_picker::Look {
+                theme: looks
+                    .colour_support
+                    .colours(settings.theme.unwrap_or_default(), looks.background),
+                glyphs: looks.glyphs,
+                keys: key_names::this_machine(),
+                time_zone: jiff::tz::TimeZone::system(),
+            };
+            let picked = list.run(&mut screen, &look, &SystemClock, &stopped);
+            // Skipped as for the session's screen: dropping it prints when the terminal has
+            // gone, and `give_back` shows the cursor.
+            std::mem::forget(screen);
+            terminal::give_back();
+            picked
+        });
+        let picked = loop {
+            tokio::select! {
+                picked = &mut picking => break picked,
+                request = signals.next() => match request {
+                    Request::Cancel => stop.store(true, Ordering::Relaxed),
+                    // The list can wait for ever on a terminal that has stopped reading.
+                    Request::ExitAtOnce => {
+                        terminal::give_back_at_once("no session opened");
+                        std::process::exit(CANCELLED.into());
+                    }
+                },
+            }
+        };
+        match picked {
+            Ok(Ok(session_id)) => Ok((session_id, Taken { signals, looks })),
+            Ok(Err(error)) => Err(Outcome::Shown(format!(
+                "no session opened, since the terminal could no longer be used: {error}"
+            ))),
+            Err(_) => Err(Outcome::Bug(
+                "the session list's thread panicked".to_owned(),
+            )),
+        }
+    })
+}
+
+/// Why there is no session to pick in `folder`.
+fn no_sessions(folder: &str, list: &SessionList) -> String {
+    match list.unreadable {
+        0 => format!("there is no earlier session in {folder}; halter starts one"),
+        1 => format!("the one earlier session in {folder} can't be read by this Halter"),
+        more => {
+            format!("none of the {more} earlier sessions in {folder} can be read by this Halter")
+        }
+    }
+}
+
+/// The workspace with its links followed, as a session's first line has it. One that can't be
+/// followed stays as given, and starting the session then says what is wrong with it.
+fn absolute_workspace(workspace: &Path) -> PathBuf {
+    workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf())
+}
+
+/// Takes the terminal over for a screen, or says why it can't.
+fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
+    terminal::take_over(mouse)
+        .map_err(|error| Outcome::CannotRun(format!("cannot set up the terminal: {error}")))
+}
+
+/// Gets the earlier session `session_id` ready to open again, with its record so far.
+fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
+    let sessions_folder = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let ReadyToResume {
+        stopped,
+        setup,
+        model,
+        reviewer,
+    } = get_ready(
+        &sessions_folder,
+        session_id,
+        &args.grant,
+        args.when_asked,
+        Answering::AtTheTerminal,
+        &args.caps,
+    )?;
+    let manifest = stopped.manifest();
+    let mut start_notices = reviewer_warnings(reviewer.as_ref(), &manifest.profile.model.id);
+    if let Some(sandbox) = &setup.os_sandbox {
+        start_notices.extend(grant_warning(sandbox.grants()));
+    }
+    let facts = facts(
+        &manifest.profile,
+        "the session's own".to_owned(),
+        Path::new(&manifest.workspace),
+        session_id,
+        args.session_dir.as_deref(),
+    );
+    let earlier = stopped.lines().to_vec();
+    Ok(Opening {
+        start: Box::new(move || reopen(stopped, setup, model, reviewer)),
+        facts,
+        start_notices,
+        earlier,
+        session_dir: args.session_dir,
+        mouse: mouse(args.no_mouse),
+    })
+}
+
+/// What the screen says about a session of `profile`, which came from the file `profile_from`,
+/// in `workspace`.
+fn facts(
+    profile: &Profile,
+    profile_from: String,
+    workspace: &Path,
+    session_id: &str,
+    session_dir: Option<&Path>,
+) -> Facts {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    Facts {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        model: profile.model.id.clone(),
+        profile: profile_from,
+        folder: with_home_as_tilde(workspace, home.as_deref()),
+        workspace: workspace.to_path_buf(),
+        branch: git_branch::branch(workspace),
+        session_id: session_id.to_owned(),
+        meter_command: meter_command(session_id, session_dir),
+        window_known: profile.model.window_tokens.is_some(),
+        prices_known: profile.price_usd_per_million_tokens.is_some(),
+    }
+}
+
+/// Gets a new session ready to start.
+fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     let profile_file = profile_path(args.profile).map_err(Outcome::CannotRun)?;
     let now = SystemClock.now();
     let (profile, profile_defaults) = profile(
@@ -102,7 +353,7 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     )?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
+    let workspace = absolute_workspace(&args.workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
@@ -137,26 +388,20 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
     if let Some(sandbox) = &os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }
-    let mouse = mouse(args.no_mouse);
-    let facts = Facts {
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        model: profile.model.id.clone(),
-        profile: with_home_as_tilde(&profile_file, home.as_deref()),
-        folder: with_home_as_tilde(&workspace, home.as_deref()),
-        workspace: workspace.clone(),
-        branch: git_branch::branch(&workspace),
-        session_id: session_id.clone(),
-        meter_command: meter_command(&session_id, session_dir.as_deref()),
-        window_known: profile.model.window_tokens.is_some(),
-        prices_known: profile.price_usd_per_million_tokens.is_some(),
-    };
+    let facts = facts(
+        &profile,
+        with_home_as_tilde(&profile_file, home.as_deref()),
+        &workspace,
+        &session_id,
+        session_dir.as_deref(),
+    );
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
         workspace,
         sessions_dir: sessions_folder,
         halter: build_info(),
-        session_id: session_id.clone(),
+        session_id,
         clock: SystemClock,
         profile_defaults,
         sandbox,
@@ -167,17 +412,46 @@ fn try_open(args: OpenArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
+    Ok(Opening {
+        start: Box::new(move || open_session(setup, model, reviewer)),
+        facts,
+        start_notices,
+        earlier: Vec::new(),
+        session_dir,
+        mouse: mouse(args.no_mouse),
+    })
+}
+
+/// Starts the session and shows it until it has ended. `taken` is what a screen before this
+/// one took hold of, when there was one.
+fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outcome, Outcome> {
+    let Opening {
+        start,
+        facts,
+        start_notices,
+        earlier,
+        session_dir,
+        mouse,
+    } = opening;
+    let session_id = facts.session_id.clone();
     let resume_command = resume_command(&session_id, session_dir.as_deref());
     let temp_of = session_id.clone();
     let print = move |state: &State| print_conversation(state, &session_id, &resume_command);
     let outcome = runtime.block_on(async move {
-        let signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
-        let handle = open_session(setup, model, reviewer).map_err(Outcome::from)?;
-        Ok::<_, Outcome>(run_both(handle, signals, facts, start_notices, mouse, print).await)
+        let (signals, looks) = match taken {
+            Some(Taken { signals, looks }) => (signals, Some(looks)),
+            None => (
+                Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?,
+                None,
+            ),
+        };
+        let handle = start().map_err(Outcome::from)?;
+        let looks = looks.unwrap_or_else(Looks::ask);
+        let first = First {
+            notices: start_notices,
+            earlier,
+        };
+        Ok::<_, Outcome>(run_both(handle, signals, facts, first, looks, mouse, print).await)
     });
     runtime.shutdown_background();
     remove_session_temp(&temp_of);
@@ -398,6 +672,14 @@ fn handover(
     }
 }
 
+/// What the screen shows before anything the session does.
+struct First {
+    /// Warnings found before the session started.
+    notices: Vec<String>,
+    /// The record so far of a session opened again.
+    earlier: Vec<Line>,
+}
+
 /// Runs the screen on a thread of its own and the session on this one, until the session has
 /// ended, then gives the terminal back and hands what the screen showed last to `print`.
 /// Returns Halter's outcome.
@@ -409,30 +691,14 @@ async fn run_both(
     mut handle: OpenSessionHandle,
     mut signals: Signals,
     facts: Facts,
-    start_notices: Vec<String>,
+    first: First,
+    looks: Looks,
     mouse: Mouse,
     print: impl FnOnce(&State) + Send + 'static,
 ) -> Outcome {
-    let variable = |name| std::env::var(name).ok();
-    let colour_support = ColourSupport::from_environment(
-        variable("NO_COLOR").as_deref(),
-        variable("COLORTERM").as_deref(),
-        variable("TERM").as_deref(),
-    );
-    let glyphs = Glyphs::from_locale(
-        variable("LC_ALL").as_deref(),
-        variable("LC_CTYPE").as_deref(),
-        variable("LANG").as_deref(),
-    );
-    // Asked for whatever the theme, so a later /theme auto has the answer. The screen's other
-    // settings, the mouse above all, come after, so nothing else is reported meanwhile.
-    let background = match colour_support {
-        ColourSupport::Full => terminal::ask_background(BACKGROUND_WAIT),
-        ColourSupport::Sixteen | ColourSupport::None => Shade::default(),
-    };
-    let mut screen = match terminal::take_over(mouse) {
+    let mut screen = match take_the_screen(mouse) {
         Ok(screen) => screen,
-        Err(error) => return Outcome::CannotRun(format!("cannot set up the terminal: {error}")),
+        Err(outcome) => return outcome,
     };
     let (events, screen_events) = std_mpsc::channel::<Event>();
     let (screen_actions, mut actions) = mpsc::channel::<Action>(16);
@@ -447,10 +713,11 @@ async fn run_both(
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
-        state.add_notices(start_notices);
-        state.colour_support = colour_support;
-        state.background = background;
-        state.glyphs = glyphs;
+        state.show_earlier(&first.earlier);
+        state.add_notices(first.notices);
+        state.colour_support = looks.colour_support;
+        state.background = looks.background;
+        state.glyphs = looks.glyphs;
         state.clicks = mouse == Mouse::Taken;
         let ran = driver::run_screen(
             &mut screen,
