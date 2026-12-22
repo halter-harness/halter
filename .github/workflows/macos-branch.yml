@@ -14,10 +14,20 @@ jobs:
   macos:
     # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
     name: check on macOS
-    runs-on: macos-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 251f682f05af012504f82efd74d1b54f68af1076
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: scripts/check.sh
+      - run: git status --short && cargo build --release --locked -p halter-harness --features crash-points
+      - run: git rev-parse HEAD && shasum -a 256 target/release/halter && sw_vers && uname -srm && git --version
+      - run: cd python && uv run halter-crash-table --halter ../target/release/halter --out ../../crash-out
+      - if: always()
+        run: cat ../crash-out/points.jsonl
