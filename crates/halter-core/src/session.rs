@@ -19,7 +19,8 @@ use crate::approval::{
 use crate::boundary::Boundary;
 use crate::call_gate::{
     CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER,
-    REFUSED_SCRIPTS_UNREAD, REFUSED_WITH_NOBODY_TO_ASK, findings_text, refusal, scripts_changed,
+    REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_WITH_NOBODY_TO_ASK, findings_text,
+    refusal, scripts_changed,
 };
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoints::CheckpointFailure;
@@ -53,7 +54,7 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
 use crate::session_boundary::session_boundary;
-use crate::session_checkpoints::{CheckpointSetup, CheckpointStore, SessionCheckpoints};
+use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
 use crate::sha256::sha256_hex;
 use crate::tool::edit::EditInput;
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
@@ -63,6 +64,7 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
 use crate::when_asked::WhenAsked;
+use crate::workspace_loss::workspace_losses;
 
 /// How long the snapshot after a call may take when the prompt's time is over or nearly so. A
 /// command that ran out of time is one a user may well want undone.
@@ -499,7 +501,7 @@ fn create<C: Clock, M>(
         finish_check,
         asks_about_hosts: mode == Mode::Interactive,
         started: first_line.ts,
-        checkpoint_store: setup.checkpoints.into_store(),
+        checkpoints: setup.checkpoints,
     };
     Ok((parts, first_line))
 }
@@ -608,8 +610,9 @@ pub(crate) struct Parts<C, M> {
     pub(crate) asks_about_hosts: bool,
     /// When line 0 was written.
     pub(crate) started: Timestamp,
-    /// The store that snapshots of the workspace go to, or none when none are taken.
-    pub(crate) checkpoint_store: Option<CheckpointStore>,
+    /// Whether snapshots of the workspace are taken, or none when the record has no place for
+    /// them.
+    pub(crate) checkpoints: CheckpointSetup,
 }
 
 /// A session's reviewer and what it is told a command can reach: the sandbox's hosts, or none
@@ -670,7 +673,7 @@ where
     let outputs = OutputFolder::new(parts.record.folder(), OutputLimits::DEFAULT);
     let last_prompt = last_prompt_number(&parts.lines);
     let checkpoints = SessionCheckpoints::start(
-        parts.checkpoint_store,
+        parts.checkpoints,
         parts.id.clone(),
         &parts.clock,
         events.clone(),
@@ -1388,32 +1391,64 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 grants,
             } => {
                 let cut_off = cut_off_commands(&self.log.lines);
-                let shown = match self.gate.check(&command, &grants, &cut_off) {
-                    GateStep::Run => None,
+                let mut findings = match self.gate.check(&command, &grants, &cut_off) {
+                    GateStep::Run => Vec::new(),
+                    GateStep::Ask(findings) => findings,
                     GateStep::Refuse(text) => {
                         self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
                             .await?;
                         return Ok(None);
                     }
-                    GateStep::Ask(_) if let Some(shown) = allowed => Some(shown),
-                    GateStep::Ask(findings) => {
-                        match self.ask(&call.id, &input, &command, findings).await? {
-                            Answer::Allowed(shown) => Some(shown),
-                            Answer::Refused(ends) => return Ok(ends),
-                        }
+                };
+                // Whether a command that loses files can be undone is known once the snapshot
+                // before it was tried.
+                let mut before = None;
+                let losses = self.losses_to_ask_about(&command);
+                if !losses.is_empty() {
+                    before = match self.checkpoint_before(&call.id).await? {
+                        Before::Ready(snapshot) => snapshot,
+                        Before::Ended(end) => return self.end_before(call.id, end).await,
+                    };
+                    if before.is_none() {
+                        findings.extend_from_slice(&losses);
+                    }
+                }
+                let shown = if findings.is_empty() {
+                    None
+                } else if let Some(shown) = allowed {
+                    Some(shown)
+                } else {
+                    // The files may change while the question is open.
+                    before = None;
+                    match self.ask(&call.id, &input, &command, findings).await? {
+                        Answer::Allowed(shown) => Some(shown),
+                        Answer::Refused(ends) => return Ok(ends),
                     }
                 };
-                let before = match self.checkpoint_before(&call.id).await? {
-                    Before::Ready(snapshot) => snapshot,
-                    Before::Ended(end) => {
-                        self.write(not_run(call.id)).await?;
-                        return Ok(Some(end));
-                    }
+                if before.is_none() {
+                    before = match self.checkpoint_before(&call.id).await? {
+                        Before::Ready(snapshot) => snapshot,
+                        Before::Ended(end) => return self.end_before(call.id, end).await,
+                    };
+                }
+                // An answer covers only what its question named.
+                let was_shown = |loss| {
+                    shown
+                        .as_ref()
+                        .is_some_and(|shown| shown.findings.contains(loss))
                 };
+                if before.is_none() && !losses.iter().all(was_shown) {
+                    let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
+                    self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
+                        .await?;
+                    return Ok(None);
+                }
                 // An answer covers the script files as the question showed them, so each is
                 // read again just before the call starts.
                 if let Some(shown) = shown
-                    && let Some(text) = self.scripts_not_as_shown(&command, &shown).await
+                    && let Some(text) = self
+                        .scripts_not_as_shown(&command, &shown.script_files)
+                        .await
                 {
                     self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
                         .await?;
@@ -1431,6 +1466,26 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// What a question says about files of the workspace that `command` would lose. Empty when it
+    /// loses none or the user chose to go without checkpoints. A checkpoint may still bring the
+    /// files back.
+    fn losses_to_ask_about(&self, command: &str) -> Vec<Finding> {
+        if !self.checkpoints.asks_before_loss {
+            return Vec::new();
+        }
+        workspace_losses(command, &self.workspace)
+    }
+
+    /// Writes that a call did not run because the prompt ended just before it started.
+    async fn end_before(
+        &mut self,
+        call_id: String,
+        end: EndReason,
+    ) -> Result<Option<EndReason>, SessionError> {
+        self.write(not_run(call_id)).await?;
+        Ok(Some(end))
+    }
+
     /// What became of the question a call was `asked` before a resume, or none when it was asked
     /// nothing. A refused call gets its result here.
     async fn answer_from_before(
@@ -1441,7 +1496,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         loop {
             match asked {
                 Asked::Nothing => return Ok(None),
-                Asked::Allowed { script_files } => return Ok(Some(Answer::Allowed(script_files))),
+                Asked::Allowed(shown) => return Ok(Some(Answer::Allowed(shown))),
                 Asked::Refused {
                     findings,
                     decided_by,
@@ -1552,7 +1607,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         let waited = self.since(asked_at);
         self.leave_out_of_prompt_time(waited);
-        self.decide(call_id, &findings, script_files, decided, waited)
+        self.decide(call_id, findings, script_files, decided, waited)
             .await
     }
 
@@ -1766,7 +1821,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
         .await?;
         Ok(match decision {
-            Decision::Allowed => Asked::Allowed { script_files },
+            Decision::Allowed => Asked::Allowed(Shown {
+                findings,
+                script_files,
+            }),
             Decision::Refused => Asked::Refused {
                 findings,
                 decided_by,
@@ -1779,7 +1837,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn decide(
         &mut self,
         call_id: &str,
-        findings: &[Finding],
+        findings: Vec<Finding>,
         script_files: Vec<ScriptFile>,
         (decision, decided_by): (Decision, DecidedBy),
         waited: Duration,
@@ -1792,10 +1850,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
         .await?;
         match decision {
-            Decision::Allowed => Ok(Answer::Allowed(script_files)),
+            Decision::Allowed => Ok(Answer::Allowed(Shown {
+                findings,
+                script_files,
+            })),
             Decision::Refused => {
                 let ends = self
-                    .write_refusal(call_id.to_owned(), findings, decided_by)
+                    .write_refusal(call_id.to_owned(), &findings, decided_by)
                     .await?;
                 Ok(Answer::Refused(ends))
             }
@@ -2069,10 +2130,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         let before = match self.checkpoint_before(&call_id).await? {
             Before::Ready(snapshot) => snapshot,
-            Before::Ended(end) => {
-                self.write(not_run(call_id)).await?;
-                return Ok(Some(end));
-            }
+            Before::Ended(end) => return self.end_before(call_id, end).await,
         };
         let hashes = Some((before_sha256.clone(), after_sha256.clone()));
         self.write(started(&call_id, name, input, hashes, before))
@@ -2651,7 +2709,7 @@ pub(crate) enum Asked {
     Nothing,
     /// Allowed: the call runs unless a refuse rule now stops it, or a script file the question
     /// showed is no longer as it was.
-    Allowed { script_files: Vec<ScriptFile> },
+    Allowed(Shown),
     /// Refused, with no result yet.
     Refused {
         findings: Vec<Finding>,
@@ -2674,6 +2732,13 @@ pub(crate) enum Asked {
     },
 }
 
+/// What a question that was allowed showed. The answer covers nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) findings: Vec<Finding>,
+    pub(crate) script_files: Vec<ScriptFile>,
+}
+
 /// What a question shows about the code a command runs.
 #[derive(Debug, Default)]
 struct ScriptsSeen {
@@ -2689,8 +2754,8 @@ struct ScriptsSeen {
 
 /// How a call's question came out.
 enum Answer {
-    /// Allowed, for the script files the question showed.
-    Allowed(Vec<ScriptFile>),
+    /// Allowed, for what the question showed.
+    Allowed(Shown),
     /// The call was refused and has its result; the prompt ends for the reason given, if any.
     Refused(Option<EndReason>),
 }

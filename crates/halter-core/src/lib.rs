@@ -68,5 +68,6 @@ mod tool_call;
 pub mod totals;
 mod unknown_key;
 pub mod when_asked;
+mod workspace_loss;
 pub mod workspace_path;
 mod wrapper_command;
