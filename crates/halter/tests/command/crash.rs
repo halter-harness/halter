@@ -288,7 +288,8 @@ fn gated_scratch(server: &ModelServer) -> Scratch {
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
     fs::write(
         &policy,
-        "[rules]\nask = [[\"echo\", \"call_1\"]]\nrefuse = [[\"echo\", \"call_2\"]]\n",
+        "[checkpoints]\nenabled = false\n\
+         [rules]\nask = [[\"echo\", \"call_1\"]]\nrefuse = [[\"echo\", \"call_2\"]]\n",
     )
     .unwrap();
     scratch
