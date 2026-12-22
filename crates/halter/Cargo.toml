@@ -18,7 +18,7 @@ crash-points = ["halter-core/crash-points"]
 clap.workspace = true
 halter-core = { path = "../halter-core" }
 halter-models = { path = "../halter-models" }
-jiff.workspace = true
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 nix = { workspace = true, features = ["fs", "poll", "process", "resource", "signal", "term"] }
 ratatui.workspace = true
 ratatui-textarea.workspace = true

@@ -36,9 +36,21 @@ pub(crate) struct Run<'a> {
     pub(crate) started: Timestamp,
     /// Its newest output.
     pub(crate) live: &'a str,
-    /// The time now, for its counter.
-    pub(crate) now: Timestamp,
+    /// How it stands while it has no end.
+    pub(crate) unended: Unended,
 }
+
+/// How a step with no end stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unended {
+    /// It runs, and this is the time now, for its counter.
+    Running(Timestamp),
+    /// The session stopped before it ended, so nobody knows how it went.
+    CutOff,
+}
+
+/// What a step that never ended shows for its result.
+pub(crate) const CUT_OFF: &str = "cut off";
 
 /// A shell command: the command, then its newest output and how long it has run, or its
 /// output and how it ended. The full view shows all of the output, and the others fold it.
@@ -56,7 +68,10 @@ pub(crate) fn command_lines(
             for text in newest_lines(run.live) {
                 lines.push(live_row(&text, width, theme));
             }
-            lines.push(running_row(seconds_between(run.started, run.now), theme));
+            lines.push(match run.unended {
+                Unended::Running(now) => running_row(seconds_between(run.started, now), theme),
+                Unended::CutOff => cut_off_row(theme),
+            });
         }
         Some(end) => {
             let body = command_output(&end.output);
@@ -87,6 +102,7 @@ pub(crate) fn edit_lines(
     path: &str,
     diff: Option<&EditDiff>,
     end: Option<&StepEnd>,
+    unended: Unended,
     view: View,
     width: usize,
     theme: &Theme,
@@ -109,7 +125,10 @@ pub(crate) fn edit_lines(
     }
     let mut lines = header(marks::EDIT, vec![title], theme);
     match (end, diff) {
-        (None, _) => lines.push(running_row(0, theme)),
+        (None, _) => lines.push(match unended {
+            Unended::Running(_) => running_row(0, theme),
+            Unended::CutOff => cut_off_row(theme),
+        }),
         (Some(_), Some(diff)) => lines.extend(diff_lines(diff, view, width, theme)),
         (Some(end), None) => {
             let failure = plain(&end.output);
@@ -272,6 +291,17 @@ fn running_row(seconds: u64, theme: &Theme) -> Line<'static> {
             Style::new().fg(theme.faint),
         ),
     ])
+}
+
+/// The row under a step that never ended, which nothing runs any more.
+fn cut_off_row(theme: &Theme) -> Line<'static> {
+    rail_spans(
+        vec![Span::styled(
+            format!("{} {CUT_OFF}", marks::FAILED),
+            Style::new().fg(theme.red),
+        )],
+        theme,
+    )
 }
 
 /// What a command printed, without the first line, which says how it ended and is shown as
@@ -510,7 +540,7 @@ mod tests {
         let run = Run {
             started: at,
             live: "",
-            now: at,
+            unended: Unended::Running(at),
         };
         let end = ended(ToolStatus::Completed, Some(2), &output);
 
@@ -552,7 +582,7 @@ mod tests {
         let run = Run {
             started: at,
             live: "",
-            now: at,
+            unended: Unended::Running(at),
         };
         let end = ended(
             ToolStatus::Completed,
@@ -675,7 +705,7 @@ mod tests {
             let run = Run {
                 started: at,
                 live: "",
-                now: at,
+                unended: Unended::Running(at),
             };
             shown_rows(&command_lines(
                 "make",

@@ -20,7 +20,7 @@ use crate::ui::theme::Theme;
 pub(crate) struct Session<'a> {
     /// The session's id.
     pub(crate) id: &'a str,
-    /// The command that gives the session its next prompt, ready to paste into a shell.
+    /// The command that carries the session on, ready to paste into a shell.
     pub(crate) resume_command: &'a str,
 }
 
@@ -72,9 +72,11 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
             | Item::Notice { .. }
             | Item::Message { .. } => 0,
         })
-        .sum();
+        .sum::<u64>()
+        + state.cut_off_seconds();
     let shown_id = short_id(session.id);
-    // Every prompt ends with its totals, a cancelled one too, so none means nothing was used.
+    // Every prompt that ended has left the session's totals, and so has one cut off before, so
+    // none means nothing was used.
     let totals = state.session_totals.unwrap_or(Totals {
         turns: 0,
         usage: Usage::default(),
@@ -231,6 +233,32 @@ mod tests {
             ]
         );
         assert!(print.ends_with('\n'));
+    }
+
+    #[test]
+    fn a_prompt_still_cut_off_adds_its_time_to_the_summary() {
+        let lines: Vec<halter_core::event::Line> = [
+            crate::ui::sample::session_started(),
+            crate::ui::sample::prompt_started(1, "00:00.000", "fix the dates"),
+            crate::ui::sample::turn_started(2, "00:07.000"),
+        ]
+        .into_iter()
+        .map(|event| match event {
+            halter_core::session::Event::Recorded(line) => line,
+            other => unreachable!("only recorded lines are made here, not {other:?}"),
+        })
+        .collect();
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let session = Session {
+            id: "0193f2a1",
+            resume_command: "halter --resume 0193f2a1",
+        };
+
+        let print = exit_print(&state, &session, Timestamp::UNIX_EPOCH, 100, &DARK);
+
+        let text = without_escapes(&print);
+        assert!(text.contains("1 prompt · 0 turns · 7 s"), "{text}");
     }
 
     #[test]

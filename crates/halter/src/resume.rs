@@ -12,6 +12,8 @@ use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 
+use halter_core::reviewer::Reviewer;
+
 use crate::adapter::Adapter;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
@@ -25,8 +27,8 @@ use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::run::utc_day;
-use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
-use crate::{ResumeArgs, build_info};
+use crate::when_asked_choice::{Answering, WhenAskedChoice, warn_of_allow, when_asked_setting};
+use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
 
 /// Resumes a session with the model its record names, and says how the prompt ended.
@@ -39,57 +41,24 @@ pub(crate) fn resume(args: ResumeArgs) -> Outcome {
 fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let prompt = args.prompt.as_deref().map(read_prompt).transpose()?;
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
-    let prepared = prepare_before_opening(&sessions_dir, &args.session_id, &args.grant)?;
-    let now = SystemClock.now();
-    let who_answers = |policy: &Policy| {
-        let when_asked = when_asked_setting(args.when_asked, policy, Answering::Later)?;
-        let reviewer = reviewer(
-            when_asked,
-            policy,
-            fallback(args.when_asked, Answering::Later),
-            &utc_day(now),
-            |provider| price_list::newest_in_home(provider, now),
-        )?;
-        Ok::<_, Outcome>((when_asked, reviewer))
-    };
-    // Settled before the record is opened when it can be, since opening cuts a torn last line
-    // and a resume refused after that leaves no line that says so.
-    let answering = match &prepared {
-        Some((policy, _)) => Some(who_answers(policy)?),
-        None => None,
-    };
-    let stopped = StoppedSession::open(&sessions_dir, &args.session_id).map_err(Outcome::from)?;
-    let (policy, os_sandbox) = match prepared {
-        Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), &sessions_dir, &args.grant)?,
-    };
-    let (when_asked, reviewer) = match answering {
-        Some(answering) => answering,
-        None => who_answers(&policy)?,
-    };
-    let sandbox = stopped
-        .manifest()
-        .boundary
-        .as_ref()
-        .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
-    warn_of_allow(when_asked, sandbox);
-    if let Some(sandbox) = &os_sandbox {
+    let ReadyToResume {
+        stopped,
+        mut setup,
+        model,
+        reviewer,
+    } = get_ready(
+        &sessions_dir,
+        &args.session_id,
+        &args.grant,
+        args.when_asked,
+        Answering::Later,
+        &args.common.caps,
+    )?;
+    if let Some(sandbox) = &setup.os_sandbox {
         warn_of_grants(sandbox.grants());
     }
-    // The model and its endpoint come from the record, so the session carries on as it began.
-    let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
     warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
-    let setup = ResumeSetup {
-        limits: args.common.caps.limits(&stopped.manifest().profile.model),
-        halter: build_info(),
-        clock: SystemClock,
-        when_asked,
-        policy,
-        environment_names: environment_names(),
-        gate_environment: gate_environment(),
-        os_sandbox,
-        decision: resume_decision(args.allow, args.refuse),
-    };
+    setup.decision = resume_decision(args.allow, args.refuse);
     let earlier = stopped.lines().to_vec();
     let session_id = args.session_id;
     let outcome = run_session(
@@ -99,6 +68,84 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     );
     remove_session_temp(&session_id);
     Ok(outcome)
+}
+
+/// A stopped session with everything a process needs to take it over.
+pub(crate) struct ReadyToResume {
+    /// The session, its record open and locked.
+    pub(crate) stopped: StoppedSession,
+    /// The setup it carries on with, which holds no decision yet.
+    pub(crate) setup: ResumeSetup<SystemClock>,
+    /// The model its record names.
+    pub(crate) model: Adapter,
+    /// The reviewer, when one answers in this process.
+    pub(crate) reviewer: Option<Reviewer<Adapter>>,
+}
+
+/// Opens the session and checks all it needs to carry on from here: the policy read again, the
+/// sandbox its first line names, credentials it started with and who answers.
+///
+/// Everything that can be refused is refused before the record is opened when it can be, since
+/// opening cuts a torn last line and a resume refused after that leaves no line that says so.
+pub(crate) fn get_ready(
+    sessions_dir: &Path,
+    session_id: &str,
+    granted: &[String],
+    when_asked: Option<WhenAskedChoice>,
+    answering: Answering,
+    caps: &CapArgs,
+) -> Result<ReadyToResume, Outcome> {
+    let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
+    let now = SystemClock.now();
+    let who_answers = |policy: &Policy| {
+        let setting = when_asked_setting(when_asked, policy, answering)?;
+        let reviewer = reviewer(
+            setting,
+            policy,
+            fallback(when_asked, answering),
+            &utc_day(now),
+            |provider| price_list::newest_in_home(provider, now),
+        )?;
+        Ok::<_, Outcome>((setting, reviewer))
+    };
+    let who = match &prepared {
+        Some((policy, _)) => Some(who_answers(policy)?),
+        None => None,
+    };
+    let stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
+    let (policy, os_sandbox) = match prepared {
+        Some(prepared) => prepared,
+        None => prepare(stopped.manifest(), sessions_dir, granted)?,
+    };
+    let (when_asked, reviewer) = match who {
+        Some(who) => who,
+        None => who_answers(&policy)?,
+    };
+    let sandbox = stopped
+        .manifest()
+        .boundary
+        .as_ref()
+        .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
+    warn_of_allow(when_asked, sandbox);
+    // The model and its endpoint come from the record, so the session carries on as it began.
+    let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
+    let setup = ResumeSetup {
+        limits: caps.limits(&stopped.manifest().profile.model),
+        halter: build_info(),
+        clock: SystemClock,
+        when_asked,
+        policy,
+        environment_names: environment_names(),
+        gate_environment: gate_environment(),
+        os_sandbox,
+        decision: None,
+    };
+    Ok(ReadyToResume {
+        stopped,
+        setup,
+        model,
+        reviewer,
+    })
 }
 
 /// The decision `--allow` or `--refuse` gives, which clap lets only one of them give.

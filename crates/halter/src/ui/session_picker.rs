@@ -1,0 +1,677 @@
+//! The full-screen list of a workspace's earlier sessions, one of which the user picks to open
+//! again.
+
+use std::io;
+use std::os::fd::AsFd;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use halter_core::clock::Clock;
+use halter_core::session_list::{SessionList, SessionSummary, Standing};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use ratatui::Frame;
+use ratatui::crossterm::event::{
+    self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::ui::driver::{FRAME, wait_for_the_terminal};
+use crate::ui::glyphs::Glyphs;
+use crate::ui::item_lines::{MARGIN, display_width, plain};
+use crate::ui::key_names::KeyNames;
+use crate::ui::step_lines::cut;
+use crate::ui::terminal::Screen;
+use crate::ui::theme::{Theme, marks};
+
+/// The rows above the list: an empty row, the header and an empty row.
+const ABOVE: u16 = 3;
+
+/// The rows below the list: an empty row, the note, an empty row and the keys.
+const BELOW: u16 = 4;
+
+/// The columns between two columns of the list.
+const GAP: usize = 3;
+
+/// The fewest columns a prompt is worth showing in. The columns to its right go, one at a time,
+/// until it has as many.
+const PROMPT_WIDTH: usize = 16;
+
+/// How the list looks: its colours, characters, key names and the time zone its times are in.
+pub(crate) struct Look {
+    /// The colours.
+    pub(crate) theme: Theme,
+    /// The characters the terminal can show.
+    pub(crate) glyphs: Glyphs,
+    /// The names of keys, as the keyboard labels them.
+    pub(crate) keys: KeyNames,
+    /// The user's time zone.
+    pub(crate) time_zone: TimeZone,
+}
+
+/// The list and where the user is in it.
+pub(crate) struct Picker {
+    /// At least one session, the one used last first.
+    list: SessionList,
+    /// The workspace, as a person writes it.
+    folder: String,
+    /// The row the send key opens.
+    chosen: usize,
+    /// Whether the last key asked for a session that another Halter has open.
+    refused: bool,
+}
+
+/// How the list ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Picked {
+    /// With this session.
+    Session(String),
+    /// With none.
+    Nothing,
+}
+
+impl Picker {
+    /// A list on its newest session. `list` holds at least one.
+    pub(crate) fn new(list: SessionList, folder: String) -> Picker {
+        Picker {
+            list,
+            folder,
+            chosen: 0,
+            refused: false,
+        }
+    }
+
+    /// Shows the list until the user picks a session or leaves, or `stop` is set. Returns the
+    /// session's id, if one was picked. `in_use` says whether another Halter has a session open
+    /// now. Fails when the terminal does, as one that was closed.
+    pub(crate) fn run(
+        &mut self,
+        screen: &mut Screen,
+        look: &Look,
+        clock: &impl Clock,
+        in_use: impl Fn(&str) -> bool,
+        stop: &AtomicBool,
+    ) -> io::Result<Option<String>> {
+        let mut changed = true;
+        while !stop.load(Ordering::Relaxed) {
+            if changed {
+                screen.draw(|frame| self.draw(frame, look, clock.now()))?;
+                changed = false;
+            }
+            wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
+            while event::poll(Duration::ZERO)? {
+                changed = true;
+                if let TerminalEvent::Key(key) = event::read()?
+                    && let Some(picked) = self.take_key(key, &in_use)
+                {
+                    return Ok(match picked {
+                        Picked::Session(session_id) => Some(session_id),
+                        Picked::Nothing => None,
+                    });
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Takes one key: the arrows move, the send key opens the chosen session, and Esc, q,
+    /// Ctrl+C and Ctrl+D leave. Other keys do nothing. A session that was in use when the list
+    /// was made opens once `in_use` says it no longer is.
+    fn take_key(&mut self, key: KeyEvent, in_use: impl Fn(&str) -> bool) -> Option<Picked> {
+        if key.kind == KeyEventKind::Release {
+            return None;
+        }
+        self.refused = false;
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return Some(Picked::Nothing),
+            KeyCode::Char('c' | 'd') if control => return Some(Picked::Nothing),
+            KeyCode::Up => self.chosen = self.chosen.saturating_sub(1),
+            KeyCode::Down => {
+                self.chosen = (self.chosen + 1).min(self.list.sessions.len().saturating_sub(1));
+            }
+            KeyCode::Enter => {
+                let session = self.list.sessions.get(self.chosen)?;
+                if session.standing == Standing::InUse && in_use(&session.session_id) {
+                    self.refused = true;
+                } else {
+                    return Some(Picked::Session(session.session_id.clone()));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Draws the list at `now`, with the chosen row in sight.
+    fn draw(&self, frame: &mut Frame, look: &Look, now: Timestamp) {
+        let area = frame.area();
+        let theme = &look.theme;
+        let width = usize::from(area.width);
+        let buffer = frame.buffer_mut();
+        buffer.set_style(area, Style::new().bg(theme.background).fg(theme.text));
+        let rows = area.height.saturating_sub(ABOVE + BELOW).max(1);
+        // The chosen row is the last one shown once the list is too long for the window.
+        let first = (self.chosen + 1).saturating_sub(usize::from(rows));
+        let columns = Columns::for_sessions(&self.list.sessions, width, look, now);
+        let mut put = |row: u16, line: &Line| {
+            if row < area.height {
+                buffer.set_line(0, row, line, area.width);
+            }
+        };
+        put(1, &self.header(width, look));
+        let shown = self.list.sessions.iter().enumerate().skip(first);
+        for (row, (index, session)) in (ABOVE..ABOVE + rows).zip(shown) {
+            put(
+                row,
+                &columns.line(session, index == self.chosen, theme, look, now),
+            );
+        }
+        put(area.height.saturating_sub(3), &self.note(theme));
+        put(area.height.saturating_sub(1), &keys_line(look));
+        // The chosen row is one of the `rows` shown, so its place among them fits their type.
+        let chosen = u16::try_from(self.chosen - first).unwrap_or(0);
+        let margin = u16::try_from(MARGIN).unwrap_or(0);
+        let row = Rect::new(
+            margin,
+            ABOVE + chosen,
+            area.width.saturating_sub(2 * margin),
+            1,
+        );
+        buffer.set_style(row.intersection(area), Style::new().bg(theme.chosen_fill));
+        look.glyphs.cells(buffer);
+    }
+
+    /// What the list is of, and how to leave it.
+    fn header(&self, width: usize, look: &Look) -> Line<'static> {
+        let leave = format!("{} quit", look.keys.escape);
+        let title = "sessions in ";
+        let room = width.saturating_sub(2 * MARGIN + display_width(title) + leave.len() + GAP);
+        let folder = cut(&plain(&self.folder), room);
+        let used = MARGIN + display_width(title) + display_width(&folder);
+        let gap = width.saturating_sub(used + leave.len() + MARGIN);
+        Line::from(vec![
+            Span::raw(" ".repeat(MARGIN)),
+            Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled(folder, Style::new().fg(look.theme.quiet)),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(leave, Style::new().fg(look.theme.faint)),
+        ])
+    }
+
+    /// Why the last key opened nothing, or how many sessions are missing from the list.
+    fn note(&self, theme: &Theme) -> Line<'static> {
+        let (note, colour) = match (self.refused, self.list.unreadable) {
+            (true, _) => (
+                "Another Halter has this session open. Close it there first.".to_owned(),
+                theme.amber,
+            ),
+            (false, 0) => return Line::default(),
+            (false, 1) => (
+                "1 more session can't be read by this Halter.".to_owned(),
+                theme.faint,
+            ),
+            (false, more) => (
+                format!("{more} more sessions can't be read by this Halter."),
+                theme.faint,
+            ),
+        };
+        Line::from(vec![
+            Span::raw(" ".repeat(MARGIN)),
+            Span::styled(note, Style::new().fg(colour)),
+        ])
+    }
+}
+
+/// The keys, at the foot of the list.
+fn keys_line(look: &Look) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(" ".repeat(MARGIN)),
+        Span::styled(
+            format!("{} open · ↑ ↓ move", look.keys.send),
+            Style::new().fg(look.theme.faint),
+        ),
+    ])
+}
+
+/// How wide each column of the list is. A column of width 0 is left out.
+struct Columns {
+    time: usize,
+    prompt: usize,
+    prompts: usize,
+    cost: usize,
+    standing: usize,
+}
+
+impl Columns {
+    /// Columns that fit the widest entry of each, with the rest of `width` for the prompt. In a
+    /// narrow window the count of prompts goes first and the cost next. Whether a session can
+    /// be opened always shows.
+    fn for_sessions(
+        sessions: &[SessionSummary],
+        width: usize,
+        look: &Look,
+        now: Timestamp,
+    ) -> Columns {
+        let widest = |words: &dyn Fn(&SessionSummary) -> String| {
+            sessions
+                .iter()
+                .map(|session| display_width(&words(session)))
+                .max()
+                .unwrap_or(0)
+        };
+        let mut columns = Columns {
+            time: widest(&|session| time_words(session.last_used, now, &look.time_zone)),
+            prompt: 0,
+            prompts: widest(&|session| prompts_words(session.prompts)),
+            cost: widest(&|session| cost_words(session.cost_usd)),
+            standing: widest(&|session| standing_words(session.standing).to_owned()),
+        };
+        columns.prompt = columns.room(width);
+        if columns.prompt < PROMPT_WIDTH {
+            columns.prompts = 0;
+            columns.prompt = columns.room(width);
+        }
+        if columns.prompt < PROMPT_WIDTH {
+            columns.cost = 0;
+            columns.prompt = columns.room(width);
+        }
+        columns
+    }
+
+    /// The columns of `width` left for the prompt.
+    fn room(&self, width: usize) -> usize {
+        // The mark of the chosen row takes one column and an empty one.
+        let start = MARGIN + 2 + self.time + GAP;
+        let right: usize = [self.prompts, self.cost, self.standing]
+            .iter()
+            .filter(|column| **column > 0)
+            .map(|column| column + GAP)
+            .sum();
+        width.saturating_sub(start + right + MARGIN + 1)
+    }
+
+    /// One session's row.
+    fn line(
+        &self,
+        session: &SessionSummary,
+        chosen: bool,
+        theme: &Theme,
+        look: &Look,
+        now: Timestamp,
+    ) -> Line<'static> {
+        let quiet = Style::new().fg(theme.quiet);
+        let (mark, prompt) = if chosen {
+            (marks::CHOSEN, Style::new().add_modifier(Modifier::BOLD))
+        } else {
+            (" ", Style::new())
+        };
+        let standing = match session.standing {
+            Standing::Ended | Standing::InUse => theme.quiet,
+            Standing::CutOff => theme.red,
+        };
+        let first_line = plain(session.prompt.trim());
+        let first_line = first_line.lines().next().unwrap_or_default();
+        let mut spans = vec![
+            Span::raw(" ".repeat(MARGIN)),
+            Span::styled(mark, Style::new().fg(theme.amber)),
+            Span::raw(" "),
+            Span::styled(
+                left(
+                    &time_words(session.last_used, now, &look.time_zone),
+                    self.time,
+                ),
+                quiet,
+            ),
+            Span::raw(" ".repeat(GAP)),
+            Span::styled(left(&cut(first_line, self.prompt), self.prompt), prompt),
+        ];
+        for (words, width, style) in [
+            (prompts_words(session.prompts), self.prompts, quiet),
+            (cost_words(session.cost_usd), self.cost, quiet),
+            (
+                standing_words(session.standing).to_owned(),
+                self.standing,
+                Style::new().fg(standing),
+            ),
+        ] {
+            if width > 0 {
+                spans.push(Span::raw(" ".repeat(GAP)));
+                spans.push(Span::styled(left(&words, width), style));
+            }
+        }
+        Line::from(spans)
+    }
+}
+
+/// `words` with empty columns after them, up to `width`.
+fn left(words: &str, width: usize) -> String {
+    let gap = width.saturating_sub(display_width(words));
+    format!("{words}{}", " ".repeat(gap))
+}
+
+/// When a session was last used, as seen from `now` in the user's time zone: `today 14:02`,
+/// `18 Dec 22:15`, or `18 Dec 2025` in another year.
+fn time_words(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
+    let then = then.to_zoned_datetime(time_zone.clone());
+    let now = now.to_zoned_datetime(time_zone.clone());
+    if then.date() == now.date() {
+        then.strftime("today %H:%M").to_string()
+    } else if then.year() == now.year() {
+        then.strftime("%-d %b %H:%M").to_string()
+    } else {
+        then.strftime("%-d %b %Y").to_string()
+    }
+}
+
+/// How many prompts a session had.
+fn prompts_words(prompts: usize) -> String {
+    match prompts {
+        1 => "1 prompt".to_owned(),
+        more => format!("{more} prompts"),
+    }
+}
+
+/// What a session cost to the cent, or nothing when that is not known.
+fn cost_words(cost_usd: Option<f64>) -> String {
+    match cost_usd {
+        Some(cost) if cost > 0.0 && cost < 0.01 => "<$0.01".to_owned(),
+        Some(cost) => format!("${cost:.2}"),
+        None => String::new(),
+    }
+}
+
+/// What stands out about a session, or nothing for one whose last prompt ended.
+fn standing_words(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Ended => "",
+        Standing::CutOff => "cut off",
+        Standing::InUse => "in use",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+
+    use super::*;
+    use crate::ui::key_names::MAC;
+    use crate::ui::screen_fixture::{assert_fixture, text};
+    use crate::ui::theme::DARK;
+
+    const NOW: &str = "2026-12-22T14:05:00Z";
+
+    fn at(time: &str) -> Timestamp {
+        time.parse().expect("the time is written right")
+    }
+
+    fn session(
+        id: &str,
+        last_used: &str,
+        prompt: &str,
+        prompts: usize,
+        cost_usd: Option<f64>,
+        standing: Standing,
+    ) -> SessionSummary {
+        SessionSummary {
+            session_id: id.to_owned(),
+            last_used: at(last_used),
+            prompt: prompt.to_owned(),
+            prompts,
+            cost_usd,
+            standing,
+        }
+    }
+
+    fn picker(unreadable: usize) -> Picker {
+        let sessions = vec![
+            session(
+                "cut",
+                "2026-12-22T14:02:00Z",
+                "add retries to the uploader\nand test them",
+                4,
+                Some(0.214),
+                Standing::CutOff,
+            ),
+            session(
+                "ended",
+                "2026-12-22T09:40:00Z",
+                "why does test_dates fail on mac",
+                2,
+                Some(0.004),
+                Standing::Ended,
+            ),
+            session(
+                "open",
+                "2026-12-18T22:15:00Z",
+                "make the failing test pass, then tidy the imports of every module that it touches",
+                1,
+                Some(12.0),
+                Standing::InUse,
+            ),
+            session(
+                "unpriced",
+                "2025-12-18T22:15:00Z",
+                "a \u{1b}[31mred\u{1b}[0m prompt",
+                31,
+                None,
+                Standing::Ended,
+            ),
+        ];
+        let list = SessionList {
+            sessions,
+            unreadable,
+        };
+        Picker::new(list, "~/work/shop".to_owned())
+    }
+
+    fn look(glyphs: Glyphs, time_zone: TimeZone) -> Look {
+        Look {
+            theme: DARK,
+            glyphs,
+            keys: MAC,
+            time_zone,
+        }
+    }
+
+    fn drawn(picker: &Picker, width: u16, height: u16, look: &Look) -> Buffer {
+        let mut terminal =
+            Terminal::new(TestBackend::new(width, height)).expect("a test backend never fails");
+        terminal
+            .draw(|frame| picker.draw(frame, look, at(NOW)))
+            .expect("a test backend never fails");
+        terminal.backend().buffer().clone()
+    }
+
+    /// Presses a key while each session that was in use when the list was made still is.
+    fn press(picker: &mut Picker, code: KeyCode) -> Option<Picked> {
+        picker.take_key(KeyEvent::from(code), |_| true)
+    }
+
+    #[test]
+    fn the_list_shows_what_tells_sessions_apart() {
+        let mut picker = picker(2);
+        press(&mut picker, KeyCode::Down);
+
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        assert_fixture("sessions", &drawn(&picker, 100, 18, &look));
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_prompt_and_whether_a_session_opens() {
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        assert_fixture("sessions-60", &drawn(&picker(0), 60, 18, &look));
+        // Too small for anything to line up, and still no panic.
+        for (width, height) in [(20, 5), (1, 1), (4, 8)] {
+            drawn(&picker(1), width, height, &look);
+        }
+    }
+
+    #[test]
+    fn times_are_in_the_users_time_zone() {
+        // Five hours behind, 02:10 is the evening before.
+        let zone = TimeZone::fixed(jiff::tz::Offset::constant(-5));
+        let now = at(NOW);
+
+        assert_eq!(
+            time_words(at("2026-12-22T14:02:00Z"), now, &zone),
+            "today 09:02"
+        );
+        assert_eq!(
+            time_words(at("2026-12-22T02:10:00Z"), now, &zone),
+            "21 Dec 21:10"
+        );
+        assert_eq!(
+            time_words(at("2025-12-22T14:02:00Z"), now, &zone),
+            "22 Dec 2025"
+        );
+        assert_eq!(
+            time_words(at("2026-01-05T14:02:00Z"), now, &zone),
+            "5 Jan 09:02"
+        );
+    }
+
+    #[test]
+    fn a_terminal_with_a_plain_locale_gets_a_plain_mark() {
+        let look = look(Glyphs::Plain, TimeZone::UTC);
+
+        let screen = text(&drawn(&picker(0), 100, 18, &look));
+
+        assert!(screen.contains("   > today 14:02"), "{screen}");
+        assert!(screen.is_ascii(), "{screen}");
+    }
+
+    #[test]
+    fn the_send_key_opens_the_chosen_session() {
+        let mut picker = picker(0);
+
+        assert_eq!(press(&mut picker, KeyCode::Up), None);
+        assert_eq!(press(&mut picker, KeyCode::Down), None);
+        assert_eq!(
+            press(&mut picker, KeyCode::Enter),
+            Some(Picked::Session("ended".to_owned()))
+        );
+        press(&mut picker, KeyCode::Up);
+        assert_eq!(
+            press(&mut picker, KeyCode::Enter),
+            Some(Picked::Session("cut".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_column_goes_only_once_the_prompt_would_have_too_few() {
+        let picker = picker(0);
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        let columns = |width| Columns::for_sessions(&picker.list.sessions, width, &look, at(NOW));
+        let narrowest = |kept: &dyn Fn(&Columns) -> bool| {
+            (0..200)
+                .map(columns)
+                .find(|columns| kept(columns))
+                .map(|columns| columns.prompt)
+        };
+
+        assert_eq!(
+            narrowest(&|columns| columns.prompts > 0),
+            Some(PROMPT_WIDTH)
+        );
+        assert_eq!(narrowest(&|columns| columns.cost > 0), Some(PROMPT_WIDTH));
+    }
+
+    #[test]
+    fn a_cost_under_a_cent_is_told_from_nothing() {
+        let words = [None, Some(0.0), Some(0.0001), Some(0.01), Some(0.214)].map(cost_words);
+        assert_eq!(words, ["", "$0.00", "<$0.01", "$0.01", "$0.21"]);
+    }
+
+    #[test]
+    fn a_session_in_use_does_not_open_and_says_why() {
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        let mut picker = picker(0);
+        press(&mut picker, KeyCode::Down);
+        press(&mut picker, KeyCode::Down);
+
+        assert_eq!(press(&mut picker, KeyCode::Enter), None);
+
+        let why = "Another Halter has this session open. Close it there first.";
+        assert!(text(&drawn(&picker, 100, 18, &look)).contains(why));
+        press(&mut picker, KeyCode::Up);
+        assert!(!text(&drawn(&picker, 100, 18, &look)).contains(why));
+    }
+
+    #[test]
+    fn a_session_closed_elsewhere_since_the_list_was_made_opens() {
+        let mut picker = picker(0);
+        press(&mut picker, KeyCode::Down);
+        press(&mut picker, KeyCode::Down);
+        let chosen = picker.list.sessions[2].session_id.clone();
+        let asked = std::cell::RefCell::new(Vec::new());
+
+        let ended = picker.take_key(KeyEvent::from(KeyCode::Enter), |session_id| {
+            asked.borrow_mut().push(session_id.to_owned());
+            false
+        });
+
+        assert_eq!(ended, Some(Picked::Session(chosen.clone())));
+        assert_eq!(asked.into_inner(), [chosen]);
+    }
+
+    #[test]
+    fn a_list_longer_than_the_window_keeps_the_chosen_row_in_sight() {
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        let mut picker = picker(0);
+        // Room for two sessions.
+        let shown = |picker: &Picker| text(&drawn(picker, 100, 9, &look));
+        assert!(shown(&picker).contains("add retries"));
+        assert!(!shown(&picker).contains("make the failing test"));
+
+        for _ in 0..9 {
+            press(&mut picker, KeyCode::Down);
+        }
+
+        let screen = shown(&picker);
+        assert!(screen.contains("❯ 18 Dec 2025"), "{screen}");
+        assert!(screen.contains("make the failing test"), "{screen}");
+        assert!(!screen.contains("why does"), "{screen}");
+        // The fill is on the chosen row, the second of the two shown.
+        let filled: Vec<u16> = {
+            let buffer = drawn(&picker, 100, 9, &look);
+            (0..9)
+                .filter(|row| buffer[(50, *row)].bg == DARK.chosen_fill)
+                .collect()
+        };
+        assert_eq!(filled, [ABOVE + 1]);
+    }
+
+    #[test]
+    fn a_long_folder_is_cut_to_leave_room_for_the_key_that_quits() {
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        let mut picker = picker(0);
+        picker.folder = "~/work/clients/the-example-company/shop".to_owned();
+
+        let screen = text(&drawn(&picker, 40, 18, &look));
+
+        assert_eq!(
+            screen.lines().nth(1),
+            Some("   sessions in ~/work/cli…   esc quit")
+        );
+    }
+
+    #[test]
+    fn escape_q_control_c_and_control_d_leave_and_other_keys_do_not() {
+        for code in [KeyCode::Esc, KeyCode::Char('q')] {
+            assert_eq!(press(&mut picker(0), code), Some(Picked::Nothing));
+        }
+        for letter in ['c', 'd'] {
+            let key = KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+            assert_eq!(picker(0).take_key(key, |_| true), Some(Picked::Nothing));
+            assert_eq!(press(&mut picker(0), KeyCode::Char(letter)), None);
+        }
+        let mut released = KeyEvent::from(KeyCode::Enter);
+        released.kind = KeyEventKind::Release;
+        assert_eq!(picker(0).take_key(released, |_| true), None);
+    }
+}

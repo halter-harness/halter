@@ -682,6 +682,7 @@ where
             open: true,
             cancel_waiting: false,
             closing: false,
+            open_question: None,
         },
         prompt: last_prompt,
         prompt_started: Timestamp::UNIX_EPOCH,
@@ -920,9 +921,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
         if let Some(step) = cut_off {
-            match self.inbox.next_choice().await {
+            let choice = self.inbox.next_choice().await;
+            self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
+            match choice {
                 None => return Ok(()),
-                Some(Choice::CarryOn) => self.carry_on(step).await?,
+                Some(Choice::CarryOn) => match step {
+                    Step::EndPrompt { prompt, end } => self.end_at_last_line(prompt, end).await?,
+                    Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
+                        self.carry_on(step).await?
+                    }
+                },
                 Some(Choice::CarryOnWith(text)) => self.carry_on_with(step, text).await?,
                 Some(Choice::Stop) => self.stop_at(step).await?,
             };
@@ -936,10 +944,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn carry_on_with(&mut self, step: Step, text: String) -> Result<EndReason, SessionError> {
         match step {
             Step::EndPrompt { prompt, end } => {
-                self.prompt = prompt;
-                // What the client sent after the message is for the next prompt, so it stays in
-                // the inbox.
-                self.write_prompt_ended(self.end_or_checked(end)).await?;
+                self.end_at_last_line(prompt, end).await?;
                 self.run_prompt(self.prompt + 1, text).await
             }
             Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
@@ -948,6 +953,17 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 self.carry_on(step).await
             }
         }
+    }
+
+    /// Writes the last line of a prompt that lacks nothing else. What the client sent meanwhile
+    /// is for the next prompt, so it stays in the inbox.
+    async fn end_at_last_line(
+        &mut self,
+        prompt: u32,
+        end: EndReason,
+    ) -> Result<EndReason, SessionError> {
+        self.prompt = prompt;
+        self.write_prompt_ended(self.end_or_checked(end)).await
     }
 
     /// Takes the step a resume worked out and carries the prompt on from there.
@@ -1261,6 +1277,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let mut ends = None;
         for StartingCall { call, asked } in calls {
             self.write_messages().await?;
+            let asked = self.answered_early(&call.id, asked);
             // A decision the resume carries is written before anything else, so a prompt that
             // ends here still records it.
             let asked = self.write_resume_decision(&call.id, asked).await?;
@@ -1283,6 +1300,34 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             ends = self.run_call(call, asked).await?;
         }
         Ok(ends)
+    }
+
+    /// Takes in the person's answer to a question left open before the session was opened again,
+    /// when it came before the call's turn.
+    fn answered_early(&mut self, call_id: &str, asked: Asked) -> Asked {
+        let answer = self
+            .inbox
+            .open_question
+            .take()
+            .filter(|question| question.call_id == call_id)
+            .and_then(|question| question.answer);
+        match (asked, answer) {
+            (
+                Asked::Open {
+                    findings,
+                    script_files,
+                    asked_at,
+                    reviewed: _,
+                },
+                Some(decision),
+            ) => Asked::AnsweredOnResume {
+                findings,
+                script_files,
+                asked_at,
+                decided: (decision, DecidedBy::Person),
+            },
+            (asked, _) => asked,
+        }
     }
 
     /// Runs one call and writes its lines. Returns the reason the prompt ends, if the call was
@@ -2317,6 +2362,37 @@ struct Inbox {
     cancel_waiting: bool,
     /// Whether a close has come, so the session ends once its prompt has.
     closing: bool,
+    /// The question a cut-off prompt was carried on with, until its call's turn comes.
+    open_question: Option<OpenQuestion>,
+}
+
+/// A question that was open when the session stopped, which the person can answer as soon as
+/// they carry the prompt on.
+struct OpenQuestion {
+    call_id: String,
+    // The first answer that came.
+    answer: Option<Decision>,
+}
+
+impl OpenQuestion {
+    fn unanswered(call_id: String) -> OpenQuestion {
+        OpenQuestion {
+            call_id,
+            answer: None,
+        }
+    }
+}
+
+/// The call whose question `step` waits on, if there is one. It is the first call left, since
+/// no call starts while a question is open.
+fn open_question(step: &Step) -> Option<String> {
+    match step {
+        Step::CloseCalls { not_started, .. } => not_started
+            .first()
+            .filter(|starting| matches!(starting.asked, Asked::Open { .. }))
+            .map(|starting| starting.call.id.clone()),
+        Step::NewPrompt { .. } | Step::EndPrompt { .. } | Step::CallModel { .. } => None,
+    }
 }
 
 /// What can come in while a prompt runs.
@@ -2450,8 +2526,15 @@ impl Inbox {
             match self.arrival(command) {
                 Some(Arrival::Message(text)) => messages.push(text),
                 Some(Arrival::Cancel) => self.cancel_waiting = true,
-                // No question is open between steps.
-                Some(Arrival::Decide { .. }) | None => {}
+                // No other question is open between steps.
+                Some(Arrival::Decide { call_id, decision }) => {
+                    if let Some(question) = &mut self.open_question
+                        && question.call_id == call_id
+                    {
+                        question.answer.get_or_insert(decision);
+                    }
+                }
+                None => {}
             }
         }
         messages
