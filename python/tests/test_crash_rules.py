@@ -221,3 +221,7 @@ def test_only_an_unknown_result_needs_a_list_of_files() -> None:
     record = cut_off_command("exit code 0")
     record[4]["status"] = "completed"
     assert wrong_file_lists(record, {}, set()) == []
+
+    record[7]["status"] = "unknown"
+    [wrong] = wrong_file_lists(record, {}, set())
+    assert wrong.startswith(f"{record[7]['call_id']} is unknown")
