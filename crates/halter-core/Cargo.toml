@@ -15,7 +15,7 @@ brush-parser.workspace = true
 command-fds.workspace = true
 httparse.workspace = true
 jiff.workspace = true
-nix = { workspace = true, features = ["fs", "process", "signal", "user"] }
+nix = { workspace = true, features = ["dir", "fs", "process", "signal", "user"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

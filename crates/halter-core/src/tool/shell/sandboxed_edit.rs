@@ -6,14 +6,11 @@
 //! an edit cannot reach a path a command could not, even when a folder on the way is swapped
 //! for a link while the edit runs.
 
-use std::process::Stdio;
-use std::sync::PoisonError;
-
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{Group, STARTING, Watchdog, group_of};
+use super::entry_process::EntryProcess;
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep, EntryRequest};
 use crate::tool::script_read::{ReadScripts, ScriptRequest};
 
@@ -57,43 +54,10 @@ async fn ask<R: DeserializeOwned>(
     mut program: Command,
     request: &EntryRequest,
 ) -> Result<R, NoAnswer> {
-    program
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Keeps a Ctrl-C in the terminal from reaching the sandbox, as with a command.
-        .process_group(0)
-        .kill_on_drop(true);
-    let spawned = {
-        // The lock guards no data, so one a panicking thread left poisoned is still sound.
-        let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-        program.spawn()
-    };
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => {
-            return Err(NoAnswer::NotStarted(format!(
-                "cannot start the sandbox: {error}"
-            )));
-        }
-    };
-    // The watchdog ends the edit if Halter dies part way, so a resume never races a write
-    // still going on.
-    let mut group = Group {
-        command: group_of(&child),
-        watchdog: None,
-    };
-    match Watchdog::start(group.command) {
-        Ok(watchdog) => group.watchdog = Some(watchdog),
-        Err(error) => {
-            // The edit mode is still waiting for its request, so nothing has been done.
-            group.kill();
-            return Err(NoAnswer::NotStarted(format!(
-                "its watchdog could not start: {error}"
-            )));
-        }
-    }
+    let EntryProcess {
+        mut child,
+        mut group,
+    } = EntryProcess::start(&mut program).map_err(NoAnswer::NotStarted)?;
     let sent = match serde_json::to_vec(request) {
         Ok(bytes) => match child.stdin.take() {
             Some(mut input) => input
