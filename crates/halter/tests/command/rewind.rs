@@ -659,3 +659,29 @@ fn what_the_store_can_no_longer_tell_is_told_as_not_known() {
     // The one call had a checkpoint on both sides, and the two are the same.
     assert!(!message.contains("without a checkpoint"), "{message}");
 }
+
+#[test]
+fn what_the_store_can_no_longer_tell_is_not_told_when_no_call_ran() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "true"})),
+        text("Done."),
+        text("Hello."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+    // Its snapshots are the only ones after the second prompt.
+    let to = before_prompt(&scratch, 1);
+    let second = before_prompt(&scratch, 2);
+    rewound(&scratch, &["--to", &to, "--files"]);
+    fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints"))
+        .expect("the store is removed");
+
+    rewound(&scratch, &["--to", &second, "--conversation"]);
+
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert!(
+        matches!(last.entry, Entry::Rewound { message: None, .. }),
+        "{last:?}"
+    );
+}
