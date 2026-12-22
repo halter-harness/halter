@@ -21,9 +21,9 @@ pub(crate) struct CutOffCommand {
 /// The commands in `lines` that were cut off while they held a credential, oldest first.
 ///
 /// One leaves the list when the same command starts again with every credential it held, since
-/// the gate asked before that start. A start with fewer settles nothing: it can't have done what
-/// the credential allows. Every line counts, also those on a branch a rewind left: a rewind restores files,
-/// and what the command did elsewhere stays done.
+/// the gate asked before that start. A start with fewer settles nothing: it can't have done
+/// what the credential allows. Every line counts, also those on a branch a rewind left: a
+/// rewind restores files, and what the command did elsewhere stays done.
 pub(crate) fn cut_off_commands(lines: &[Line]) -> Vec<CutOffCommand> {
     let mut cut_off: Vec<CutOffCommand> = Vec::new();
     // Calls run one at a time, so the last one started is the one that can be cut off.
