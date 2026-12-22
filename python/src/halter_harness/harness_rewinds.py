@@ -72,6 +72,8 @@ class OpenCodeRewind:
         session = _found(said, "sessionID", "OpenCode")
         return [
             sys.executable,
+            # The folder it runs in holds what the model wrote, so nothing is imported from there.
+            "-P",
             "-m",
             "halter_harness.opencode_revert",
             self._program,

@@ -18,7 +18,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     program, a session of the folder this runs in, and `revert` or `unrevert`."""
     program, session, call = sys.argv[1:] if argv is None else argv
     server = subprocess.Popen(
-        [program, "serve", "--port", "0"], stdout=subprocess.PIPE, encoding="utf-8"
+        [program, "serve", "--hostname", "127.0.0.1", "--port", "0"],
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
     )
     try:
         print(_changed_files(_address(server), session, call))
