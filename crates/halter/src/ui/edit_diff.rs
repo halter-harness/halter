@@ -1,11 +1,13 @@
 //! The line diff of a file edit, with the file's own line numbers when the file still holds
 //! what the edit wrote.
 
-use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use halter_core::sha256::sha256_hex;
+use nix::fcntl::OFlag;
 use similar::{ChangeTag, TextDiff};
 
 /// Lines of unchanged text shown around each change.
@@ -108,7 +110,12 @@ fn file_before_and_after(
 
 /// The file's text, or none when it can't be read, isn't UTF-8 or is too big to be worth it.
 fn read_small_file(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
+    // The edited file can have become a named pipe since, and a plain open waits for its writer.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlag::O_NONBLOCK.bits())
+        .open(path)
+        .ok()?;
     let mut text = String::new();
     // One byte past the limit is read, so a file that grew past it is caught.
     file.take(LARGEST_FILE + 1).read_to_string(&mut text).ok()?;
@@ -200,6 +207,21 @@ mod tests {
                 std::fs::remove_dir_all(folder).ok();
             }
         }
+    }
+
+    #[test]
+    fn an_edited_file_that_is_now_a_named_pipe_does_not_hold_the_screen_up() {
+        let scratch = Scratch::with("pipe", "");
+        std::fs::remove_file(&scratch.0).unwrap();
+        nix::unistd::mkfifo(&scratch.0, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let hashes = EditHashes {
+            before: None,
+            after: &sha256_hex(b"line 1\n"),
+        };
+
+        let diff = edit_diff(&scratch.0, "", "line 1\n", &hashes);
+
+        assert_eq!(diff.rows, [row(RowKind::Added, None, "line 1")]);
     }
 
     fn file(lines: std::ops::RangeInclusive<u32>, changed: Option<(u32, &str)>) -> String {

@@ -48,7 +48,7 @@ use std::time::Duration;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::Line;
 use halter_core::profile::Profile;
-use halter_core::record::{in_use, read_lines};
+use halter_core::record::{RecordError, in_use, read_lines};
 use halter_core::resume::reopen;
 use halter_core::session::{
     Command, Event, OpenSessionHandle, SessionError, SessionSetup, open as open_session,
@@ -478,12 +478,19 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
 }
 
 /// Whether the session closed with a prompt still cut off, whose commands may need the files
-/// they left in the session's temporary folder. A record that can't be read may hold one.
+/// they left in the session's temporary folder. A record that can't be read may hold one, but a
+/// session that never got as far as its first line does not.
 fn left_cut_off(session_id: &str, session_dir: Option<PathBuf>) -> bool {
-    sessions_dir(session_dir)
-        .ok()
-        .and_then(|folder| read_lines(&folder, session_id).ok())
-        .is_none_or(|lines| cut_off(&lines))
+    let Ok(folder) = sessions_dir(session_dir) else {
+        return true;
+    };
+    match read_lines(&folder, session_id) {
+        Ok(lines) => cut_off(&lines),
+        Err(error) => !matches!(
+            error,
+            RecordError::NotFound { .. } | RecordError::NotStarted { .. }
+        ),
+    }
 }
 
 /// Prints the conversation into the normal terminal, with the session's totals and the command
@@ -934,6 +941,23 @@ mod tests {
             carry_on_command(Activity::CutOff, "0193f2a1", Some(Path::new("runs"))),
             "halter --resume 0193f2a1 --session-dir runs"
         );
+    }
+
+    #[test]
+    fn a_session_that_never_started_was_not_cut_off_and_a_damaged_one_may_be() {
+        let sessions =
+            std::env::temp_dir().join(format!("halter-left-cut-off-{}", std::process::id()));
+        for id in ["empty", "damaged"] {
+            std::fs::create_dir_all(sessions.join(id)).unwrap();
+        }
+        std::fs::write(sessions.join("empty/record.jsonl"), "").unwrap();
+        std::fs::write(sessions.join("damaged/record.jsonl"), "{}\n").unwrap();
+
+        let left =
+            ["missing", "empty", "damaged"].map(|id| left_cut_off(id, Some(sessions.clone())));
+
+        std::fs::remove_dir_all(&sessions).unwrap();
+        assert_eq!(left, [false, false, true]);
     }
 
     #[test]
