@@ -163,7 +163,7 @@ fn draw_everything(
     }
     // An empty row parts the conversation from what is below it, when there is room for one.
     let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
-    let (lines, copies) = if state.has_prompts() {
+    let (lines, copies) = if state.has_conversation() {
         let layout = Layout {
             view: state.view,
             spacing,
@@ -783,7 +783,7 @@ fn cursor_style(theme: &Theme) -> Style {
 
 /// What an empty writing area says Enter, or a second Esc, will do.
 fn placeholder(state: &State) -> &'static str {
-    match (state.activity, state.has_prompts()) {
+    match (state.activity, state.has_conversation()) {
         (Activity::Idle | Activity::CutOff, false) => "Say what you want done",
         (Activity::Idle | Activity::CutOff, true) => "Say what you want done next",
         (Activity::Waiting(_) | Activity::Working, _) if state.stop_armed => "esc again to stop",
@@ -3059,6 +3059,33 @@ mod tests {
 
         drawn(&mut state, SMALLEST.0 - 1, 38, "00:05.000");
         assert_eq!(seen_since(&state), None);
+    }
+
+    #[test]
+    fn a_rewind_shows_as_one_line_and_with_its_whole_receipt_in_the_full_view() {
+        let record: Vec<halter_core::event::Line> =
+            include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+                .lines()
+                .take(20)
+                .map(|line| {
+                    serde_json::from_str(line).expect("the fixture's lines are record lines")
+                })
+                .collect();
+        for (view, fixture) in [
+            (View::Folded, "rewound"),
+            (View::Outline, "rewound-outline"),
+            (View::Full, "rewound-full"),
+        ] {
+            let mut state = State::new();
+            for line in &record {
+                state.take_event(halter_core::session::Event::Recorded(line.clone()));
+            }
+            state.view = view;
+
+            let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+            assert_fixture(fixture, &buffer);
+        }
     }
 
     #[test]
