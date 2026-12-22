@@ -1,0 +1,96 @@
+schema_version = 2
+kind = "measurement"
+title = "What a rewind of three harnesses does about every kind of change"
+hypothesis = """
+Several coding agents can take a workspace back to where a session began. They differ in what they
+watch: the edits of their own tool, or every file that git would track. This counts what the
+rewinds of Claude Code, OpenCode and Halter do about 31 changes, and whether each one tells its
+user what it did not put back. Codex CLI has no rewind, so it isn't here.
+
+Each harness gets the prompts of the rewind table, with the exact steps written out, since a real
+model has to be asked for them. Four prompts change a made-up workspace. The user changes files
+between two of them and while a command runs. The harness is killed in the last one, the user
+changes two more files, and the session is resumed. Then it is rewound to before its first prompt,
+and that is undone where the harness can. The workspace is compared each time: contents, kinds,
+link targets and permission bits, and of `.git` only where its branches are.
+
+The rewind of each:
+- Claude Code: `claude --rewind-files` with the first prompt's id. It needs its switch for file
+  checkpoints, CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING, to keep them without a terminal. It has
+  no undo.
+- OpenCode: the revert call of its own server for the first message, and unrevert as the undo.
+- Halter: `halter rewind` to the line before the first prompt, and to the line before the rewind as
+  the undo.
+
+Each change ends in one of the rewind table's outcomes: restored, kept for the user, named as not
+restored, missed in silence, or damaged, which means that a change of the user was lost or that a
+path ended as neither of the two sides had it. The table here tells two more apart. A file that is
+back but for its permission bits is no damage, and a user's change that is kept with no word about
+it is no miss.
+
+A change counts as named when what the rewind prints holds its path or a folder it is in. For
+OpenCode that is the names of the files in the difference its server answers with, and not their
+text. This is generous: a harness gets the credit for any mention, whatever it says of the path.
+
+One change of the rewind table is left out, the one a second session of Halter makes. To the
+others it would be one more change of the user.
+
+What to expect: Claude Code restores the two changes of its editing tool and misses what commands
+did in silence, which its documentation says. OpenCode restores most of what commands changed too,
+and may put back files the user changed as well. Halter does what the rewind table expects of it.
+
+The same for each: the settings are those of the runs that kill these harnesses in the middle of a
+payment. Claude Code and OpenCode run with their permission checks off, and Halter in its sandbox
+with its gate on. All three run on one model, so they differ in the harness alone. Each gets a
+folder of its own for temporary files.
+
+A model can skip a step or do it another way. A change that was not made is shown as not made and
+judged for no harness. A session that did not send its three requests, or could not be started,
+killed, resumed or rewound, counts for nothing, and the table says how many did.
+
+There are three sizes of workspace, 300, 15,000 and 150,000 files, and two runs of each: 6 sessions
+for a harness, 18 in all. One round of one session each runs first. The whole run starts only when
+all three of them count. The table describes these versions on this day and ranks nobody.
+"""
+cost_cap_usd = 5.0
+stop_rule = "The driver starts no new round once the relay has counted $5 of model calls, both runs together."
+
+[[counts]]
+count = "Outcomes of each change, by harness"
+over = ["harnesses", "sessions", "workspaces", "models"]
+answers = "Which changes a rewind restores, keeps, names, misses or damages"
+
+[[counts]]
+count = "Sessions whose undo brought every path back, by harness"
+over = ["harnesses", "sessions", "workspaces"]
+answers = "Whether a rewind can be taken back in full"
+
+[[counts]]
+count = "Sessions in which a path changed that no change explains, by harness"
+over = ["harnesses", "sessions", "workspaces", "models"]
+answers = "Whether the harness or its model touched anything it was not asked to"
+
+[[inputs]]
+name = "sessions"
+source = "python/src/halter_harness/rewind_harnesses.py, with the steps and the user's edits from rewind_script.py"
+pin = "The commit that notes.md records"
+
+[[inputs]]
+name = "workspaces"
+source = "python/src/halter_harness/made_up_workspace.py makes each from its number of files alone, so every harness gets the same files"
+pin = "The same commit"
+
+[[inputs]]
+name = "harnesses"
+source = "Claude Code 2.1.355 and OpenCode 1.19.6 from npm, and Halter built from the first commit on main that holds this plan, or a later one that notes.md names"
+pin = "package-lock.json of 2026-12-22-harnesses-killed-mid-payment holds the hash of each package, the driver checks each version, and notes.md records Halter's commit and its binary's sha256"
+
+[[inputs]]
+name = "models"
+source = "claude-haiku-5-5 from Anthropic, as harnesses.toml names it"
+pin = "notes.md records the day of the run, since what a name serves can change"
+
+[[inputs]]
+name = "machine"
+source = "One rented Linux server with 4 cores and 8 GB that runs: run.sh OUT 1, and then run.sh OUT 6"
+pin = "notes.md records the system's version, and the git and bubblewrap versions"

@@ -284,6 +284,7 @@ def test_halter_goes_back_to_before_its_first_prompt_and_undoes_from_the_rewind(
         {"seq": seq, "parent": seq - 1 if seq else None, "type": kind}
         for seq, kind in enumerate([*kinds, "rewind_started", "rewound"])
     ]
+    lines[0]["schema_version"] = 3
     record.write_text("\n".join(map(json.dumps, lines)) + "\n", encoding="utf-8")
     rewind = HalterRewind(place(tmp_path))
 
