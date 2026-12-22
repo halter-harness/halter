@@ -2,7 +2,8 @@
 //!
 //! Halter's main process never runs git on the store. It starts the halter binary's snapshot
 //! mode, in a sandbox when the session has one, and the mode runs every git command of one job
-//! there. So all of them share one start of the sandbox and one hold of the store's lock.
+//! there. So all of them share one start of the sandbox. A job that writes holds the store's lock
+//! from start to end, and one that only reads takes none.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;

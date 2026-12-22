@@ -570,6 +570,60 @@ async fn a_request_that_is_never_read_ends_at_its_time_limit() {
 }
 
 #[tokio::test]
+async fn a_read_past_its_time_limit_leaves_no_process_behind() {
+    let scratch = Scratch::new();
+    let [ready, held] = ["ready", "held"].map(|name| store(&scratch).join(name));
+    let made = std::process::Command::new("mkfifo")
+        .args([&ready, &held])
+        .status();
+    assert!(made.unwrap().success());
+    // It has one named pipe open for as long as it runs.
+    let program = scratch.path("outside/holds");
+    let script = format!(
+        "#!/bin/sh\nexec 3>'{}'\necho x > '{}'\nexec sleep 60\n",
+        held.display(),
+        ready.display()
+    );
+    write_program(&program, &script);
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), &program);
+    let clock = clock();
+    let gone = all_written_to(&held);
+    let mut stored = jobs.read(vec!["1".repeat(40)], &clock).await.unwrap();
+    let reading = stored.next(&clock);
+    let pass_time = async {
+        all_written_to(&ready).await;
+        clock.advance_through_sleep(READ_LIMIT).await;
+    };
+    let (read, ()) = within_3_seconds(async { tokio::join!(reading, pass_time) }).await;
+    assert_eq!(read, Err(CheckpointFailure::TimedOut));
+    within_3_seconds(gone).await;
+    let again = within_3_seconds(stored.next(&clock)).await;
+    assert!(again.is_err(), "{again:?}");
+}
+
+#[tokio::test]
+async fn contents_in_a_folder_that_cannot_be_searched_are_not_called_gone() {
+    let id = "1".repeat(40);
+    for kept_out_of in ["11", "pack"] {
+        let scratch = Scratch::new();
+        let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+        within_3_seconds(jobs.open(&clock())).await.unwrap();
+        let folder = store(&scratch).join("objects").join(kept_out_of);
+        if folder.exists() {
+            fs::remove_dir(&folder).unwrap();
+        }
+        // A closed folder would not keep the superuser out. A file in its place does.
+        fs::write(&folder, "").unwrap();
+        let mut stored = jobs.read(vec![id.clone()], &clock()).await.unwrap();
+        let read = within_3_seconds(stored.next(&clock())).await;
+        assert!(
+            matches!(read, Err(CheckpointFailure::GitFailed { .. })),
+            "{kept_out_of}: {read:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn contents_that_are_damaged_are_not_called_gone() {
     let scratch = Scratch::new();
     fs::write(scratch.path("work/a.txt"), "a").unwrap();

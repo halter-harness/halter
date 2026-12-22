@@ -47,7 +47,8 @@ pub enum AtPath {
         /// The id of its target in the store.
         target: String,
     },
-    /// A git repository of its own, which a snapshot never holds the files of.
+    /// A folder with a git repository of its own, whose files the snapshot does not hold. A
+    /// snapshot leaves such a folder out, so this is only what became one while it was taken.
     Repository,
     /// Nothing.
     Nothing,
@@ -136,4 +137,35 @@ fn at_path(path: &WorkspacePath, mode: &str, id: &str, note: &SnapshotNote) -> O
         "000000" => AtPath::Nothing,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkpoint_store::snapshot_note::FileModes;
+
+    #[test]
+    fn what_became_a_repository_during_the_snapshot_is_told() {
+        let note = SnapshotNote {
+            left_out: Vec::new(),
+            unnamed: 0,
+            modes: FileModes::new(0o644),
+            repository: None,
+        };
+        let listed = b":100644 160000 1111 2222 T\0lib\0";
+        let changes = changes_in(listed, &note, &note).unwrap();
+        let expected = PathChange {
+            path: WorkspacePath::new(b"lib").unwrap(),
+            before: AtPath::File {
+                contents: "1111".to_owned(),
+                mode: 0o644,
+            },
+            after: AtPath::Repository,
+        };
+        assert_eq!(changes, [expected]);
+        assert_eq!(
+            changes_in(b":100644 170000 1 2 T\0lib\0", &note, &note),
+            None
+        );
+    }
 }

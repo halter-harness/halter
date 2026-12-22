@@ -53,7 +53,7 @@ pub enum CheckpointsOff {
     },
 }
 
-/// Why a snapshot of the workspace could not be taken.
+/// Why a snapshot of the workspace could not be taken, or the store not be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckpointFailure {
@@ -61,7 +61,7 @@ pub enum CheckpointFailure {
     DiskFull,
     /// Another session held the store's lock for too long.
     LockBusy,
-    /// The snapshot ran past its time limit.
+    /// The snapshot, or the reading, ran past its time limit.
     TimedOut,
     /// The prompt was stopped while the snapshot ran.
     Stopped,

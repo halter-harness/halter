@@ -14,10 +14,16 @@ use crate::tool::shell::entry_process::EntryProcess;
 ///
 /// Dropping it ends the process that reads them.
 pub struct StoredContents {
-    process: EntryProcess,
-    output: BufReader<ChildStdout>,
+    /// None once the last one has been read, and after a time limit.
+    reading: Option<Reading>,
     /// How many are still to come.
     left: usize,
+}
+
+/// The process that reads, and what it answers.
+struct Reading {
+    process: EntryProcess,
+    output: BufReader<ChildStdout>,
 }
 
 impl StoredContents {
@@ -33,8 +39,7 @@ impl StoredContents {
         let piped = "the snapshot mode was started with its output on a pipe";
         let output = BufReader::new(process.child.stdout.take().expect(piped));
         Ok(StoredContents {
-            process,
-            output,
+            reading: Some(Reading { process, output }),
             left,
         })
     }
@@ -45,25 +50,32 @@ impl StoredContents {
     /// Fails when the store cannot be read, when it takes too long, and when no more were asked
     /// for. After a failure, and after a call that was dropped, use this no more.
     pub async fn next(&mut self, clock: &impl Clock) -> Result<Option<Vec<u8>>, CheckpointFailure> {
-        tokio::select! {
+        let Some(reading) = &mut self.reading else {
+            return Err(failure("no more contents were asked for"));
+        };
+        let read = tokio::select! {
             biased;
-            read = self.read_one() => read,
-            () = clock.sleep(READ_LIMIT) => Err(CheckpointFailure::TimedOut),
-        }
-    }
-
-    async fn read_one(&mut self) -> Result<Option<Vec<u8>>, CheckpointFailure> {
-        let read = self.read_next().await?;
+            read = reading.next() => read?,
+            () = clock.sleep(READ_LIMIT) => {
+                // Dropping it kills the process and its git.
+                self.reading = None;
+                return Err(CheckpointFailure::TimedOut);
+            }
+        };
         self.left = self.left.saturating_sub(1);
-        if self.left == 0 {
+        if self.left == 0
+            && let Some(mut reading) = self.reading.take()
+        {
             // The process ends by itself now. Once it has been waited for, nothing is left for
             // the drop to kill.
-            self.process.end().await;
+            reading.process.end().await;
         }
         Ok(read)
     }
+}
 
-    async fn read_next(&mut self) -> Result<Option<Vec<u8>>, CheckpointFailure> {
+impl Reading {
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, CheckpointFailure> {
         let mut line = String::new();
         // A failure shows as a line that says nothing.
         let _ = self.output.read_line(&mut line).await;
