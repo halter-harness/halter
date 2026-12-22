@@ -70,7 +70,8 @@ impl Project {
     fn write_many(&self) {
         // Git stores an empty file and a link apart from the pack, before and after the others.
         self.write("many-0", "");
-        let same: String = (0..200).map(|line| format!("{}\n", line * line)).collect();
+        let lines: Vec<_> = (0..200).map(|line| (line * line).to_string()).collect();
+        let same = lines.join("\n");
         for number in 1..999 {
             self.write(&format!("many-{number}"), &format!("{number}\n{same}"));
         }

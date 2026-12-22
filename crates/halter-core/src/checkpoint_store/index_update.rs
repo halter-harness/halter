@@ -81,24 +81,29 @@ pub(crate) fn store_files(
         let batch = &files[done..done + next_batch(&files[done..])];
         done += batch.len();
         let mut paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
-        let in_a_pack = if batch.len() < FILES_FOR_A_PACK {
-            None
-        } else {
-            store_in_a_pack(git, &paths)?
-        };
-        let passed_over = match in_a_pack {
-            Some(passed_over) => passed_over,
-            // Git stops at the first path it refuses and keeps nothing of the index, so the rest
-            // is sent again.
-            None => loop {
-                match update(git, STORE, &paths)? {
-                    Updated::Done { passed_over } => break passed_over,
-                    Updated::Refused(path) => {
-                        paths.retain(|other| *other != path);
-                        refused.push(path);
-                    }
+        let store = git.store_git().store();
+        let mut in_a_pack = batch.len() >= FILES_FOR_A_PACK;
+        if in_a_pack {
+            // The packs of a large workspace are many, so the next tidying makes them one.
+            note_packing(store).map_err(|error| cannot_pack(&error))?;
+        }
+        let passed_over = loop {
+            let how = if in_a_pack { STORE_IN_A_PACK } else { STORE };
+            match update(git, how, &paths) {
+                Ok(Updated::Done { passed_over }) => break passed_over,
+                // Git stops at the first path it refuses and keeps nothing of the index, so the
+                // rest is sent again.
+                Ok(Updated::Refused(path)) => {
+                    paths.retain(|other| *other != path);
+                    refused.push(path);
                 }
-            },
+                // With a pack, git does not always say which file it failed at, as when one
+                // shrinks while it is read. Without one it does, and any other failure comes
+                // again.
+                Err(_) if in_a_pack => in_a_pack = false,
+                Err(failure) => return Err(failure),
+            }
+            remove_half_packs(store).map_err(|error| cannot_pack(&error))?;
         };
         left_out.extend(passed_over.into_iter().map(|path| LeftOut {
             path,
@@ -112,25 +117,6 @@ pub(crate) fn store_files(
         reason: LeftOutReason::Unreadable,
     }));
     Ok(left_out)
-}
-
-/// Stores the files at `paths` in one pack, and returns the paths git took no notice of. Returns
-/// none, and has stored nothing, when git fails.
-///
-/// Git does not always say which file it failed at, as when one shrinks while it is read. Stored
-/// each in a file of its own, the others are kept and the failure is told.
-fn store_in_a_pack(
-    git: &WorkspaceGit,
-    paths: &[WorkspacePath],
-) -> Result<Option<Vec<WorkspacePath>>, CheckpointFailure> {
-    let store = git.store_git().store();
-    // The packs of a large workspace are many, so the next tidying makes them one.
-    note_packing(store).map_err(|error| cannot_pack(&error))?;
-    if let Ok(Updated::Done { passed_over }) = update(git, STORE_IN_A_PACK, paths) {
-        return Ok(Some(passed_over));
-    }
-    remove_half_packs(store).map_err(|error| cannot_pack(&error))?;
-    Ok(None)
 }
 
 /// How one `git update-index` ended.
@@ -240,6 +226,7 @@ fn is_refused(path: &WorkspacePath, said: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::fs::{self, File, Permissions};
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
@@ -331,6 +318,43 @@ mod tests {
         let index = index.unwrap();
         assert_eq!(index.files(), 2);
         assert_eq!((index.size(b"a"), index.size(b"z")), (Some(1), Some(1)));
+    }
+
+    #[test]
+    fn many_files_still_share_a_pack_when_git_refuses_one_of_them() {
+        let (root, git) = scratch("refused-many");
+        let (work, store) = (root.join("work"), root.join("store"));
+        fs::create_dir(work.join("real")).unwrap();
+        symlink("real", work.join("link")).unwrap();
+        let mut names: Vec<_> = (0..FILES_FOR_A_PACK).map(|n| format!("a{n}")).collect();
+        names.push("link/x".to_owned());
+        for name in &names {
+            fs::write(work.join(name), "alike").unwrap();
+        }
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| ToStore {
+                path: WorkspacePath::new(name.as_str()).unwrap(),
+                mode: None,
+                bytes: 5,
+            })
+            .collect();
+        let left_out = store_files(&git, &files, &mut |_| ());
+        let index = IndexFile::read(&store);
+        let packs: Vec<_> = fs::read_dir(store.join("objects/pack"))
+            .unwrap()
+            .map(|file| file.unwrap().path().extension().map(OsStr::to_owned))
+            .collect();
+        fs::remove_dir_all(&root).unwrap();
+        let refused = LeftOut {
+            path: WorkspacePath::new("link/x").unwrap(),
+            reason: LeftOutReason::Unreadable,
+        };
+        assert_eq!(left_out, Ok(vec![refused]));
+        assert_eq!(index.unwrap().files(), FILES_FOR_A_PACK as u64);
+        // One pack, and nothing that the first try left.
+        let whole = packs.iter().flatten().filter(|end| *end == "pack").count();
+        assert_eq!((whole, packs.contains(&None)), (1, false), "{packs:?}");
     }
 
     #[test]
