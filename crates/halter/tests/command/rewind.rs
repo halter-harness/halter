@@ -625,6 +625,12 @@ fn a_credential_that_could_not_be_granted_now_stops_no_rewind() {
     let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
     with_token(scratch.run("First prompt.", &flags), "made-up-token-1");
     let to = before_prompt(&scratch, 1);
+    let unset = output(scratch.rewind(&["--to", &to, "--preview"]));
+    let said = String::from_utf8(unset.stderr).expect("the output is text");
+    assert!(
+        said.contains("warning: CI_TOKEN was granted to this session and isn't set here"),
+        "{said}"
+    );
     for flags in [&["--preview"][..], &[]] {
         let rewind = scratch.rewind(&[&["--to", &to], flags].concat());
         with_token(rewind, "two\nlines-of-it");
@@ -632,7 +638,7 @@ fn a_credential_that_could_not_be_granted_now_stops_no_rewind() {
 }
 
 #[test]
-fn calls_that_changed_nothing_stay_known_when_the_store_is_gone() {
+fn what_the_store_can_no_longer_tell_is_told_as_not_known() {
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": "true"})),
         text("Done."),
@@ -647,9 +653,8 @@ fn calls_that_changed_nothing_stay_known_when_the_store_is_gone() {
         &["--to", &before_prompt(&scratch, 1), "--conversation"],
     );
 
-    let last = scratch.lines().pop().expect("the record has lines");
-    assert!(
-        matches!(last.entry, Entry::Rewound { message: None, .. }),
-        "{last:?}"
-    );
+    let message = last_message(&scratch);
+    assert!(message.contains("files in ignored folders"), "{message}");
+    // The one call had a checkpoint on both sides, and the two are the same.
+    assert!(!message.contains("without a checkpoint"), "{message}");
 }

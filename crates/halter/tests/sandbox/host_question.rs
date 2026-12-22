@@ -50,10 +50,10 @@ base_url = "http://localhost:8080/v1"
 "#;
 
 /// Halter's home, a workspace and a home folder, removed when the test ends.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new() -> Scratch {
+    pub(crate) fn new() -> Scratch {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "halter-host-question-test-{}-{}",
@@ -73,7 +73,7 @@ impl Scratch {
         self.0.join("halter/sessions")
     }
 
-    fn lines(&self) -> Vec<Line> {
+    pub(crate) fn lines(&self) -> Vec<Line> {
         fs::read_to_string(self.sessions().join(SESSION).join("record.jsonl"))
             .expect("the session has a record")
             .lines()
@@ -110,7 +110,7 @@ impl Scratch {
         .expect("the sandbox sets up")
     }
 
-    fn setup(&self, policy: Policy) -> SessionSetup<ManualClock> {
+    pub(crate) fn setup(&self, policy: Policy) -> SessionSetup<ManualClock> {
         SessionSetup {
             profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
             workspace: self.0.join("work"),
@@ -169,7 +169,7 @@ fn limits() -> Limits {
     }
 }
 
-fn clock() -> ManualClock {
+pub(crate) fn clock() -> ManualClock {
     ManualClock::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
 }
 
@@ -185,7 +185,7 @@ fn build() -> BuildInfo {
     clippy::unnecessary_wraps,
     reason = "a script holds replies and failures side by side, so a reply comes as a Result"
 )]
-fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailure> {
+pub(crate) fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailure> {
     Ok(ModelReply {
         provider_content: ProviderContent {
             provider: Provider::OpenaiCompatible,
@@ -199,7 +199,7 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailur
     })
 }
 
-fn done() -> Result<ModelReply, ModelFailure> {
+pub(crate) fn done() -> Result<ModelReply, ModelFailure> {
     reply(
         StopReason::EndTurn,
         vec![Block::Text {
@@ -253,7 +253,7 @@ async fn next_host_question(events: &mut Receiver<Event>) -> (String, Vec<String
 }
 
 /// Reads events until the prompt ends, and says how.
-async fn prompt_end(events: &mut Receiver<Event>) -> EndReason {
+pub(crate) async fn prompt_end(events: &mut Receiver<Event>) -> EndReason {
     while let Some(event) = events.recv().await {
         if let Event::Recorded(Line {
             entry: Entry::PromptEnded { end, .. },
@@ -266,7 +266,7 @@ async fn prompt_end(events: &mut Receiver<Event>) -> EndReason {
     panic!("the session ended before the prompt did");
 }
 
-async fn send(session: &OpenSessionHandle, command: Command) {
+pub(crate) async fn send(session: &OpenSessionHandle, command: Command) {
     session
         .commands
         .send(command)
