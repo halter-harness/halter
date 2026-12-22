@@ -153,7 +153,8 @@ pub enum Command {
     /// when it came. A prompt that would end as completed with such a message unseen takes one
     /// more turn instead. A session that stays open starts its next prompt with a message that
     /// comes while no prompt runs. With a prompt that was cut off waiting, the message joins
-    /// that prompt and carries it on.
+    /// that prompt and carries it on, or starts the next one when only the prompt's last line
+    /// was missing.
     Message(String),
     /// End the prompt now. A model call is dropped, a running command is stopped and its call
     /// ends as cancelled, the calls after it end as not run, and the prompt ends as cancelled.
@@ -922,15 +923,28 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             match self.inbox.next_choice().await {
                 None => return Ok(()),
                 Some(Choice::CarryOn) => self.carry_on(step).await?,
-                Some(Choice::CarryOnWith(text)) => {
-                    let prompt = self.prompt;
-                    self.write(Entry::UserMessage { prompt, text }).await?;
-                    self.carry_on(step).await?
-                }
+                Some(Choice::CarryOnWith(text)) => self.carry_on_with(step, text).await?,
                 Some(Choice::Stop) => self.stop_at(step).await?,
             };
         }
         self.serve().await
+    }
+
+    /// Carries on from `step` with one more message from the person. A prompt with work left
+    /// takes the message in. One that had ended in all but its last line ends first, however it
+    /// ended, and the message starts the next prompt, so no message goes unanswered.
+    async fn carry_on_with(&mut self, step: Step, text: String) -> Result<EndReason, SessionError> {
+        match step {
+            Step::EndPrompt { .. } => {
+                self.carry_on(step).await?;
+                self.run_prompt(self.prompt + 1, text).await
+            }
+            Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
+                let prompt = self.prompt;
+                self.write(Entry::UserMessage { prompt, text }).await?;
+                self.carry_on(step).await
+            }
+        }
     }
 
     /// Takes the step a resume worked out and carries the prompt on from there.
@@ -941,10 +955,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Step::NewPrompt { number, text } => self.run_prompt(number, text).await,
             Step::EndPrompt { prompt, end } => {
                 self.prompt = prompt;
-                // A message that came with the person's choice is one the model has not seen.
-                if end == EndReason::Completed && self.message_unseen() {
-                    return self.run_turns(last_turn(&self.log.lines) + 1).await;
-                }
                 // A process stopped between the final reply and the finish check's message
                 // leaves the check due, and this process asks it.
                 if end == EndReason::Completed && self.ask_to_check_finish().await? {
@@ -969,7 +979,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         edit,
                         before_sha256,
                         after_sha256,
-                    }) = self.close_in_doubt(in_doubt).await?
+                    }) = self.close_in_doubt(*in_doubt).await?
                 {
                     self.apply_planned(call_id, &edit, before_sha256, after_sha256)
                         .await?;
@@ -985,7 +995,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Ends the prompt a resume would carry on from `step`, and runs nothing more of it. Each
     /// call left open gets its result: one that was running is closed as a resume closes it, but
     /// an edit that was never made is not made, and the calls after it are not run. A prompt
-    /// whose last step was already written ends the way it would have.
+    /// whose last step was already written ends the way it would have been carried on to.
     async fn stop_at(&mut self, step: Step) -> Result<EndReason, SessionError> {
         let end = match step {
             Step::EndPrompt { end, .. } => end,
@@ -996,7 +1006,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 ..
             } => {
                 if let Some(in_doubt) = in_doubt
-                    && let Some(NotLanded { call_id, .. }) = self.close_in_doubt(in_doubt).await?
+                    && let Some(NotLanded { call_id, .. }) = self.close_in_doubt(*in_doubt).await?
                 {
                     let text = "the harness stopped before this edit was made, and the user then \
                                 stopped the prompt, so it was not made"
@@ -1009,17 +1019,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 EndReason::Cancelled
             }
         };
-        self.end_prompt(end).await
+        self.end_unless_checked(end).await
     }
 
     /// Writes the result line of a call that was running when the harness stopped. An edit that
     /// never reached its file gets no line here and is returned, for the caller to make it or to
-    /// say that it was not made.
+    /// say that it was not made. A question about hosts that was open is closed first: the
+    /// command that reached them is over, and the next one that does asks again.
     async fn close_in_doubt(
         &mut self,
         in_doubt: InDoubt,
     ) -> Result<Option<NotLanded>, SessionError> {
         let call_id = in_doubt.call.id;
+        if let Some(asked_at) = in_doubt.hosts_asked_at {
+            self.write(closed_question(call_id.clone(), self.since(asked_at)))
+                .await?;
+        }
         let line = match in_doubt.call.checked {
             Checked::Shell { .. } => finished(
                 call_id,
@@ -1251,13 +1266,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 // A question left open for the reviewer is closed first, so the record never
                 // holds a question its call's result does not answer.
                 if let Asked::Open { asked_at, .. } = asked {
-                    self.write(Entry::ApprovalDecided {
-                        call_id: call.id.clone(),
-                        decision: Decision::Refused,
-                        decided_by: DecidedBy::Cancel,
-                        waited_ms: millis(self.since(asked_at)),
-                    })
-                    .await?;
+                    self.write(closed_question(call.id.clone(), self.since(asked_at)))
+                        .await?;
                 }
                 self.write(not_run(call.id)).await?;
                 continue;
@@ -1302,11 +1312,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                             });
                         }
                     };
+                    let from = self.clock.now();
                     let decided = if self.gate.when_asked == WhenAsked::Ask {
-                        let from = self.clock.now();
-                        let decided = self.wait_for_person(&call.id).await?;
-                        self.leave_out_of_prompt_time(self.since(from));
-                        decided
+                        self.wait_for_person(&call.id).await?
                     } else {
                         self.reviewed_or_fallback(
                             &call.id,
@@ -1317,6 +1325,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         )
                         .await?
                     };
+                    self.leave_out_of_prompt_time(self.since(from));
                     asked = Asked::AnsweredOnResume {
                         findings,
                         script_files,
@@ -1809,10 +1818,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let asked_at = self.clock.now();
         let (decision, decided_by) = self.wait_for_person(call_id).await?;
         let waited = self.since(asked_at);
-        self.prompt_started = self
-            .prompt_started
-            .checked_add(waited)
-            .unwrap_or(self.prompt_started);
+        self.leave_out_of_prompt_time(waited);
         let allowed = match decision {
             Decision::Allowed => self.allow_hosts(hosts),
             Decision::Refused => Vec::new(),
@@ -2538,6 +2544,16 @@ fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
         network: None,
         workspace_after: None,
         closed_late: false,
+    }
+}
+
+/// The line that closes a question nobody answered before its call was closed.
+fn closed_question(call_id: String, waited: Duration) -> Entry {
+    Entry::ApprovalDecided {
+        call_id,
+        decision: Decision::Refused,
+        decided_by: DecidedBy::Cancel,
+        waited_ms: millis(waited),
     }
 }
 

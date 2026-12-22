@@ -518,6 +518,64 @@ async fn a_resume_allows_again_what_the_person_allowed() {
 }
 
 #[tokio::test]
+async fn a_host_question_left_open_is_closed_with_its_call_and_the_record_still_opens() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let record = scratch.sessions().join(SESSION).join("record.jsonl");
+        let call = |id: &str, command: String| Block::ToolCall {
+            id: id.to_owned(),
+            name: "shell".to_owned(),
+            input: json!({ "command": command }),
+        };
+        let url = format!("http://localhost:{}/", port());
+        let two_calls = reply(
+            StopReason::ToolUse,
+            vec![
+                call("call_1", format!("curl -sS --noproxy '' {url}")),
+                call("call_2", "true".to_owned()),
+            ],
+        );
+        let mut session = open(
+            scratch.setup(Policy::default()),
+            ScriptedModel::new(vec![two_calls]),
+            None,
+        )
+        .expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        next_host_question(&mut session.events).await;
+        let cut_off = fs::read_to_string(&record).expect("the session has a record");
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        fs::write(&record, &cut_off).expect("the record can be cut");
+
+        // The second time, the process stops again right after the first call was closed.
+        for _ in 0..2 {
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the record opens");
+            let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Ask);
+            let mut session = reopen(stopped, setup, ScriptedModel::new(vec![done()]), None)
+                .expect("the session opens again");
+            send(&session, Command::CarryOn).await;
+            assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+            send(&session, Command::Close).await;
+            session.finish().await.expect("the session ends cleanly");
+
+            let lines = scratch.lines();
+            assert_eq!(decisions(&lines), [(Decision::Refused, DecidedBy::Cancel)]);
+            assert_eq!(results(&lines).len(), 2);
+            let text = fs::read_to_string(&record).expect("the session has a record");
+            let closed = lines
+                .iter()
+                .position(|line| matches!(line.entry, Entry::ToolCallFinished { .. }))
+                .expect("the first call is closed");
+            let cut_off: String = text.split_inclusive('\n').take(closed + 1).collect();
+            fs::write(&record, cut_off).expect("the record can be cut");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_session_opened_again_asks_about_a_new_host_and_not_about_an_allowed_one() {
     within_3_seconds(async {
         let scratch = Scratch::new();

@@ -1304,7 +1304,7 @@ async fn an_edit_that_was_never_made_is_made_by_carrying_on_and_not_by_stopping(
 }
 
 #[tokio::test]
-async fn a_message_to_a_cut_off_prompt_joins_it_and_is_read() {
+async fn a_message_to_a_cut_off_prompt_is_answered_in_it_or_in_the_next_one() {
     let scratch = Scratch::new();
     let script = vec![shell("call_1", COUNTED), done("done"), done("and that")];
     let record = one_prompt(&scratch, ByTurnModel(script.clone())).await;
@@ -1314,15 +1314,19 @@ async fn a_message_to_a_cut_off_prompt_joins_it_and_is_read() {
         fs::write(scratch.record_path(), clean[..=cut].join("\n") + "\n").unwrap();
         let mut session = reopened(&scratch, ByTurnModel(script.clone()));
         session.send(Command::Message(MESSAGE.to_owned())).await;
-        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        // The last cut is after the final reply, so the prompt had ended in all but its line.
+        let prompts = if cut == clean.len() - 2 { 2 } else { 1 };
+        for _ in 0..prompts {
+            assert_eq!(session.prompt_end().await, EndReason::Completed);
+        }
         session.close().await;
 
         let lines = scratch.lines();
-        let prompts = kinds(&lines)
+        let started = kinds(&lines)
             .iter()
             .filter(|kind| *kind == "prompt_started")
             .count();
-        assert_eq!(prompts, 1, "cut after line {cut}");
+        assert_eq!(started, prompts, "cut after line {cut}");
         let messages = build_request(&lines).unwrap().messages;
         let at = messages
             .iter()
@@ -1335,6 +1339,84 @@ async fn a_message_to_a_cut_off_prompt_joins_it_and_is_read() {
             "cut after line {cut}: the model answered after the message"
         );
     }
+}
+
+#[tokio::test]
+async fn a_message_after_a_prompt_that_failed_ends_it_and_starts_the_next() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![Err(ModelFailure::AuthFailed)]);
+    let record = one_prompt(&scratch, model).await;
+    let cut = text_through(&record, |entry| {
+        matches!(entry, Entry::ModelCallFailed { .. })
+    });
+    fs::write(scratch.record_path(), cut).unwrap();
+
+    let model = ScriptedModel::new(vec![done("done now")]);
+    let mut session = reopened(&scratch, model.clone());
+    session.send(Command::Message(MESSAGE.to_owned())).await;
+    let failure = ModelFailure::AuthFailed;
+    assert_eq!(
+        session.prompt_end().await,
+        EndReason::ModelError { failure }
+    );
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+
+    assert_eq!(model.requests()[0].messages.last(), Some(&user(MESSAGE)));
+}
+
+/// A headless session that ran a command and was asked to check its work, stopped before its
+/// prompt ended: right after the check, or after the reply to it that `last` gives.
+async fn stopped_at_the_finish_check(last: Option<Result<ModelReply, ModelFailure>>) -> Scratch {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch);
+    setup.profile.guards = Some(Guards { finish_check: true });
+    let answered = last.is_some();
+    let mut script = vec![shell("call_1", "true"), done("fixed")];
+    script.push(last.unwrap_or_else(|| done("checked")));
+    let handle = start(setup, "fix it".to_owned(), ScriptedModel::new(script), None)
+        .expect("the session starts");
+    within_patience(handle.finish())
+        .await
+        .expect("the session ends cleanly");
+    let record = fs::read_to_string(scratch.record_path()).expect("the session has a record");
+    let lines = record.lines().count();
+    let cut = if answered {
+        record.split_inclusive('\n').take(lines - 1).collect()
+    } else {
+        text_through(&record, |entry| matches!(entry, Entry::GuardMessage { .. }))
+    };
+    fs::write(scratch.record_path(), cut).expect("the record can be cut");
+    scratch
+}
+
+#[tokio::test]
+async fn work_that_stood_finished_before_the_check_ends_as_completed_when_it_is_stopped() {
+    let cut_short = reply(
+        StopReason::OutputLimit,
+        vec![Block::Text {
+            text: "I check".to_owned(),
+        }],
+    );
+    let scratch = stopped_at_the_finish_check(Some(cut_short)).await;
+    let mut session = reopened(&scratch, ScriptedModel::new(Vec::new()));
+    session.send(Command::Cancel).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_message_that_joins_a_checked_prompt_and_fails_is_not_reported_as_completed() {
+    let scratch = stopped_at_the_finish_check(None).await;
+    let failure = ModelFailure::AuthFailed;
+    let model = ScriptedModel::new(vec![Err(failure.clone())]);
+    let mut session = reopened(&scratch, model);
+    session.send(Command::Message(MESSAGE.to_owned())).await;
+    assert_eq!(
+        session.prompt_end().await,
+        EndReason::ModelError { failure }
+    );
+    session.close().await;
 }
 
 #[tokio::test]

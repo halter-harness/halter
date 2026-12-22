@@ -24,8 +24,9 @@ pub(crate) fn due(lines: &[Line], prompt: u32) -> bool {
 }
 
 /// Whether the prompt is waiting on the model's answer to the check: the check was written and
-/// no whole reply since has asked for a call. While it waits, the work stands finished, so a
-/// failure or a cap that ends the prompt ends it as completed.
+/// neither a whole reply that asks for a call nor a message from the user has come since. While
+/// it waits, the work stands finished, so a failure or a cap that ends the prompt ends it as
+/// completed.
 pub(crate) fn awaiting_answer(lines: &[Line], prompt: u32) -> bool {
     let in_prompt = prompt_lines(lines, prompt);
     let Some(at) = check_written(in_prompt) else {
@@ -34,6 +35,7 @@ pub(crate) fn awaiting_answer(lines: &[Line], prompt: u32) -> bool {
     !in_prompt[at..].iter().any(|line| {
         matches!(&line.entry, Entry::AssistantMessage { stop, blocks, .. }
             if is_whole(*stop) && !calls(blocks).is_empty())
+            || matches!(line.entry, Entry::UserMessage { .. })
     })
 }
 

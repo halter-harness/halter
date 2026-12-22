@@ -156,11 +156,13 @@ where
 ///   sent as an event: `StoppedSession::lines` has it.
 /// - When the last prompt was cut off, nothing more happens until the client says what to do
 ///   with it. `CarryOn` does what `resume` with no prompt does, and a `Message` does the same
-///   with one more message for the model. `Cancel` ends the prompt as cancelled and runs nothing
+///   with one more message for the model. When only the prompt's last line was missing, that
+///   line is written and the message starts the next prompt. `Cancel` ends the prompt as cancelled and runs nothing
 ///   more of it. `Close`, or every sender of commands going away, leaves it cut off.
-/// - A question that was open when the session stopped is answered, under `ask`, with a
-///   `Decide` once the prompt is carried on. The setup's `decision` is not used, since the
-///   person is there to give one.
+/// - A question about a command that was open when the session stopped is answered, under
+///   `ask`, with a `Decide` once the prompt is carried on. The setup's `decision` is not used,
+///   since the person is there to give one. A question about hosts is closed without an answer
+///   along with its command, and asked again when a later command reaches those hosts.
 /// - From then on the session is one that `session::open` started: the prompts keep counting
 ///   from the record's last, and the hosts the person allowed, the reviewer's denials and the
 ///   totals are the record's.
@@ -444,7 +446,7 @@ pub(crate) enum Step {
     CloseCalls {
         prompt: u32,
         turn: u32,
-        in_doubt: Option<InDoubt>,
+        in_doubt: Option<Box<InDoubt>>,
         not_started: Vec<StartingCall>,
     },
 }
@@ -457,6 +459,8 @@ pub(crate) struct InDoubt {
     pub(crate) before_sha256: Option<String>,
     /// The file's hash after the edit, from the intent line. None for a shell command.
     pub(crate) after_sha256: Option<String>,
+    /// When the question about the hosts it reached was asked, if that question is still open.
+    pub(crate) hosts_asked_at: Option<Timestamp>,
 }
 
 /// Works out the next step from a record's lines and the prompt given, if any.
@@ -693,15 +697,22 @@ fn pair_calls(
             {
                 // A question about the hosts the command reached changes nothing about whether
                 // the command ran.
-                take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
+                let hosts = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
                 match rest.next().map(|line| &line.entry) {
                     Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
                     None => {
-                        in_doubt = Some(InDoubt {
+                        in_doubt = Some(Box::new(InDoubt {
                             call,
                             before_sha256: before_sha256.clone(),
                             after_sha256: after_sha256.clone(),
-                        });
+                            hosts_asked_at: match hosts {
+                                Asked::Open { asked_at, .. } => Some(asked_at),
+                                Asked::Nothing
+                                | Asked::Allowed { .. }
+                                | Asked::Refused { .. }
+                                | Asked::AnsweredOnResume { .. } => None,
+                            },
+                        }));
                     }
                     Some(_) => {
                         return Err(does_not_fit("an intent line is followed by another line"));
@@ -802,8 +813,8 @@ pub(crate) enum EditLanding {
 
 /// Finds out whether an interrupted edit reached the file, from the hashes on its intent line.
 ///
-/// A temporary file the interrupted call left behind is removed unless the edit is to be made
-/// again, which replaces it.
+/// A temporary file the interrupted call left behind is removed first. When that fails, the
+/// landing is unknown.
 pub(crate) fn edit_landing(
     edit: &EditInput,
     workspace: &Path,
@@ -812,15 +823,9 @@ pub(crate) fn edit_landing(
     before_sha256: Option<&str>,
     after_sha256: Option<&str>,
 ) -> EditLanding {
-    if let Ok(plan) = plan_edit(edit, workspace, session_id, call_id)
-        && plan.before_sha256.as_deref() == before_sha256
-        && Some(plan.after_sha256.as_str()) == after_sha256
-    {
-        return EditLanding::NotLanded;
-    }
     let given = workspace.join(&edit.path);
     if let Some(target) = real_target(&given) {
-        // The edit is not made again, so a temporary file it left is of no use.
+        // An edit that is made after all writes its own.
         match fs::remove_file(temporary_path(&target, session_id, call_id)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return EditLanding::Unknown(format!(
@@ -829,6 +834,12 @@ pub(crate) fn edit_landing(
             }
             Ok(()) | Err(_) => {}
         }
+    }
+    if let Ok(plan) = plan_edit(edit, workspace, session_id, call_id)
+        && plan.before_sha256.as_deref() == before_sha256
+        && Some(plan.after_sha256.as_str()) == after_sha256
+    {
+        return EditLanding::NotLanded;
     }
     match fs::read(&given) {
         Ok(bytes) if Some(sha256_hex(&bytes).as_str()) == after_sha256 => EditLanding::Landed,
@@ -1570,6 +1581,20 @@ mod tests {
             landing(&folder, &create, None),
             EditLanding::NotLanded
         ));
+    }
+
+    #[test]
+    fn an_edit_that_did_not_land_leaves_no_temporary_file() {
+        let folder = Folder::new("not-landed-temporary");
+        let target = folder.0.join("dates.py");
+        fs::write(&target, BEFORE).unwrap();
+        let temporary = temporary_path(&target, "example-session", "call_2");
+        fs::write(&temporary, AFTER).unwrap();
+        assert!(matches!(
+            landing(&folder, &fix(), Some(BEFORE)),
+            EditLanding::NotLanded
+        ));
+        assert!(!temporary.exists());
     }
 
     #[test]
