@@ -1,6 +1,7 @@
 //! The page a rewind is chosen on: the places to go back to, and then what going back to the
 //! chosen one would do.
 
+use halter_core::checkpoints::CheckpointFailure;
 use halter_core::receipt::{LeftAloneReason, Receipt, RewindKind};
 use halter_core::rewind::{RewindRefused, RewindTo};
 use jiff::Timestamp;
@@ -27,6 +28,8 @@ pub(crate) enum Asked {
     Close,
     /// To have the session say what this rewind would do.
     Preview(RewindTo),
+    /// To have the session read what this rewind would change in each file.
+    Differences(RewindTo),
     /// To have the session do this rewind.
     Rewind(RewindTo),
 }
@@ -46,6 +49,17 @@ struct Preview {
     known: Known,
     /// Since when the answer has been in sight.
     shown_at: Option<Timestamp>,
+    differences: Differences,
+}
+
+/// How far the page is with showing what changes in each file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Differences {
+    NotAsked,
+    /// The session reads the files.
+    Reading,
+    /// It could not, for this reason.
+    Failed(String),
 }
 
 /// What the session said about a rewind.
@@ -118,6 +132,7 @@ impl RewindPage {
             KeyCode::Char('i' | 'I') if preview.offers_the_cut_off() => {
                 return self.ask(!preview.to.include_interrupted);
             }
+            KeyCode::Char('d' | 'D') => return self.ask_for_differences(),
             KeyCode::Enter => preview.on_return(),
             KeyCode::Char('c' | 'C') => preview
                 .can_take_back_the_conversation()
@@ -133,6 +148,7 @@ impl RewindPage {
             to,
             known: Known::Underway,
             shown_at: None,
+            differences: Differences::NotAsked,
         });
         Asked::Rewind(to)
     }
@@ -159,8 +175,44 @@ impl RewindPage {
             to,
             known: Known::Awaited,
             shown_at: None,
+            differences: Differences::NotAsked,
         });
         Asked::Preview(to)
+    }
+
+    fn ask_for_differences(&mut self) -> Asked {
+        match &mut self.preview {
+            Some(preview)
+                if preview.can_show_differences()
+                    && preview.differences != Differences::Reading =>
+            {
+                preview.differences = Differences::Reading;
+                Asked::Differences(preview.to)
+            }
+            Some(_) | None => Asked::Nothing,
+        }
+    }
+
+    /// Takes the session's answer about what the rewind `to` would change in each file: the files
+    /// or why they could not be read. Returns the place it goes back to when the files are to be
+    /// shown now, or none when they are no longer waited for.
+    pub(crate) fn differences_read(
+        &mut self,
+        to: RewindTo,
+        problem: Option<&CheckpointFailure>,
+    ) -> Option<String> {
+        let preview = self.preview.as_mut()?;
+        if preview.to != to || preview.differences != Differences::Reading {
+            return None;
+        }
+        if let Some(problem) = problem {
+            preview.differences = Differences::Failed(problem.to_string());
+            return None;
+        }
+        preview.differences = Differences::NotAsked;
+        // A key meant for the pager must not start the rewind once the pager has closed.
+        preview.shown_at = None;
+        Some(self.menu.chosen().name.clone())
     }
 
     /// Takes the session's answer about the rewind `to`. One that is no longer waited for, since
@@ -271,6 +323,18 @@ impl RewindPage {
                 "i put back what a cut-off command changed too".to_owned()
             });
         }
+        if preview.can_show_differences() {
+            lines.push(match &preview.differences {
+                Differences::NotAsked => "d show what changes in each file".to_owned(),
+                Differences::Reading => "reading the files …".to_owned(),
+                Differences::Failed(why) => {
+                    format!(
+                        "the files can't be shown: {}",
+                        plain(&why.replace('\n', " "))
+                    )
+                }
+            });
+        }
         if !keys.is_empty() {
             lines.push(keys.join("     "));
         }
@@ -300,6 +364,12 @@ impl Preview {
 
     fn can_put_files_back(&self) -> bool {
         matches!(&self.known, Known::Would(receipt) if receipt.files_untouched.is_none())
+    }
+
+    /// Whether there is a file it would put back.
+    fn can_show_differences(&self) -> bool {
+        matches!(&self.known, Known::Would(receipt)
+            if receipt.files_untouched.is_none() && !receipt.restored.is_empty())
     }
 
     fn can_take_back_the_conversation(&self) -> bool {
@@ -342,8 +412,9 @@ fn sentence(why: &RewindRefused) -> String {
 
 #[cfg(test)]
 mod tests {
-    use halter_core::receipt::FilesUntouched;
+    use halter_core::receipt::{FilesUntouched, RestoreAction, RestoredPath};
     use halter_core::rewind_targets::rewind_targets;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::ui::key_names::MAC;
@@ -376,6 +447,87 @@ mod tests {
             text.trim().to_owned()
         });
         rows.collect::<Vec<_>>().join("\n")
+    }
+
+    /// A page whose preview puts one file back, and the rewind it is of.
+    fn with_a_file() -> (RewindPage, RewindTo) {
+        let mut page = page();
+        let to = asked(&mut page);
+        let file = RestoredPath {
+            path: "src/dates.py".to_owned(),
+            action: RestoreAction::ContentsPutBack,
+        };
+        let receipt = Receipt {
+            restored: vec![file],
+            ..Receipt::default()
+        };
+        page.would(to, Box::new(receipt));
+        (page, to)
+    }
+
+    const D: KeyCode = KeyCode::Char('d');
+
+    #[test]
+    fn what_changes_in_each_file_is_read_once_and_then_shown() {
+        let (mut page, to) = with_a_file();
+        let place = page.menu.chosen().name.clone();
+        assert_eq!(page.keys(&MAC)[0], "d show what changes in each file");
+        assert_eq!(page.take_key(D), Asked::Differences(to));
+        assert_eq!(page.keys(&MAC)[0], "reading the files …");
+        assert_eq!(page.take_key(D), Asked::Nothing);
+        assert_eq!(page.take_key(KeyCode::Down), Asked::Scroll);
+
+        assert_eq!(page.differences_read(to, None), Some(place));
+        assert_eq!(page.differences_read(to, None), None, "it is shown once");
+        assert_eq!(page.take_key(D), Asked::Differences(to));
+    }
+
+    #[test]
+    fn files_nobody_waits_for_any_more_are_not_shown() {
+        for key in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('c')] {
+            let (mut page, to) = with_a_file();
+            page.take_key(D);
+            page.take_key(key);
+            assert_eq!(page.differences_read(to, None), None, "{key:?}");
+        }
+        let (mut page, to) = with_a_file();
+        page.take_key(D);
+        let target = to.target + 1;
+        assert_eq!(page.differences_read(RewindTo { target, ..to }, None), None);
+    }
+
+    #[test]
+    fn why_the_files_cannot_be_shown_is_said_and_they_can_be_asked_for_again() {
+        let (mut page, to) = with_a_file();
+        page.take_key(D);
+        let full = CheckpointFailure::GitFailed {
+            problem: "one\ntwo".to_owned(),
+        };
+        assert_eq!(page.differences_read(to, Some(&full)), None);
+        assert_eq!(page.keys(&MAC)[0], "the files can't be shown: one two");
+        assert_eq!(page.take_key(D), Asked::Differences(to));
+    }
+
+    #[test]
+    fn with_no_file_to_put_back_there_is_nothing_to_show() {
+        let mut page = page();
+        let to = asked(&mut page);
+        assert_eq!(page.take_key(D), Asked::Nothing);
+        page.would(to, Box::default());
+        assert_eq!(page.take_key(D), Asked::Nothing);
+        assert_eq!(page.keys(&MAC).len(), 1);
+    }
+
+    #[test]
+    fn a_key_meant_for_the_pager_does_not_start_the_rewind_when_it_closes() {
+        let (mut page, to) = with_a_file();
+        let after = |seconds| Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds);
+        page.drawn_at(after(0));
+        page.take_key(D);
+        page.differences_read(to, None);
+        assert!(!page.takes_key_at(KeyCode::Enter, after(60)));
+        page.drawn_at(after(60));
+        assert!(page.takes_key_at(KeyCode::Enter, after(62)));
     }
 
     #[test]

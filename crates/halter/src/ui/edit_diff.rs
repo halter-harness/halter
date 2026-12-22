@@ -70,7 +70,7 @@ pub(crate) fn edit_diff(
     hashes: &EditHashes<'_>,
 ) -> EditDiff {
     match file_before_and_after(path, old_text, new_text, hashes) {
-        Some((before, after)) => numbered(&before, &after),
+        Some((before, after)) => whole_file_diff(&before, &after),
         None => unnumbered(old_text, new_text),
     }
 }
@@ -103,8 +103,8 @@ fn file_before_and_after(
     Some((before, after))
 }
 
-/// The diff of the whole file, with line numbers and context around each change.
-fn numbered(before: &str, after: &str) -> EditDiff {
+/// The diff of a whole file, with line numbers and three lines of context around each change.
+pub(crate) fn whole_file_diff(before: &str, after: &str) -> EditDiff {
     let diff = TextDiff::from_lines(before, after);
     let mut result = EditDiff {
         added: 0,

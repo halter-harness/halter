@@ -1,6 +1,7 @@
 //! Takes a session back to an earlier line: what a client asks for, what the files get, and the
 //! receipt that says what was done.
 
+pub mod differences;
 mod masked_names;
 pub(crate) mod message;
 mod restoring;
@@ -102,6 +103,7 @@ pub(crate) enum FilesPart {
 }
 
 /// The plan of a rewind, and what reads the contents it puts back.
+#[derive(Clone)]
 pub(crate) struct PlannedFiles {
     pub(crate) plan: RewindPlan,
     pub(crate) jobs: StoreJobs,

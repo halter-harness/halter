@@ -21,6 +21,7 @@ use tokio::sync::mpsc::Sender;
 
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
+use crate::ui::file_differences::difference_lines;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
 use crate::ui::item_lines::conversation_lines;
@@ -168,6 +169,13 @@ fn do_screen_action(
         }
         ScreenAction::ReadScripts(files) => {
             let text = scripts_text(&facts.workspace, &files);
+            show_in_pager(screen, state, handover, &text)?;
+        }
+        ScreenAction::Differences { place, differences } => {
+            let width = usize::from(screen.size()?.width);
+            let theme = state.colours();
+            let lines = difference_lines(&place, &differences, width, &theme);
+            let text = state.glyphs.text(ansi_text(&lines, &theme));
             show_in_pager(screen, state, handover, &text)?;
         }
         ScreenAction::Copy(text) => {

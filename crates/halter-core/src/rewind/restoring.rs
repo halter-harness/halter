@@ -148,7 +148,7 @@ async fn put_back(
 }
 
 /// The id under which the store holds a file's contents or a link's target.
-fn contents_id(stored: &Stored) -> String {
+pub(super) fn contents_id(stored: &Stored) -> String {
     match stored {
         Stored::File { contents: id, .. } | Stored::Link { target: id } => id.clone(),
     }

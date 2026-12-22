@@ -4,7 +4,7 @@ use halter_core::active_path::active_path;
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{
     FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, OutsideAction, Receipt,
-    RepositoryChange, RepositoryPlace, RestoreAction, RestoredPath, RewindKind,
+    RepositoryChange, RepositoryPlace, RestoreAction, RewindKind,
 };
 use halter_core::rewind::untouched_text;
 use ratatui::style::{Color, Style};
@@ -105,7 +105,7 @@ pub(crate) fn rows(
                 receipt
                     .restored
                     .iter()
-                    .map(|path| restored_words(path, tense)),
+                    .map(|restored| restored_words(&restored.path, restored.action, tense)),
                 receipt.more_restored,
             ),
             theme.text,
@@ -198,13 +198,13 @@ fn with_more(texts: impl Iterator<Item = String>, more: u64) -> Vec<String> {
         .collect()
 }
 
-fn restored_words(restored: &RestoredPath, tense: Tense) -> String {
-    let path = &restored.path;
+/// What became, or would become, of the file at `path`.
+pub(crate) fn restored_words(path: &str, action: RestoreAction, tense: Tense) -> String {
     let (removed, brought_back) = match tense {
         Tense::Past => ("removed", "brought back"),
         Tense::Future => ("will be removed", "comes back"),
     };
-    match restored.action {
+    match action {
         RestoreAction::ContentsPutBack => format!("~ {path}"),
         RestoreAction::Removed => {
             format!("{} {path}   created since, {removed}", marks::REMOVED)
@@ -327,6 +327,7 @@ fn untouched_words(why: &FilesUntouched) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::checkpoints::CheckpointFailure;
+    use halter_core::receipt::RestoredPath;
 
     use super::*;
     use crate::ui::theme::DARK;

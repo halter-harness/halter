@@ -17,8 +17,8 @@
 
 
 
-
       i put back what a cut-off command changed too
+      d show what changes in each file
       return files and conversation     c conversation only     f files only
 
    esc goes back                                                              cache 97%   $0.0031

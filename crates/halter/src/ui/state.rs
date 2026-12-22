@@ -18,6 +18,7 @@ use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::rewind::RewindTo;
+use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::Event;
 use halter_core::totals::session_totals;
@@ -193,6 +194,8 @@ pub(crate) enum Action {
     },
     /// Say what this rewind would do.
     PreviewRewind(RewindTo),
+    /// Read what this rewind would change in each file.
+    ReadDifferences(RewindTo),
     /// Do this rewind.
     Rewind(RewindTo),
 }
@@ -205,6 +208,13 @@ pub(crate) enum ScreenAction {
     /// Show the bytes of these script files, as the gate's question showed them, in the
     /// user's pager.
     ReadScripts(Vec<ScriptFile>),
+    /// Show what a rewind would change in each file, in the user's pager.
+    Differences {
+        /// Where the rewind goes back to, as in `before prompt 2`.
+        place: String,
+        /// The files.
+        differences: Box<FileDifferences>,
+    },
     /// Put this text on the system clipboard.
     Copy(String),
     /// Put the command that prints the session's meter on the system clipboard.
@@ -528,6 +538,14 @@ impl State {
             Event::RewindPreview { to, receipt } => {
                 if let Some(Page::Rewind(page)) = &mut self.page {
                     page.would(to, receipt);
+                }
+            }
+            Event::RewindDifferences { to, differences } => {
+                if let Some(Page::Rewind(page)) = &mut self.page
+                    && let Some(place) = page.differences_read(to, differences.as_ref().err())
+                    && let Ok(differences) = differences
+                {
+                    self.screen_action = Some(ScreenAction::Differences { place, differences });
                 }
             }
             Event::RewindRefused { to, why } => {
@@ -1169,6 +1187,7 @@ impl State {
                 None
             }
             Asked::Preview(to) => Some(Action::PreviewRewind(to)),
+            Asked::Differences(to) => Some(Action::ReadDifferences(to)),
             Asked::Rewind(to) => {
                 // The session ends a prompt that was cut off before it goes back.
                 if self.cut_off.take().is_some() {
@@ -2176,7 +2195,9 @@ pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use halter_core::receipt::{FilesUntouched, LeftAlonePath, LeftAloneReason};
+    use halter_core::receipt::{
+        FilesUntouched, LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath,
+    };
     use halter_core::rewind::RewindRefused;
     use ratatui::crossterm::event::KeyEventState;
 
@@ -4135,6 +4156,7 @@ mod tests {
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }
+                | Event::RewindDifferences { .. }
                 | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }
@@ -4682,6 +4704,44 @@ mod tests {
             receipt: Box::default(),
         });
         assert_eq!(state.take_key(enter()), Some(Action::Rewind(with)));
+    }
+
+    #[test]
+    fn d_reads_what_changes_in_each_file_and_then_shows_it() {
+        let file = RestoredPath {
+            path: "src/dates.py".to_owned(),
+            action: RestoreAction::ContentsPutBack,
+        };
+        let read = |differences| Event::RewindDifferences {
+            to: TO_PROMPT_2,
+            differences,
+        };
+        let mut state = choosing();
+        state.take_key(enter());
+        state.take_event(would(Receipt {
+            restored: vec![file],
+            ..Receipt::default()
+        }));
+        let d = press(KeyCode::Char('d'));
+        let ask = Some(Action::ReadDifferences(TO_PROMPT_2));
+        assert_eq!(state.take_key(d), ask);
+        state.take_event(read(Err(CheckpointFailure::TimedOut)));
+        assert_eq!(state.screen_action, None);
+
+        assert_eq!(state.take_key(d), ask);
+        let differences = Box::new(FileDifferences {
+            files: Vec::new(),
+            more: 1,
+        });
+        state.take_event(read(Ok(differences.clone())));
+        let place = "before prompt 2".to_owned();
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Differences { place, differences })
+        );
+        // An answer nobody asked for opens nothing.
+        state.take_event(read(Ok(Box::default())));
+        assert_eq!(state.screen_action, None);
     }
 
     #[test]
