@@ -13,7 +13,7 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::grant::{GrantError, Grants};
+use crate::grant::{GrantError, Grants, Mask, mask_for_names};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
@@ -72,6 +72,7 @@ pub struct SessionSandbox {
     loopback: LoopbackPorts,
     proxy: Arc<RunningProxy>,
     grants: Grants,
+    names_mask: Mask,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -185,6 +186,7 @@ impl SessionSandbox {
             loopback,
             proxy,
             grants: Grants::default(),
+            names_mask: Mask::default(),
         })
     }
 
@@ -201,11 +203,33 @@ impl SessionSandbox {
         uses: &BTreeMap<String, GrantUse>,
         hidden_env: &[String],
     ) -> Result<SessionSandbox, GrantError> {
+        let current: Vec<(OsString, OsString)> = current.into_iter().collect();
+        self.names_mask = mask_for_names(names, &current);
         self.grants = Grants::new(names, current, uses, hidden_env, &self.environment.passed)?;
         self.environment
             .held_back
             .retain(|name| !self.grants.names().contains(name));
         Ok(self)
+    }
+
+    /// This sandbox for a session that was granted the credentials `names` when it started, with
+    /// their values from `current`, Halter's own environment. No command gets one by this. They
+    /// are hidden in the names of files and branches that a rewind tells of, since an earlier
+    /// command can have made one of that name.
+    #[must_use]
+    pub fn hiding(
+        mut self,
+        names: &[String],
+        current: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> SessionSandbox {
+        let current: Vec<(OsString, OsString)> = current.into_iter().collect();
+        self.names_mask = mask_for_names(names, &current);
+        self
+    }
+
+    /// The mask for the names of files and branches that a rewind tells of.
+    pub(crate) fn names_mask(&self) -> &Mask {
+        &self.names_mask
     }
 
     /// The credentials granted to the session.

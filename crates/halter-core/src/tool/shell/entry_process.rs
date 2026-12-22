@@ -1,13 +1,10 @@
 //! Starts one of the halter binary's hidden modes that is asked things over its standard input
 //! and answers on its standard output.
 
-use std::path::Path;
+use std::io;
 use std::process::Stdio;
 use std::sync::PoisonError;
-use std::{fs, io};
 
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -16,13 +13,11 @@ use tokio::process::{Child, Command};
 use super::{Group, STARTING, Watchdog, group_of};
 
 /// A hidden mode that has started and waits for its first request.
-///
-/// Dropping it kills the mode with everything it started, unless it has ended.
 pub(crate) struct EntryProcess {
     /// The process, with its input, output and error output on pipes.
     pub(crate) child: Child,
-    /// Its process group. Its watchdog ends the mode if Halter dies, so a later Halter never
-    /// races a write that is still going on.
+    /// Its process group, which is killed when this is dropped. Its watchdog ends the mode if
+    /// Halter dies, so a later Halter never races a write that is still going on.
     pub(super) group: Group,
 }
 
@@ -75,11 +70,12 @@ impl EntryProcess {
     }
 
     /// Ends the mode, which gave no answer, with everything it started, and says why it gave
-    /// none.
+    /// none. Its input is closed: a mode in a sandbox that is just starting can outlive the kill
+    /// by leaving the group at the same moment, and ends when its input does.
     pub(crate) async fn why_it_ended(&mut self) -> String {
         // Once it has been waited for, its number can belong to another process.
         if self.child.id().is_some() {
-            self.kill();
+            self.group.kill();
         }
         let mut said = Vec::new();
         if let Some(mut errors) = self.child.stderr.take() {
@@ -94,45 +90,6 @@ impl EntryProcess {
             (said, _) => said.to_owned(),
         }
     }
-
-    /// Kills the mode, which has not been waited for, with everything it started.
-    fn kill(&self) {
-        // bubblewrap's first process inside leaves the group, and binds its life to bubblewrap's
-        // only after the mode has started. Until then no kill of the group reaches it. A stopped
-        // bubblewrap starts no process that is not listed here, and frees no number that is.
-        self.group.signal(&[Signal::SIGSTOP]);
-        for process in started_by(self.group.command) {
-            // It fails only for a process that has ended.
-            let _ = kill(process, Signal::SIGKILL);
-        }
-        self.group.kill();
-    }
-}
-
-impl Drop for EntryProcess {
-    fn drop(&mut self) {
-        // Once it has been waited for, its number can belong to another process.
-        if self.child.id().is_some() {
-            self.kill();
-        }
-    }
-}
-
-/// The processes that `parent` started and that are its children still. There are none where the
-/// system does not list them, as on macOS, which has no bubblewrap.
-fn started_by(parent: Pid) -> Vec<Pid> {
-    // In a container that shows another's processes, the numbers listed belong to others here.
-    let own =
-        fs::read_link("/proc/self").is_ok_and(|own| own == Path::new(&Pid::this().to_string()));
-    if !own {
-        return Vec::new();
-    }
-    let listed = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"));
-    listed
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter_map(|id| id.parse().ok().map(Pid::from_raw))
-        .collect()
 }
 
 /// Why a hidden mode gave no reply.

@@ -90,6 +90,7 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
         lines,
         sessions_dir,
         &checkpoints,
+        sandbox.as_ref(),
         to,
         &SystemClock,
     ));
