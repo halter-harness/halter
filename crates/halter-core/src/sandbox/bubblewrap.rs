@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn a_folder_above_a_hidden_file_is_pinned_where_the_deepest_rule_lets_commands_write() {
-        let scratch = Scratch::new("pins");
+        let scratch = Scratch::new("above-hidden");
         let notes = scratch.0.join("notes");
         let config = notes.join("site/config");
         fs::create_dir_all(&config).unwrap();
@@ -709,6 +709,33 @@ mod tests {
         rules.protected.clear();
         rules.hidden.push(config);
         assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn a_link_above_a_hidden_file_is_never_pinned() {
+        let scratch = Scratch::new("link-above-hidden");
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let workspace = scratch.0.join("shop");
+        fs::create_dir(&workspace).unwrap();
+        let link = workspace.join("config");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let mut rules = rules(&workspace);
+        rules.hidden = vec![link.join("secret.env")];
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn a_link_that_no_command_can_have_made_stops_none() {
+        let scratch = Scratch::new("own-link");
+        let workspace = scratch.0.join("shop");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(scratch.0.join("real-home")).unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("real-home"), scratch.0.join("home")).unwrap();
+        let mut rules = rules(&workspace);
+        rules.hidden = vec![scratch.0.join("home/key")];
+        let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules);
+        assert!(bubblewrap.start(1, PIPES).is_ok());
     }
 
     #[test]
