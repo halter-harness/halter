@@ -28,7 +28,7 @@ async fn check(
     rule: &HostRule,
     target: &Target,
     addresses: &[&str],
-) -> (Result<SocketAddr, HostRefusal>, bool) {
+) -> (Result<Vec<SocketAddr>, HostRefusal>, bool) {
     let called = Cell::new(false);
     let answer: Vec<IpAddr> = addresses.iter().map(|&text| address(text)).collect();
     let result = rule
@@ -53,7 +53,7 @@ async fn an_allowed_name_on_the_usual_port_reaches_the_address_the_lookup_gave()
     )
     .await;
 
-    assert_eq!(result, Ok(SocketAddr::new(address(PUBLIC), 443)));
+    assert_eq!(result, Ok(vec![SocketAddr::new(address(PUBLIC), 443)]));
     assert!(called);
 }
 
@@ -119,7 +119,7 @@ async fn another_port_needs_an_entry_that_names_it() {
 
     assert_eq!(refused, Err(HostRefusal::BadForm));
     assert!(!called);
-    assert_eq!(allowed, Ok(SocketAddr::new(address(PUBLIC), 8443)));
+    assert_eq!(allowed, Ok(vec![SocketAddr::new(address(PUBLIC), 8443)]));
     assert_eq!(usual_on_port_entry, Err(HostRefusal::BadForm));
 }
 
@@ -131,7 +131,10 @@ async fn a_plain_request_uses_port_80_as_its_usual_port() {
     let (result, _) = check(&rule, &target, &[PUBLIC]).await;
 
     assert_eq!(target.usual_port, PLAIN_PORT);
-    assert_eq!(result, Ok(SocketAddr::new(address(PUBLIC), PLAIN_PORT)));
+    assert_eq!(
+        result,
+        Ok(vec![SocketAddr::new(address(PUBLIC), PLAIN_PORT)])
+    );
 }
 
 #[tokio::test]
@@ -144,7 +147,7 @@ async fn a_bare_address_is_refused_unless_an_entry_names_it_and_then_skips_the_c
     let (other_port, _) = check(&named, &connect("10.0.0.5:22"), &[]).await;
 
     assert_eq!(refused, Err(HostRefusal::BadForm));
-    assert_eq!(allowed, Ok(SocketAddr::new(address("10.0.0.5"), 443)));
+    assert_eq!(allowed, Ok(vec![SocketAddr::new(address("10.0.0.5"), 443)]));
     assert!(!called);
     assert_eq!(other_port, Err(HostRefusal::BadForm));
 }
@@ -188,11 +191,11 @@ async fn a_name_allowed_exactly_may_lead_to_this_machine_or_a_private_network() 
         ("localhost:3000", &["127.0.0.1", "::1"]),
     ] {
         let (result, _) = check(&rule, &connect(target), answer).await;
-        assert_eq!(
-            result,
-            Ok(SocketAddr::new(address(answer[0]), connect(target).port)),
-            "{target} {answer:?}"
-        );
+        let port = connect(target).port;
+        let all = answer
+            .iter()
+            .map(|&text| SocketAddr::new(address(text), port));
+        assert_eq!(result, Ok(all.collect()), "{target} {answer:?}");
     }
 }
 
@@ -224,7 +227,10 @@ async fn a_name_allowed_exactly_on_one_port_reaches_a_private_address_only_there
     let (named_port, _) = check(&rule, &connect("registry.internal:8080"), &["10.0.0.5"]).await;
 
     assert_eq!(other_port, Err(HostRefusal::PrivateAddress));
-    assert_eq!(named_port, Ok(SocketAddr::new(address("10.0.0.5"), 8080)));
+    assert_eq!(
+        named_port,
+        Ok(vec![SocketAddr::new(address("10.0.0.5"), 8080)])
+    );
 }
 
 #[tokio::test]
@@ -313,7 +319,10 @@ async fn an_ipv6_entry_in_brackets_allows_that_address() {
 
     let (result, _) = check(&rule, &connect("[2001:db8::1]:443"), &[]).await;
 
-    assert_eq!(result, Ok(SocketAddr::new(address("2001:db8::1"), 443)));
+    assert_eq!(
+        result,
+        Ok(vec![SocketAddr::new(address("2001:db8::1"), 443)])
+    );
 }
 
 #[test]
@@ -451,7 +460,7 @@ async fn a_host_allowed_later_is_let_through_unless_a_refused_host_names_it() {
     let (allowed, _) = check(&rule, &connect("files.example:443"), &[PUBLIC]).await;
     let (blocked, _) = check(&rule, &connect("blocked.example:443"), &[PUBLIC]).await;
 
-    assert_eq!(allowed, Ok(SocketAddr::new(address(PUBLIC), 443)));
+    assert_eq!(allowed, Ok(vec![SocketAddr::new(address(PUBLIC), 443)]));
     assert_eq!(blocked, Err(HostRefusal::Rule));
 }
 
@@ -465,7 +474,7 @@ async fn forgetting_the_hosts_allowed_later_keeps_those_the_lists_allow() {
     let (listed, _) = check(&rule, &connect("listed.example:443"), &[PUBLIC]).await;
     let (later, _) = check(&rule, &connect("files.example:443"), &[PUBLIC]).await;
 
-    assert_eq!(listed, Ok(SocketAddr::new(address(PUBLIC), 443)));
+    assert_eq!(listed, Ok(vec![SocketAddr::new(address(PUBLIC), 443)]));
     assert_eq!(later, Err(HostRefusal::NotAllowed));
 }
 
