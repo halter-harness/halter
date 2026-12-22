@@ -165,3 +165,31 @@ fn a_session_that_can_have_no_store_says_why_and_works_on() {
     assert_eq!(snapshots(&scratch), [(None, None)]);
     assert!(scratch.workspace().join("made.txt").exists());
 }
+
+#[test]
+fn a_command_that_would_lose_files_for_good_stops_for_a_decision() {
+    let server = ModelServer::start(vec![tool_call(
+        "call_1",
+        "shell",
+        &json!({"command": "rm -rf src"}),
+    )]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let mut in_the_home_folder = scratch.run(
+        "Clean up.",
+        &["--sandbox", "outside", "--when-asked", "wait"],
+    );
+    in_the_home_folder.env("HOME", scratch.workspace());
+
+    let ended = output(in_the_home_folder);
+
+    assert_eq!(ended.status.code(), Some(5), "{}", last_error_line(&ended));
+    assert!(
+        last_error_line(&ended).contains(
+            "would delete or overwrite files in the workspace, and no checkpoint could be taken \
+             to bring them back (`rm -rf src`)"
+        ),
+        "{}",
+        last_error_line(&ended)
+    );
+    assert!(scratch.workspace().join("src/dates.py").exists());
+}
