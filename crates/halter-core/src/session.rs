@@ -721,7 +721,8 @@ where
     Fut: Future<Output = Result<(), SessionError>> + Send + 'static,
 {
     let (events, commands, task) = spawn_task(parts, |mut session| {
-        session.checkpoints.keep_telling(&session.clock);
+        let mask = session.mask.clone();
+        session.checkpoints.keep_telling(&session.clock, mask);
         body(session)
     });
     OpenSessionHandle {
