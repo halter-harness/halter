@@ -14,8 +14,9 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{
-    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, READ_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace,
+    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, READ_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace, TIDY_LIMIT,
 };
+use halter_core::checkpoint_store::tidying::Tidied;
 use halter_core::checkpoints::CheckpointFailure;
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
@@ -23,7 +24,9 @@ use halter_core::sandbox::file_rules::FileRules;
 #[cfg(target_os = "macos")]
 use halter_core::sandbox::seatbelt::{Network, Seatbelt};
 
-use crate::support::{Scratch, clock, exit_code, run, within_3_seconds};
+use crate::support::{
+    Scratch, clock, exit_code, program_without_modes, run, within_3_seconds, write_program,
+};
 
 /// A store's folder inside the hidden home folder, as in a real session.
 fn store(scratch: &Scratch) -> PathBuf {
@@ -143,8 +146,7 @@ async fn a_store_is_opened_the_same_in_the_sandbox_and_outside_it() {
 async fn a_git_that_is_too_old_is_reported_from_either_place() {
     let scratch = Scratch::new();
     let git = scratch.path("outside/git");
-    fs::write(&git, "#!/bin/sh\necho git version 2.30.0\n").unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&git, "#!/bin/sh\necho git version 2.30.0\n");
     for jobs in both_places(&scratch, &git, halter()) {
         let opened = within_3_seconds(jobs.open(&clock())).await;
         assert!(
@@ -159,12 +161,12 @@ async fn a_git_that_is_too_old_is_reported_from_either_place() {
 async fn a_job_that_gives_no_answer_says_why() {
     let scratch = Scratch::new();
     let git = find_git().unwrap();
-    // A program that has no snapshot mode.
-    for jobs in both_places(&scratch, &git, Path::new("/bin/cat")) {
+    let program = program_without_modes(&scratch);
+    for jobs in both_places(&scratch, &git, &program) {
         let error = within_3_seconds(jobs.open(&clock())).await.unwrap_err();
         let error = error.to_string();
         assert!(error.contains("cannot be opened"), "{error}");
-        assert!(error.contains("--git"), "{error}");
+        assert!(error.ends_with("no mode snapshot-entry"), "{error}");
     }
 }
 
@@ -177,8 +179,7 @@ async fn a_job_past_its_time_limit_is_stopped() {
     let script = format!("#!/bin/sh\necho x > {}\nexec sleep 60\n", ready.display());
     let made = std::process::Command::new("mkfifo").arg(&ready).status();
     assert!(made.unwrap().success());
-    fs::write(&git, script).unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&git, &script);
     for jobs in both_places(&scratch, &git, halter()) {
         let clock = clock();
         let opening = jobs.open(&clock);
@@ -209,8 +210,7 @@ fn hanging_git(at: &Path, ready: &Path, hangs_at: &str) {
     );
     let made = std::process::Command::new("mkfifo").arg(ready).status();
     assert!(made.expect("mkfifo starts").success());
-    fs::write(at, script).expect("the scratch folder is writable");
-    fs::set_permissions(at, fs::Permissions::from_mode(0o755)).expect("the file is ours");
+    write_program(at, &script);
 }
 
 /// Waits until a hanging git has written to its named pipe.
@@ -498,13 +498,14 @@ async fn comparing_and_reading_end_at_their_time_limit() {
 #[tokio::test]
 async fn a_store_that_cannot_be_read_says_why() {
     let scratch = Scratch::new();
-    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), Path::new("/bin/cat"));
+    let program = program_without_modes(&scratch);
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), &program);
     let mut stored = jobs.read(vec!["1".repeat(40)]).await.unwrap();
     let read = within_3_seconds(stored.next(&clock())).await;
     let Err(CheckpointFailure::GitFailed { problem }) = read else {
         panic!("a program with no snapshot mode reads nothing: {read:?}");
     };
-    assert!(problem.contains("--git"), "{problem}");
+    assert_eq!(problem, "no mode snapshot-entry");
     // This store was never made, so its git ends at once.
     let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
     let mut stored = jobs.read(vec!["1".repeat(40)]).await.unwrap();
@@ -513,4 +514,49 @@ async fn a_store_that_cannot_be_read_says_why() {
         matches!(read, Err(CheckpointFailure::GitFailed { .. })),
         "{read:?}"
     );
+}
+
+#[tokio::test]
+async fn a_store_is_tidied_the_same_from_either_place() {
+    for place in [0, 1] {
+        let scratch = Scratch::new();
+        fs::write(scratch.path("work/a.txt"), "a").unwrap();
+        let jobs = &both_places(&scratch, &find_git().unwrap(), halter())[place];
+        within_3_seconds(jobs.open(&clock())).await.unwrap();
+        let id = snapshot(jobs).await;
+        // The mode that runs here has the system's clock, so nothing is 30 days old.
+        let tidied = within_3_seconds(jobs.tidy(30, &clock())).await;
+        let expected = Tidied {
+            dropped_sessions: 0,
+            packed: true,
+        };
+        assert_eq!(tidied, Ok(expected));
+        assert!(store(&scratch).join("swept").exists());
+        assert_eq!(changes(jobs, &id, &id).await, []);
+        let again = within_3_seconds(jobs.tidy(30, &clock())).await;
+        assert_eq!(again, Ok(Tidied::default()));
+    }
+}
+
+#[tokio::test]
+async fn snapshots_go_on_while_the_store_is_packed() {
+    let scratch = Scratch::new();
+    let ready = store(&scratch).join("ready");
+    let git = scratch.path("outside/git");
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(jobs.open(&clock())).await.unwrap();
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    snapshot(&jobs).await;
+    hanging_git(&git, &ready, "gc");
+    let [packing, _] = both_places(&scratch, &git, halter());
+    let clock_of_packing = clock();
+    let beside = Box::pin(async {
+        hangs(&ready).await;
+        fs::write(scratch.path("work/a.txt"), "b").unwrap();
+        snapshot(&jobs).await;
+        clock_of_packing.advance_through_sleep(TIDY_LIMIT).await;
+    });
+    let tidying = Box::pin(packing.tidy(30, &clock_of_packing));
+    let (tidied, ()) = within_3_seconds(async { tokio::join!(tidying, beside) }).await;
+    assert_eq!(tidied, Err(CheckpointFailure::TimedOut));
 }

@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
@@ -18,6 +19,7 @@ use crate::checkpoint_store::sorting::SnapshotLimits;
 use crate::checkpoint_store::store_folder::prepare_store;
 use crate::checkpoint_store::store_git::StoreGit;
 use crate::checkpoint_store::store_lock::{LockError, StoreLock};
+use crate::checkpoint_store::tidying::{Tidied, pack, sweep};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
@@ -49,6 +51,12 @@ pub enum StoreJob {
         session: String,
         /// How much the store takes.
         limits: SnapshotLimits,
+    },
+    /// Drops the snapshots of old sessions, and packs the store when it needs it. The answer is
+    /// what was done, a [`Tidied`], or a [`CheckpointFailure`].
+    Tidy {
+        /// How many days a session's snapshots are kept after its last one.
+        keep_days: u32,
     },
     /// Compares each pair of snapshots. The answer is a list of
     /// [`PathChange`](super::difference::PathChange)s for each pair, or none for one of which
@@ -108,6 +116,10 @@ pub async fn serve_job(
             let answer = snapshot(paths, clock, &session, &limits, output).await;
             write_line(output, &JobLine::Answer(answer))
         }
+        StoreJob::Tidy { keep_days } => {
+            let answer = tidy(paths, clock, keep_days).await;
+            write_line(output, &JobLine::Answer(answer))
+        }
         StoreJob::Compare { pairs } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
             write_line(output, &JobLine::Answer(compare(&git, &pairs)))
@@ -117,6 +129,23 @@ pub async fn serve_job(
             write_contents(&git, &contents, output)
         }
     }
+}
+
+async fn tidy(
+    paths: &StorePaths,
+    clock: &impl Clock,
+    keep_days: u32,
+) -> Result<Tidied, CheckpointFailure> {
+    let keep = SignedDuration::from_hours(24 * i64::from(keep_days));
+    let dropped_sessions = {
+        let lock = take_lock(paths, clock).await?;
+        let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
+        sweep(&git, keep, clock.now())?
+    };
+    Ok(Tidied {
+        dropped_sessions,
+        packed: pack(&paths.git, &paths.store)?,
+    })
 }
 
 /// Writes each of the stored `contents` after its line, up to the first that cannot be read.
@@ -171,17 +200,21 @@ async fn snapshot(
     limits: &SnapshotLimits,
     output: &mut impl Write,
 ) -> Result<String, CheckpointFailure> {
-    let lock = match StoreLock::take(&paths.store, clock).await {
-        Ok(lock) => lock,
-        Err(LockError::Busy) => return Err(CheckpointFailure::LockBusy),
-        Err(error @ LockError::Io(_)) => return Err(failure(&error.to_string())),
-    };
+    let lock = take_lock(paths, clock).await?;
     let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
     let git = WorkspaceGit::new(git, paths.workspace.clone())?;
     take_snapshot(&git, session, limits, clock.now(), &mut |progress| {
         // It only informs. A Halter that has gone away is noticed when the answer is written.
         let _ = write_line(output, &JobLine::<()>::Progress(progress));
     })
+}
+
+async fn take_lock(paths: &StorePaths, clock: &impl Clock) -> Result<StoreLock, CheckpointFailure> {
+    match StoreLock::take(&paths.store, clock).await {
+        Ok(lock) => Ok(lock),
+        Err(LockError::Busy) => Err(CheckpointFailure::LockBusy),
+        Err(error @ LockError::Io(_)) => Err(failure(&error.to_string())),
+    }
 }
 
 /// The store's git, which keeps `lock` for as long as it runs.

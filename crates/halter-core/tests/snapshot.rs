@@ -385,7 +385,7 @@ fn a_file_or_folder_that_cannot_be_read_is_left_out() {
     assert_eq!(project.names(&id), ["a.txt"]);
     assert_eq!(
         project.left_out(&id),
-        ["closed", "closed-too.txt", "closed.txt"]
+        ["closed", "closed-too.txt", "closed.txt", "closed/c.txt"]
             .map(|name| (name.to_owned(), LeftOutReason::Unreadable))
     );
 }

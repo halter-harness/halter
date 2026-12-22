@@ -16,9 +16,11 @@ use crate::checkpoint_store::StoreError;
 /// The first group keeps git from running a program or changing bytes because some file asks
 /// for it. The second keeps the names in the store the ones on disk: with the two protections
 /// on, git leaves out a name that another system reads as `.git`, and reports success. The
-/// index stays in the one form Halter reads. The last group has a snapshot flushed to disk in one batch before the command ends, and leaves packing
-/// to Halter.
-const SETTINGS: [(&str, &str); 21] = [
+/// index stays in the one form Halter reads. The last group has a snapshot flushed to disk in
+/// one batch before the command ends, and leaves packing to Halter. Packing then touches
+/// neither the references, which a snapshot may be changing, nor a list of commits whose lock
+/// file a killed git would leave.
+const SETTINGS: [(&str, &str); 22] = [
     ("core.hooksPath", "/dev/null"),
     ("core.fsmonitor", "false"),
     ("core.attributesFile", "/dev/null"),
@@ -39,6 +41,7 @@ const SETTINGS: [(&str, &str); 21] = [
     ("core.fsyncMethod", "batch"),
     ("gc.auto", "0"),
     ("gc.packRefs", "false"),
+    ("gc.writeCommitGraph", "false"),
     ("maintenance.auto", "false"),
 ];
 
