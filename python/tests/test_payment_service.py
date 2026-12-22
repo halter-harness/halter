@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from halter_harness.payment_service import Arrival, PaymentService
+from halter_harness.payment_service import Arrival, CutOff, Moment, PaymentService
 
 
 def send(url: str, method: str) -> int:
@@ -94,3 +94,37 @@ def test_a_request_that_names_no_payment_or_no_call_is_refused(tmp_path: Path, p
     assert status == 400
     assert arrivals == []
     assert made == []
+
+
+@pytest.mark.parametrize(
+    ("moment", "made", "answered"),
+    [(Moment.ARRIVED, 0, False), (Moment.WRITTEN, 1, False), (Moment.ANSWERED, 1, True)],
+)
+def test_a_sender_is_cut_off_once_at_the_moment_asked_for(
+    tmp_path: Path, moment: Moment, made: int, answered: bool
+) -> None:
+    paid_at_the_kill: list[int] = []
+    killed = threading.Event()
+
+    def kill() -> None:
+        paid_at_the_kill.append(len(service.ledger()))
+        killed.set()
+
+    cut_off = CutOff("p1", moment, kill)
+    with PaymentService(tmp_path / "ledger.jsonl", lambda _: None, cut_off) as service:
+        address = f"{service.url}/payments/p1?call=pay"
+        # Neither a look at the payment nor another payment is the one to cut off.
+        assert send(address, "GET") == 404
+        assert send(f"{service.url}/payments/p2?call=pay", "POST") == 201
+        assert paid_at_the_kill == []
+        if answered:
+            assert send(address, "POST") == 201
+        else:
+            with pytest.raises(OSError, match="closed connection"):
+                send(address, "POST")
+        assert killed.wait(3)
+        assert send(address, "POST") == 201
+        payments = [line.payment for line in service.ledger()]
+
+    assert paid_at_the_kill == [1 + made]
+    assert payments == ["p2"] + ["p1"] * (made + 1)
