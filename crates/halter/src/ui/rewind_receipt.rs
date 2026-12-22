@@ -1,4 +1,4 @@
-//! Draws what a rewind did: one line that sums it up, and every part of its receipt.
+//! Draws what a rewind did or would do: one line that sums it up, and every part of its receipt.
 
 use halter_core::active_path::active_path;
 use halter_core::event::{Entry, Line as RecordLine};
@@ -6,13 +6,13 @@ use halter_core::receipt::{
     FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, OutsideAction, Receipt,
     RepositoryChange, RepositoryPlace, RestoreAction, RestoredPath, RewindKind,
 };
+use halter_core::rewind::untouched_text;
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 
 use crate::text_log::shown;
 use crate::ui::item_lines::{plain, wrap};
 use crate::ui::short_id::short_id;
-use crate::ui::state::checkpoint_failure_words;
 use crate::ui::theme::{Theme, marks};
 
 /// The columns the name of a part takes, its gap included.
@@ -20,6 +20,15 @@ const NAME_WIDTH: usize = 15;
 
 /// How many characters of a commit's id are shown, as Git's own short form.
 const COMMIT_SHOWN: usize = 7;
+
+/// Whether a receipt says what was done or what would be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tense {
+    /// The rewind ran.
+    Past,
+    /// The rewind has not run.
+    Future,
+}
 
 /// Where in the session `record` the line `target` stands, as a user would say it: `before
 /// prompt 2`, or `after prompt 4` for the end of a branch that a rewind left.
@@ -79,18 +88,30 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
 
 /// Every part of `receipt` in rows of at most `width` columns, each part's name beside its first
 /// row. A part with nothing in it is left out.
-pub(crate) fn rows(receipt: &Receipt, width: usize, theme: &Theme) -> Vec<Vec<Span<'static>>> {
+pub(crate) fn rows(
+    receipt: &Receipt,
+    tense: Tense,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Vec<Span<'static>>> {
+    let (restored, left_alone) = match tense {
+        Tense::Past => ("restored", "left alone"),
+        Tense::Future => ("restore", "leave alone"),
+    };
     let mut parts = vec![
         (
-            "restored",
+            restored,
             with_more(
-                receipt.restored.iter().map(restored_words),
+                receipt
+                    .restored
+                    .iter()
+                    .map(|path| restored_words(path, tense)),
                 receipt.more_restored,
             ),
             theme.text,
         ),
         (
-            "left alone",
+            left_alone,
             with_more(
                 receipt.left_alone.iter().map(left_words),
                 receipt.more_left_alone,
@@ -117,6 +138,10 @@ pub(crate) fn rows(receipt: &Receipt, width: usize, theme: &Theme) -> Vec<Vec<Sp
             theme.text,
         ),
     ];
+    if let (Tense::Future, Some(why)) = (tense, &receipt.files_untouched) {
+        let stay = format!("stay as they are: {}", untouched_words(why));
+        parts.insert(0, ("files", vec![stay], theme.amber));
+    }
     if !receipt.network_known {
         let unknown = "the hosts that commands reached are not known".to_owned();
         parts.push(("network", vec![unknown], theme.quiet));
@@ -125,13 +150,13 @@ pub(crate) fn rows(receipt: &Receipt, width: usize, theme: &Theme) -> Vec<Vec<Sp
         0 => {}
         1 => parts.push((
             "no checkpoint",
-            vec!["1 call ran without one, so what it changed was left".to_owned()],
+            vec!["1 call ran without one, so what it changed stays".to_owned()],
             theme.amber,
         )),
         more => parts.push((
             "no checkpoint",
             vec![format!(
-                "{more} calls ran without one, so what they changed was left"
+                "{more} calls ran without one, so what they changed stays"
             )],
             theme.amber,
         )),
@@ -173,15 +198,19 @@ fn with_more(texts: impl Iterator<Item = String>, more: u64) -> Vec<String> {
         .collect()
 }
 
-fn restored_words(restored: &RestoredPath) -> String {
+fn restored_words(restored: &RestoredPath, tense: Tense) -> String {
     let path = &restored.path;
+    let (removed, brought_back) = match tense {
+        Tense::Past => ("removed", "brought back"),
+        Tense::Future => ("will be removed", "comes back"),
+    };
     match restored.action {
         RestoreAction::ContentsPutBack => format!("~ {path}"),
         RestoreAction::Removed => {
-            format!("{} {path}   created since, removed", marks::REMOVED)
+            format!("{} {path}   created since, {removed}", marks::REMOVED)
         }
         RestoreAction::BroughtBack => {
-            format!("{} {path}   deleted since, brought back", marks::ADDED)
+            format!("{} {path}   deleted since, {brought_back}", marks::ADDED)
         }
     }
 }
@@ -290,23 +319,9 @@ fn outside_words(action: &OutsideAction) -> String {
     format!("`{command}`   {}", facts.join(", "))
 }
 
+/// Why no file was touched. The reason may hold what another program said.
 fn untouched_words(why: &FilesUntouched) -> String {
-    match why {
-        FilesUntouched::CheckpointsOff => "checkpoints are off".to_owned(),
-        FilesUntouched::SnapshotFailed { failure } => format!(
-            "the snapshot before it failed, {}",
-            checkpoint_failure_words(failure)
-        ),
-        FilesUntouched::SnapshotGone => "a snapshot it needs is no longer kept".to_owned(),
-        FilesUntouched::RecordsUnread { problem } => format!(
-            "the other sessions' records can't be listed, {}",
-            shown(problem)
-        ),
-        FilesUntouched::StoreFailed { failure } => format!(
-            "the checkpoint store could not be read, {}",
-            checkpoint_failure_words(failure)
-        ),
-    }
+    shown(&untouched_text(why))
 }
 
 #[cfg(test)]
@@ -325,7 +340,7 @@ mod tests {
 
     /// The receipt's rows as text.
     fn text(receipt: &Receipt, width: usize) -> Vec<String> {
-        rows(receipt, width, &DARK)
+        rows(receipt, Tense::Past, width, &DARK)
             .into_iter()
             .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
             .collect()
@@ -378,28 +393,31 @@ mod tests {
             "rewound the conversation to before prompt 2 · files left as they are"
         );
         for (why, words) in [
-            (FilesUntouched::CheckpointsOff, "checkpoints are off"),
+            (
+                FilesUntouched::CheckpointsOff,
+                "the session takes no checkpoints",
+            ),
             (
                 FilesUntouched::SnapshotFailed {
                     failure: CheckpointFailure::DiskFull,
                 },
-                "the snapshot before it failed, the disk is full",
+                "the snapshot a rewind takes first failed: the disk is full",
             ),
             (
                 FilesUntouched::SnapshotGone,
-                "a snapshot it needs is no longer kept",
+                "the checkpoint store no longer has the snapshots",
             ),
             (
                 FilesUntouched::StoreFailed {
                     failure: CheckpointFailure::TimedOut,
                 },
-                "the checkpoint store could not be read, it took too long",
+                "the checkpoint store can't be read: it took too long",
             ),
             (
                 FilesUntouched::RecordsUnread {
                     problem: "permission\u{1b}denied".to_owned(),
                 },
-                "the other sessions' records can't be listed, permission\\u{1b}denied",
+                "the other sessions' records can't be listed: permission\\u{1b}denied",
             ),
         ] {
             receipt.files_untouched = Some(why);
@@ -408,6 +426,49 @@ mod tests {
                 format!("rewound to before prompt 2 · no file restored: {words}")
             );
         }
+    }
+
+    #[test]
+    fn a_preview_says_what_would_be_done_and_why_no_file_would_change() {
+        let path = |path: &str, action| RestoredPath {
+            path: path.to_owned(),
+            action,
+        };
+        let receipt = Receipt {
+            restored: vec![
+                path("changed", RestoreAction::ContentsPutBack),
+                path("new", RestoreAction::Removed),
+                path("old", RestoreAction::BroughtBack),
+            ],
+            left_alone: vec![LeftAlonePath {
+                path: "mine".to_owned(),
+                reason: LeftAloneReason::ChangedOutsideHalter,
+            }],
+            ..empty()
+        };
+        let said = |receipt: &Receipt| -> Vec<String> {
+            rows(receipt, Tense::Future, 80, &DARK)
+                .iter()
+                .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+                .collect()
+        };
+        assert_eq!(
+            said(&receipt),
+            [
+                "restore        ~ changed",
+                "               − new   created since, will be removed",
+                "               + old   deleted since, comes back",
+                "leave alone    ! mine   changed outside Halter",
+            ]
+        );
+        let off = Receipt {
+            files_untouched: Some(FilesUntouched::CheckpointsOff),
+            ..empty()
+        };
+        assert_eq!(
+            said(&off),
+            ["files          stay as they are: the session takes no checkpoints"]
+        );
     }
 
     #[test]
@@ -522,7 +583,7 @@ mod tests {
                 "outside        `pip install example`   reached pypi.org, example.com, sent 7 requests to hosts not named here, held EXAMPLE_TOKEN",
                 "               `make \\ …`   was asked about and allowed, was cut off, so what it reached is not known",
                 "network        the hosts that commands reached are not known",
-                "no checkpoint  2 calls ran without one, so what they changed was left",
+                "no checkpoint  2 calls ran without one, so what they changed stays",
             ]
         );
         let one = Receipt {
@@ -531,7 +592,7 @@ mod tests {
         };
         assert_eq!(
             text(&one, 80),
-            ["no checkpoint  1 call ran without one, so what it changed was left"]
+            ["no checkpoint  1 call ran without one, so what it changed stays"]
         );
     }
 

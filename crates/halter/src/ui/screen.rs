@@ -139,8 +139,8 @@ fn draw_everything(
     }
     let width = usize::from(area.width);
     put(buffer, area, 1, &header(facts, width, theme));
-    if let Some(page) = state.page {
-        draw_page(frame, page, state, facts, look);
+    if state.page.is_some() {
+        draw_page(frame, state, facts, now, look);
         return 0..0;
     }
     let spacing = state
@@ -223,29 +223,41 @@ fn draw_everything(
     conversation.top()..conversation.bottom()
 }
 
+/// The lines above the first row of a page that is a list: its heading and an empty one.
+const PAGE_HEADING: usize = 2;
+
 /// A page in place of the conversation and the writing area, scrolled where it is too long
-/// for the window. The key list has how it reads on the other kind of keyboard at its foot.
-fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, look: &Look) {
+/// for the window. The key list has how it reads on the other kind of keyboard at its foot, and
+/// the rewind page the keys it takes.
+fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp, look: &Look) {
     let area = frame.area();
     let width = usize::from(area.width);
     let buffer = frame.buffer_mut();
     let mut copy_lines = 0..0;
-    let (lines, foot) = match page {
-        Page::Keys => {
-            let elsewhere = cut(
-                look.keys.elsewhere,
-                width.saturating_sub(TEXT_START + MARGIN),
-            );
-            let elsewhere = Line::from(vec![
-                Span::raw(" ".repeat(TEXT_START)),
-                Span::styled(elsewhere, Style::new().fg(look.theme.faint)),
-            ]);
-            (
-                key_list_lines(width, &look.keys, &look.theme),
-                Some(elsewhere),
-            )
+    let mut in_sight = None;
+    let foot_line = |text: &str| {
+        Line::from(vec![
+            Span::raw(" ".repeat(TEXT_START)),
+            Span::styled(
+                cut(text, width.saturating_sub(TEXT_START + MARGIN)),
+                Style::new().fg(look.theme.faint),
+            ),
+        ])
+    };
+    let (lines, foot) = match &mut state.page {
+        None => return,
+        Some(Page::Keys) => (
+            key_list_lines(width, &look.keys, &look.theme),
+            vec![foot_line(look.keys.elsewhere)],
+        ),
+        Some(Page::Rewind(page)) => {
+            page.drawn_at(now);
+            let (lines, chosen) = page.lines(now, width, &look.theme);
+            in_sight = chosen;
+            let keys = page.keys(&look.keys);
+            (lines, keys.iter().map(|keys| foot_line(keys)).collect())
         }
-        Page::Status => {
+        Some(Page::Status) => {
             let session = status_page::Session {
                 id: &facts.session_id,
                 prompts: state.prompt_count(),
@@ -257,14 +269,13 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
             let rows = state.meter_rows();
             let (lines, command) = status_page_lines(&session, &rows, width, &look.theme);
             copy_lines = command;
-            (lines, None)
+            (lines, Vec::new())
         }
     };
-    let foot_row = area.height - 3;
-    let bottom = if foot.is_some() {
-        foot_row
-    } else {
-        area.height - 1
+    let status_row = area.height - 1;
+    let bottom = match foot.len() {
+        0 => status_row,
+        rows => status_row.saturating_sub(1 + u16::try_from(rows).unwrap_or(0)),
     };
     let shown = Rect::new(
         0,
@@ -273,6 +284,14 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
         bottom.saturating_sub(HEADER_ROWS + 2),
     );
     let rows = usize::from(shown.height);
+    if let Some(line) = in_sight {
+        // The heading comes back into sight with the first row.
+        let first = if line <= PAGE_HEADING { 0 } else { line };
+        state.page_top = state
+            .page_top
+            .max((line + 1).saturating_sub(rows))
+            .min(first);
+    }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
     put_lines(buffer, shown, &lines, state.page_top);
@@ -287,11 +306,11 @@ fn draw_page(frame: &mut Frame, page: Page, state: &mut State, facts: &Facts, lo
         })
         .collect();
     state.set_copy_rows(copy_rows);
-    if let Some(foot) = foot {
-        put(buffer, area, foot_row, &foot);
+    for (row, line) in (bottom..status_row).zip(&foot) {
+        put(buffer, area, row, line);
     }
     let status = status_line(state, facts, width, look);
-    put(buffer, area, area.height - 1, &status);
+    put(buffer, area, status_row, &status);
 }
 
 /// The columns a command list row gives its label.
@@ -846,6 +865,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             " · your message stays"
         };
         format!("{} again to stop{stays}", keys.escape)
+    } else if state.rewind_armed {
+        format!("{} again to rewind", keys.escape)
     } else if let Some(note) = &state.note {
         plain(note)
     } else if let Some(question) = &state.question {
@@ -857,6 +878,18 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             "↑ ↓ show more of {shown} · {} {} stop",
             keys.escape, keys.escape
         )
+    } else if let Some(Page::Rewind(page)) = &state.page {
+        let escape = if page.goes_back() {
+            "goes back"
+        } else {
+            "closes"
+        };
+        let scroll = if page.goes_back() && !state.page_fits {
+            format!(" · ↑ ↓ {} scroll", keys.page)
+        } else {
+            String::new()
+        };
+        format!("{} {escape}{scroll}", keys.escape)
     } else if state.page.is_some() && !state.page_fits {
         format!("{} closes · ↑ ↓ {} scroll", keys.escape, keys.page)
     } else if state.page.is_some() {
@@ -1055,9 +1088,11 @@ mod tests {
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
-    use crate::ui::state::ScreenAction;
+    use crate::ui::state::{Action, ScreenAction};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
+    use halter_core::event::Entry;
+    use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
     use serde_json::json;
@@ -3087,24 +3122,141 @@ mod tests {
         assert_eq!(seen_since(&state), None);
     }
 
+    /// The text of one of the screen's rows.
+    fn row_text(buffer: &Buffer, row: usize) -> String {
+        let text = text(buffer);
+        text.lines().nth(row).unwrap_or_default().to_owned()
+    }
+
+    /// A session that was rewound once.
+    fn rewound_record() -> Vec<halter_core::event::Line> {
+        include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the fixture's lines are record lines"))
+            .collect()
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// The rewind page of `record`, on its first place.
+    fn choosing_a_rewind(record: &[halter_core::event::Line]) -> State {
+        let mut state = State::new();
+        state.show_earlier(record);
+        state.take_key(key(KeyCode::Esc));
+        state.take_key(key(KeyCode::Esc));
+        state
+    }
+
+    #[test]
+    fn the_rewind_page_lists_the_places_and_then_what_going_back_would_do() {
+        let mut state = choosing_a_rewind(&rewound_record());
+        assert_fixture("rewind-menu", &drawn(&mut state, 100, 24, "55:00.000"));
+
+        let Entry::Rewound { receipt, .. } = &rewound_record()[19].entry else {
+            panic!("line 19 is the rewind");
+        };
+        let Some(Action::PreviewRewind(to)) = state.take_key(key(KeyCode::Enter)) else {
+            panic!("the send key asks what it would do");
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: receipt.clone(),
+        });
+        assert_fixture("rewind-preview", &drawn(&mut state, 100, 24, "55:01.000"));
+    }
+
+    #[test]
+    fn esc_at_rest_says_what_a_second_press_does() {
+        let mut state = State::new();
+        state.show_earlier(&rewound_record()[..18]);
+        state.take_key(key(KeyCode::Esc));
+        let buffer = drawn(&mut state, 100, 24, "55:00.000");
+        assert!(row_text(&buffer, 23).contains("esc again to rewind"));
+    }
+
+    #[test]
+    fn a_long_list_of_places_keeps_the_chosen_one_in_sight() {
+        let one = rewound_record();
+        let mut record = one[..9].to_vec();
+        for number in 2..30u32 {
+            let mut started = one[1].clone();
+            started.seq = record.len() as u64;
+            started.parent = Some(started.seq - 1);
+            started.entry = Entry::PromptStarted {
+                prompt: number,
+                text: format!("prompt number {number}"),
+            };
+            let mut ended = one[8].clone();
+            ended.seq = started.seq + 1;
+            ended.parent = Some(started.seq);
+            record.extend([started, ended]);
+        }
+        let mut state = choosing_a_rewind(&record);
+        let rows = |state: &mut State| {
+            let buffer = drawn(state, 100, 24, "55:00.000");
+            let rows: Vec<String> = (0..24).map(|row| row_text(&buffer, row)).collect();
+            rows.join("\n")
+        };
+        let top = rows(&mut state);
+        assert!(top.contains("Rewind to") && top.contains("before prompt 29"));
+        assert!(!top.contains("before prompt 1 "));
+        for _ in 0..40 {
+            state.take_key(key(KeyCode::Down));
+            rows(&mut state);
+        }
+        let end = rows(&mut state);
+        assert!(end.contains("❯  before prompt 1 "), "{end}");
+        assert!(!end.contains("before prompt 29"));
+        for _ in 0..40 {
+            state.take_key(key(KeyCode::Up));
+            rows(&mut state);
+        }
+        assert_eq!(rows(&mut state), top);
+    }
+
+    #[test]
+    fn a_long_preview_scrolls_to_its_end() {
+        let mut state = choosing_a_rewind(&rewound_record()[..18]);
+        let Some(Action::PreviewRewind(to)) = state.take_key(key(KeyCode::Enter)) else {
+            panic!("the send key asks what it would do");
+        };
+        let restored = |index| RestoredPath {
+            path: format!("file-{index}."),
+            action: RestoreAction::Removed,
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: Box::new(Receipt {
+                restored: (0..60).map(restored).collect(),
+                ..Receipt::default()
+            }),
+        });
+        let has = |state: &mut State, wanted: &str| {
+            let buffer = drawn(state, 100, 24, "55:00.000");
+            (0..24).any(|row| row_text(&buffer, row).contains(wanted))
+        };
+        assert!(has(&mut state, "file-0."));
+        assert!(!has(&mut state, "file-59."));
+        for _ in 0..10 {
+            state.take_key(key(KeyCode::PageDown));
+        }
+        assert!(has(&mut state, "file-59."));
+        assert!(!has(&mut state, "file-0."));
+    }
+
     #[test]
     fn a_rewind_shows_as_one_line_and_with_its_whole_receipt_in_the_full_view() {
-        let record: Vec<halter_core::event::Line> =
-            include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
-                .lines()
-                .take(20)
-                .map(|line| {
-                    serde_json::from_str(line).expect("the fixture's lines are record lines")
-                })
-                .collect();
+        let record = &rewound_record()[..20];
         for (view, fixture) in [
             (View::Folded, "rewound"),
             (View::Outline, "rewound-outline"),
             (View::Full, "rewound-full"),
         ] {
             let mut state = State::new();
-            for line in &record {
-                state.take_event(halter_core::session::Event::Recorded(line.clone()));
+            for line in record {
+                state.take_event(Event::Recorded(line.clone()));
             }
             state.view = view;
 
@@ -3138,7 +3290,7 @@ mod tests {
             ]
             .into_iter()
             .map(|event| match event {
-                halter_core::session::Event::Recorded(line) => line,
+                Event::Recorded(line) => line,
                 _ => unreachable!("the made-up events are recorded lines"),
             })
             .collect();

@@ -21,6 +21,8 @@ mod layout;
 mod outline_lines;
 mod pager;
 mod reply_text;
+mod rewind_menu;
+mod rewind_page;
 mod rewind_receipt;
 #[cfg(test)]
 mod sample;
@@ -871,6 +873,8 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::CarryOn) => Command::CarryOn,
         Some(Action::Cancel) => Command::Cancel,
         Some(Action::Decide { call_id, decision }) => Command::Decide { call_id, decision },
+        Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
+        Some(Action::Rewind(to)) => Command::Rewind(to),
         Some(Action::Quit) | None => Command::Close,
     }
 }

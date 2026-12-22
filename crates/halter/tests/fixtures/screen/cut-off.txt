@@ -32,7 +32,7 @@
 
    ┃
    ┃  prompt 1 was cut off 44 minutes ago while it was editing src/dates.py
-   ┃  return carry on     s stop it here
+   ┃  return carry on     s stop it here     r rewind
    ┃
 
    fn↑ fn↓ scroll · ? keys                              context ━━━━━━━━ 2%   cache 96%   $0.0041

@@ -8,7 +8,7 @@ use std::process::{Child, Output, Stdio};
 use std::thread;
 
 use crate::checkpoints_off::{off, recorded};
-use crate::model_server::{ModelServer, text};
+use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{Scratch, finish, output};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
@@ -18,6 +18,7 @@ use nix::pty::{Winsize, openpty};
 use nix::sys::signal::{Signal, kill};
 use nix::sys::termios::{LocalFlags, tcgetattr};
 use nix::unistd::Pid;
+use serde_json::json;
 
 /// Leaves the alternate screen.
 const LEAVE_ALTERNATE_SCREEN: &str = "\u{1b}[?1049l";
@@ -747,9 +748,10 @@ fn a_copy_on_a_terminal_that_ignores_it_says_nothing_was_copied() {
 
     halter.press("\u{19}");
     // The status line, at the bottom.
-    halter
-        .written
-        .wait_for_row(38, "nothing was copied: this terminal ignores copies");
+    halter.written.wait_for_row(
+        STATUS_ROW,
+        "nothing was copied: this terminal ignores copies",
+    );
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -970,6 +972,12 @@ fn with_one_session(server: &ModelServer) -> Scratch {
     scratch
 }
 
+/// The row of the screen that says what the keys do.
+const STATUS_ROW: usize = 38;
+
+/// The row of the screen a page starts on, below its heading.
+const PAGE_ROW: usize = 7;
+
 /// The row of the screen the list's first session is on.
 const FIRST_SESSION_ROW: usize = 4;
 
@@ -1168,4 +1176,47 @@ fn a_flag_that_would_change_an_earlier_session_is_refused_with_resume() {
         let said = String::from_utf8_lossy(&refused.stderr);
         assert!(said.contains("cannot be used with"), "{said}");
     }
+}
+
+#[test]
+fn a_prompt_is_rewound_with_its_file_from_the_screen() {
+    let make = json!({"command": "echo new > made.txt"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &make),
+        text("The file is made."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let made = scratch.workspace().join("made.txt");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("make a file\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    assert!(made.exists());
+
+    halter.press("\u{1b}");
+    halter.written.wait_for_row(STATUS_ROW, "again to rewind");
+    halter.press("\u{1b}");
+    halter.written.wait_for_row(PAGE_ROW, "before prompt 1");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
+    // The page takes the key once the preview has been in sight a moment.
+    halter.press_until("\r", || scratch.record().contains("rewind_started"));
+    halter.written.wait_until("the rewind's end", || {
+        scratch.record().contains("\"rewound\"")
+    });
+    halter.written.wait_for("1 file restored");
+    // The prompt is back in the writing area, so it is cleared before the key that quits.
+    halter.press("\u{3}");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(!made.exists());
+    let printed = printed_after_the_screen(&written);
+    assert!(
+        printed.contains("rewound to before prompt 1"),
+        "{printed:?}"
+    );
+    assert!(!printed.contains("The file is made."), "{printed:?}");
 }

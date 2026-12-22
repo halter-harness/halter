@@ -85,7 +85,7 @@ impl CutOffPrompt {
         };
         [
             cut(&said, width),
-            format!("{} carry on     {stop}", keys.send),
+            format!("{} carry on     {stop}     r rewind", keys.send),
         ]
     }
 }
@@ -101,7 +101,7 @@ fn one_line(text: &str) -> String {
 
 /// How long before `now` the time `then` was, in its largest whole unit, such as `12 minutes
 /// ago`.
-fn time_ago(then: Timestamp, now: Timestamp) -> String {
+pub(crate) fn time_ago(then: Timestamp, now: Timestamp) -> String {
     let minutes = seconds_between(then, now) / 60;
     let (count, unit) = match minutes {
         0 => return "just now".to_owned(),
@@ -139,7 +139,10 @@ mod tests {
         let mut bar = cut_off(None);
         bar.stop_armed = true;
         let [_, keys] = bar.lines(at("2026-12-22T14:14:00Z"), 60, &MAC);
-        assert_eq!(keys, "return carry on     s again to stop it here");
+        assert_eq!(
+            keys,
+            "return carry on     s again to stop it here     r rewind"
+        );
     }
 
     #[test]
@@ -169,7 +172,7 @@ mod tests {
                 cut_off(doing).lines(now, 90, &MAC),
                 [
                     format!("prompt 4 was cut off 12 minutes ago{said}"),
-                    "return carry on     s stop it here".to_owned()
+                    "return carry on     s stop it here     r rewind".to_owned()
                 ]
             );
         }
