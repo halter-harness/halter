@@ -29,7 +29,8 @@ enum Place {
 
 struct SandboxedRestore {
     process: EntryProcess,
-    steps: ChildStdin,
+    /// None once the sandbox was told to end.
+    steps: Option<ChildStdin>,
     outcomes: BufReader<ChildStdout>,
     /// Whether every request so far got its answer. If not, what the pipes hold belongs to an
     /// earlier request.
@@ -61,7 +62,7 @@ impl Restoration {
         let outcomes = BufReader::new(process.child.stdout.take().expect(piped));
         Ok(Restoration(Place::Sandbox(Box::new(SandboxedRestore {
             process,
-            steps,
+            steps: Some(steps),
             outcomes,
             is_in_step: true,
             start,
@@ -124,7 +125,9 @@ impl SandboxedRestore {
         bytes.extend_from_slice(contents);
         let mut line = String::new();
         // A failure of either shows as a line that is not an answer.
-        if self.steps.write_all(&bytes).await.is_ok() {
+        if let Some(steps) = &mut self.steps
+            && steps.write_all(&bytes).await.is_ok()
+        {
             let _ = self.outcomes.read_line(&mut line).await;
         }
         match serde_json::from_str(&line) {
@@ -141,6 +144,9 @@ impl SandboxedRestore {
         if self.process.child.id().is_some() {
             self.process.group.kill();
         }
+        // A sandbox that is just starting can outlive that by leaving the group at the same
+        // moment. The mode in it ends when its input does.
+        self.steps = None;
         let mut said = Vec::new();
         if let Some(mut errors) = self.process.child.stderr.take() {
             // What was read before a failure is still worth showing.
