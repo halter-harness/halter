@@ -1,0 +1,71 @@
+schema_version = 2
+kind = "measurement"
+title = "What a kill at any point does to a session's payments"
+hypothesis = """
+A harness can die at any moment: a crash, a closed laptop, a full disk. The worst moment is after a
+command did something that can't be undone and before the harness wrote down that it finished. Then
+nobody can know from the record whether it happened. Halter should say so, and never send the
+command again by itself.
+
+One scripted session makes five payments with curl at a small service on the same machine, two
+edits and two commands that each make a file. The service writes each payment to a ledger and logs
+every request. The session is killed once at every point: just before and just after each line of
+its record, and while each payment's request is on its way. After each kill it is resumed, and the
+ledger, the log, the files and the record are compared. The model is a script, so no model is
+called and nothing is paid for. It answers an unknown result by looking the payment up and paying
+only when it is missing.
+
+At every point, six rules should hold:
+
+1. Every payment has a line in the record that says its call started, written before it.
+2. No call reaches the service twice in the same way, and none that did not start.
+3. A call that paid is never recorded as failed or not run.
+4. Each command that was cut off gets one result, unknown, and every other call one that says it
+   completed.
+5. The result of a command that was cut off names the file it made and no other. When the file was
+   not there yet as Halter died, it may also say that nothing changed.
+6. The record's lines are in order, and its totals are the sum of its lines.
+
+Each payment should also be made exactly once, and the files should end as in a session that was
+never killed. That follows from a script that looks before it pays. It shows that the parts fit
+together and says nothing about what a real model does.
+
+The run counts as it comes out. When a rule breaks, notes.md names each point and the reason, and
+the fix gets its own run.
+"""
+cost_cap_usd = 0.0
+
+[[counts]]
+count = "Kill points where a rule broke, by kind of point"
+over = ["kill points", "Halter build", "machines"]
+answers = "Whether a kill at any moment can lose, repeat or misreport a call"
+
+[[counts]]
+count = "Cut-off payment calls marked unknown whose payment had gone through, and those whose payment had not"
+over = ["kill points", "Halter build", "machines"]
+answers = "Whether unknown is the true answer: it is when both counts are above zero"
+
+[[counts]]
+count = "Kill points after which each of the five payments was made exactly once"
+over = ["kill points", "scripted session", "machines"]
+answers = "Whether a model that looks before it repeats a call ends in the right place"
+
+[[inputs]]
+name = "scripted session"
+source = "python/src/halter_harness/crash_session.py: nine calls, five payments, two edits and two file commands"
+pin = "The commit that notes.md records"
+
+[[inputs]]
+name = "kill points"
+source = "halter-crash-table lists them from a run of the session with no kill: both sides of every record line but the first, and each payment's request"
+pin = "The same commit; points.jsonl names every one"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter as of the first commit on main that holds this plan, or a later one that notes.md names, built with: cargo build --release --locked -p halter-harness --features crash-points"
+pin = "notes.md records the commit and the binary's sha256"
+
+[[inputs]]
+name = "machines"
+source = "One Linux machine with bubblewrap and one Mac, both in the os sandbox, each running: cd python && uv run halter-crash-table --halter ../target/release/halter --out NEW-FOLDER"
+pin = "notes.md records each system's version, and the git and bubblewrap versions"
