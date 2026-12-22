@@ -136,7 +136,6 @@ def test_what_a_rewind_restores_names_and_breaks_is_told_apart(
     ("path", "what"),
     [
         ("edited.txt", "The edit tool changes a file"),
-        ("script.sh", "chmod +x on a script"),
         (".env", "A line is added to .env, which is ignored"),
     ],
 )

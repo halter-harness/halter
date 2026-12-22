@@ -93,7 +93,7 @@ def rewind() -> None:
     for name in BEHAVIOUR["restores"]:
         put_back(BEFORE, name)
     if BEHAVIOUR["litters"]:
-        Path(BEHAVIOUR["litters"]).write_text("litter")
+        Path(BEHAVIOUR["litters"]).write_text("other text")
 
 
 def undo() -> None:
