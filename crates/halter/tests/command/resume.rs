@@ -228,6 +228,23 @@ fn resumed_boundaries(scratch: &Scratch) -> Vec<Option<Box<Boundary>>> {
 }
 
 #[test]
+fn an_empty_file_left_at_the_projects_folder_does_not_stop_the_resume() {
+    let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
+    let scratch = Scratch::new(&server.base_url);
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    fs::write(scratch.workspace().join(".halter"), "").unwrap();
+
+    let second = output(scratch.resume(&[SECOND]));
+
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&second)
+    );
+}
+
+#[test]
 fn a_resume_under_the_same_policy_records_no_boundary() {
     let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
     let scratch = Scratch::new(&server.base_url);

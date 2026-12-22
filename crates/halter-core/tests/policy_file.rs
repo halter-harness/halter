@@ -186,6 +186,34 @@ fn a_file_that_exists_and_cannot_be_read_stops() {
 }
 
 #[test]
+fn a_plain_file_in_place_of_the_projects_folder_holds_no_rules() {
+    let scratch = Scratch::new();
+    scratch.write_user("[rules]\nask = [[\"make\", \"deploy\"]]\n");
+    fs::remove_dir(scratch.workspace().join(".halter")).unwrap();
+    fs::write(scratch.workspace().join(".halter"), "").unwrap();
+
+    let policy = scratch.read().unwrap();
+
+    let rules: Vec<_> = policy.rules.into_iter().map(|rule| rule.rule).collect();
+    let words = vec!["make".to_owned(), "deploy".to_owned()];
+    assert_eq!(rules, [PolicyRule::Ask(words)]);
+    assert_eq!(policy.sources.len(), 1);
+}
+
+#[test]
+fn a_plain_file_in_place_of_the_users_folder_stops() {
+    let scratch = Scratch::new();
+    fs::write(scratch.home().join(".halter"), "").unwrap();
+
+    let error = scratch.read().unwrap_err();
+
+    let PolicyError::Unreadable { path, .. } = error else {
+        panic!("not unreadable: {error:?}");
+    };
+    assert_eq!(path, scratch.user_file());
+}
+
+#[test]
 fn a_folder_in_place_of_the_file_is_refused() {
     let scratch = Scratch::new();
     fs::create_dir_all(scratch.user_file()).unwrap();

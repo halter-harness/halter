@@ -268,7 +268,7 @@ struct ProjectFile {
 /// the user's. A file that cannot be read, is not a plain file of at most 1 MiB, is not TOML of
 /// the policy's shape, or holds a value that cannot be used is an error, and nothing of either
 /// file is used then. The project's file may hold only rules, and may not be a link, since the
-/// agent can write it.
+/// agent can write it. A workspace whose `.halter` is a plain file has no project file.
 pub fn read_policy(
     user_file: Option<&Path>,
     workspace: &Path,
@@ -285,11 +285,21 @@ pub fn read_policy(
     if user_file.is_some_and(|user_file| same_file(user_file, &project_path)) {
         return Ok(policy);
     }
+    // On Linux a Halter that was killed while a command ran leaves an empty file at `.halter`,
+    // which bubblewrap made to keep the command from making the folder.
+    if project_path.parent().is_some_and(is_plain_file) {
+        return Ok(policy);
+    }
     if let Some(text) = read_file(&project_path, OFlag::O_NOFOLLOW, &mut policy.sources)? {
         let file = project_file(&text, &project_path)?;
         add_rules(file.rules, &project_path, &mut policy.rules)?;
     }
     Ok(policy)
+}
+
+/// Whether `path` itself is a plain file, and not a folder or a link.
+fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 /// Whether two paths name one file that exists.
