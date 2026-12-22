@@ -8,8 +8,13 @@ use std::path::{Path, PathBuf};
 use halter_core::checkpoint_store::StoreError;
 use halter_core::checkpoint_store::git_program::{find_git, usable_version};
 use halter_core::checkpoint_store::serve_job::StorePaths;
+use halter_core::checkpoint_store::snapshot::SnapshotProgress;
+use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
-use halter_core::checkpoint_store::store_jobs::{OPEN_LIMIT, StoreJobs, StorePlace};
+use halter_core::checkpoint_store::store_jobs::{
+    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace,
+};
+use halter_core::checkpoints::CheckpointFailure;
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::FileRules;
@@ -243,4 +248,100 @@ async fn a_workspace_below_the_real_temporary_folder_leaves_nothing_among_the_st
     fs::remove_dir_all(&work).unwrap();
     assert!(opened.is_ok(), "{opened:?}");
     assert!(!store.join(name).exists());
+}
+
+const LIMITS: SnapshotLimits = SnapshotLimits::DEFAULT;
+
+/// A git at `at` that does what the real one does, except that it writes to the named pipe
+/// `ready` and then never ends when its arguments hold `hangs_at`.
+fn hanging_git(at: &Path, ready: &Path, hangs_at: &str) {
+    let real = find_git().expect("git is installed");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *{hangs_at}*) echo x > '{}'; exec sleep 60;; esac\nexec '{}' \"$@\"\n",
+        ready.display(),
+        real.display()
+    );
+    let made = std::process::Command::new("mkfifo").arg(ready).status();
+    assert!(made.expect("mkfifo starts").success());
+    write_program(at, &script);
+}
+
+#[tokio::test]
+async fn a_snapshot_is_the_same_from_either_place() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    fs::write(scratch.path("work/b.txt"), "b").unwrap();
+    let [sandboxed, plain] = both_places(&scratch, &find_git().unwrap(), halter());
+    let clock = clock();
+    within_3_seconds(sandboxed.open(&clock)).await.unwrap();
+    let mut heard = Vec::new();
+    let mut hear = |progress| heard.push(progress);
+    let first = within_3_seconds(sandboxed.snapshot("s-1", &LIMITS, &clock, &mut hear)).await;
+    let first = first.unwrap();
+    assert_eq!(first.len(), 40, "{first}");
+    let again = within_3_seconds(plain.snapshot("s-1", &LIMITS, &clock, &mut hear)).await;
+    assert_eq!(again, Ok(first.clone()));
+    fs::write(scratch.path("work/b.txt"), "changed").unwrap();
+    let changed = within_3_seconds(sandboxed.snapshot("s-1", &LIMITS, &clock, &mut hear)).await;
+    assert_ne!(changed.unwrap(), first);
+    let at = |stored| SnapshotProgress { stored, files: 2 };
+    assert_eq!((heard.first(), heard.last()), (Some(&at(0)), Some(&at(2))));
+}
+
+#[tokio::test]
+async fn a_failure_of_a_snapshot_keeps_its_kind_on_the_way_back() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    let limits = SnapshotLimits { files: 0, ..LIMITS };
+    for jobs in both_places(&scratch, &find_git().unwrap(), halter()) {
+        within_3_seconds(jobs.open(&clock())).await.unwrap();
+        let failed = within_3_seconds(jobs.snapshot("s", &limits, &clock(), &mut |_| ())).await;
+        let over = CheckpointFailure::OverLimit { files: 1, bytes: 1 };
+        assert_eq!(failed, Err(over));
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_past_its_time_limit_is_stopped_and_the_first_has_longer() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    let real = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(real[0].open(&clock())).await.unwrap();
+
+    let ready = store(&scratch).join("ready-first");
+    let git = scratch.path("outside/first-git");
+    hanging_git(&git, &ready, "--add");
+    for jobs in both_places(&scratch, &git, halter()) {
+        let clock = clock();
+        let mut heard = 0;
+        let mut hear = |_| heard += 1;
+        let taking = jobs.snapshot("s", &LIMITS, &clock, &mut hear);
+        let pass_time = async {
+            all_written_to(&ready).await;
+            clock.advance_through_sleep(SNAPSHOT_LIMIT).await;
+            let rest = LONG_SNAPSHOT_LIMIT.saturating_sub(SNAPSHOT_LIMIT);
+            clock.advance_through_sleep(rest).await;
+        };
+        let (taken, ()) = within_3_seconds(async { tokio::join!(taking, pass_time) }).await;
+        assert_eq!(taken, Err(CheckpointFailure::TimedOut));
+        assert_eq!(heard, 1);
+    }
+
+    within_3_seconds(real[0].snapshot("s", &LIMITS, &clock(), &mut |_| ()))
+        .await
+        .unwrap();
+    let ready = store(&scratch).join("ready-later");
+    let git = scratch.path("outside/later-git");
+    hanging_git(&git, &ready, "ls-files");
+    for jobs in both_places(&scratch, &git, halter()) {
+        let clock = clock();
+        let mut hear = |_| panic!("only a long snapshot reports");
+        let taking = jobs.snapshot("s", &LIMITS, &clock, &mut hear);
+        let pass_time = async {
+            all_written_to(&ready).await;
+            clock.advance_through_sleep(SNAPSHOT_LIMIT).await;
+        };
+        let (taken, ()) = within_3_seconds(async { tokio::join!(taking, pass_time) }).await;
+        assert_eq!(taken, Err(CheckpointFailure::TimedOut));
+    }
 }
