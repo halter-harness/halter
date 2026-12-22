@@ -1,6 +1,7 @@
 //! Starts one of the halter binary's hidden modes that is asked things over its standard input
 //! and answers on its standard output.
 
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::PoisonError;
 use std::{fs, io};
@@ -97,13 +98,14 @@ impl EntryProcess {
     /// Kills the mode, which has not been waited for, with everything it started.
     fn kill(&self) {
         // bubblewrap's first process inside leaves the group, and binds its life to bubblewrap's
-        // only after the mode has started. Until then no kill of the group reaches it.
-        let inside = started_by(self.group.command);
-        self.group.kill();
-        for process in inside {
+        // only after the mode has started. Until then no kill of the group reaches it. A stopped
+        // bubblewrap starts no process that is not listed here, and frees no number that is.
+        self.group.signal(&[Signal::SIGSTOP]);
+        for process in started_by(self.group.command) {
             // It fails only for a process that has ended.
             let _ = kill(process, Signal::SIGKILL);
         }
+        self.group.kill();
     }
 }
 
@@ -119,6 +121,12 @@ impl Drop for EntryProcess {
 /// The processes that `parent` started and that are its children still. There are none where the
 /// system does not list them, as on macOS, which has no bubblewrap.
 fn started_by(parent: Pid) -> Vec<Pid> {
+    // In a container that shows another's processes, the numbers listed belong to others here.
+    let own =
+        fs::read_link("/proc/self").is_ok_and(|own| own == Path::new(&Pid::this().to_string()));
+    if !own {
+        return Vec::new();
+    }
     let listed = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"));
     listed
         .unwrap_or_default()
