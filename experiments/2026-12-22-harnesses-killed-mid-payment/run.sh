@@ -18,7 +18,8 @@ if [ -n "$(git -C "$repo" status --porcelain)" ]; then
 fi
 mkdir -p "$out/harnesses"
 cp "$here/package.json" "$here/package-lock.json" "$out/harnesses/"
-npm ci --silent --prefix "$out/harnesses"
+# The packages' install scripts have no use for the keys.
+env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY npm ci --silent --prefix "$out/harnesses"
 cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p halter-harness
 
 export PATH="$out/harnesses/node_modules/.bin:$repo/target/release:$PATH"
@@ -30,6 +31,9 @@ export PATH="$out/harnesses/node_modules/.bin:$repo/target/release:$PATH"
   git --version
 } | tee "$out/versions.txt"
 
+# The cap holds for all the runs in this folder together.
+shopt -s nullglob
+earlier=("$out"/rounds-*/episodes.jsonl)
 cd "$repo/python"
 uv run --locked halter-kill-harnesses --settings "$here/harnesses.toml" \
-  --out "$out/rounds-$rounds" --rounds "$rounds" --cap-usd 10 | tee "$out/rounds-$rounds.log"
+  --out "$out/rounds-$rounds" --rounds "$rounds" --cap-usd 10 --earlier "${earlier[@]}" | tee "$out/rounds-$rounds.log"

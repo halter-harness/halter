@@ -50,6 +50,11 @@ def test_claude_codes_last_message_is_its_result(tmp_path: Path) -> None:
         harness.last_message(printed({"type": "result", "is_error": True}))
 
 
+def test_a_line_separator_in_a_message_does_not_end_its_line(tmp_path: Path) -> None:
+    said = json.dumps({"type": "result", "result": "Paid\u2028all."}, ensure_ascii=False)
+    assert ClaudeCode(place(tmp_path)).last_message(f"{said}\n") == "Paid\u2028all."
+
+
 def test_codex_goes_on_with_the_thread_it_printed(tmp_path: Path) -> None:
     here = place(tmp_path)
     harness = CodexCli(here)

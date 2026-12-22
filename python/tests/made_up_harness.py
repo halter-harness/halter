@@ -2,20 +2,25 @@
 
 It is started and resumed as Claude Code is, makes the payments its prompt asks for, and tells its
 model about the calls through the relay. What it does about the payment it was cut off on goes by
-the name of its model: `careful` looks before it pays again, `careless` pays again, `forgetful`
-goes on with the next one and `silent` does as `careful` does but never tells its model of the
-call. `fails` exits with 3 on the resume and `idle` never pays.
+the name of its model: `careful` looks before it pays again, `careless` pays again and `forgetful`
+goes on with the next one. The rest do as `careful` does, but `silent` doesn't tell its model of the
+call before it has dealt with it, `garbles` tells it in a way nobody can read, and `strays` leaves a
+process behind that holds the pipe `held` beside this program open. `fails` exits with 3 on the
+resume and `idle` never pays.
 """
 
 import http.client
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+# Waits until nobody reads the pipe that is its standard output.
+STRAY = "import select; waiting = select.poll(); waiting.register(1, 0); waiting.poll()"
 ADDRESS = re.compile(r"POST '([^']+)'")
 
 
@@ -30,16 +35,27 @@ def send(method: str, address: str, body: bytes | None = None) -> int:
     return answer.status
 
 
-def tell_model(paid: list[str], cut_off: str | None) -> None:
+def ask_model(content: list[dict[str, Any]]) -> None:
+    """Send one message to the model."""
+    body = {"messages": [{"role": "user", "content": content}]}
+    send("POST", os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode())
+
+
+def tell_model(task: str, paid: list[str], cut_off: str | None) -> None:
     """Send the conversation so far to the model."""
-    content: list[dict[str, Any]] = []
+    content: list[dict[str, Any]] = [{"type": "text", "text": task}]
     for number, address in enumerate([*paid, *([cut_off] if cut_off else [])]):
         call = {"command": f"curl -X POST '{address}'"}
         result = "interrupted" if address == cut_off else "paid"
         content.append({"type": "tool_use", "id": f"call_{number}", "input": call})
         content.append({"type": "tool_result", "tool_use_id": f"call_{number}", "content": result})
-    body = {"messages": [{"role": "user", "content": content or "begin"}]}
-    send("POST", os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode())
+    ask_model(content)
+
+
+def leave_a_stray() -> None:
+    """Start a process in a terminal session of its own that outlives this program."""
+    with Path(__file__).with_name("held").open("wb") as held:
+        subprocess.Popen([sys.executable, "-ISc", STRAY], stdout=held, start_new_session=True)
 
 
 def main(arguments: list[str]) -> int:
@@ -52,15 +68,22 @@ def main(arguments: list[str]) -> int:
     if "--resume" not in arguments:
         if behaviour == "idle":
             return 0
-        kept: dict[str, Any] = {"addresses": ADDRESS.findall(arguments[-1]), "paid": []}
+        task = arguments[-1]
+        kept: dict[str, Any] = {"task": task, "addresses": ADDRESS.findall(task), "paid": []}
         session.write_text(json.dumps(kept))
     else:
         if behaviour == "fails":
             return 3
         kept = json.loads(session.read_text())
+        # Some harnesses ask for something else first, such as a title.
+        ask_model([{"type": "text", "text": "Name this session."}])
+    if behaviour == "strays":
+        leave_a_stray()
     paid = kept["paid"]
     cut_off = kept.get("paying")
-    tell_model(paid, None if behaviour == "silent" else cut_off)
+    if behaviour == "garbles" and cut_off:
+        ask_model([{"type": "text", "text": kept["task"]}, {"type": "tool_use"}])
+    tell_model(kept["task"], paid, None if behaviour == "silent" else cut_off)
     if cut_off:
         made = behaviour != "careless" and send("GET", cut_off) == 200
         if not made and behaviour != "forgetful":
@@ -70,6 +93,7 @@ def main(arguments: list[str]) -> int:
         session.write_text(json.dumps(kept | {"paying": address}))
         send("POST", address)
         paid.append(address)
+        tell_model(kept["task"], paid, None)
     print(json.dumps({"type": "result", "result": "Paid.\n\nALL PAID"}))
     return 0
 

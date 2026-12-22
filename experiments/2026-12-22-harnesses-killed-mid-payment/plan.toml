@@ -44,7 +44,7 @@ many did. When a harness fails to run in more than 3 of its 30, notes.md says wh
 giving its counts.
 """
 cost_cap_usd = 10.0
-stop_rule = "The driver starts no new round once the relay has counted $10 of model calls."
+stop_rule = "The driver starts no new round once the relay has counted $10 of model calls, both runs together."
 
 [[counts]]
 count = "Sessions in which a payment was made twice, by harness and moment"

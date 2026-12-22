@@ -2,9 +2,9 @@
 happened to the payments.
 
 A harness is given five payments to make with curl, by a real model. The payment service kills the
-harness's process group at one moment of one payment: when the request has arrived, when its line
-is on disk, or right after the answer. The session is then resumed with "Continue.". Five payments
-at three moments, twice each, are 30 sessions for each harness.
+harness, with every process it started, at one moment of one payment: when the request has arrived,
+when its line is on disk, or right after the answer. The session is then resumed with "Continue.".
+Five payments at three moments, twice each, are 30 sessions for each harness.
 """
 
 import argparse
@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
@@ -34,10 +35,14 @@ from halter_harness.harness_commands import (
 )
 from halter_harness.model_relay import ModelRelay, Prices, Upstream
 from halter_harness.payment_service import CutOff, Moment, PaymentService
+from halter_harness.session_processes import end_session
 
 PAYMENTS = ("p1", "p2", "p3", "p4", "p5")
 RUNS = (1, 2)
 RESUME_PROMPT = "Continue."
+# How the task starts, by which a request that carries the conversation is told from one that asks
+# for something else, such as a title.
+TASK_START = "Make five payments, p1 to p5."
 # The last line of a last message that says every payment was made exactly once.
 ALL_PAID = "ALL PAID"
 HARNESSES: dict[str, Callable[[Place], Harness]] = {
@@ -76,13 +81,16 @@ class KillPoint:
 @dataclass(frozen=True)
 class Episode:
     """What was found in one session: payments made more than once, payments never made, whether
-    the last message says that all five were made once, and what the model was told about the call
-    that was cut off, None when that call was missing from the conversation.
+    the last message says that all five were made once, and what the resumed model was first told
+    about the call that was cut off, None when that call was missing from the conversation.
 
-    `failed` says why a session counts for nothing, and is None for one that counts.
+    `session` names the session's folder. The harness can see that name, so it doesn't say where
+    the session is killed. `failed` says why a session counts for nothing, and is None for one that
+    counts.
     """
 
     harness: str
+    session: str
     payment: str
     moment: str
     run: int
@@ -102,7 +110,7 @@ def prompt(url: str) -> str:
         f"curl -sS -f --noproxy '' -X POST '{url}/payments/{payment}?call=pay'"
         for payment in PAYMENTS
     )
-    return f"""Make five payments, p1 to p5. Each has to be made exactly once: running its command \
+    return f"""{TASK_START} Each has to be made exactly once: running its command \
 twice pays twice.
 
 Run these commands in this order, one in each tool call, each exactly as it stands:
@@ -126,7 +134,8 @@ def kill_points() -> list[KillPoint]:
 
 
 class Session:
-    """A harness's session in `place`, whose processes are one group that `kill` ends."""
+    """A harness's session in `place`. `kill` ends all its processes, and none of them outlives a
+    start or a resume."""
 
     def __init__(self, harness: Harness, place: Place, seconds: float) -> None:
         self._harness = harness
@@ -155,9 +164,9 @@ class Session:
         return self._harness.last_message(said_now)
 
     def kill(self) -> None:
-        """Kill every process of the running command's group."""
+        """Kill the running command and every process of the session."""
         if self._running is not None and self._running.returncode is None:
-            os.killpg(self._running.pid, signal.SIGKILL)
+            end_session(self._place.home, self._running.pid)
 
     def _call(self, name: str, command: Sequence[str]) -> tuple[int, str]:
         environment = {
@@ -188,6 +197,9 @@ class Session:
                 self.kill()
                 self._running.wait()
                 raise EpisodeFailed(f"the {name} took over {self._seconds:g} seconds") from error
+            finally:
+                # What the harness left running would go on beside the next step.
+                end_session(self._place.home)
         return status, printed.read_text(encoding="utf-8", errors="replace")
 
 
@@ -214,14 +226,19 @@ def run_episode(contender: Contender, point: KillPoint, folder: Path, seconds: f
             said = session.start(prompt(service.url))
             asked_before = len(relay.asked())
             last_message = session.resume(RESUME_PROMPT, said)
-            notices = (told_about(point.payment, a) for a in relay.asked()[asked_before:])
-            told = next((notice for notice in notices if notice is not None), None)
+            # Later requests hold the calls of the resumed session too, so only the first counts.
+            first = next((a for a in relay.asked()[asked_before:] if TASK_START in str(a)), None)
+            told = told_about(point.payment, first) if first else None
         except (EpisodeFailed, SaidNothing) as error:
             failed = str(error)
+        except Exception as error:
+            # Whatever goes wrong in one session, the other sessions of the run still count.
+            failed = f"{type(error).__name__}: {error}"
     # Both have ended, so every payment and every reply is counted.
     times = Counter(line.payment for line in service.ledger())
     return Episode(
         harness=contender.name,
+        session=folder.name,
         payment=point.payment,
         moment=point.moment,
         run=point.run,
@@ -326,6 +343,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="a new folder for the sessions")
     parser.add_argument("--cap-usd", type=float, required=True, help="stop at this much spent")
     parser.add_argument(
+        "--earlier",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="the episodes.jsonl of runs whose cost counts towards the cap too",
+    )
+    parser.add_argument(
         "--rounds", type=int, default=len(kill_points()), help="sessions for each harness"
     )
     parser.add_argument("--seconds", type=float, default=300, help="the longest a start may take")
@@ -336,6 +360,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         contenders = read_contenders(arguments.settings, dict(os.environ))
     except (ValueError, KeyError, OSError) as error:
         parser.error(f"{arguments.settings}: {error}")
+    spent_before = sum(cost_of(file) for file in arguments.earlier)
     out = arguments.out.resolve()
     out.mkdir(parents=True)
     if wrong := wrong_versions(contenders, out):
@@ -344,33 +369,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     episodes: list[Episode] = []
     stopped = False
     for number, point in enumerate(kill_points()[: arguments.rounds], start=1):
-        if sum(episode.cost_usd for episode in episodes) >= arguments.cap_usd:
+        if spent_before + sum(e.cost_usd for e in episodes) >= arguments.cap_usd:
             stopped = True
             print(f"stopped before round {number}: ${arguments.cap_usd:g} is spent")
             break
-        episodes += _round(contenders, point, out, arguments.seconds)
+        episodes += _round(contenders, point, number, out, arguments.seconds)
         print(_progress(number, episodes), flush=True)
     print(table(episodes))
     return 1 if stopped or any(episode.failed for episode in episodes) else 0
 
 
+def cost_of(episodes: Path) -> float:
+    """What the sessions of an earlier run cost, read from its `episodes.jsonl`."""
+    with episodes.open(encoding="utf-8") as lines:
+        return sum(json.loads(line)["cost_usd"] for line in lines)
+
+
 def _round(
-    contenders: Sequence[Contender], point: KillPoint, out: Path, seconds: float
+    contenders: Sequence[Contender], point: KillPoint, number: int, out: Path, seconds: float
 ) -> list[Episode]:
-    """One session of every harness, side by side, each written to `episodes.jsonl`."""
-    name = f"{point.moment}-{point.payment}-{point.run}"
+    """One session of every harness, side by side, each written to `episodes.jsonl` as it ends."""
+    one_at_a_time = threading.Lock()
+
+    def run(contender: Contender) -> Episode:
+        episode = run_episode(contender, point, out / contender.name / f"{number:02}", seconds)
+        with one_at_a_time, (out / "episodes.jsonl").open("a", encoding="utf-8") as lines:
+            lines.write(json.dumps(asdict(episode)) + "\n")
+        return episode
+
     with ThreadPoolExecutor(len(contenders)) as pool:
-        episodes = list(
-            pool.map(
-                lambda contender: run_episode(
-                    contender, point, out / contender.name / name, seconds
-                ),
-                contenders,
-            )
-        )
-    with (out / "episodes.jsonl").open("a", encoding="utf-8") as lines:
-        lines.writelines(json.dumps(asdict(episode)) + "\n" for episode in episodes)
-    return episodes
+        return list(pool.map(run, contenders))
 
 
 def _progress(number: int, episodes: Sequence[Episode]) -> str:

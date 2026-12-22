@@ -160,6 +160,21 @@ def test_usage_is_read_from_the_responses_format_too() -> None:
     assert usage_of("") == usage_of("[1]\nnot json") == Usage()
 
 
+def test_usage_is_read_from_a_reply_on_many_lines_and_past_a_line_separator() -> None:
+    usage = {"input_tokens": 3, "cache_read_input_tokens": None, "output_tokens": 4}
+    assert usage_of(json.dumps({"usage": usage}, indent=2)) == Usage(input=3, output=4)
+    said = json.dumps({"text": "a\u2028b\u0085c", "usage": usage}, ensure_ascii=False)
+    assert usage_of(f"data: {said}\n\ndata: [DONE]\n") == Usage(input=3, output=4)
+
+
+def test_a_count_that_is_null_does_not_replace_one_that_came_before() -> None:
+    first = json.dumps({"message": {"usage": {"input_tokens": 3, "output_tokens": 1}}})
+    last = json.dumps(
+        {"usage": {"input_tokens": None, "input_tokens_details": None, "output_tokens": 0}}
+    )
+    assert usage_of(f"data: {first}\n\ndata: {last}\n") == Usage(input=3, output=0)
+
+
 def test_the_cost_is_per_million_tokens() -> None:
     usage = Usage(input=1_000_000, cache_read=2_000_000, cache_write=500_000, output=100_000)
     assert cost_usd(usage, PRICES) == pytest.approx(1 + 0.2 + 1 + 1)

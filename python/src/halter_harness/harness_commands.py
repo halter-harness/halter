@@ -226,7 +226,8 @@ class Halter:
 
 def _events(said: str) -> Iterable[dict[str, Any]]:
     """The JSON objects among the lines of `said`. A line cut short by a kill is left out."""
-    for line in said.splitlines():
+    # A line separator inside a JSON string is not the end of a line.
+    for line in said.split("\n"):
         try:
             event = json.loads(line)
         except ValueError:

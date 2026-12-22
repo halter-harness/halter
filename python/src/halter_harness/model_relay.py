@@ -1,8 +1,9 @@
 """A relay on the local machine between a harness and its model, which keeps what the harness
 asked and adds up what the model says it used.
 
-The harness is given a made-up key and the relay sends the real one, so a harness that runs
-commands unattended never holds a key worth taking.
+The harness is given a made-up key and the relay sends the real one, so no key ends up in what a
+harness prints, keeps or asks. That is no wall: a command it runs as the same user can still look
+at this program.
 """
 
 import http.client
@@ -61,23 +62,34 @@ class Usage:
     output: int = 0
 
 
+def _events(reply: str) -> list[dict[str, Any]]:
+    """The JSON objects in `reply`: itself, or those its lines hold when it was streamed."""
+    events: list[dict[str, Any]] = []
+    # A whole reply may be spread over many lines, and a line separator inside a JSON string is
+    # not the end of a line.
+    for text in (reply, *reply.split("\n")):
+        try:
+            event = json.loads(text.removeprefix("data:"))
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
 def usage_of(reply: str) -> Usage:
     """What `reply` says it used, from the Messages or the Responses format, streamed or whole.
     Later counts replace earlier ones, as they do in a stream."""
     counts: dict[str, Any] = {}
-    for line in reply.splitlines():
-        try:
-            event = json.loads(line.removeprefix("data:"))
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
+    for event in _events(reply):
         for part in (event.get("message"), event.get("response"), event):
             if isinstance(part, dict) and isinstance(part.get("usage"), dict):
-                counts |= part["usage"]
+                counts |= {
+                    name: count for name, count in part["usage"].items() if count is not None
+                }
     details = counts.get("input_tokens_details") or {}
-    cached = details.get("cached_tokens", 0)
-    written = details.get("cache_write_tokens", 0)
+    cached = details.get("cached_tokens") or 0
+    written = details.get("cache_write_tokens") or 0
     return Usage(
         # The Responses format counts the cached tokens in the input and the Messages format
         # doesn't.

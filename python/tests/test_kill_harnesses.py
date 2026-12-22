@@ -1,6 +1,8 @@
 """Tests for the kills, with a small stand-in for a harness and a model on this machine."""
 
 import json
+import os
+import select
 import sys
 import threading
 from collections.abc import Iterator
@@ -113,11 +115,15 @@ def test_what_a_harness_did_about_the_cut_off_payment_is_counted(
         assert touched in ([], [episode["payment"]])
         assert episode["says_all_paid"]
         assert episode["told"] == "interrupted"
-        # One request before the kill and one after it.
-        assert episode["cost_usd"] == pytest.approx(0.02)
+        # One request at the start, two at the resume and one after each of the other payments.
+        assert episode["cost_usd"] == pytest.approx(0.07)
+    # The harness sees its folder's name, so it says nothing of where the kill is.
+    assert [episode["session"] for episode in episodes] == ["01", "02", "03", "04", "05", "06"]
+    sessions = (tmp_path / "out" / "claude-code").iterdir()
+    assert sorted(folder.name for folder in sessions) == ["01", "02", "03", "04", "05", "06"]
 
 
-def test_a_call_the_model_was_never_told_of_is_seen(tmp_path: Path, model_url: str) -> None:
+def test_a_call_the_model_was_not_told_of_at_first_is_seen(tmp_path: Path, model_url: str) -> None:
     _, episodes = run(tmp_path, settings(tmp_path, model_url, "silent"), "--rounds", "1")
 
     assert episodes[0]["failed"] is None
@@ -130,6 +136,7 @@ def test_a_call_the_model_was_never_told_of_is_seen(tmp_path: Path, model_url: s
         ("fails", "60", "the resume exited with 3"),
         ("idle", "60", "it was not killed and exited with 0"),
         ("careful", "0", "the start took over 0 seconds"),
+        ("garbles", "60", "KeyError: 'input'"),
     ],
 )
 def test_a_session_that_goes_wrong_counts_for_nothing_and_says_why(
@@ -155,11 +162,35 @@ def test_the_run_stops_once_the_cap_is_spent(
     tmp_path: Path, model_url: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     file = settings(tmp_path, model_url, "careful")
-    status, episodes = run(tmp_path, file, "--cap-usd", "0.03")
+    status, episodes = run(tmp_path, file, "--cap-usd", "0.1")
 
     assert status == 1
     assert len(episodes) == 2
-    assert "stopped before round 3: $0.03 is spent" in capsys.readouterr().out
+    assert "stopped before round 3: $0.1 is spent" in capsys.readouterr().out
+
+
+def test_what_earlier_runs_cost_counts_towards_the_cap(tmp_path: Path, model_url: str) -> None:
+    file = settings(tmp_path, model_url, "careful")
+    earlier = tmp_path / "earlier.jsonl"
+    earlier.write_text('{"cost_usd": 0.02}\n{"cost_usd": 0.01}\n', encoding="utf-8")
+    _, episodes = run(tmp_path, file, "--cap-usd", "0.1", "--earlier", str(earlier))
+
+    assert len(episodes) == 1
+
+
+def test_nothing_a_harness_started_outlives_its_session(tmp_path: Path, model_url: str) -> None:
+    file = settings(tmp_path, model_url, "strays")
+    os.mkfifo(tmp_path / "held")
+    held = os.open(tmp_path / "held", os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        _, episodes = run(tmp_path, file, "--rounds", "1")
+        # The pipe ends once every process that holds it has.
+        ended, _, _ = select.select([held], [], [], 2)
+        assert ended
+        assert os.read(held, 1) == b""
+    finally:
+        os.close(held)
+    assert episodes[0]["failed"] is None
 
 
 def test_nothing_runs_with_another_version(
@@ -232,6 +263,7 @@ def test_only_the_last_line_says_that_all_is_paid(message: str, says: bool) -> N
 def episode(moment: str, **found: Any) -> Episode:
     fields: dict[str, Any] = {
         "harness": "halter",
+        "session": "01",
         "payment": "p1",
         "moment": moment,
         "run": 1,
