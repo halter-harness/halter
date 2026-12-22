@@ -43,6 +43,10 @@ pub struct Receipt {
     pub calls_without_checkpoint: u32,
     /// Why a rewind that takes back files touched none, or none when it ran.
     pub files_untouched: Option<FilesUntouched>,
+    /// Why the files of a rewind that was cut off could not be finished, so that some of its
+    /// paths may be back and others not. None when they were finished, or nothing cut it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_unfinished: Option<FilesUntouched>,
 }
 
 /// One path a rewind put back.
@@ -175,6 +179,11 @@ pub enum FilesUntouched {
     },
     /// A snapshot the rewind needs is no longer in the store.
     SnapshotGone,
+    /// The records of the other sessions could not be listed, so what they changed is not known.
+    RecordsUnread {
+        /// What went wrong, in one line.
+        problem: String,
+    },
     /// The checkpoint store could not be read.
     StoreFailed {
         /// Why not.

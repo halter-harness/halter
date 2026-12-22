@@ -28,7 +28,9 @@ use halter_core::model::{
 };
 use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
-use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
+use halter_core::receipt::{FilesUntouched, RewindKind};
+use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume, rewind};
+use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
@@ -276,7 +278,10 @@ impl Running {
                 match self.handle.events.recv().await.unwrap() {
                     Event::CheckpointProgress(progress) => return progress,
                     Event::Recorded(line) => self.lines.push(line),
-                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => {}
+                    Event::MessageDelta { .. }
+                    | Event::ToolOutput { .. }
+                    | Event::RewindPreview { .. }
+                    | Event::RewindRefused { .. } => {}
                 }
             }
         })
@@ -573,6 +578,35 @@ async fn a_workspace_that_grows_over_the_limit_ends_the_snapshots() {
 }
 
 #[tokio::test]
+async fn a_rewind_of_a_workspace_that_grew_over_the_limit_is_refused_with_that_reason() {
+    let scratch = Scratch::new();
+    let script = vec![vec![shell("call_1", "true")]];
+    let (_, lines) = scratch.start(&clock(), script).await.end().await;
+    let started = lines
+        .iter()
+        .find(|line| matches!(line.entry, Entry::PromptStarted { .. }));
+    let over = CheckpointFailure::OverLimit {
+        files: 400_000,
+        bytes: 1,
+    };
+    let first = u32::try_from(scratch.seen().len()).unwrap() + 1;
+    scratch.fail(first, &over);
+
+    let (stopped, setup) = stopped(&scratch, None).await;
+    let to = RewindTo {
+        target: started.unwrap().parent.unwrap(),
+        kind: RewindKind::FilesAndConversation,
+        include_interrupted: false,
+    };
+    let refused = rewind(stopped, setup, to).await.unwrap();
+
+    assert_eq!(
+        refused.unwrap_err(),
+        RewindRefused::Files(FilesUntouched::SnapshotFailed { failure: over })
+    );
+}
+
+#[tokio::test]
 async fn a_failed_first_snapshot_is_recorded_though_the_next_one_is_cancelled() {
     let scratch = Scratch::new();
     scratch.fail(1, &CheckpointFailure::DiskFull);
@@ -835,13 +869,11 @@ async fn carry_on(scratch: &Scratch, command: &str) -> Vec<Line> {
     carry_on_with(scratch, None, vec![vec![shell("call_2", command)]]).await
 }
 
-/// Carries the session on with the answer `decision` to its open question, and returns the new
-/// lines.
-async fn carry_on_with(
+/// The stopped session, and what a process that takes it over brings.
+async fn stopped(
     scratch: &Scratch,
     decision: Option<ResumeDecision>,
-    script: Vec<Vec<Block>>,
-) -> Vec<Line> {
+) -> (StoppedSession, ResumeSetup<ManualClock>) {
     let stopped = StoppedSession::open(&scratch.path("sessions"), SESSION).unwrap();
     let setup = ResumeSetup {
         limits: limits(),
@@ -855,6 +887,17 @@ async fn carry_on_with(
         checkpoints: scratch.store(&CheckpointSettings::default()).await,
         decision,
     };
+    (stopped, setup)
+}
+
+/// Carries the session on with the answer `decision` to its open question, and returns the new
+/// lines.
+async fn carry_on_with(
+    scratch: &Scratch,
+    decision: Option<ResumeDecision>,
+    script: Vec<Vec<Block>>,
+) -> Vec<Line> {
+    let (stopped, setup) = stopped(scratch, decision).await;
     let running = Running {
         handle: resume(stopped, setup, None, model(script), None).unwrap(),
         lines: Vec::new(),

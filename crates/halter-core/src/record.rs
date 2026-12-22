@@ -286,6 +286,13 @@ impl Record {
             .expect("the record file is always inside its session's folder")
     }
 
+    /// The folder that holds every session's folder.
+    pub(crate) fn sessions_dir(&self) -> &Path {
+        self.folder()
+            .parent()
+            .expect("a session's folder is always inside the sessions folder")
+    }
+
     /// Writes one line and flushes it to disk, then returns it as written.
     ///
     /// The line gets the next `seq`, and `ts` cut to the millisecond. Its `parent` is the
