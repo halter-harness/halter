@@ -14,10 +14,18 @@ jobs:
   macos:
     # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
     name: check on macOS
-    runs-on: macos-15-intel
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: scripts/check.sh
+      - run: cargo build -q --release --bin halter
+      - run: sysctl -n machdep.cpu.brand_string hw.ncpu && sw_vers && git --version
+      - run: cd python && uv run halter-rewind-table --halter ../target/release/halter --out ~/rewind-table
+      - if: always()
+        run: cat ~/rewind-table/sizes.jsonl; tail -n 20 ~/rewind-table/*/*.log

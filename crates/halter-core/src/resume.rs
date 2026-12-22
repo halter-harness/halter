@@ -124,8 +124,11 @@ impl StoppedSession {
 ///   torn bytes `StoppedSession::open` cut, when it cut any.
 /// - The first line written is `session_resumed`. Then a call that was running when the
 ///   harness stopped gets its result line before anything else happens: a shell command gets
-///   `unknown`, and an edit is made, reported as made, or reported `unknown`, by the file's
-///   hash. Calls of the same reply that never started then run.
+///   `unknown` with a list of what changed on disk since it started, and an edit is made,
+///   reported as made, or reported `unknown`, by the file's hash. When a snapshot was taken
+///   before the call and this process takes them too, the line comes no sooner than 3 seconds
+///   after this function was called and holds a snapshot from then, marked as closed late. Calls
+///   of the same reply that never started then run.
 /// - The prompt keeps the turns it used, its turn numbers carry on, and its time starts again.
 /// - Everything `session::start` promises about events and tool calls holds here too.
 ///
@@ -382,13 +385,9 @@ fn take_over<C: Clock, M, T>(
         ),
         grants: granted_uses(sandbox.as_ref()),
     };
-    let (checkpoints, recorded_checkpoints) =
-        if manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS {
-            let recorded = setup.checkpoints.recorded();
-            (setup.checkpoints, Some(recorded))
-        } else {
-            (setup.checkpoints.for_an_older_record(), None)
-        };
+    let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
+    let recorded_checkpoints =
+        (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
@@ -581,6 +580,10 @@ pub(crate) struct InDoubt {
     pub(crate) after_sha256: Option<String>,
     /// When the question about the hosts it reached was asked, if that question is still open.
     pub(crate) hosts_asked_at: Option<Timestamp>,
+    /// When its intent line was written.
+    pub(crate) started: Timestamp,
+    /// The snapshot taken just before it, if one was.
+    pub(crate) workspace_before: Option<String>,
 }
 
 /// Works out the next step from a record's lines and the prompt given, if any.
@@ -804,15 +807,19 @@ fn pair_calls(
     let mut not_started = Vec::new();
     for call in reply_calls {
         let asked = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
-        match rest.next().map(|line| &line.entry) {
+        match rest.next().map(|line| (&line.entry, line.ts)) {
             None => not_started.push(StartingCall { call, asked }),
-            Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
-            Some(Entry::ToolCallStarted {
-                call_id,
-                before_sha256,
-                after_sha256,
-                ..
-            }) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed(_)) => {
+            Some((Entry::ToolCallFinished { call_id, .. }, _)) if *call_id == call.id => {}
+            Some((
+                Entry::ToolCallStarted {
+                    call_id,
+                    before_sha256,
+                    after_sha256,
+                    workspace_before,
+                    ..
+                },
+                started,
+            )) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed(_)) => {
                 // A question about the hosts the command reached changes nothing about whether
                 // the command ran.
                 let hosts = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
@@ -830,6 +837,8 @@ fn pair_calls(
                                 | Asked::Refused { .. }
                                 | Asked::AnsweredOnResume { .. } => None,
                             },
+                            started,
+                            workspace_before: workspace_before.clone(),
                         }));
                     }
                     Some(_) => {

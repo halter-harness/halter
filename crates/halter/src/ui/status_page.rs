@@ -41,6 +41,8 @@ pub(crate) struct Session<'a> {
     pub(crate) clicks: bool,
     /// Whether the profile gives prices, without which no call has a cost.
     pub(crate) prices_known: bool,
+    /// What there is to say about the session's checkpoints, a paragraph each.
+    pub(crate) checkpoints: &'a [String],
 }
 
 /// The status page for a window `width` columns wide, and the lines a click copies the
@@ -76,33 +78,7 @@ pub(crate) fn status_page_lines(
         )]),
         Line::default(),
     ];
-    let headings: Vec<(String, Style)> = COLUMNS
-        .iter()
-        .map(|(heading, _)| ((*heading).to_owned(), faint))
-        .collect();
-    lines.push(table_row(&("turn".to_owned(), faint), &headings, shown));
-    lines.push(Line::default());
-    for (index, (row, number)) in rows.iter().zip(&numbers).enumerate() {
-        // The reviewer's cache is its own, so its reads say nothing about the session's.
-        let cache_read_before = rows[..index].iter().any(|earlier| {
-            earlier.outcome != CallOutcome::Review
-                && earlier.cache_read_share.is_some_and(|share| share > 0.0)
-        });
-        let cells = cells(row, cache_read_before, theme);
-        lines.push(table_row(
-            &(number.to_string(), Style::new().fg(theme.quiet)),
-            &cells,
-            shown,
-        ));
-    }
-    if !rows.is_empty() {
-        lines.push(Line::default());
-        lines.push(table_row(
-            &("all".to_owned(), Style::new().fg(theme.quiet)),
-            &totals(rows, theme),
-            shown,
-        ));
-    }
+    lines.extend(table_lines(rows, &numbers, shown, theme));
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
@@ -114,6 +90,14 @@ pub(crate) fn status_page_lines(
         for piece in wrap(text, words) {
             lines.push(indented(vec![Span::styled(piece, faint)]));
         }
+    }
+    lines.push(Line::default());
+    for text in session
+        .checkpoints
+        .iter()
+        .flat_map(|told| wrap(told, words))
+    {
+        lines.push(indented(vec![Span::styled(text, faint)]));
     }
     lines.push(Line::default());
     lines.push(Line::default());
@@ -153,6 +137,46 @@ pub(crate) fn status_page_lines(
     how.push(Span::styled(" to copy it", faint));
     lines.push(indented(how));
     (lines, command_start..command_end)
+}
+
+/// The table of the calls in `rows`, whose turns have these `numbers`, with its first `shown`
+/// columns.
+fn table_lines(
+    rows: &[MeterRow],
+    numbers: &[usize],
+    shown: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let faint = Style::new().fg(theme.faint);
+    let mut lines = Vec::new();
+    let headings: Vec<(String, Style)> = COLUMNS
+        .iter()
+        .map(|(heading, _)| ((*heading).to_owned(), faint))
+        .collect();
+    lines.push(table_row(&("turn".to_owned(), faint), &headings, shown));
+    lines.push(Line::default());
+    for (index, (row, number)) in rows.iter().zip(numbers).enumerate() {
+        // The reviewer's cache is its own, so its reads say nothing about the session's.
+        let cache_read_before = rows[..index].iter().any(|earlier| {
+            earlier.outcome != CallOutcome::Review
+                && earlier.cache_read_share.is_some_and(|share| share > 0.0)
+        });
+        let cells = cells(row, cache_read_before, theme);
+        lines.push(table_row(
+            &(number.to_string(), Style::new().fg(theme.quiet)),
+            &cells,
+            shown,
+        ));
+    }
+    if !rows.is_empty() {
+        lines.push(Line::default());
+        lines.push(table_row(
+            &("all".to_owned(), Style::new().fg(theme.quiet)),
+            &totals(rows, theme),
+            shown,
+        ));
+    }
+    lines
 }
 
 /// Each row's turn, counted from 1 across the whole session. A call retried after a failed
@@ -325,6 +349,7 @@ mod tests {
         copy_key: "⌃Y",
         clicks: true,
         prices_known: true,
+        checkpoints: &[],
     };
 
     fn row(prompt: u32, turn: u32, request: u32, cache_read: u32) -> MeterRow {
@@ -622,6 +647,7 @@ mod tests {
     fn a_profile_without_prices_says_why_no_cost_shows() {
         let unpriced = Session {
             prices_known: false,
+            checkpoints: &[],
             ..SESSION
         };
         let priced = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK).0);

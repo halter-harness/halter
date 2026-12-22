@@ -13,6 +13,7 @@ use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, Store
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
+use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoint_store::stored_contents::StoredContents;
 use crate::checkpoint_store::tidying::Tidied;
 use crate::checkpoints::CheckpointFailure;
@@ -220,6 +221,19 @@ impl StoreJobs {
     ) -> Result<Vec<Option<SnapshotNote>>, CheckpointFailure> {
         let job = StoreJob::Notes {
             snapshots: snapshots.to_vec(),
+        };
+        self.read_answer(&job, clock).await
+    }
+
+    /// What the whole store holds and `snapshot` leaves out, or none when the store no longer has
+    /// that snapshot. It ends within [`READ_LIMIT`].
+    pub async fn summary(
+        &self,
+        snapshot: &str,
+        clock: &impl Clock,
+    ) -> Result<Option<StoreSummary>, CheckpointFailure> {
+        let job = StoreJob::Summary {
+            snapshot: snapshot.to_owned(),
         };
         self.read_answer(&job, clock).await
     }

@@ -374,7 +374,7 @@ fn a_killed_session_leaves_no_command_running_and_resumes_with_the_command_unkno
          finish it"
     );
 
-    let resumed = output(scratch.resume(&[]));
+    let resumed = output(scratch.resume(&["--no-checkpoints"]));
 
     assert_eq!(
         resumed.status.code(),
@@ -419,7 +419,7 @@ fn a_resumed_prompt_keeps_the_turns_it_used_against_its_cap() {
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL).unwrap();
     child.wait().unwrap();
 
-    let resumed = output(scratch.resume(&["--max-turns", "1"]));
+    let resumed = output(scratch.resume(&["--max-turns", "1", "--no-checkpoints"]));
 
     assert_eq!(
         resumed.status.code(),
@@ -446,7 +446,7 @@ fn a_resumed_session_keeps_the_turn_cap_its_profile_named() {
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL).unwrap();
     child.wait().unwrap();
 
-    let resumed = output(scratch.resume(&[]));
+    let resumed = output(scratch.resume(&["--no-checkpoints"]));
 
     assert_eq!(last_error_line(&resumed), "halter: prompt ended: turn_cap");
 }

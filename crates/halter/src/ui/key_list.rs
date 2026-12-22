@@ -35,6 +35,10 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
                 (keys.editor.to_owned(), "write in your editor"),
                 ("/".to_owned(), "commands"),
                 ("tab".to_owned(), "complete a command"),
+                (
+                    format!("{} {}", keys.escape, keys.escape),
+                    "rewind, when nothing is typed",
+                ),
             ],
         },
         Section {
