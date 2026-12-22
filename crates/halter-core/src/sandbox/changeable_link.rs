@@ -27,7 +27,9 @@ pub(crate) fn changeable_link(path: &Path, writable: &[PathBuf]) -> Option<PathB
                     reached = next;
                     continue;
                 };
-                if writable.iter().any(|folder| next.starts_with(folder)) {
+                // The folders carry the names on disk, and a Mac also takes `Work` for `work`.
+                let holder = reached.canonicalize().unwrap_or_else(|_| reached.clone());
+                if writable.iter().any(|folder| holder.starts_with(folder)) {
                     return Some(next);
                 }
                 links += 1;
@@ -80,7 +82,12 @@ mod tests {
             found(scratch.join("circle")),
         ];
 
+        #[cfg(target_os = "macos")]
+        let in_another_case = found(scratch.join("WORK/data"));
+
         fs::remove_dir_all(&scratch).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(in_another_case, Some(scratch.join("WORK/data")));
         let link = Some(work.join("data"));
         assert_eq!(
             answers,
