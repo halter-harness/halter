@@ -74,8 +74,16 @@ impl CheckpointSetup {
         }
     }
 
+    /// Whether the user switched checkpoints off themselves, and so knows that nothing is undone.
+    fn is_the_users_choice(&self) -> bool {
+        match self {
+            CheckpointSetup::Off(CheckpointsOff::Flag | CheckpointsOff::Policy) => true,
+            CheckpointSetup::On(_) | CheckpointSetup::Off(_) => false,
+        }
+    }
+
     /// The store, when it takes checkpoints.
-    pub(crate) fn into_store(self) -> Option<CheckpointStore> {
+    fn into_store(self) -> Option<CheckpointStore> {
         match self {
             CheckpointSetup::On(store) => Some(*store),
             CheckpointSetup::Off(_) => None,
@@ -90,6 +98,8 @@ pub(crate) struct SessionCheckpoints {
     /// None when the process takes no checkpoints, from its start or since the workspace turned
     /// out to be too large.
     store: Option<CheckpointStore>,
+    /// Whether a person is asked before a command loses files that no checkpoint can bring back.
+    pub(crate) asks_before_loss: bool,
     session: String,
     /// How the first snapshot ended, until somebody has asked.
     first: Option<oneshot::Receiver<Result<String, CheckpointFailure>>>,
@@ -103,13 +113,18 @@ pub(crate) struct SessionCheckpoints {
 impl SessionCheckpoints {
     /// Starts the first snapshot of `session`'s workspace in the background, and the tidying of
     /// the store after it. The first snapshot of a project stores every file, so it runs while
-    /// the model works on its first reply.
+    /// the model works on its first reply. A session whose record has no place for checkpoints has
+    /// no `setup`, and takes none.
     pub(crate) fn start<C: Clock + Clone + 'static>(
-        store: Option<CheckpointStore>,
+        setup: Option<CheckpointSetup>,
         session: String,
         clock: &C,
         events: Sender<Event>,
     ) -> SessionCheckpoints {
+        let asks_before_loss = setup
+            .as_ref()
+            .is_some_and(|setup| !setup.is_the_users_choice());
+        let store = setup.and_then(CheckpointSetup::into_store);
         let mut background = JoinSet::new();
         let first = store.clone().map(|store| {
             let (ended, first) = oneshot::channel();
@@ -126,6 +141,7 @@ impl SessionCheckpoints {
         });
         SessionCheckpoints {
             store,
+            asks_before_loss,
             session,
             first,
             events,

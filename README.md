@@ -64,9 +64,9 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 Halter keeps a snapshot of the workspace before and after every command and edit, so the record says exactly which files each step changed. The snapshots live in a git store of Halter's own, one per project, under `~/.halter/checkpoints`. Your repository and its index are never touched, and a folder that is no git repository gets checkpoints too. Any git from 2.39.1 will do. An unchanged workspace of 15,000 files adds under a quarter of a second to a call. The first snapshot of a project stores every file. It runs in the background while the model starts to work, and the first command or edit waits for it.
 
-A snapshot leaves out ignored folders such as `node_modules/`, ignored files over 1 MB, files over 10 MB, files that can't be read, nested repositories and your own `.git`. When a snapshot fails the call still runs, and the record says what went wrong. A session in your home folder itself, or in a workspace of more than 300,000 files or 4 GB, takes none and says so.
+A snapshot leaves out ignored folders such as `node_modules/`, ignored files over 1 MB, files over 10 MB, files that can't be read, nested repositories and your own `.git`. When a snapshot fails the call still runs, and the record says what went wrong. The exception is a command that would delete or overwrite files of the workspace for good, such as `rm -rf src`, `find . -delete` or `git reset --hard`: with a snapshot it runs unasked, and without one it stops for a decision first. A session in your home folder itself, or in a workspace of more than 300,000 files or 4 GB, takes none and says so.
 
-`--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them.
+`--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
 ## The boundary
 
