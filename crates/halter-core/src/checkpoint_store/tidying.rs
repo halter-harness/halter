@@ -182,10 +182,24 @@ fn start_packing(store: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     note_packing(store)?;
-    for left in packs.left_behind {
-        fs::remove_file(objects.join("pack").join(left))?;
-    }
+    packs.remove_left_behind(&objects.join("pack"))?;
     Ok(true)
+}
+
+/// Removes the packs that a git left half written, which can be large. While a session tidies the
+/// store it may be writing one, so then this leaves them to the next call.
+///
+/// The caller holds the store's lock.
+pub(crate) fn remove_half_packs(store: &Path) -> io::Result<()> {
+    let folder = store.join("objects/pack");
+    if PackFiles::list(&folder)?.left_behind.is_empty() {
+        return Ok(());
+    }
+    let Some(_tidying) = StoreLock::try_take_tidying(store)? else {
+        return Ok(());
+    };
+    // What a tidying was writing at the first look can be whole now.
+    PackFiles::list(&folder)?.remove_left_behind(&folder)
 }
 
 /// Has the next tidying pack the store.
@@ -219,6 +233,12 @@ impl PackFiles {
             left_behind: left_behind.into_iter().cloned().collect(),
         })
     }
+
+    fn remove_left_behind(&self, folder: &Path) -> io::Result<()> {
+        self.left_behind
+            .iter()
+            .try_for_each(|name| fs::remove_file(folder.join(name)))
+    }
 }
 
 fn loose_objects(objects: &Path) -> io::Result<usize> {
@@ -245,6 +265,9 @@ fn write_pack(git: &StoreGit) -> Result<Option<String>, CheckpointFailure> {
                     "--quiet",
                     "--non-empty",
                     "--delta-base-offset",
+                    // A snapshot of many files left them in packs uncompressed against each
+                    // other, and git takes what is in one pack for as small as it gets.
+                    "--no-reuse-delta",
                 ])
                 // The index too: the next snapshot counts on what it holds.
                 .args(["--all", "--indexed-objects"])
@@ -292,6 +315,6 @@ fn remove_what_it_replaces(git: &StoreGit, pack: Option<&str>) -> Result<(), Che
 /// What failed, for the user.
 const PACKING: &str = "packing the store";
 
-fn cannot_pack(error: &io::Error) -> CheckpointFailure {
+pub(crate) fn cannot_pack(error: &io::Error) -> CheckpointFailure {
     failure(&format!("{PACKING} failed: {error}"))
 }

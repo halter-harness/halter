@@ -7,7 +7,7 @@ use std::thread;
 use crate::checkpoint_store::snapshot::failure;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use crate::checkpoint_store::sorting::ToStore;
-use crate::checkpoint_store::tidying::note_packing;
+use crate::checkpoint_store::tidying::{cannot_pack, note_packing, remove_half_packs};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::workspace_path::WorkspacePath;
@@ -81,27 +81,24 @@ pub(crate) fn store_files(
         let batch = &files[done..done + next_batch(&files[done..])];
         done += batch.len();
         let mut paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
-        let how = if batch.len() < FILES_FOR_A_PACK {
-            STORE
+        let in_a_pack = if batch.len() < FILES_FOR_A_PACK {
+            None
         } else {
-            // The packs of a large workspace are many, so the next tidying makes them one.
-            note_packing(git.store_git().store()).map_err(|error| {
-                failure(&format!(
-                    "noting that the store needs packing failed: {error}"
-                ))
-            })?;
-            STORE_IN_A_PACK
+            store_in_a_pack(git, &paths)?
         };
-        // Git stops at the first path it refuses and keeps nothing of the index, so the rest is
-        // sent again.
-        let passed_over = loop {
-            match update(git, how, &paths)? {
-                Updated::Done { passed_over } => break passed_over,
-                Updated::Refused(path) => {
-                    paths.retain(|other| *other != path);
-                    refused.push(path);
+        let passed_over = match in_a_pack {
+            Some(passed_over) => passed_over,
+            // Git stops at the first path it refuses and keeps nothing of the index, so the rest
+            // is sent again.
+            None => loop {
+                match update(git, STORE, &paths)? {
+                    Updated::Done { passed_over } => break passed_over,
+                    Updated::Refused(path) => {
+                        paths.retain(|other| *other != path);
+                        refused.push(path);
+                    }
                 }
-            }
+            },
         };
         left_out.extend(passed_over.into_iter().map(|path| LeftOut {
             path,
@@ -115,6 +112,25 @@ pub(crate) fn store_files(
         reason: LeftOutReason::Unreadable,
     }));
     Ok(left_out)
+}
+
+/// Stores the files at `paths` in one pack, and returns the paths git took no notice of. Returns
+/// none, and has stored nothing, when git fails.
+///
+/// Git does not always say which file it failed at, as when one shrinks while it is read. Stored
+/// each in a file of its own, the others are kept and the failure is told.
+fn store_in_a_pack(
+    git: &WorkspaceGit,
+    paths: &[WorkspacePath],
+) -> Result<Option<Vec<WorkspacePath>>, CheckpointFailure> {
+    let store = git.store_git().store();
+    // The packs of a large workspace are many, so the next tidying makes them one.
+    note_packing(store).map_err(|error| cannot_pack(&error))?;
+    if let Ok(Updated::Done { passed_over }) = update(git, STORE_IN_A_PACK, paths) {
+        return Ok(Some(passed_over));
+    }
+    remove_half_packs(store).map_err(|error| cannot_pack(&error))?;
+    Ok(None)
 }
 
 /// How one `git update-index` ended.
