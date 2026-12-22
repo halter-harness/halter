@@ -1802,6 +1802,24 @@
           "required": [
             "reason"
           ]
+        },
+        {
+          "description": "The checkpoint store could not be read.",
+          "type": "object",
+          "properties": {
+            "failure": {
+              "description": "Why not.",
+              "$ref": "#/$defs/CheckpointFailure"
+            },
+            "reason": {
+              "type": "string",
+              "const": "store_failed"
+            }
+          },
+          "required": [
+            "reason",
+            "failure"
+          ]
         }
       ]
     },
@@ -2058,7 +2076,7 @@
           ]
         },
         {
-          "description": "Another session changed it while one of this session's calls ran.",
+          "description": "Another session changed it, or may have, while one of this session's calls ran.",
           "type": "object",
           "properties": {
             "reason": {
@@ -2621,6 +2639,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "more_paths": {
+          "description": "How many more paths a snapshot left out, since the store was full or the list too long.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
         "nested_repositories": {
           "description": "The folders that are repositories of their own.",
