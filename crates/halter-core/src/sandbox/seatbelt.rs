@@ -124,6 +124,7 @@ impl Seatbelt {
         profile.place_rules(rules);
         profile.show_ways_in(rules);
         profile.pin_folders(rules);
+        profile.keep_links_out(rules);
         profile.allow_unix_sockets(rules);
         profile.allow_network(network);
         // The binary has to load even when it is installed in a hidden folder. Reading it
@@ -335,6 +336,20 @@ impl Profile {
                 let parameter = format!("PINNED_{}", self.parameters.len());
                 self.add(&format!(
                     "(deny file-write-unlink file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))"
+                ));
+                self.parameters.push((parameter, name));
+            }
+        }
+    }
+
+    /// No link can take the place of a writable folder. The next session follows links to find
+    /// its writable folders, so its commands could then write whatever the link points at.
+    fn keep_links_out(&mut self, rules: &FileRules) {
+        for folder in rules.all_writable() {
+            for name in names_of(folder) {
+                let parameter = format!("NO_LINK_{}", self.parameters.len());
+                self.add(&format!(
+                    "(deny file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type SYMLINK)))"
                 ));
                 self.parameters.push((parameter, name));
             }

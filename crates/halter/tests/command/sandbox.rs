@@ -232,6 +232,32 @@ fn a_sandbox_that_cannot_start_stops_the_run_before_line_0() {
 }
 
 #[test]
+fn a_link_in_place_of_the_projects_cache_folder_stops_the_run() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let first = output(scratch.run(TASK, &["--sandbox", "os"]));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let caches = scratch.path().join("home/.halter/cache");
+    let cache = fs::read_dir(caches)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_dir_all(&cache).unwrap();
+    std::os::unix::fs::symlink(scratch.path(), &cache).unwrap();
+
+    let second = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_eq!(second.status.code(), Some(2));
+    let error = last_error_line(&second);
+    assert!(
+        error.contains(&format!("{} is a link", cache.display())),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_file_left_open_by_halters_parent_does_not_reach_a_command() {
     use std::os::fd::AsRawFd;
 
