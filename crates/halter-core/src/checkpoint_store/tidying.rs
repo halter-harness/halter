@@ -10,7 +10,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::snapshot::failure;
-use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_left_locks, write_whole};
+use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
 use crate::checkpoint_store::store_git::{StoreGit, output_of};
 use crate::checkpoints::CheckpointFailure;
 
@@ -57,7 +57,7 @@ pub fn sweep(
     if last.is_some_and(|last| last <= now && now.duration_since(last) < BETWEEN_SWEEPS) {
         return Ok(0);
     }
-    remove_left_locks(git.store())?;
+    remove_leftovers(git.store())?;
     let listed = output_of(
         "listing the sessions with snapshots",
         git.command().map(|mut command| {

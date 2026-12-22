@@ -40,6 +40,16 @@ impl SnapshotLimits {
     };
 }
 
+/// What a snapshot covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    /// How much the store takes.
+    pub limits: SnapshotLimits,
+    /// The files and folders the session's rules hide. In the sandbox they look empty, so what
+    /// is seen there says nothing about them.
+    pub hidden: Vec<WorkspacePath>,
+}
+
 /// What a snapshot does with the listed paths.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sorted {
@@ -47,6 +57,9 @@ pub(crate) struct Sorted {
     pub(crate) drop: Vec<WorkspacePath>,
     /// The files and links to store, new or again.
     pub(crate) store: Vec<ToStore>,
+    /// The stored files that only something other than their contents changed of, with the
+    /// permission bits they have now.
+    pub(crate) touched: Vec<(WorkspacePath, u32)>,
     /// What the snapshot does not cover.
     pub(crate) left_out: Vec<LeftOut>,
 }
@@ -57,7 +70,7 @@ pub(crate) struct ToStore {
     pub(crate) path: WorkspacePath,
     /// A file's permission bits, or none for a link.
     pub(crate) mode: Option<u32>,
-    bytes: u64,
+    pub(crate) bytes: u64,
 }
 
 /// What is at a path now, looked at once.
@@ -86,22 +99,30 @@ pub(crate) fn sort_paths(
     workspace: &Path,
     listing: Listing,
     index: &IndexFile,
-    limits: &SnapshotLimits,
+    coverage: &Coverage,
 ) -> Result<Sorted, CheckpointFailure> {
+    let limits = &coverage.limits;
     let mut sorting = Sorting {
         workspace,
         index,
         real_folders: HashMap::new(),
+        closed: BTreeSet::new(),
         sorted: Sorted::default(),
     };
+    for path in &coverage.hidden {
+        let there = fs::symlink_metadata(workspace.join(path.as_path()));
+        if !there.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            sorting.leave_out_all(path.clone(), LeftOutReason::Hidden);
+        }
+    }
     for folder in listing.ignored_folders {
-        sorting.leave_out_folder(folder, LeftOutReason::IgnoredFolder);
+        sorting.leave_out_all(folder, LeftOutReason::IgnoredFolder);
     }
     for folder in listing.unreadable {
-        sorting.leave_out_folder(folder, LeftOutReason::Unreadable);
+        sorting.leave_out_all(folder, LeftOutReason::Unreadable);
     }
-    for path in listing.nested {
-        sorting.leave_out(path, LeftOutReason::NestedRepository);
+    for folder in listing.nested {
+        sorting.leave_out_all(folder, LeftOutReason::NestedRepository);
     }
     let ignored: BTreeSet<WorkspacePath> = listing.ignored_files.into_iter().collect();
     for path in listing.changed {
@@ -112,11 +133,17 @@ pub(crate) fn sort_paths(
     for path in ignored {
         match limits.ignored_file_bytes {
             Some(limit) => sorting.sort_changed(path, limit),
+            None if sorting.is_closed(&path) => {}
             None => sorting.leave_out(path, LeftOutReason::IgnoredFile),
         }
     }
+    for path in listing.touched {
+        if let Found::File { mode, .. } = sorting.look_at(&path) {
+            sorting.sorted.touched.push((path, mode));
+        }
+    }
     let mut sorted = sorting.sorted;
-    // A folder can be left out for two reasons, and its files are dropped for each.
+    // A folder left out can lie in another one, and its files are dropped for each.
     sorted.drop.sort();
     sorted.drop.dedup();
     keep_within(limits, index, &mut sorted)?;
@@ -129,13 +156,15 @@ struct Sorting<'a> {
     index: &'a IndexFile,
     /// The folders looked at so far, and whether each is a folder itself and not a link.
     real_folders: HashMap<WorkspacePath, bool>,
+    /// The files and folders left out with everything in them.
+    closed: BTreeSet<WorkspacePath>,
     sorted: Sorted,
 }
 
 impl Sorting<'_> {
     fn sort_changed(&mut self, path: WorkspacePath, limit: u64) {
         // A restore that was killed left it, and it belongs to nobody.
-        if is_temporary_name(path.name().as_encoded_bytes()) {
+        if is_temporary_name(path.name().as_encoded_bytes()) || self.is_closed(&path) {
             return;
         }
         match self.look_at(&path) {
@@ -168,12 +197,22 @@ impl Sorting<'_> {
         self.drop_stored(path);
     }
 
-    fn leave_out_folder(&mut self, folder: WorkspacePath, reason: LeftOutReason) {
-        let stored = self.index.inside(folder.as_bytes());
+    /// Leaves out `path` with everything below it.
+    fn leave_out_all(&mut self, path: WorkspacePath, reason: LeftOutReason) {
+        if self.is_closed(&path) {
+            return;
+        }
+        let stored = self.index.inside(path.as_bytes());
         self.sorted
             .drop
             .extend(stored.filter_map(WorkspacePath::new));
-        self.leave_out(folder, reason);
+        self.closed.insert(path.clone());
+        self.leave_out(path, reason);
+    }
+
+    /// Whether `path` or a folder it lies in is left out with everything in it.
+    fn is_closed(&self, path: &WorkspacePath) -> bool {
+        self.closed.contains(path) || path.folder().is_some_and(|folder| self.is_closed(&folder))
     }
 
     fn drop_stored(&mut self, path: WorkspacePath) {
@@ -254,8 +293,12 @@ fn keep_within(
         .drop
         .iter()
         .filter_map(|path| index.size(path.as_bytes()));
+    // A stored file that grew stays covered, so it counts before any new one.
+    let changed = || sorted.store.iter().filter(|file| !is_new(file));
+    let grown: u64 = changed().map(|file| file.bytes).sum();
+    let before = changed().filter_map(|file| index.size(file.path.as_bytes()));
     let mut files = index.files() - sorted.drop.len() as u64;
-    let mut bytes = index.bytes() - dropped.sum::<u64>();
+    let mut bytes = index.bytes() + grown - dropped.sum::<u64>() - before.sum::<u64>();
     if files + new_files <= limits.files && bytes + new_bytes <= limits.bytes {
         return Ok(());
     }

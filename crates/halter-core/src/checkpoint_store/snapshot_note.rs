@@ -68,6 +68,10 @@ pub enum LeftOutReason {
     NestedRepository,
     /// A named pipe, a socket or a device where a stored file was. Git lists no others.
     Special,
+    /// A path the session's rules hide from every command.
+    Hidden,
+    /// A file whose name git keeps for itself, such as one in a folder named `.GIT`.
+    GitName,
     /// A file that would take the store past its limit on the whole workspace.
     StoreFull,
 }

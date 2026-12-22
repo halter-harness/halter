@@ -197,6 +197,54 @@ async fn a_job_past_its_time_limit_is_stopped() {
     }
 }
 
+#[tokio::test]
+async fn what_a_job_that_died_had_started_is_stopped_too() {
+    let scratch = Scratch::new();
+    let held = store(&scratch).join("held");
+    let made = std::process::Command::new("mkfifo").arg(&held).status();
+    assert!(made.unwrap().success());
+    // It leaves a child behind that has the named pipe open for as long as it runs.
+    let program = scratch.path("outside/dies");
+    let held_name = held.display();
+    write_program(
+        &program,
+        &format!("#!/bin/sh\nsleep 60 </dev/null >'{held_name}' 2>/dev/null &\nkill -KILL $$\n"),
+    );
+    for jobs in both_places(&scratch, &find_git().unwrap(), &program) {
+        let held = held.clone();
+        let last_one_gone = tokio::task::spawn_blocking(move || fs::read(held));
+        let opening = async { jobs.open(&clock()).await };
+        let (opened, gone) = within_3_seconds(async { tokio::join!(opening, last_one_gone) }).await;
+        assert!(opened.is_err());
+        assert_eq!(gone.unwrap().unwrap(), b"");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_workspace_below_the_real_temporary_folder_leaves_nothing_among_the_stores_files() {
+    let scratch = Scratch::new();
+    let name = format!("halter-store-test-{}", std::process::id());
+    let work = Path::new("/tmp").join(&name);
+    fs::create_dir_all(&work).unwrap();
+    let store = store(&scratch);
+    let mut rules = rules(&scratch);
+    rules.workspace.clone_from(&work);
+    let paths = StorePaths {
+        git: find_git().unwrap(),
+        store: store.clone(),
+        workspace: work.clone(),
+    };
+    let jobs = StoreJobs::new(
+        sandboxed(&rules.for_checkpoint_store(&store), halter()),
+        paths,
+    );
+    let opened = within_3_seconds(jobs.open(&clock())).await;
+    fs::remove_dir_all(&work).unwrap();
+    assert!(opened.is_ok(), "{opened:?}");
+    assert!(!store.join(name).exists());
+}
+
 const LIMITS: SnapshotLimits = SnapshotLimits::DEFAULT;
 
 /// A git at `at` that does what the real one does, except that it writes to the named pipe

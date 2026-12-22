@@ -28,7 +28,9 @@ pub struct RepositoryState {
     pub commit: Option<String>,
     /// Git's own checksum of the index, which changes when something is staged.
     pub index: Option<String>,
-    /// One hash over every branch, tag and stash with the commit each names.
+    /// One hash over every branch, tag and stash with the commit each names. In a repository
+    /// that keeps them in git's table form, it is over the list of its table files, which
+    /// changes with each of them, and the branch and the commit are not known.
     pub references: String,
 }
 
@@ -37,6 +39,16 @@ pub struct RepositoryState {
 /// What cannot be read is left out, so this never fails a snapshot.
 pub(crate) fn repository_state(workspace: &Path) -> Option<RepositoryState> {
     let folders = git_folders(repository_top(workspace)?);
+    let index = index_checksum(&folders.own.join("index"));
+    if let Some(tables) = read_short(&folders.own.join("reftable/tables.list")) {
+        // Its `HEAD` names a branch that does not exist, for programs that look for the file.
+        return Some(RepositoryState {
+            branch: None,
+            commit: None,
+            index,
+            references: sha256_hex(tables.as_bytes()),
+        });
+    }
     let references = references_in(&folders.shared);
     let head = read_short(&folders.own.join("HEAD")).unwrap_or_default();
     let (branch, commit) = match head.strip_prefix("ref: ") {
@@ -54,7 +66,7 @@ pub(crate) fn repository_state(workspace: &Path) -> Option<RepositoryState> {
     Some(RepositoryState {
         branch,
         commit,
-        index: index_checksum(&folders.own.join("index")),
+        index,
         references: sha256_hex(listed.join("\n").as_bytes()),
     })
 }

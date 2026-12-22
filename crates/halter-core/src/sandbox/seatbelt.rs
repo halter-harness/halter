@@ -273,6 +273,8 @@ impl Profile {
     fn show_ways_in(&mut self, rules: &FileRules) {
         let mut folders: Vec<&Path> = rules
             .all_writable()
+            // Every session reads its workspace, also one that may not write it.
+            .chain([rules.workspace.as_path()])
             .chain(rules.readable.iter().map(PathBuf::as_path))
             .flat_map(|path| path.ancestors().skip(1))
             .filter(|folder| rules.hidden.iter().any(|hidden| folder.starts_with(hidden)))
@@ -499,6 +501,10 @@ mod tests {
         let mut rules = rules();
         rules.hidden.push("/nonexistent/home/.halter".into());
         rules.temp = "/nonexistent/home/.halter/tmp/1".into();
+        rules.hidden.push("/nonexistent/private".into());
+        rules.workspace = "/nonexistent/private/shop".into();
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        rules.protected.clear();
         let seatbelt = Seatbelt::new(&rules, Path::new(ENTRY), Network::NONE);
         let mut shown: Vec<&Path> = Vec::new();
         for (name, path) in &seatbelt.parameters {
@@ -515,7 +521,8 @@ mod tests {
             shown,
             [
                 Path::new("/nonexistent/home/.halter"),
-                Path::new("/nonexistent/home/.halter/tmp")
+                Path::new("/nonexistent/home/.halter/tmp"),
+                Path::new("/nonexistent/private")
             ]
         );
     }

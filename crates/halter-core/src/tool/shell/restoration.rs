@@ -29,7 +29,8 @@ enum Place {
 
 struct SandboxedRestore {
     process: EntryProcess,
-    steps: ChildStdin,
+    /// None once the sandbox was told to end.
+    steps: Option<ChildStdin>,
     outcomes: BufReader<ChildStdout>,
     /// Whether every request so far got its answer. If not, what the pipes hold belongs to an
     /// earlier request.
@@ -61,7 +62,7 @@ impl Restoration {
         let outcomes = BufReader::new(process.child.stdout.take().expect(piped));
         Ok(Restoration(Place::Sandbox(Box::new(SandboxedRestore {
             process,
-            steps,
+            steps: Some(steps),
             outcomes,
             is_in_step: true,
             start,
@@ -124,7 +125,9 @@ impl SandboxedRestore {
         bytes.extend_from_slice(contents);
         let mut line = String::new();
         // A failure of either shows as a line that is not an answer.
-        if self.steps.write_all(&bytes).await.is_ok() {
+        if let Some(steps) = &mut self.steps
+            && steps.write_all(&bytes).await.is_ok()
+        {
             let _ = self.outcomes.read_line(&mut line).await;
         }
         match serde_json::from_str(&line) {
@@ -137,6 +140,7 @@ impl SandboxedRestore {
     }
 
     async fn why_it_ended(&mut self) -> String {
+        self.steps = None;
         let why = self.process.why_it_ended().await;
         self.end().await;
         why
@@ -145,9 +149,7 @@ impl SandboxedRestore {
     /// Waits for the sandbox, which has given its last answer or was killed, and cleans up after
     /// it. Returns whether a step had made something where nothing may be made.
     async fn end(&mut self) -> bool {
-        // The wait fails only for a process that has been waited for already.
-        let _ = self.process.child.wait().await;
-        self.process.group.stop_watchdog().await;
+        self.process.end().await;
         self.start
             .take()
             .is_some_and(|start| start.restore_protected())

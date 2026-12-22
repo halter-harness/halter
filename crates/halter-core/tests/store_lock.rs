@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::checkpoint_store::serve_job::{JobLine, StoreJob, StorePaths, serve_job};
-use halter_core::checkpoint_store::sorting::SnapshotLimits;
+use halter_core::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use halter_core::checkpoint_store::store_lock::{LOCK_WAIT, LockError, StoreLock};
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::ManualClock;
@@ -106,7 +106,10 @@ async fn a_snapshot_says_that_another_session_kept_the_store_busy() {
     };
     let job = StoreJob::Snapshot {
         session: "s-1".to_owned(),
-        limits: SnapshotLimits::DEFAULT,
+        coverage: Coverage {
+            limits: SnapshotLimits::DEFAULT,
+            hidden: Vec::new(),
+        },
     };
     let job = serde_json::to_vec(&job).unwrap();
     let (mut input, mut output) = (job.as_slice(), Vec::new());

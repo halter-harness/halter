@@ -1,6 +1,7 @@
 //! Reads the store's index, the file in which git keeps what the workspace held at the last
 //! snapshot.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -12,13 +13,25 @@ const FIXED_BYTES: usize = 62;
 /// Where the file's size stands in the fixed part, as 4 bytes.
 const SIZE_AT: usize = 36;
 
+/// How many bytes hold what the disk said of the file: its times, its number, its kind, its owner
+/// and its size.
+const STATUS_BYTES: usize = 40;
+
 /// How long the file's own start is: its mark, its version and how many entries it has.
 const HEADER_BYTES: usize = 12;
 
 /// The files a store holds from its last snapshot, sorted by the bytes of their names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct IndexFile {
-    entries: Vec<(Vec<u8>, u32)>,
+    entries: Vec<Entry>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    name: Vec<u8>,
+    size: u32,
+    /// What the disk said of the file when git last looked at it.
+    status: [u8; STATUS_BYTES],
 }
 
 impl IndexFile {
@@ -44,16 +57,42 @@ impl IndexFile {
 
     /// How many bytes the files hold.
     pub(crate) fn bytes(&self) -> u64 {
-        self.entries.iter().map(|(_, size)| u64::from(*size)).sum()
+        self.entries.iter().map(|entry| u64::from(entry.size)).sum()
     }
 
     /// How many bytes the stored file named `path` holds, or none when the store has no such
     /// file.
     pub(crate) fn size(&self, path: &[u8]) -> Option<u64> {
         self.entries
-            .binary_search_by(|(name, _)| name.as_slice().cmp(path))
+            .binary_search_by(|entry| entry.name.as_slice().cmp(path))
             .ok()
-            .map(|at| u64::from(self.entries[at].1))
+            .map(|at| u64::from(self.entries[at].size))
+    }
+
+    /// The `names` the store does not hold. With `ignore_case`, a name that differs from a
+    /// stored one only in letter case is that file, as it is for git.
+    pub(crate) fn not_stored(&self, mut names: Vec<Vec<u8>>, ignore_case: bool) -> Vec<Vec<u8>> {
+        if ignore_case {
+            let stored = self.entries.iter();
+            let stored: HashSet<Vec<u8>> = stored
+                .map(|entry| entry.name.to_ascii_lowercase())
+                .collect();
+            names.retain(|name| !stored.contains(&name.to_ascii_lowercase()));
+        } else {
+            names.retain(|name| self.size(name).is_none());
+        }
+        names
+    }
+
+    /// The files that git found the same as in `earlier`, an index with the same files, although
+    /// something else about them had changed, such as their permission bits. Git does not see a
+    /// change of those alone in the second in which it last looked at the file.
+    pub(crate) fn touched_since(&self, earlier: &IndexFile) -> impl Iterator<Item = &[u8]> {
+        self.entries
+            .iter()
+            .zip(&earlier.entries)
+            .filter(|(now, then)| now.status != then.status)
+            .map(|(now, _)| now.name.as_slice())
     }
 
     /// The files the store holds in `folder`, a path without a `/` at its end.
@@ -61,17 +100,17 @@ impl IndexFile {
         let start = [folder, b"/"].concat();
         let first = self
             .entries
-            .partition_point(|(name, _)| name.as_slice() < start.as_slice());
+            .partition_point(|entry| entry.name.as_slice() < start.as_slice());
         self.entries[first..]
             .iter()
-            .map(|(name, _)| name.as_slice())
+            .map(|entry| entry.name.as_slice())
             .take_while(move |name| name.starts_with(&start))
     }
 }
 
-/// The names and sizes in an index of version 2, the only one Halter has git write. None when
+/// The entries in an index of version 2, the only one Halter has git write. None when
 /// the bytes are not one.
-fn entries_in(bytes: &[u8]) -> Option<Vec<(Vec<u8>, u32)>> {
+fn entries_in(bytes: &[u8]) -> Option<Vec<Entry>> {
     let number = |at: usize| -> Option<u32> {
         Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
     };
@@ -85,7 +124,11 @@ fn entries_in(bytes: &[u8]) -> Option<Vec<(Vec<u8>, u32)>> {
     for _ in 0..count {
         let name_and_rest = bytes.get(at + FIXED_BYTES..)?;
         let length = name_and_rest.iter().position(|&byte| byte == 0)?;
-        entries.push((name_and_rest[..length].to_vec(), number(at + SIZE_AT)?));
+        entries.push(Entry {
+            name: name_and_rest[..length].to_vec(),
+            size: number(at + SIZE_AT)?,
+            status: bytes.get(at..at + STATUS_BYTES)?.try_into().ok()?,
+        });
         // One to eight zero bytes end an entry, so that the next starts at a multiple of eight.
         at += (FIXED_BYTES + length + 8) & !7;
     }
@@ -150,5 +193,14 @@ mod tests {
         let mut endless = whole;
         endless[8] = 0xff;
         assert_eq!(entries_in(&endless), None);
+    }
+
+    #[test]
+    fn a_name_in_other_letters_is_the_stored_file_only_where_case_does_not_count() {
+        let index = read(&[("Read.md", 1)]);
+        let names = || vec![b"Read.md".to_vec(), b"READ.md".to_vec(), b"new".to_vec()];
+        let apart = [b"READ.md".to_vec(), b"new".to_vec()];
+        assert_eq!(index.not_stored(names(), false), apart);
+        assert_eq!(index.not_stored(names(), true), [b"new".to_vec()]);
     }
 }

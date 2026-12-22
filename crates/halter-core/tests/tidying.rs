@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::snapshot::take_snapshot;
-use halter_core::checkpoint_store::sorting::SnapshotLimits;
+use halter_core::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use halter_core::checkpoint_store::store_folder::{make_store_folder, prepare_store};
 use halter_core::checkpoint_store::store_git::StoreGit;
 use halter_core::checkpoint_store::tidying::{pack, sweep};
@@ -63,8 +63,11 @@ impl Project {
     fn snapshot(&self, session: &str, now: Timestamp) -> String {
         let git = WorkspaceGit::new(self.store_git(), self.root.join("work"))
             .expect("the ignore files are read");
-        take_snapshot(&git, session, &SnapshotLimits::DEFAULT, now, &mut |_| ())
-            .expect("the snapshot is taken")
+        let coverage = Coverage {
+            limits: SnapshotLimits::DEFAULT,
+            hidden: Vec::new(),
+        };
+        take_snapshot(&git, session, &coverage, now, &mut |_| ()).expect("the snapshot is taken")
     }
 
     fn sweep(&self, keep_days: i64, now: Timestamp) -> Result<usize, CheckpointFailure> {

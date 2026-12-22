@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::snapshot::{SnapshotProgress, take_snapshot};
 use halter_core::checkpoint_store::snapshot_note::{LeftOutReason, SnapshotNote};
-use halter_core::checkpoint_store::sorting::SnapshotLimits;
+use halter_core::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use halter_core::checkpoint_store::store_folder::{make_store_folder, prepare_store};
 use halter_core::checkpoint_store::store_git::StoreGit;
 use halter_core::checkpoint_store::workspace_git::WorkspaceGit;
@@ -29,7 +29,7 @@ struct Project {
     root: PathBuf,
     /// The workspace, in the root.
     work: PathBuf,
-    limits: SnapshotLimits,
+    coverage: Coverage,
     git: PathBuf,
 }
 
@@ -53,7 +53,10 @@ impl Project {
         let project = Project {
             work: root.join(inside),
             root,
-            limits: SnapshotLimits::DEFAULT,
+            coverage: Coverage {
+                limits: SnapshotLimits::DEFAULT,
+                hidden: Vec::new(),
+            },
             git: find_git().expect("git is installed"),
         };
         fs::create_dir_all(&project.work).expect("the temporary folder is writable");
@@ -84,7 +87,7 @@ impl Project {
 
     fn try_snapshot(&self, session: &str) -> Result<String, CheckpointFailure> {
         let now = Timestamp::UNIX_EPOCH;
-        take_snapshot(&self.on_work(), session, &self.limits, now, &mut |_| ())
+        take_snapshot(&self.on_work(), session, &self.coverage, now, &mut |_| ())
     }
 
     fn snapshot(&self) -> String {
@@ -291,7 +294,7 @@ fn a_sessions_snapshots_form_one_chain_apart_from_other_sessions() {
 #[test]
 fn small_ignored_files_are_held_and_ignored_folders_are_listed() {
     let mut project = Project::new();
-    project.limits.ignored_file_bytes = Some(10);
+    project.coverage.limits.ignored_file_bytes = Some(10);
     project.write(".gitignore", "node_modules/\n*.env\n*.log\n");
     project.write("node_modules/x/index.js", "x");
     project.write("packages/a/node_modules/y.js", "y");
@@ -316,7 +319,7 @@ fn small_ignored_files_are_held_and_ignored_folders_are_listed() {
     ));
     assert_eq!(left_out[1].1, LeftOutReason::IgnoredFolder);
 
-    project.limits.ignored_file_bytes = None;
+    project.coverage.limits.ignored_file_bytes = None;
     let id = project.snapshot();
     assert_eq!(project.names(&id), [".gitignore"]);
     assert_eq!(
@@ -330,12 +333,12 @@ fn what_no_snapshot_holds_is_listed_with_its_reason() {
     let mut project = Project::new();
     project.write("ten-bytes", "0123456789");
     project.write("nested/file.txt", "x");
-    project.users_git(&project.work.join("nested"), &["init", "--quiet"]);
     project.write("pipe", "still a file");
-    project.limits.file_bytes = 100;
+    project.coverage.limits.file_bytes = 100;
+    project.users_git(&project.work.join("nested"), &["init", "--quiet"]);
     project.snapshot();
 
-    project.limits.file_bytes = 10;
+    project.coverage.limits.file_bytes = 10;
     let pipe = project.work.join("pipe");
     fs::remove_file(&pipe).unwrap();
     let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
@@ -364,6 +367,44 @@ fn what_no_snapshot_holds_is_listed_with_its_reason() {
 }
 
 #[test]
+fn what_the_rules_hide_leaves_the_snapshot_and_is_listed() {
+    let mut project = Project::new();
+    project.write("a.txt", "a");
+    project.write("key", "k");
+    project.write("keys/one", "1");
+    let first = project.snapshot();
+    assert_eq!(project.names(&first), ["a.txt", "key", "keys/one"]);
+    project.coverage.hidden = ["key", "keys", "not-there"].map(path).to_vec();
+    project.write("key", "");
+    project.write("keys/one", "");
+    project.write("keys/two", "2");
+    let id = project.snapshot();
+    assert_eq!(project.names(&id), ["a.txt"]);
+    assert_eq!(
+        project.left_out(&id),
+        ["key", "keys"].map(|name| (name.to_owned(), LeftOutReason::Hidden))
+    );
+}
+
+#[test]
+fn a_store_that_cannot_be_written_fails_the_snapshot() {
+    if nix::unistd::geteuid().is_root() {
+        // Root can write into every folder.
+        return;
+    }
+    let project = Project::new();
+    project.write("a.txt", "a");
+    let objects = project.store().join("objects");
+    set_mode(objects.clone(), 0o500);
+    let taken = project.try_snapshot(SESSION);
+    set_mode(objects, 0o700);
+    assert!(
+        matches!(taken, Err(CheckpointFailure::GitFailed { .. })),
+        "{taken:?}"
+    );
+}
+
+#[test]
 fn a_file_or_folder_that_cannot_be_read_is_left_out() {
     if nix::unistd::geteuid().is_root() {
         // Root can read every file, so there is nothing to see.
@@ -385,7 +426,7 @@ fn a_file_or_folder_that_cannot_be_read_is_left_out() {
     assert_eq!(project.names(&id), ["a.txt"]);
     assert_eq!(
         project.left_out(&id),
-        ["closed", "closed-too.txt", "closed.txt", "closed/c.txt"]
+        ["closed", "closed-too.txt", "closed.txt"]
             .map(|name| (name.to_owned(), LeftOutReason::Unreadable))
     );
 }
@@ -393,7 +434,7 @@ fn a_file_or_folder_that_cannot_be_read_is_left_out() {
 #[test]
 fn a_stored_file_that_leaves_coverage_leaves_the_snapshot_and_is_listed() {
     let mut project = Project::new();
-    project.limits.file_bytes = 11;
+    project.coverage.limits.file_bytes = 11;
     project.write("grows", "small");
     project.write("out/a", "a");
     project.write("out/deep/b", "b");
@@ -402,6 +443,7 @@ fn a_stored_file_that_leaves_coverage_leaves_the_snapshot_and_is_listed() {
     let first = project.snapshot();
     assert_eq!(project.names(&first).len(), 5);
     project.write("grows", "no longer small");
+    project.write("out/a", "changed");
     project.write(".gitignore", "out/\nnotes\n");
     let second = project.snapshot();
     // An ignored file outside an ignored folder stays covered.
@@ -437,6 +479,17 @@ fn a_note_keeps_the_permission_bits_git_does_not() {
     assert_eq!(modes.of(&path("run"), true), 0o775);
     assert_eq!(modes.of(&path("key"), false), 0o600);
 
+    // New bits alone count. Git compares whole seconds, so the file's time moves on with them.
+    let before = project.snapshot();
+    set_mode(project.work.join("b"), 0o640);
+    let later = FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(5));
+    let file = File::options().write(true).open(project.work.join("b"));
+    file.unwrap().set_times(later).unwrap();
+    let after = project.snapshot();
+    assert_ne!(after, before);
+    let modes = project.note(&after).modes;
+    assert_eq!(modes.of(&path("b"), false), 0o640);
+
     // They stay in the note of a later snapshot, until the file goes.
     project.write("a", "changed");
     let modes = project.note(&project.snapshot()).modes;
@@ -452,23 +505,23 @@ fn a_workspace_over_the_limit_gets_no_first_snapshot() {
     for name in ["a", "b", "c"] {
         project.write(name, "12345");
     }
-    project.limits.files = 2;
+    project.coverage.limits.files = 2;
     let over = Err(CheckpointFailure::OverLimit {
         files: 3,
         bytes: 15,
     });
     assert_eq!(project.try_snapshot(SESSION), over);
-    project.limits.files = 3;
-    project.limits.bytes = 14;
+    project.coverage.limits.files = 3;
+    project.coverage.limits.bytes = 14;
     assert_eq!(project.try_snapshot(SESSION), over);
-    project.limits.bytes = 15;
+    project.coverage.limits.bytes = 15;
     assert_eq!(project.names(&project.snapshot()), ["a", "b", "c"]);
 }
 
 #[test]
 fn a_workspace_that_grows_past_the_limit_keeps_what_is_stored_covered() {
     let mut project = Project::new();
-    project.limits.files = 3;
+    project.coverage.limits.files = 3;
     project.write("b", "1");
     project.write("c", "1");
     project.snapshot();
@@ -490,12 +543,30 @@ fn a_workspace_that_grows_past_the_limit_keeps_what_is_stored_covered() {
     assert_eq!(project.names(&id), ["a", "b", "e"]);
     assert_eq!(project.left_out(&id), []);
 
-    project.limits.files = 10;
-    project.limits.bytes = 20;
+    project.coverage.limits.files = 10;
+    project.coverage.limits.bytes = 20;
     project.write("f", "more than fits");
     project.write("g", "fits");
     let id = project.snapshot();
     assert_eq!(project.names(&id), ["a", "b", "e", "g"]);
+}
+
+#[test]
+fn a_stored_file_that_grew_leaves_less_room_for_new_ones() {
+    let mut project = Project::new();
+    project.coverage.limits.bytes = 10;
+    project.write("a", "12345");
+    project.snapshot();
+    project.write("a", "1234567");
+    project.write("b", "1234");
+    let id = project.snapshot();
+    assert_eq!(project.names(&id), ["a"]);
+    assert_eq!(
+        project.left_out(&id),
+        [("b".to_owned(), LeftOutReason::StoreFull)]
+    );
+    project.write("a", "123456");
+    assert_eq!(project.names(&project.snapshot()), ["a", "b"]);
 }
 
 #[test]
@@ -511,7 +582,10 @@ fn the_ignore_files_of_the_repository_around_the_workspace_count() {
     project.write("cache/x", "c");
     project.write("other", "d");
     project.write("nested/file", "e");
+    let before = project.snapshot();
+    assert_eq!(project.names(&before), ["kept.txt", "nested/file", "other"]);
     project.users_git(&project.work.join("nested"), &["init", "--quiet"]);
+    project.write("nested/file", "changed");
     let id = project.snapshot();
     assert_eq!(project.names(&id), ["kept.txt", "other"]);
     let left_out = |id: &str| -> Vec<String> {
@@ -538,7 +612,7 @@ fn rules_above_a_workspace_that_ignore_it_whole_are_set_aside() {
         ("/app/*\n!/app/src/\n", vec!["a.txt", "b", "src/c"]),
     ] {
         let mut project = Project::at("top/app");
-        project.limits.ignored_file_bytes = Some(1);
+        project.coverage.limits.ignored_file_bytes = Some(1);
         let top = project.root.join("top");
         project.users_git(&top, &["init", "--quiet"]);
         fs::write(top.join(".gitignore"), rules).unwrap();
@@ -596,6 +670,24 @@ fn a_note_says_where_the_users_repository_stands() {
 }
 
 #[test]
+fn a_repository_with_reference_tables_is_told_by_its_tables() {
+    let project = Project::new();
+    project.write("a.txt", "a");
+    // What git writes for one, since not every git here can make one.
+    let write = |name: &str, text: &str| project.write(Path::new(".git").join(name), text);
+    write("HEAD", "ref: refs/heads/.invalid\n");
+    write("objects/info/keep", "");
+    write("refs/heads", "this repository uses the reftable format\n");
+    write("reftable/tables.list", "0x01-0x01-aaaa.ref\n");
+    let state = || project.note(&project.snapshot()).repository.unwrap();
+    let first = state();
+    assert_eq!((&first.branch, &first.commit), (&None, &None));
+    assert_eq!(state(), first);
+    write("reftable/tables.list", "0x01-0x02-bbbb.ref\n");
+    assert_ne!(state().references, first.references);
+}
+
+#[test]
 fn a_link_in_a_references_place_never_puts_its_targets_text_in_a_note() {
     let project = Project::new();
     project.write("a.txt", "a");
@@ -622,8 +714,14 @@ fn a_snapshot_with_many_files_to_store_reports_before_it_stores_any() {
         let mut heard = Vec::new();
         let mut hear = |progress: SnapshotProgress| heard.push((progress.stored, progress.files));
         let now = Timestamp::UNIX_EPOCH;
-        take_snapshot(&project.on_work(), SESSION, &project.limits, now, &mut hear)
-            .expect("the snapshot is taken");
+        take_snapshot(
+            &project.on_work(),
+            SESSION,
+            &project.coverage,
+            now,
+            &mut hear,
+        )
+        .expect("the snapshot is taken");
         heard
     };
     // The first one counts as long however few there are, since they can be large.
@@ -667,8 +765,11 @@ fn a_snapshot_goes_on_after_a_killed_one() {
     for lock in ["index.lock", "refs/sessions/session-1.lock"] {
         fs::write(project.store().join(lock), "").unwrap();
     }
+    let half_stored = project.store().join("objects/tmp_objdir-bulk-fsync-AbCdEf");
+    fs::create_dir_all(half_stored.join("2e")).unwrap();
     project.write(".halter-restore-0123456789abcdef.tmp", "x");
     assert_eq!(project.snapshot(), first);
+    assert!(!half_stored.exists());
     project.write("b.txt", "b");
     assert_eq!(project.names(&project.snapshot()), ["a.txt", "b.txt"]);
 }

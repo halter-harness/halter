@@ -15,7 +15,7 @@ use crate::checkpoint_store::difference::{SnapshotPair, compare};
 use crate::checkpoint_store::git_program::usable_version;
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure, take_snapshot};
-use crate::checkpoint_store::sorting::SnapshotLimits;
+use crate::checkpoint_store::sorting::Coverage;
 use crate::checkpoint_store::store_folder::prepare_store;
 use crate::checkpoint_store::store_git::StoreGit;
 use crate::checkpoint_store::store_lock::{LockError, StoreLock};
@@ -49,8 +49,8 @@ pub enum StoreJob {
     Snapshot {
         /// The session it is for.
         session: String,
-        /// How much the store takes.
-        limits: SnapshotLimits,
+        /// What it covers.
+        coverage: Coverage,
     },
     /// Drops the snapshots of old sessions, and packs the store when it needs it. The answer is
     /// what was done, a [`Tidied`], or a [`CheckpointFailure`].
@@ -112,8 +112,8 @@ pub async fn serve_job(
             let answer = open(paths, clock).await;
             write_line(output, &JobLine::Answer(answer))
         }
-        StoreJob::Snapshot { session, limits } => {
-            let answer = snapshot(paths, clock, &session, &limits, output).await;
+        StoreJob::Snapshot { session, coverage } => {
+            let answer = snapshot(paths, clock, &session, &coverage, output).await;
             write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Tidy { keep_days } => {
@@ -197,13 +197,13 @@ async fn snapshot(
     paths: &StorePaths,
     clock: &impl Clock,
     session: &str,
-    limits: &SnapshotLimits,
+    coverage: &Coverage,
     output: &mut impl Write,
 ) -> Result<String, CheckpointFailure> {
     let lock = take_lock(paths, clock).await?;
     let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
     let git = WorkspaceGit::new(git, paths.workspace.clone())?;
-    take_snapshot(&git, session, limits, clock.now(), &mut |progress| {
+    take_snapshot(&git, session, coverage, clock.now(), &mut |progress| {
         // It only informs. A Halter that has gone away is noticed when the answer is written.
         let _ = write_line(output, &JobLine::<()>::Progress(progress));
     })

@@ -5,13 +5,19 @@ use std::process::{ChildStdin, Stdio};
 use std::thread;
 
 use crate::checkpoint_store::snapshot::failure;
+use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
+use crate::checkpoint_store::sorting::ToStore;
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::workspace_path::WorkspacePath;
 
-/// How many paths one git stores. It flushes its files to disk in one batch at its end, and
+/// How many files one git stores at most. It flushes them to disk in one batch at its end, and
 /// what a killed git had stored by then is read again.
-pub(crate) const PATHS_AT_ONCE: usize = 5_000;
+pub(crate) const FILES_AT_ONCE: usize = 5_000;
+
+/// How many bytes one git stores at most, unless a single file is larger. A slow machine stores
+/// this many in a few seconds.
+const BYTES_AT_ONCE: u64 = 128 * 1024 * 1024;
 
 /// Takes `paths` out of the index. One that is not in it is no failure.
 pub(crate) fn drop_paths(
@@ -19,41 +25,68 @@ pub(crate) fn drop_paths(
     paths: &[WorkspacePath],
 ) -> Result<(), CheckpointFailure> {
     match update(git, &["--force-remove"], paths)? {
-        Updated::Done => Ok(()),
+        Updated::Done { .. } => Ok(()),
         Updated::Refused(path) => Err(failure(&format!("git cannot forget {path}"))),
     }
 }
 
-/// Stores what is at `paths` now, and returns the ones git refused, which then are not in the
-/// index. One that has vanished is taken out of the index.
+/// How many of `files` the next git stores.
+pub(crate) fn next_batch(files: &[ToStore]) -> usize {
+    let mut bytes = 0;
+    let fitting = files.iter().take(FILES_AT_ONCE).take_while(|file| {
+        bytes += file.bytes;
+        bytes <= BYTES_AT_ONCE
+    });
+    fitting.count().max(1).min(files.len())
+}
+
+/// Stores what is at the paths of `files` now, and returns the ones git did not store, which
+/// then are not in the index. A file that has vanished is taken out of the index.
 ///
-/// `stored` hears how many paths are done, after each [`PATHS_AT_ONCE`] of them.
-pub(crate) fn store_paths(
+/// `stored` hears how many files are done, after each batch of them.
+pub(crate) fn store_files(
     git: &WorkspaceGit,
-    paths: &[WorkspacePath],
+    files: &[ToStore],
     stored: &mut dyn FnMut(usize),
-) -> Result<Vec<WorkspacePath>, CheckpointFailure> {
+) -> Result<Vec<LeftOut>, CheckpointFailure> {
     let mut refused = Vec::new();
+    let mut left_out = Vec::new();
     let mut done = 0;
-    for part in paths.chunks(PATHS_AT_ONCE) {
-        let mut part = part.to_vec();
-        done += part.len();
+    while done < files.len() {
+        let batch = &files[done..done + next_batch(&files[done..])];
+        done += batch.len();
+        let mut paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
         // Git stops at the first path it refuses and keeps nothing of the index, so the rest is
         // sent again. What it has stored by then is found and not stored twice.
-        while let Updated::Refused(path) = update(git, &["--add", "--remove", "--replace"], &part)?
-        {
-            part.retain(|other| *other != path);
-            refused.push(path);
-        }
+        let passed_over = loop {
+            match update(git, &["--add", "--remove", "--replace"], &paths)? {
+                Updated::Done { passed_over } => break passed_over,
+                Updated::Refused(path) => {
+                    paths.retain(|other| *other != path);
+                    refused.push(path);
+                }
+            }
+        };
+        left_out.extend(passed_over.into_iter().map(|path| LeftOut {
+            path,
+            reason: LeftOutReason::GitName,
+        }));
         stored(done);
     }
     drop_paths(git, &refused)?;
-    Ok(refused)
+    left_out.extend(refused.into_iter().map(|path| LeftOut {
+        path,
+        reason: LeftOutReason::Unreadable,
+    }));
+    Ok(left_out)
 }
 
 /// How one `git update-index` ended.
 enum Updated {
-    Done,
+    Done {
+        /// The paths it took no notice of, because of their names.
+        passed_over: Vec<WorkspacePath>,
+    },
     /// It stopped at this path.
     Refused(WorkspacePath),
 }
@@ -64,7 +97,9 @@ fn update(
     paths: &[WorkspacePath],
 ) -> Result<Updated, CheckpointFailure> {
     if paths.is_empty() {
-        return Ok(Updated::Done);
+        return Ok(Updated::Done {
+            passed_over: Vec::new(),
+        });
     }
     let cannot = |error: io::Error| failure(&format!("updating the store's index failed: {error}"));
     let mut child = git
@@ -88,12 +123,14 @@ fn update(
         child.wait_with_output()
     })
     .map_err(cannot)?;
-    if ended.status.success() {
-        return Ok(Updated::Done);
-    }
     let problem = String::from_utf8_lossy(&ended.stderr);
+    if ended.status.success() {
+        return Ok(Updated::Done {
+            passed_over: passed_over(paths, &ended.stderr),
+        });
+    }
     let failure = failure(&format!("updating the store's index failed: {problem}"));
-    if failure == CheckpointFailure::DiskFull {
+    if failure == CheckpointFailure::DiskFull || is_the_stores(&problem) {
         return Err(failure);
     }
     match paths.iter().find(|path| is_refused(path, &ended.stderr)) {
@@ -114,6 +151,23 @@ fn send(input: Option<ChildStdin>, paths: &[WorkspacePath]) {
     }
     // The same holds for the last bytes.
     let _ = input.flush();
+}
+
+/// Whether git stopped at a path because it cannot write the store, and not because it cannot
+/// read the file. Its last words are the same.
+fn is_the_stores(problem: &str) -> bool {
+    problem.contains(": failed to insert into database") && !problem.contains("while indexing")
+}
+
+/// The `paths` that git said it takes no notice of. It counts that as a success.
+fn passed_over(paths: &[WorkspacePath], said: &[u8]) -> Vec<WorkspacePath> {
+    const WORDS: &[u8] = b"Ignoring path ";
+    let holds = |line: &[u8]| said.windows(line.len()).any(|part| part == line);
+    if !holds(WORDS) {
+        return Vec::new();
+    }
+    let is_named = |path: &&WorkspacePath| holds(&[WORDS, path.as_bytes(), b"\n"].concat());
+    paths.iter().filter(is_named).cloned().collect()
 }
 
 /// Whether git's last words are that it refuses `path`.
@@ -166,15 +220,61 @@ mod tests {
         let path = |text: &str| WorkspacePath::new(text).unwrap();
         // As if the folder turned into a link, and a file vanished, after they were looked at.
         let odd = path("link/odd\x01\tname\n");
-        let paths = vec![path("a"), path("gone"), odd.clone(), path("z")];
+        let named_as_git = path(".GIT/x");
+        fs::create_dir(work.join(".GIT")).unwrap();
+        fs::write(work.join(".GIT/x"), "x").unwrap();
+        let paths = ["a", "gone", "link/odd\x01\tname\n", ".GIT/x", "z"];
+        let files = paths.map(|name| ToStore {
+            path: path(name),
+            mode: None,
+            bytes: 1,
+        });
         let mut stored = 0;
-        let refused = store_paths(&git, &paths, &mut |count| stored = count);
+        let left_out = store_files(&git, &files, &mut |count| stored = count);
         let index = IndexFile::read(&store);
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(refused, Ok(vec![odd]));
-        assert_eq!(stored, 4);
+        let expected = [
+            (named_as_git, LeftOutReason::GitName),
+            (odd, LeftOutReason::Unreadable),
+        ];
+        assert_eq!(
+            left_out,
+            Ok(expected
+                .map(|(path, reason)| LeftOut { path, reason })
+                .to_vec())
+        );
+        assert_eq!(stored, 5);
         let index = index.unwrap();
         assert_eq!(index.files(), 2);
         assert_eq!((index.size(b"a"), index.size(b"z")), (Some(1), Some(1)));
+    }
+
+    #[test]
+    fn a_batch_ends_at_its_limit_on_files_or_bytes_and_holds_one_at_least() {
+        let files = |count: usize, bytes: u64| {
+            let file = ToStore {
+                path: WorkspacePath::new("a").unwrap(),
+                mode: None,
+                bytes,
+            };
+            vec![file; count]
+        };
+        assert_eq!(next_batch(&files(FILES_AT_ONCE + 1, 0)), FILES_AT_ONCE);
+        assert_eq!(next_batch(&files(3, BYTES_AT_ONCE / 2)), 2);
+        assert_eq!(next_batch(&files(2, BYTES_AT_ONCE + 1)), 1);
+        assert_eq!(next_batch(&files(3, 1)), 3);
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_written_is_told_apart_from_a_file_that_cannot_be_read() {
+        let store = "error: insufficient permission for adding an object to repository database x\n\
+                     error: a: failed to insert into database\nfatal: Unable to process path a\n";
+        assert!(is_the_stores(store));
+        let file = "error: read error while indexing a: Input/output error\n\
+                    error: a: failed to insert into database\nfatal: Unable to process path a\n";
+        assert!(!is_the_stores(file));
+        let closed = "error: open(\"a\"): Permission denied\nerror: unable to index file 'a'\n\
+                      fatal: Unable to process path a\n";
+        assert!(!is_the_stores(closed));
     }
 }

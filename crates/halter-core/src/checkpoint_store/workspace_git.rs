@@ -61,6 +61,11 @@ impl WorkspaceGit {
         self.rules_top != self.workspace
     }
 
+    /// Whether two names that differ only in letter case are one file here.
+    pub(crate) fn ignores_letter_case(&self) -> bool {
+        self.ignore_case
+    }
+
     /// How a listing by the rules above the workspace names the workspace itself: with a `/` at
     /// its end, or nothing when there are none.
     pub(crate) fn folders_above(&self) -> Vec<u8> {

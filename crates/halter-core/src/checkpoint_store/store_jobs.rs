@@ -11,7 +11,7 @@ use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
 use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
 use crate::checkpoint_store::snapshot::SnapshotProgress;
-use crate::checkpoint_store::sorting::SnapshotLimits;
+use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use crate::checkpoint_store::stored_contents::StoredContents;
 use crate::checkpoint_store::tidying::Tidied;
 use crate::checkpoints::CheckpointFailure;
@@ -19,6 +19,7 @@ use crate::clock::Clock;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::shell::entry_process::{NoAnswer, ask};
+use crate::workspace_path::WorkspacePath;
 
 /// How long opening a store may take, its wait for the lock included.
 pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
@@ -56,10 +57,12 @@ pub enum StorePlace {
 /// - It ends within its time limit. Then, and when the future is dropped, the process and every
 ///   git it started are killed, and the store is as a killed git leaves it, which the next job
 ///   puts right.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreJobs {
     place: StorePlace,
     paths: StorePaths,
+    /// What the session's rules hide in the workspace.
+    hidden: Vec<WorkspacePath>,
 }
 
 /// Why a job has no answer.
@@ -83,7 +86,18 @@ impl From<JobFailure> for CheckpointFailure {
 impl StoreJobs {
     /// The jobs on the store in `paths`, run in `place`.
     pub fn new(place: StorePlace, paths: StorePaths) -> StoreJobs {
-        StoreJobs { place, paths }
+        StoreJobs {
+            place,
+            paths,
+            hidden: Vec::new(),
+        }
+    }
+
+    /// These jobs, with the `hidden` paths of the workspace left out of every snapshot.
+    #[must_use]
+    pub fn hiding(mut self, hidden: Vec<WorkspacePath>) -> StoreJobs {
+        self.hidden = hidden;
+        self
     }
 
     /// Makes the store in its folder, which exists, or opens the one that is there. Returns
@@ -125,7 +139,10 @@ impl StoreJobs {
     ) -> Result<String, CheckpointFailure> {
         let job = StoreJob::Snapshot {
             session: session.to_owned(),
-            limits: *limits,
+            coverage: Coverage {
+                limits: *limits,
+                hidden: self.hidden.clone(),
+            },
         };
         let is_long = AtomicBool::new(false);
         let limit = async {

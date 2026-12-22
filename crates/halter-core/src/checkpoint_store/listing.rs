@@ -24,11 +24,13 @@ pub(crate) struct Listing {
     pub(crate) ignored_folders: Vec<WorkspacePath>,
     /// The folders git could not look into.
     pub(crate) unreadable: Vec<WorkspacePath>,
+    /// The stored files whose contents are the same, while something else about them changed.
+    pub(crate) touched: Vec<WorkspacePath>,
 }
 
 /// Compares the workspace with `index`, what the store holds.
 pub(crate) fn list_workspace(git: &WorkspaceGit, index: &IndexFile) -> Result<Listing, StoreError> {
-    refresh_file_times(git)?;
+    let touched = refresh_file_times(git, index)?;
     // Each of the listings walks the whole workspace, so they run side by side.
     let (changed, new, ignored) = thread::scope(|scope| {
         let ignored = scope.spawn(|| {
@@ -55,13 +57,12 @@ pub(crate) fn list_workspace(git: &WorkspaceGit, index: &IndexFile) -> Result<Li
     let (changed, ignored) = (changed?, ignored?);
     let new = new.transpose()?.unwrap_or_default();
 
-    let mut listing = Listing::default();
-    let found: BTreeSet<Vec<u8>> = new
-        .names
-        .into_iter()
-        .filter(|name| index.size(name).is_none())
-        .chain(changed.names)
-        .collect();
+    let mut listing = Listing {
+        touched,
+        ..Listing::default()
+    };
+    let mut found: BTreeSet<Vec<u8>> = changed.names.into_iter().collect();
+    found.extend(index.not_stored(new.names, git.ignores_letter_case()));
     for name in found {
         match name.strip_suffix(b"/") {
             Some(folder) => listing.nested.extend(WorkspacePath::new(folder)),
@@ -84,9 +85,12 @@ pub(crate) fn list_workspace(git: &WorkspaceGit, index: &IndexFile) -> Result<Li
     Ok(listing)
 }
 
-/// Has the index take over the new times of files whose contents are the same, so that they
-/// are not listed as changed.
-fn refresh_file_times(git: &WorkspaceGit) -> Result<(), StoreError> {
+/// Has the index take over what changed about files whose contents are the same, such as their
+/// times, so that they are not listed as changed. Returns those files.
+fn refresh_file_times(
+    git: &WorkspaceGit,
+    index: &IndexFile,
+) -> Result<Vec<WorkspacePath>, StoreError> {
     let failed = |reason: &str| StoreError::Failed {
         problem: format!("comparing the workspace failed: {reason}"),
     };
@@ -99,9 +103,13 @@ fn refresh_file_times(git: &WorkspaceGit) -> Result<(), StoreError> {
         .and_then(|mut command| command.output())
         .map_err(|error| failed(&error.to_string()))?;
     match ended.status.code() {
-        Some(0 | 1) => Ok(()),
-        _ => Err(failed(String::from_utf8_lossy(&ended.stderr).trim())),
+        Some(0 | 1) => {}
+        _ => return Err(failed(String::from_utf8_lossy(&ended.stderr).trim())),
     }
+    let refreshed =
+        IndexFile::read(git.store_git().store()).map_err(|error| failed(&error.to_string()))?;
+    let touched = refreshed.touched_since(index);
+    Ok(touched.filter_map(WorkspacePath::new).collect())
 }
 
 /// Splits what an ignore rule names into files and folders.

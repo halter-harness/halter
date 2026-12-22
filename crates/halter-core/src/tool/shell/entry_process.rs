@@ -1,6 +1,7 @@
 //! Starts one of the halter binary's hidden modes that is asked things over its standard input
 //! and answers on its standard output.
 
+use std::io;
 use std::process::Stdio;
 use std::sync::PoisonError;
 
@@ -53,16 +54,24 @@ impl EntryProcess {
         Ok(EntryProcess { child, group })
     }
 
-    /// Sends the one `request` of a mode that is asked once, and closes its input. Fails with
-    /// the reason, which is mostly less than what the mode itself says.
-    pub(crate) async fn send(&mut self, request: &impl Serialize) -> Result<(), String> {
-        let bytes = serde_json::to_vec(request).map_err(|error| error.to_string())?;
-        let mut input = self.child.stdin.take().ok_or("the mode has no input")?;
-        let written = input.write_all(&bytes).await;
-        written.map_err(|error| error.to_string())
+    /// Sends the one `request` of a mode that is asked once, and closes its input.
+    pub(crate) async fn send(&mut self, request: &impl Serialize) -> io::Result<()> {
+        let bytes = serde_json::to_vec(request)?;
+        let input = self.child.stdin.take();
+        let mut input = input.expect("the mode was started with its input on a pipe");
+        input.write_all(&bytes).await
     }
 
-    /// Ends the mode, which gave no answer, and says why it gave none.
+    /// Waits for the mode, which has given its last answer, to end.
+    pub(super) async fn end(&mut self) {
+        // The wait fails only for a process that has been waited for already.
+        let _ = self.child.wait().await;
+        self.group.stop_watchdog().await;
+    }
+
+    /// Ends the mode, which gave no answer, with everything it started, and says why it gave
+    /// none. Its input is closed: a mode in a sandbox that is just starting can outlive the kill
+    /// by leaving the group at the same moment, and ends when its input does.
     pub(crate) async fn why_it_ended(&mut self) -> String {
         // Once it has been waited for, its number can belong to another process.
         if self.child.id().is_some() {
@@ -73,12 +82,12 @@ impl EntryProcess {
             // What was read before a failure is still worth showing.
             let _ = errors.read_to_end(&mut said).await;
         }
-        // The wait fails only for a process that has been waited for already.
-        let _ = self.child.wait().await;
+        let ended = self.child.wait().await;
         self.group.stop_watchdog().await;
-        match String::from_utf8_lossy(&said).trim() {
-            "" => "the sandbox ended before its work was done".to_owned(),
-            said => said.to_owned(),
+        match (String::from_utf8_lossy(&said).trim(), ended) {
+            ("", Ok(status)) => format!("it ended with {status} and no reply"),
+            ("", Err(error)) => error.to_string(),
+            (said, _) => said.to_owned(),
         }
     }
 }
@@ -94,7 +103,7 @@ pub(crate) enum NoAnswer {
 
 /// Sends one `request` to the hidden mode `program` starts, and reads its one reply.
 ///
-/// Returns once the mode has ended. Dropping the future kills it and everything it started.
+/// Returns once the mode and everything it started have ended. Dropping the future kills them.
 pub(crate) async fn ask_once<R: DeserializeOwned>(
     program: Command,
     request: &impl Serialize,
@@ -109,42 +118,30 @@ pub(crate) async fn ask<L: DeserializeOwned, R>(
     request: &impl Serialize,
     read_line: &mut (impl FnMut(L) -> Option<R> + Send),
 ) -> Result<R, NoAnswer> {
-    let mut process = EntryProcess::start(&mut program).map_err(NoAnswer::NotStarted)?;
-    let sent = process.send(request).await;
-    let EntryProcess {
-        mut child,
-        mut group,
-    } = process;
+    let mut mode = EntryProcess::start(&mut program).map_err(NoAnswer::NotStarted)?;
+    let sent = mode.send(request).await;
     let mut reply = None;
-    let output = child.stdout.take();
-    let read = async {
-        let Some(output) = output else { return Ok(()) };
+    if let Some(output) = mode.child.stdout.take() {
         let mut output = BufReader::new(output);
         let mut line = Vec::new();
-        while output.read_until(b'\n', &mut line).await? > 0 {
+        // A failure shows as a reply that does not come.
+        while output
+            .read_until(b'\n', &mut line)
+            .await
+            .is_ok_and(|read| read > 0)
+        {
             if let Ok(line) = serde_json::from_slice(&line) {
                 reply = read_line(line).or(reply.take());
             }
             line.clear();
         }
-        std::io::Result::Ok(())
-    };
-    // The error output is read meanwhile, so that a mode with much to say there never waits.
-    let (read, ended) = tokio::join!(read, child.wait_with_output());
-    group.stop_watchdog().await;
-    let ended = ended.map_err(|error| NoAnswer::NoReply(error.to_string()))?;
-    let sent = sent.and(read.map_err(|error| error.to_string()));
-    if sent.is_ok()
-        && let Some(reply) = reply
-    {
-        return Ok(reply);
     }
-    // A mode that ended before it read its request says why better than the broken pipe does.
-    let said = String::from_utf8_lossy(&ended.stderr).trim().to_owned();
-    let problem = match sent {
-        _ if !said.is_empty() => said,
-        Err(problem) => problem,
-        Ok(()) => format!("it ended with {} and no reply", ended.status),
-    };
-    Err(NoAnswer::NoReply(problem))
+    match (sent, reply) {
+        (Ok(()), Some(reply)) => {
+            mode.end().await;
+            Ok(reply)
+        }
+        // A mode that ended before it read its request says why better than the broken pipe does.
+        _ => Err(NoAnswer::NoReply(mode.why_it_ended().await)),
+    }
 }

@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
 use crate::ui::state::{StepEnd, seconds_between};
-use crate::ui::step_lines::{cut, passed, run_time};
+use crate::ui::step_lines::{CUT_OFF, Unended, cut, passed, run_time};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
@@ -36,19 +36,20 @@ pub(crate) fn command_line(
     command: &str,
     started: Timestamp,
     end: Option<&StepEnd>,
-    now: Timestamp,
+    unended: Unended,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    let result = match end {
-        None => vec![
+    let result = match (end, unended) {
+        (None, Unended::Running(now)) => vec![
             Span::styled("running", Style::new().fg(theme.teal)),
             Span::styled(
                 format!(" · {}", duration(seconds_between(started, now))),
                 Style::new().fg(theme.faint),
             ),
         ],
-        Some(end) => command_result(end, theme),
+        (None, Unended::CutOff) => vec![cut_off(theme)],
+        (Some(end), _) => command_result(end, theme),
     };
     step_line(
         marks::COMMAND,
@@ -65,11 +66,15 @@ pub(crate) fn edit_line(
     path: &str,
     diff: Option<&EditDiff>,
     end: Option<&StepEnd>,
+    unended: Unended,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
     let result = match (end, diff) {
-        (None, _) => vec![Span::styled("running", Style::new().fg(theme.teal))],
+        (None, _) => vec![match unended {
+            Unended::Running(_) => Span::styled("running", Style::new().fg(theme.teal)),
+            Unended::CutOff => cut_off(theme),
+        }],
         (Some(_), Some(diff)) => vec![
             Span::styled(
                 format!("{}{}", marks::ADDED, diff.added),
@@ -103,6 +108,14 @@ pub(crate) fn note_line(
         Vec::new(),
         width,
         theme,
+    )
+}
+
+/// The result of a step that never ended.
+fn cut_off(theme: &Theme) -> Span<'static> {
+    Span::styled(
+        format!("{} {CUT_OFF}", marks::FAILED),
+        Style::new().fg(theme.red),
     )
 }
 
@@ -206,7 +219,7 @@ mod tests {
             "python3 -m pytest",
             at("00"),
             Some(&ended(Some(1), ToolStatus::Completed)),
-            at("05"),
+            Unended::Running(at("05")),
             60,
             &DARK,
         )
@@ -220,7 +233,15 @@ mod tests {
 
     #[test]
     fn a_running_command_counts_its_seconds() {
-        let line = command_line("cargo test", at("00"), None, at("07"), 60, &DARK).to_string();
+        let line = command_line(
+            "cargo test",
+            at("00"),
+            None,
+            Unended::Running(at("07")),
+            60,
+            &DARK,
+        )
+        .to_string();
 
         assert!(line.ends_with("running · 7 s"), "{line}");
     }
@@ -233,7 +254,7 @@ mod tests {
             &long,
             at("00"),
             Some(&ended(Some(0), ToolStatus::Completed)),
-            at("05"),
+            Unended::Running(at("05")),
             60,
             &DARK,
         )
@@ -255,7 +276,15 @@ mod tests {
             output: "timed out after 30 s\nslow".to_owned(),
         };
 
-        let line = command_line("sleep 99", at("00"), Some(&end), at("40"), 60, &DARK).to_string();
+        let line = command_line(
+            "sleep 99",
+            at("00"),
+            Some(&end),
+            Unended::Running(at("40")),
+            60,
+            &DARK,
+        )
+        .to_string();
 
         assert!(line.ends_with("✗ timed out after 30 s"), "{line}");
     }
@@ -269,8 +298,24 @@ mod tests {
         };
         let done = ended(Some(0), ToolStatus::Completed);
 
-        let counted = edit_line("src/dates.py", Some(&diff), Some(&done), 60, &DARK).to_string();
-        let failed = edit_line("src/dates.py", None, Some(&done), 60, &DARK).to_string();
+        let counted = edit_line(
+            "src/dates.py",
+            Some(&diff),
+            Some(&done),
+            Unended::CutOff,
+            60,
+            &DARK,
+        )
+        .to_string();
+        let failed = edit_line(
+            "src/dates.py",
+            None,
+            Some(&done),
+            Unended::CutOff,
+            60,
+            &DARK,
+        )
+        .to_string();
 
         assert!(counted.ends_with("+14 −2"), "{counted}");
         assert!(failed.ends_with("✗ failed"), "{failed}");
@@ -289,7 +334,7 @@ mod tests {
             "make",
             at("00"),
             Some(&ended(Some(0), ToolStatus::Completed)),
-            at("05"),
+            Unended::Running(at("05")),
             20,
             &DARK,
         )
@@ -323,8 +368,15 @@ mod tests {
             ),
         };
 
-        let line =
-            command_line("cargo test", at("00"), Some(&end), at("05"), 100, &DARK).to_string();
+        let line = command_line(
+            "cargo test",
+            at("00"),
+            Some(&end),
+            Unended::Running(at("05")),
+            100,
+            &DARK,
+        )
+        .to_string();
 
         assert!(line.starts_with("   $  cargo test"), "{line}");
         assert!(line.chars().count() <= 100 - MARGIN, "{line}");

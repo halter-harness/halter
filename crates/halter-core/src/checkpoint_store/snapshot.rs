@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::index_file::IndexFile;
-use crate::checkpoint_store::index_update::{PATHS_AT_ONCE, drop_paths, store_paths};
+use crate::checkpoint_store::index_update::{drop_paths, next_batch, store_files};
 use crate::checkpoint_store::listing::list_workspace;
 use crate::checkpoint_store::repository_state::repository_state;
-use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, LeftOutReason, SnapshotNote};
-use crate::checkpoint_store::sorting::{SnapshotLimits, sort_paths};
-use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_left_locks, write_whole};
+use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote};
+use crate::checkpoint_store::sorting::{Coverage, sort_paths};
+use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
 use crate::checkpoint_store::store_git::{StoreGit, output_of};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
@@ -51,13 +51,13 @@ pub struct SnapshotProgress {
 pub fn take_snapshot(
     git: &WorkspaceGit,
     session: &str,
-    limits: &SnapshotLimits,
+    coverage: &Coverage,
     now: Timestamp,
     progress: &mut dyn FnMut(SnapshotProgress),
 ) -> Result<String, CheckpointFailure> {
     let reference = session_reference(session)?;
-    remove_left_locks(git.store_git().store())?;
-    let note = update_store(git, limits, progress)?;
+    remove_leftovers(git.store_git().store())?;
+    let note = update_store(git, coverage, progress)?;
     let tree = id_from(&output_of(
         "writing the snapshot's files",
         git.store_git().command().map(|mut command| {
@@ -88,7 +88,7 @@ pub fn take_snapshot(
 /// holds then.
 fn update_store(
     git: &WorkspaceGit,
-    limits: &SnapshotLimits,
+    coverage: &Coverage,
     progress: &mut dyn FnMut(SnapshotProgress),
 ) -> Result<SnapshotNote, CheckpointFailure> {
     let store = git.store_git().store();
@@ -97,10 +97,13 @@ fn update_store(
         git.workspace(),
         list_workspace(git, &index)?,
         &index,
-        limits,
+        coverage,
     )?;
     let mut modes = kept_modes
         .unwrap_or_else(|| FileModes::from_most(sorted.store.iter().filter_map(|file| file.mode)));
+    for (path, mode) in &sorted.touched {
+        modes.keep(path, *mode);
+    }
     for path in &sorted.drop {
         modes.forget(path);
     }
@@ -116,21 +119,17 @@ fn update_store(
     drop_paths(git, &sorted.drop)?;
 
     let files = sorted.store.len();
-    let is_long = index.files() == 0 || files > PATHS_AT_ONCE;
+    let is_long = index.files() == 0 || next_batch(&sorted.store) < files;
     let mut report = |stored: usize| {
         if is_long {
             progress(SnapshotProgress { stored, files });
         }
     };
     report(0);
-    let paths: Vec<_> = sorted.store.into_iter().map(|file| file.path).collect();
-    let refused = store_paths(git, &paths, &mut report)?;
+    let refused = store_files(git, &sorted.store, &mut report)?;
 
     let mut left_out = sorted.left_out;
-    left_out.extend(refused.into_iter().map(|path| LeftOut {
-        path,
-        reason: LeftOutReason::Unreadable,
-    }));
+    left_out.extend(refused);
     left_out.sort();
     let unnamed = left_out.len().saturating_sub(NAMED_LEFT_OUT) as u64;
     left_out.truncate(NAMED_LEFT_OUT);
@@ -281,10 +280,15 @@ fn id_from(line: &[u8]) -> String {
 
 /// The failure that `problem` describes, in git's words or the system's.
 pub(crate) fn failure(problem: &str) -> CheckpointFailure {
-    // What both systems call a full disk, and a disk on which the user has no space left.
-    if ["No space left on device", "quota exceeded"]
-        .iter()
-        .any(|full| problem.contains(full))
+    // What both systems call a full disk, and a disk on which the user has no space left. The
+    // last is git's own, for a full disk met while it writes the index.
+    if [
+        "No space left on device",
+        "quota exceeded",
+        "Out of diskspace",
+    ]
+    .iter()
+    .any(|full| problem.contains(full))
     {
         return CheckpointFailure::DiskFull;
     }
@@ -308,6 +312,7 @@ mod tests {
     fn a_full_disk_is_told_apart_from_other_failures() {
         for text in [
             "error: unable to write file x: No space left on device\nfatal: a",
+            "fatal: sha1 file 'index.lock' write error. Out of diskspace",
             "cannot write: Disk quota exceeded (os error 122)",
             "cannot write: Disc quota exceeded (os error 69)",
         ] {
