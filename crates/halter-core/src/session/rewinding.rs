@@ -9,8 +9,8 @@ use crate::receipt::{FilesUntouched, Receipt, RewindKind};
 use crate::resume::Step;
 use crate::rewind::differences::differences;
 use crate::rewind::{
-    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, receipt, restore,
-    unfinished_receipt, untouched_receipt,
+    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, masked_failure, receipt,
+    restore, unfinished_receipt, untouched_receipt,
 };
 use crate::rewind_targets::unfinished_rewind;
 
@@ -44,7 +44,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             && *previewed == to
         {
             let told = differences(files, &self.mask, &self.clock).await;
-            let differences = told.map(Box::new);
+            let differences = told
+                .map(Box::new)
+                .map_err(|failure| masked_failure(failure, &self.mask));
             let event = Event::RewindDifferences { to, differences };
             send(&self.log.events, event).await;
         }
