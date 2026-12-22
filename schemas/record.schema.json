@@ -1923,7 +1923,7 @@
           "type": "object",
           "properties": {
             "command": {
-              "description": "The start of the cut-off command on one line, 120 characters at most.",
+              "description": "The start of the cut-off command on one line, 120 characters at most, with `…` after\nit when more was left out.",
               "type": "string"
             },
             "finding": {

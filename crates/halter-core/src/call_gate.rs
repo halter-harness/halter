@@ -184,17 +184,22 @@ fn shared_with_cut_off(listed: &[String], cut_off: &[CutOffCommand]) -> Option<F
         (!names.is_empty()).then(|| Finding::SharesCutOffGrant {
             names,
             started_at: earlier.started_at,
-            command: on_one_line(&earlier.command)
-                .chars()
-                .take(CUT_OFF_COMMAND_QUOTED)
-                .collect(),
+            command: quoted_start(&earlier.command),
         })
     })
 }
 
-/// `text` with each run of white space, line breaks included, made one space.
-fn on_one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+/// The start of `command` for a question about another one: on one line, with `…` in place of
+/// what is left out. A backtick becomes an apostrophe, so the command can't end the quotation
+/// and go on in Halter's own voice.
+fn quoted_start(command: &str) -> String {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let line = words.join(" ").replace('`', "'");
+    let mut start: String = line.chars().take(CUT_OFF_COMMAND_QUOTED).collect();
+    if start.len() < line.len() {
+        start.push('…');
+    }
+    start
 }
 
 /// The result of an allowed call whose script files `now` are not those the question showed,
@@ -460,16 +465,16 @@ mod tests {
             ("DEPLOY_TOKEN", GrantUse::Ask),
             ("OTHER_TOKEN", GrantUse::Ask),
         ]);
-        let long = format!("cd site &&\n\t./deploy.sh {}", "é".repeat(300));
+        let long = format!("cd `site` &&\n\t./deploy.sh {}", "é".repeat(300));
         let earlier = [
             cut_off("./first.sh", &["DEPLOY_TOKEN"]),
             cut_off(&long, &["CI_TOKEN", "DEPLOY_TOKEN"]),
-            cut_off("./last.sh", &["ELSE_TOKEN"]),
+            cut_off("./last.sh", &["CI_TOKEN"]),
         ];
         let grant = |name: &str| Finding::Grant {
             name: name.to_owned(),
         };
-        let quoted = format!("cd site && ./deploy.sh {}", "é".repeat(97));
+        let quoted = format!("cd 'site' && ./deploy.sh {}…", "é".repeat(95));
         assert_eq!(
             gate.check("./status.sh", &listed(&["DEPLOY_TOKEN"]), &earlier),
             GateStep::Ask(vec![
@@ -480,6 +485,17 @@ mod tests {
         assert_eq!(
             gate.check("./status.sh", &listed(&["OTHER_TOKEN"]), &earlier),
             GateStep::Ask(vec![grant("OTHER_TOKEN")])
+        );
+        assert_eq!(
+            gate.check(
+                "./status.sh",
+                &listed(&["OTHER_TOKEN", "CI_TOKEN"]),
+                &earlier
+            ),
+            GateStep::Ask(vec![
+                grant("OTHER_TOKEN"),
+                shares(&["CI_TOKEN"], "./last.sh")
+            ])
         );
     }
 

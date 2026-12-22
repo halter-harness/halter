@@ -38,9 +38,17 @@ pub(crate) fn cut_off_commands(lines: &[Line]) -> Vec<CutOffCommand> {
         {
             running = None;
             if let Checked::Shell {
-                command, grants, ..
+                command,
+                grants: listed,
+                ..
             } = check(name, input)
             {
+                let mut grants: Vec<String> = Vec::new();
+                for name in listed {
+                    if !grants.contains(&name) {
+                        grants.push(name);
+                    }
+                }
                 cut_off.retain(|earlier| {
                     earlier.command != command
                         || !earlier.grants.iter().all(|name| grants.contains(name))
@@ -128,7 +136,7 @@ mod tests {
         let lines = lines(vec![
             deploy("a", &["OTHER_TOKEN"]),
             finished("a", ToolStatus::Completed),
-            deploy("b", &["DEPLOY_TOKEN", "CI_TOKEN"]),
+            deploy("b", &["DEPLOY_TOKEN", "CI_TOKEN", "DEPLOY_TOKEN"]),
             finished("b", ToolStatus::Unknown),
         ]);
         let expected = cut_off_at(2, &["DEPLOY_TOKEN", "CI_TOKEN"]);

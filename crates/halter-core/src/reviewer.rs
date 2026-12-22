@@ -194,7 +194,8 @@ fn script_sent(
 
 /// The request for one review: the fixed instructions, and one user message with the user's
 /// prompts and messages in `lines`, the command, Halter's facts and the commands the reviewer
-/// denied before. Each review starts from nothing else.
+/// denied before. Each review starts from nothing else. For a repeat of a cut-off command it
+/// holds only the words that can ask for a second run, the ones an allow may quote.
 pub(crate) fn review_request(
     profile: &Profile,
     lines: &[Line],
@@ -204,7 +205,7 @@ pub(crate) fn review_request(
         profile,
         REVIEWER_INSTRUCTIONS,
         RequestForm::StepNamed,
-        &users_words(lines),
+        &asking_words(lines, facts.findings),
         &denied_commands(lines),
         facts,
     )
@@ -452,12 +453,9 @@ pub(crate) fn no_answer(reason: NoAnswerReason) -> ReviewAnswer {
 }
 
 /// The answer a session takes from `reply`, with the quotes behind an allow: `deny`, or `allow`
-/// whose quotes are each found in the user's words in `lines`. An allow with no quote, or with
-/// a quote that is not found, is no answer for `quote_not_found`. Anything else, a tool call
-/// included, is no answer.
-///
-/// For a repeat of a cut-off command only what the user wrote once the session went on after the
-/// cut counts: words that asked for the first run don't ask for a second.
+/// whose quotes are each found in the user's words in `lines` that can ask for the command. An
+/// allow with no quote, or with a quote that is not found, is no answer for `quote_not_found`.
+/// Anything else, a tool call included, is no answer.
 pub(crate) fn quoted_answer(
     reply: &ModelReply,
     lines: &[Line],
@@ -466,7 +464,7 @@ pub(crate) fn quoted_answer(
     match reply_text(reply) {
         Some(text) => taken(check_quotes(
             &quoted_reply(&text),
-            &words_after(lines, last_cut(lines, findings)),
+            &asking_words(lines, findings),
             findings,
         )),
         None => (no_answer(NoAnswerReason::NotAnAnswer), Vec::new()),
@@ -474,8 +472,8 @@ pub(crate) fn quoted_answer(
 }
 
 /// The position in the record of the line after which the user's words can ask for the second run
-/// one of `findings` is about: the first `session_resumed` line since the cut-off run started, or
-/// the record's end when there is none. None when no finding is about a second run.
+/// one of `findings` is about: the first `session_resumed` line after the one where the cut-off run
+/// started, or the record's end when there is none. None when no finding is about a second run.
 fn last_cut(lines: &[Line], findings: &[Finding]) -> Option<u64> {
     let started = findings.iter().find_map(|finding| match finding {
         Finding::RepeatsCutOff { started_at, .. } => Some(*started_at),
@@ -487,7 +485,10 @@ fn last_cut(lines: &[Line], findings: &[Finding]) -> Option<u64> {
     })?;
     let resumed = lines
         .iter()
-        .find(|line| line.ts >= started && matches!(line.entry, Entry::SessionResumed { .. }));
+        .skip_while(|line| {
+            line.ts != started || !matches!(line.entry, Entry::ToolCallStarted { .. })
+        })
+        .find(|line| matches!(line.entry, Entry::SessionResumed { .. }));
     resumed.or(lines.last()).map(|line| line.seq)
 }
 
@@ -529,15 +530,13 @@ pub(crate) fn reviewer_retired(lines: &[Line]) -> bool {
     in_a_row >= DENIALS_IN_A_ROW || in_all >= DENIALS_IN_A_SESSION
 }
 
-/// The user's prompts and the messages they sent while a prompt ran, oldest first. What they
-/// asked on a branch they rewound away from is taken back, so it is left out.
-fn users_words(lines: &[Line]) -> Vec<&str> {
-    words_after(lines, None)
-}
-
-/// The user's words in `lines` as [`users_words`] gives them, those after position `after` only
-/// when it is given.
-fn words_after(lines: &[Line], after: Option<u64>) -> Vec<&str> {
+/// The user's words that can ask for a command stopped for `findings`: their prompts and the
+/// messages they sent while a prompt ran, oldest first. What they asked on a branch they rewound
+/// away from is taken back, so it is left out. For a repeat of a cut-off command only what they
+/// wrote once the session went on after the cut is in: words that asked for the first run don't
+/// ask for a second.
+fn asking_words<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<&'a str> {
+    let after = last_cut(lines, findings);
     active_path(lines)
         .into_iter()
         .filter(|line| after.is_none_or(|after| line.seq > after))
@@ -684,7 +683,7 @@ mod tests {
         // Prompt 3 follows a rewind to before prompt 2.
         lines[4].parent = Some(0);
         assert_eq!(
-            users_words(&lines),
+            asking_words(&lines, &[]),
             ["tidy the notes", "check the spelling"]
         );
         assert_eq!(denied_commands(&lines), ["publish --all"]);
@@ -821,7 +820,14 @@ mod tests {
     fn deploy_cut_off(later: Option<&str>) -> Vec<Line> {
         let mut entries = vec![
             said(1, "deploy the site to production"),
-            asked_to_run("call_1", "./deploy.sh"),
+            Entry::ToolCallStarted {
+                call_id: "call_1".to_owned(),
+                name: "shell".to_owned(),
+                input: serde_json::json!({"command": "./deploy.sh", "grants": ["DEPLOY_TOKEN"]}),
+                before_sha256: None,
+                after_sha256: None,
+                workspace_before: None,
+            },
             Entry::UserMessage {
                 prompt: 1,
                 text: "and deploy it once more please".to_owned(),
@@ -872,6 +878,32 @@ mod tests {
         assert_eq!(answer(&lines, &repeats, after), ReviewAnswer::Allow);
         assert_eq!(answer(&lines, &[], first), ReviewAnswer::Allow);
 
+        let facts = ReviewFacts {
+            command: "./deploy.sh",
+            folder: "/home/example/site",
+            findings: &repeats,
+            allowed_hosts: None,
+            script_files: &[],
+        };
+        let request = review_request(&profile(), &lines, &facts);
+        let [Message::User { text }] = request.messages.as_slice() else {
+            panic!("a review is one user message");
+        };
+        assert!(
+            text.starts_with(&format!(
+                "What the user asked in this session, oldest first:\n1. {after}\n\n"
+            )),
+            "{text}"
+        );
+
+        // An earlier resume, before the run that was cut off, does not count as going on after it.
+        let mut resumed_before = deploy_cut_off(None);
+        resumed_before.rotate_right(1);
+        for (line, seq) in resumed_before.iter_mut().zip(0..) {
+            line.seq = seq;
+            line.parent = seq.checked_sub(1);
+        }
+        assert_eq!(answer(&resumed_before, &repeats, during), not_found);
         let never_resumed = &deploy_cut_off(None)[..3];
         assert_eq!(answer(never_resumed, &repeats, during), not_found);
     }
