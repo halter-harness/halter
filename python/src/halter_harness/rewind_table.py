@@ -10,7 +10,7 @@ import math
 import statistics
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from itertools import pairwise
@@ -80,40 +80,55 @@ class SizeResult:
 def outcome(
     change: Change, before: Looks, worked: Looks, after: Looks, receipt: Mapping[str, Any]
 ) -> Outcome:
-    """What the rewind did about `change`: `before` is the workspace at the line it went back to,
-    `worked` the workspace it found and `after` the one it left.
+    """What the rewind that left `receipt` did about `change`, as `judge` says."""
+
+    def is_named(changed: Sequence[str]) -> bool:
+        if change.is_named is not None:
+            return change.is_named(receipt)
+        return all(_names(receipt, path) for path in changed)
+
+    return judge(change, before, worked, after, is_named)
+
+
+def judge(
+    change: Change,
+    before: Looks,
+    worked: Looks,
+    after: Looks,
+    is_named: Callable[[Sequence[str]], bool],
+) -> Outcome:
+    """What a rewind did about `change`: `before` is the workspace at the point it went back to,
+    `worked` the workspace it found and `after` the one it left. `is_named` is asked whether the
+    rewind says that these changed paths, or the change when it has none, were not put back.
 
     Raises SessionFailed when the session did not make the change.
     """
-    changed = [path for path in _differ(before, worked) if _covers(change.paths, path)]
+    changed = [path for path in differ(before, worked) if covers(change.paths, path)]
     if change.paths and not changed:
         raise SessionFailed(f"the session did not do this: {change.what}")
-    is_left = not any(_covers(change.paths, path) for path in _differ(worked, after))
-    if change.is_named is not None:
-        is_named = change.is_named(receipt)
-    else:
-        files = [path for path in changed if not _is_told_by_its_files(path, changed)]
-        is_named = all(_names(receipt, path) for path in files)
+    is_left = not any(covers(change.paths, path) for path in differ(worked, after))
+    told = is_named([path for path in changed if not _is_told_by_its_files(path, changed)])
     match change.maker:
         case Maker.HALTER:
-            if changed and not any(_covers(change.paths, path) for path in _differ(before, after)):
+            if changed and not any(covers(change.paths, path) for path in differ(before, after)):
                 return Outcome.RESTORED
-            unrestored = Outcome.NAMED if is_named else Outcome.MISSED
+            unrestored = Outcome.NAMED if told else Outcome.MISSED
             return unrestored if is_left else Outcome.DAMAGED
         case Maker.USER:
-            kept = Outcome.NAMED if is_named else Outcome.KEPT
+            kept = Outcome.NAMED if told else Outcome.KEPT
             return kept if is_left else Outcome.DAMAGED
         case Maker.USER_NEAR_HALTER:
-            kept = Outcome.KEPT if is_named else Outcome.MISSED
+            kept = Outcome.KEPT if told else Outcome.MISSED
             return kept if is_left else Outcome.DAMAGED
 
 
-def _differ(one: Looks, other: Looks) -> list[str]:
+def differ(one: Looks, other: Looks) -> list[str]:
     """The paths that are not the same in both, in order."""
     return sorted(path for path in one.keys() | other.keys() if one.get(path) != other.get(path))
 
 
-def _covers(paths: Sequence[str], path: str) -> bool:
+def covers(paths: Sequence[str], path: str) -> bool:
+    """Whether `path` is one of `paths` or below one."""
     return any(path == covered or path.startswith(f"{covered}/") for covered in paths)
 
 
@@ -132,7 +147,7 @@ def _names(receipt: Mapping[str, Any], path: str) -> bool:
         *not_tracked["unreadable_files"],
         *not_tracked["nested_repositories"],
     )
-    return _covers(left_out, path)
+    return covers(left_out, path)
 
 
 class _RewoundSession:
@@ -247,7 +262,7 @@ def measure(halter: Path, folder: Path, files: int) -> SizeResult:
     again = look(session.workspace)
     made = changes()
     known = [path for change in made for path in change.paths]
-    moved = {*_differ(before, worked), *_differ(worked, after)}
+    moved = {*differ(before, worked), *differ(worked, after)}
     first_wait, later_waits = snapshot_waits(record)
     return SizeResult(
         files=files,
@@ -259,9 +274,9 @@ def measure(halter: Path, folder: Path, files: int) -> SizeResult:
         later_waits=tuple(later_waits),
         store_bytes=session.store_bytes(),
         rewind_seconds=seconds,
-        strays=tuple(sorted(path for path in moved if not _covers(known, path))),
-        not_undone=tuple(_differ(worked, undone)),
-        not_rewound_again=tuple(_differ(after, again)),
+        strays=tuple(sorted(path for path in moved if not covers(known, path))),
+        not_undone=tuple(differ(worked, undone)),
+        not_rewound_again=tuple(differ(after, again)),
     )
 
 
