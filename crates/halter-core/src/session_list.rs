@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
@@ -75,7 +75,7 @@ pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<Ses
         let Ok(record) = record_path(sessions_dir, session_id) else {
             continue;
         };
-        if !worked_in(&record, workspace) {
+        if workspace_of(&record).as_deref() != Some(workspace) {
             continue;
         }
         match summary(sessions_dir, session_id) {
@@ -88,17 +88,15 @@ pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<Ses
     Ok(list)
 }
 
-/// Whether the record at `path` says its session worked in `workspace`. Only the first line is
-/// read, whatever its format's version, so a folder full of other workspaces' long records is
-/// quick to go through.
-fn worked_in(path: &Path, workspace: &Path) -> bool {
+/// The workspace that the record at `path` says its session worked in, or none when its first
+/// line can't be read. Only that line is read, whatever its format's version, so a folder full
+/// of other workspaces' long records is quick to go through.
+pub(crate) fn workspace_of(path: &Path) -> Option<PathBuf> {
     let mut first_line = String::new();
-    let read = File::open(path).and_then(|file| BufReader::new(file).read_line(&mut first_line));
-    if read.is_err() {
-        return false;
-    }
-    serde_json::from_str::<serde_json::Value>(&first_line)
-        .is_ok_and(|line| line["workspace"].as_str().map(Path::new) == Some(workspace))
+    let file = File::open(path).ok()?;
+    BufReader::new(file).read_line(&mut first_line).ok()?;
+    let line: serde_json::Value = serde_json::from_str(&first_line).ok()?;
+    line["workspace"].as_str().map(PathBuf::from)
 }
 
 /// The session's summary, or none when it never had a prompt.
