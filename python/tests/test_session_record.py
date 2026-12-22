@@ -40,6 +40,27 @@ def test_the_made_up_record_gives_its_build_tokens_and_last_end_reason() -> None
     assert record.refused_calls == 0
 
 
+def test_a_branch_that_a_rewind_left_was_paid_for_and_its_commands_ran() -> None:
+    lines = read_lines_of(FIXTURE.with_name("rewound_record.jsonl"))
+    record = read_ok(FIXTURE.with_name("rewound_record.jsonl"))
+    halters_own = lines[-1]["session_totals"]
+    assert isinstance(halters_own, dict)
+    assert record.tokens == RecordTokens(
+        uncached_input=halters_own["usage"]["input_tokens"],
+        cached_input=halters_own["usage"]["cache_read_tokens"],
+        cache_write=halters_own["usage"]["cache_write_tokens"],
+        output=halters_own["usage"]["output_tokens"],
+    )
+    assert record.recorded_cost_usd == pytest.approx(halters_own["cost_usd"])
+    assert record.commands == ("sed -i 's/365/366/' src/dates.py README.md", "python -m pytest")
+
+
+def test_a_record_of_a_later_format_is_refused(tmp_path: Path) -> None:
+    lines = record_lines("2" * 40)
+    lines[0]["schema_version"] = 4
+    assert "its format is version 4" in str(read_record(write_record(tmp_path, lines)))
+
+
 def test_a_guard_message_is_counted_and_its_session_still_ends_as_completed() -> None:
     record = read_ok(FIXTURE.with_name("guard_record.jsonl"))
     assert record.guard_messages == 1

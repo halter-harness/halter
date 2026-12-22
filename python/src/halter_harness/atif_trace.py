@@ -4,6 +4,9 @@ ATIF refuses any field it doesn't define, so everything that is Halter's own tra
 `extra` data of the trace, a step, a tool call or a result. The session's boundary goes on the
 trace, and each question about a call, its review and its decision go on that call. The totals
 come from the record's last `prompt_ended` line, so they hold the failed model calls too.
+
+The steps are the conversation the session ended on. After a rewind the lines it left behind go
+in the trace's `extra` as they are, tokens included, so the totals can still be added up.
 """
 
 import json
@@ -24,6 +27,9 @@ from harbor.models.trajectories import (
 
 ATIF_VERSION = "ATIF-v1.7"
 TRACE_FILENAME = "trajectory.json"
+# The record formats this package reads. A newer one may hold lines that change what the others
+# mean, as a rewind does, so it is refused and never read as if it were one of these.
+RECORD_VERSIONS = (2, 3)
 
 
 class RecordNotTraceable(Exception):
@@ -33,19 +39,52 @@ class RecordNotTraceable(Exception):
 def trace_from_record(lines: list[dict[str, Any]]) -> dict[str, Any]:
     """Build the ATIF document for a session record's lines, checked by Harbor's own model.
 
-    Raises RecordNotTraceable when the first line is not the session's start, or when a tool's
-    result names a call no reply made.
+    Raises RecordNotTraceable when the first line is not the session's start, when a tool's
+    result names a call no reply made, or when the lines are no tree, as `active_path` says.
     """
     if not lines or lines[0].get("type") != "session_started":
         raise RecordNotTraceable("the record's first line is not session_started")
-    builder = _TraceBuilder(lines[0])
-    for line in lines[1:]:
+    path = active_path(lines)
+    on_path = {line["seq"] for line in path}
+    left = [line for line in lines if line["seq"] not in on_path]
+    # The session's totals count every branch, so they are read from the last line that has them
+    # and not from the last one on the path.
+    totals = [line["session_totals"] for line in lines if line["type"] == "prompt_ended"]
+    builder = _TraceBuilder(lines[0], left=left, totals=totals[-1] if totals else None)
+    for line in path[1:]:
         builder.add(line)
     return builder.finish().to_json_dict()
 
 
+def active_path(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The lines of the conversation a session is in now, from line 0 to its last line.
+
+    A record is a tree: each line names its parent, and a rewind of the conversation names the
+    line it went back to. The path is found by following the parents back from the last line, as
+    `active_path` does in the Rust core. `lines` are a whole record.
+
+    Raises RecordNotTraceable when a line is not at the place its `seq` names, or when a line on
+    the path has no parent before it.
+    """
+    for at, line in enumerate(lines):
+        if line.get("seq") != at:
+            raise RecordNotTraceable(f"line {at}: its seq is {line.get('seq')}")
+    path = lines[-1:]
+    while path and path[-1]["seq"] != 0:
+        line = path[-1]
+        parent = line.get("parent")
+        if not isinstance(parent, int) or not 0 <= parent < line["seq"]:
+            raise RecordNotTraceable(f"line {line['seq']}: its parent is {parent}")
+        path.append(lines[parent])
+    return path[::-1]
+
+
 def read_record(path: Path) -> list[dict[str, Any]]:
-    """Read a record's lines, dropping a last line cut short by a kill."""
+    """Read a record's lines, dropping a last line cut short by a kill.
+
+    Raises RecordNotTraceable when a line is not a JSON object, or when the session's first line
+    names a format this package does not know.
+    """
     lines: list[dict[str, Any]] = []
     # Each line is decoded on its own, since a kill can cut the last one inside a character.
     texts = path.read_bytes().splitlines()
@@ -60,6 +99,13 @@ def read_record(path: Path) -> list[dict[str, Any]]:
         if not isinstance(line, dict):
             raise RecordNotTraceable(f"{path}: line {number} is not a JSON object")
         lines.append(line)
+    if lines and lines[0].get("type") == "session_started":
+        version = lines[0].get("schema_version")
+        if version not in RECORD_VERSIONS:
+            known = " and ".join(map(str, RECORD_VERSIONS))
+            raise RecordNotTraceable(
+                f"{path}: its format is version {version}, and this package reads {known}"
+            )
     return lines
 
 
@@ -68,16 +114,18 @@ class _TraceBuilder:
     """The trace so far, built one record line at a time."""
 
     first: dict[str, Any]
+    # The lines of the branches that rewinds left, and the session's totals over every branch.
+    left: list[dict[str, Any]]
+    totals: dict[str, Any] | None
     steps: list[Step] = field(default_factory=list[Step])
-    # Halter's own notes waiting for the next step: clears, resumes and lines a later Halter
-    # adds. Failed and stopped model calls wait for the next reply instead.
+    # Halter's own notes waiting for the next step: clears, resumes, failed checkpoints and lines
+    # a later Halter adds. Failed and stopped model calls wait for the next reply instead.
     waiting: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     waiting_for_reply: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     request_sha256: str | None = None
     step_of_call: dict[str, Step] = field(default_factory=dict[str, Step])
     file_hashes: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     endings: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
-    totals: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         prompt = self.first["prompt"]
@@ -96,6 +144,8 @@ class _TraceBuilder:
         kind = line["type"]
         if kind in ("prompt_started", "user_message", "guard_message"):
             self._add_user(line)
+        elif kind == "rewound":
+            self._add_rewind(line)
         elif kind == "turn_started":
             self.request_sha256 = line["request_sha256"]
         elif kind == "assistant_message":
@@ -111,8 +161,8 @@ class _TraceBuilder:
         elif kind == "prompt_ended":
             self._add_ending(line)
         else:
-            # context_cleared, session_resumed and any line a later Halter adds go on the next
-            # step as they are.
+            # context_cleared, session_resumed, checkpoint_failed and any line a later Halter adds
+            # go on the next step as they are.
             self.waiting.append(_without_position(line))
 
     def finish(self) -> Trajectory:
@@ -128,6 +178,9 @@ class _TraceBuilder:
             extra["project_instructions"] = self.first["project_instructions"]
         if "boundary" in self.first:
             extra["boundary"] = self.first["boundary"]
+        if self.left:
+            # With their places in the record, which show where each branch began.
+            extra["left_by_rewinds"] = self.left
         if self.waiting or self.waiting_for_reply:
             left = self.waiting + self.waiting_for_reply
             extra["after_last_step"] = sorted(left, key=lambda line: line["ts"])
@@ -152,7 +205,6 @@ class _TraceBuilder:
             ending["calls_after_last_reply"] = self.waiting_for_reply
             self.waiting_for_reply = []
         self.endings.append(ending)
-        self.totals = line["session_totals"]
 
     def _add_user(self, line: dict[str, Any]) -> None:
         extra: dict[str, Any] = {"prompt": line["prompt"]}
@@ -168,6 +220,27 @@ class _TraceBuilder:
                 source="user",
                 message=line["text"],
                 extra=self._take_waiting(extra),
+            )
+        )
+
+    def _add_rewind(self, line: dict[str, Any]) -> None:
+        # The model reads what Halter told it about the rewind as a user's message. With nothing
+        # to tell, the rewind is a note on the next step.
+        if line["message"] is None:
+            self.waiting.append(_without_position(line))
+            return
+        rewind = {
+            key: value
+            for key, value in _without_position(line).items()
+            if key not in ("type", "ts", "message")
+        }
+        self.steps.append(
+            Step(
+                step_id=len(self.steps) + 1,
+                timestamp=line["ts"],
+                source="user",
+                message=line["message"],
+                extra=self._take_waiting({"rewind": rewind}),
             )
         )
 
