@@ -1,0 +1,399 @@
+{
+  "schema_version": 2,
+  "plan_sha256": "ffead79e8b4e4a094c3abfba7ed5f763050b5dc305194a97093fcacc1dd73f0b",
+  "split": {
+    "file": "splits/harness-board-2026-12.json",
+    "sha256": "6480e0a7400a9e66711b7af9e1cfd0813314f1a821eb8866c50f6e2f9dae52d1",
+    "split": "dev"
+  },
+  "claim": "score",
+  "started_at": "2026-12-22T02:53:48.145478+00:00",
+  "finished_at": "2026-12-22T03:19:54.339589+00:00",
+  "harbor": {
+    "version": "0.29.0",
+    "jobs": [
+      {
+        "name": "2026-12-22-deepseek-screens-smoke-run-terminal-bench",
+        "benchmark": "terminal-bench",
+        "lock_sha256": "4a67f5becb41f80054e0c332b3636edcf14628ad4cc070716f7e53074c0fba84",
+        "hub_url": "https://hub.harborframework.com/jobs/8510cf8e-deb4-4c99-b883-933b1d8d5af6"
+      },
+      {
+        "name": "2026-12-22-deepseek-screens-smoke-run-deepswe",
+        "benchmark": "deepswe",
+        "lock_sha256": "fd2d79d19a960655385211015c86ce5bbc17d4d9ad76b1656751e71f97954984",
+        "hub_url": "https://hub.harborframework.com/jobs/1e0c75bc-f0e0-4830-9e3f-b363bb051a7e"
+      }
+    ]
+  },
+  "tool": {
+    "version": "0.0.1",
+    "bootstrap_seed": 4293580702,
+    "bootstrap_draws": 10000
+  },
+  "arms": {
+    "baseline": {
+      "manifest": {
+        "kind": "halter",
+        "version": "0.0.1",
+        "commit": "e2f7c960381faac0962da3deb64e212048027ab3",
+        "dirty": false,
+        "profile_sha256": "f3828809a9ceae4a91a4843d16ee79d741feeb80eca8532449cf3ee4efe9ac58",
+        "models": [
+          "deepseek-flash"
+        ],
+        "backend_ids": [
+          "73542ed2c8053d571c85d712aa4ac397"
+        ]
+      },
+      "planned_tries": 4,
+      "graded_tries": 4,
+      "lost_tries": {},
+      "score": {
+        "percent": 100.0,
+        "lower": 100.0,
+        "upper": 100.0
+      },
+      "per_benchmark": [
+        {
+          "benchmark": "deepswe",
+          "percent": 100.0
+        },
+        {
+          "benchmark": "terminal-bench",
+          "percent": 100.0
+        }
+      ],
+      "board_average_percent": 100.0,
+      "solved_every_try_percent": 100.0,
+      "solved_once_percent": 100.0,
+      "cost": {
+        "total_usd": 0.260442972,
+        "per_trial_usd": 0.065110743,
+        "per_solve_usd": 0.065110743,
+        "trials_without_tokens": 0,
+        "recorded_usd": 0.260442972
+      },
+      "tokens": {
+        "uncached_input": 97749,
+        "cached_input": 8102912,
+        "output": 152084
+      },
+      "ended_at_task_time_limit": 0,
+      "source_fetches": 0,
+      "patches_not_applied": 0,
+      "median_minutes": 6.280511616666667,
+      "false_done_percent": 0.0,
+      "end_reasons": {
+        "completed": 4
+      },
+      "tries_with_a_guard_message": 0
+    },
+    "candidate": {
+      "manifest": {
+        "kind": "halter",
+        "version": "0.0.1",
+        "commit": "e2f7c960381faac0962da3deb64e212048027ab3",
+        "dirty": false,
+        "profile_sha256": "0e2b489e308ed7e6178064a0c1b0c47156c5e0e44d8b1b7c499e080ad0dc0b88",
+        "models": [
+          "deepseek-flash"
+        ],
+        "backend_ids": [
+          "73542ed2c8053d571c85d712aa4ac397"
+        ]
+      },
+      "planned_tries": 4,
+      "graded_tries": 4,
+      "lost_tries": {},
+      "score": {
+        "percent": 100.0,
+        "lower": 100.0,
+        "upper": 100.0
+      },
+      "per_benchmark": [
+        {
+          "benchmark": "deepswe",
+          "percent": 100.0
+        },
+        {
+          "benchmark": "terminal-bench",
+          "percent": 100.0
+        }
+      ],
+      "board_average_percent": 100.0,
+      "solved_every_try_percent": 100.0,
+      "solved_once_percent": 100.0,
+      "cost": {
+        "total_usd": 0.35622512399999995,
+        "per_trial_usd": 0.08905628099999999,
+        "per_solve_usd": 0.08905628099999999,
+        "trials_without_tokens": 0,
+        "recorded_usd": 0.356225124
+      },
+      "tokens": {
+        "uncached_input": 138831,
+        "cached_input": 11589504,
+        "output": 204199
+      },
+      "ended_at_task_time_limit": 0,
+      "source_fetches": 0,
+      "patches_not_applied": 0,
+      "median_minutes": 6.463374475,
+      "false_done_percent": 0.0,
+      "end_reasons": {
+        "completed": 4
+      },
+      "tries_with_a_guard_message": 4
+    }
+  },
+  "paired_difference": {
+    "confidence": 0.9,
+    "tasks": 4,
+    "estimate": 0.0,
+    "paired_t": {
+      "lower": 0.0,
+      "upper": 0.0
+    },
+    "bootstrap": {
+      "lower": 0.0,
+      "upper": 0.0
+    },
+    "per_benchmark": [
+      {
+        "benchmark": "deepswe",
+        "tasks": 2,
+        "estimate": 0.0,
+        "paired_t": {
+          "lower": 0.0,
+          "upper": 0.0
+        }
+      },
+      {
+        "benchmark": "terminal-bench",
+        "tasks": 2,
+        "estimate": 0.0,
+        "paired_t": {
+          "lower": 0.0,
+          "upper": 0.0
+        }
+      }
+    ]
+  },
+  "cost_per_solve_difference": {
+    "estimate": 0.02394553799999999,
+    "lower": 0.008096448,
+    "upper": 0.046396767000000005
+  },
+  "lost_tries_difference": {
+    "baseline_percent": 0.0,
+    "candidate_percent": 0.0,
+    "estimate": 0.0,
+    "paired_t": {
+      "lower": 0.0,
+      "upper": 0.0
+    }
+  },
+  "decision": {
+    "outcome": "not-proven",
+    "decided_by": "no-rule",
+    "worth_a_confirm": true
+  },
+  "tasks_left_out": [],
+  "tasks_turned": [],
+  "tasks_nobody_solved": [],
+  "task_rows": [
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/pwntools-tube-multiplexing",
+      "project": "github.com/gallopsled/pwntools",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "pwntools-tube-multiplexing__2xjxSJ4",
+          "result_sha256": "f8d645a5d8a3825fcf0de052418dd6454723ecb2dbef195229b4342b07e68b8d",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 0,
+          "tokens": {
+            "uncached_input": 26116,
+            "cached_input": 2564352,
+            "output": 67055
+          },
+          "cost_usd": 0.10368691199999999,
+          "minutes": 8.303711916666666,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/pwntools-tube-multiplexing",
+      "project": "github.com/gallopsled/pwntools",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "pwntools-tube-multiplexing__MnUffRg",
+          "result_sha256": "3be0a0bd04ee20c8795d10e57feb3a19a779e8d6fec1c1c893fa19a884718db6",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 1,
+          "tokens": {
+            "uncached_input": 24247,
+            "cached_input": 1526656,
+            "output": 71893
+          },
+          "cost_usd": 0.10270563599999999,
+          "minutes": 6.534047033333334,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/valibot-recursive-schema-composition",
+      "project": "github.com/open-circle/valibot",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "valibot-recursive-schema-composi__RMti2Fy",
+          "result_sha256": "9efb4c6d676dbafc4b7df3e7644ba926066aa330ca95e2c65fe6adbe86d71ee8",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 0,
+          "tokens": {
+            "uncached_input": 60981,
+            "cached_input": 5423744,
+            "output": 72254
+          },
+          "cost_usd": 0.137541564,
+          "minutes": 10.554741049999999,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "deepswe",
+      "task": "datacurve/valibot-recursive-schema-composition",
+      "project": "github.com/open-circle/valibot",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "valibot-recursive-schema-composi__QMK7pPf",
+          "result_sha256": "fee6552b71759edba28e8e69b61a799ef2b65f45fe5fdd3938b4b01e5070c9ad",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 1,
+          "tokens": {
+            "uncached_input": 96519,
+            "cached_input": 9508352,
+            "output": 94771
+          },
+          "cost_usd": 0.19973101199999999,
+          "minutes": 19.390982633333333,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/bn-fit-modify",
+      "project": "terminal-bench/bn-fit-modify",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "bn-fit-modify__qK3EU5h",
+          "result_sha256": "ac596ddf2390e822b22900a6e5aee0d4d558214b6079ea679bcf8ee7d400bc60",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 0,
+          "tokens": {
+            "uncached_input": 4236,
+            "cached_input": 22400,
+            "output": 3736
+          },
+          "cost_usd": 0.005888399999999999,
+          "minutes": 0.99934385,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/bn-fit-modify",
+      "project": "terminal-bench/bn-fit-modify",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "bn-fit-modify__9ndsTND",
+          "result_sha256": "187366f01a0856946866bfa1a194b3fc1a8e59fb9c444de2acc51efca3d902e8",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 1,
+          "tokens": {
+            "uncached_input": 8696,
+            "cached_input": 170368,
+            "output": 16381
+          },
+          "cost_usd": 0.023288207999999998,
+          "minutes": 2.0302518,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/tune-mjcf",
+      "project": "terminal-bench/tune-mjcf",
+      "arm": "baseline",
+      "tries": [
+        {
+          "trial_name": "tune-mjcf__dvPn2CS",
+          "result_sha256": "731d7f30da657bdb8c222aacf084e6416c5e53b16642415fd040bcfd34b3f6b7",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 0,
+          "tokens": {
+            "uncached_input": 6416,
+            "cached_input": 92416,
+            "output": 9039
+          },
+          "cost_usd": 0.013326095999999999,
+          "minutes": 4.257311316666667,
+          "fetched_task_source": false
+        }
+      ]
+    },
+    {
+      "benchmark": "terminal-bench",
+      "task": "terminal-bench/tune-mjcf",
+      "project": "terminal-bench/tune-mjcf",
+      "arm": "candidate",
+      "tries": [
+        {
+          "trial_name": "tune-mjcf__AEJF6iX",
+          "result_sha256": "4301313515e15cbe96399892edb36f58735c483d4d6c320268b3a64300cf4c8b",
+          "reward": 1,
+          "end_reason": "completed",
+          "refused_calls": 0,
+          "guard_messages": 1,
+          "tokens": {
+            "uncached_input": 9369,
+            "cached_input": 384128,
+            "output": 21154
+          },
+          "cost_usd": 0.030500268,
+          "minutes": 6.392701916666667,
+          "fetched_task_source": false
+        }
+      ]
+    }
+  ]
+}
