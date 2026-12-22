@@ -2,6 +2,7 @@
 //! git does not keep, and where the user's own repository stood.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,19 @@ pub struct SnapshotNote {
     pub modes: FileModes,
     /// Where the user's repository stood, or none when the workspace lies in none.
     pub repository: Option<RepositoryState>,
+}
+
+impl SnapshotNote {
+    /// Whether the snapshot may leave out a path it does not hold, so that the path being
+    /// missing from it says nothing.
+    pub fn may_leave_out(&self, path: &WorkspacePath) -> bool {
+        let named = |path: &WorkspacePath| {
+            let found = self.left_out.binary_search_by(|entry| entry.path.cmp(path));
+            found.is_ok()
+        };
+        self.unnamed > 0
+            || iter::successors(Some(path.clone()), WorkspacePath::folder).any(|path| named(&path))
+    }
 }
 
 /// One path a snapshot does not cover.

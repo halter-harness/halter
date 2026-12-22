@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoint_store::object_reader::is_object_id;
 use crate::checkpoint_store::user_repository::{git_folders, repository_top};
 use crate::sha256::{hex, sha256_hex};
 
@@ -44,7 +45,7 @@ pub(crate) fn repository_state(workspace: &Path) -> Option<RepositoryState> {
             let branch = name.strip_prefix("refs/heads/").unwrap_or(name);
             (Some(branch.to_owned()), commit)
         }
-        None => (None, Some(head).filter(|head| is_commit(head))),
+        None => (None, Some(head).filter(|head| is_object_id(head))),
     };
     let listed: Vec<String> = references
         .iter()
@@ -87,7 +88,9 @@ fn references_in(shared: &Path) -> BTreeMap<String, String> {
         }
     }
     for file in files {
-        if let Some(commit) = read_short(&shared.join(&file)).filter(|text| is_commit(text)) {
+        // A link in the reference's place can lead to any file, whose text must not end up in a
+        // snapshot's note.
+        if let Some(commit) = read_short(&shared.join(&file)).filter(|text| is_object_id(text)) {
             references.insert(file.to_string_lossy().into_owned(), commit);
         }
     }
@@ -97,12 +100,6 @@ fn references_in(shared: &Path) -> BTreeMap<String, String> {
 /// Whether a reference is one the user made, and not a copy of another repository's.
 fn is_the_users(name: &str) -> bool {
     name.starts_with("refs/heads/") || name.starts_with("refs/tags/") || name == "refs/stash"
-}
-
-/// Whether `text` is a commit's id. A link in the reference's place can lead to any file, whose
-/// text must not end up in a snapshot's note.
-fn is_commit(text: &str) -> bool {
-    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The first bytes of a short text file, trimmed. None when it is not a file that holds text.

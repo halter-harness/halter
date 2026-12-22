@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::entry_process::EntryProcess;
@@ -137,20 +137,9 @@ impl SandboxedRestore {
     }
 
     async fn why_it_ended(&mut self) -> String {
-        // Once it has been waited for, its number can belong to another process.
-        if self.process.child.id().is_some() {
-            self.process.group.kill();
-        }
-        let mut said = Vec::new();
-        if let Some(mut errors) = self.process.child.stderr.take() {
-            // What was read before a failure is still worth showing.
-            let _ = errors.read_to_end(&mut said).await;
-        }
+        let why = self.process.why_it_ended().await;
         self.end().await;
-        match String::from_utf8_lossy(&said).trim() {
-            "" => "the sandbox ended before the restore was done".to_owned(),
-            said => said.to_owned(),
-        }
+        why
     }
 
     /// Waits for the sandbox, which has given its last answer or was killed, and cleans up after

@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::difference::{SnapshotPair, compare};
 use crate::checkpoint_store::git_program::usable_version;
+use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure, take_snapshot};
 use crate::checkpoint_store::sorting::SnapshotLimits;
 use crate::checkpoint_store::store_folder::prepare_store;
@@ -48,6 +50,31 @@ pub enum StoreJob {
         /// How much the store takes.
         limits: SnapshotLimits,
     },
+    /// Compares each pair of snapshots. The answer is a list of
+    /// [`PathChange`](super::difference::PathChange)s for each pair, or none for one of which
+    /// the store no longer has both snapshots, or a [`CheckpointFailure`].
+    Compare {
+        /// The pairs.
+        pairs: Vec<SnapshotPair>,
+    },
+    /// Reads stored contents by their ids. For each there is a [`ContentsLine`], with the
+    /// contents themselves after it. There is no other answer.
+    Read {
+        /// The ids, in the order the contents are wanted.
+        contents: Vec<String>,
+    },
+}
+
+/// The line before each of the contents that a [`StoreJob::Read`] gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentsLine {
+    /// They are the next bytes, this many of them.
+    Bytes(usize),
+    /// The store no longer has them.
+    Missing,
+    /// The store cannot be read. Nothing follows.
+    Failed(CheckpointFailure),
 }
 
 /// One line that the process writes to its standard output.
@@ -81,10 +108,44 @@ pub async fn serve_job(
             let answer = snapshot(paths, clock, &session, &limits, output).await;
             write_line(output, &JobLine::Answer(answer))
         }
+        StoreJob::Compare { pairs } => {
+            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            write_line(output, &JobLine::Answer(compare(&git, &pairs)))
+        }
+        StoreJob::Read { contents } => {
+            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            write_contents(&git, &contents, output)
+        }
     }
 }
 
-fn write_line<A: Serialize>(output: &mut impl Write, line: &JobLine<A>) -> Result<(), String> {
+/// Writes each of the stored `contents` after its line, up to the first that cannot be read.
+fn write_contents(
+    git: &StoreGit,
+    contents: &[String],
+    output: &mut impl Write,
+) -> Result<(), String> {
+    let mut reader = match ObjectReader::start(git) {
+        Ok(reader) => reader,
+        Err(failure) => return write_line(output, &ContentsLine::Failed(failure)),
+    };
+    for id in contents {
+        match reader.read(id) {
+            Ok(Some(bytes)) => {
+                write_line(output, &ContentsLine::Bytes(bytes.len()))?;
+                output
+                    .write_all(&bytes)
+                    .and_then(|()| output.flush())
+                    .map_err(|error| format!("the contents cannot be written: {error}"))?;
+            }
+            Ok(None) => write_line(output, &ContentsLine::Missing)?,
+            Err(failure) => return write_line(output, &ContentsLine::Failed(failure)),
+        }
+    }
+    Ok(())
+}
+
+fn write_line(output: &mut impl Write, line: &impl Serialize) -> Result<(), String> {
     serde_json::to_writer(&mut *output, line)
         .map_err(std::io::Error::from)
         .and_then(|()| output.write_all(b"\n"))
