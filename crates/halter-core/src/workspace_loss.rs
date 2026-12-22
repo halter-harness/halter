@@ -9,40 +9,29 @@ use crate::approval::{Effect, Finding};
 use crate::command_walk::walk_command;
 use crate::destructive_list::GIT;
 use crate::gate::shown_words;
-use crate::session::Shown;
 use crate::shell_invocation::{CallInput, ShellScript, shell_script};
 use crate::tool_arguments::{
     BOTH_READINGS, ValueOptions, first_positional, long_name, option_values, positionals,
 };
 use crate::wrapper_command::{Word, program_name};
 
-/// The first call in `command` that would delete or overwrite files of `workspace` for good.
+/// Every call in `command` that would delete or overwrite files of `workspace` for good. An answer
+/// to a question that named only one of them would let the others run unseen.
 ///
 /// A call whose folders are all written out and lie elsewhere does not count. A folder the gate
 /// can't read, or a relative one, may lie in the workspace, so it counts.
-pub(crate) fn workspace_loss(command: &str, workspace: &Path) -> Option<Finding> {
-    let walk = walk_command(command);
-    let lossy = walk
-        .calls
-        .iter()
-        .find(|call| loses_files(&call.words, workspace))?;
-    Some(Finding::Listed {
-        effect: Effect::WorkspaceLoss,
-        words: shown_words(&lossy.words),
-    })
-}
-
-/// Whether the question behind an answer said that files of the workspace would be lost.
-pub(crate) fn tells_of_loss(shown: &Shown) -> bool {
-    shown.findings.iter().any(|finding| {
-        matches!(
-            finding,
-            Finding::Listed {
-                effect: Effect::WorkspaceLoss,
-                ..
-            }
-        )
-    })
+pub(crate) fn workspace_losses(command: &str, workspace: &Path) -> Vec<Finding> {
+    let mut losses = Vec::new();
+    for call in walk_command(command).calls {
+        let loss = Finding::Listed {
+            effect: Effect::WorkspaceLoss,
+            words: shown_words(&call.words),
+        };
+        if loses_files(&call.words, workspace) && !losses.contains(&loss) {
+            losses.push(loss);
+        }
+    }
+    losses
 }
 
 fn loses_files(words: &[Word], workspace: &Path) -> bool {
@@ -248,14 +237,16 @@ fn without_dots(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn found(command: &str) -> Option<Vec<String>> {
-        workspace_loss(command, Path::new("/home/dev/shop")).map(|finding| match finding {
+    fn found(command: &str) -> Vec<String> {
+        let losses = workspace_losses(command, Path::new("/home/dev/shop"));
+        let words = losses.into_iter().map(|finding| match finding {
             Finding::Listed {
                 effect: Effect::WorkspaceLoss,
                 words,
-            } => words,
+            } => words.join(" "),
             other => unreachable!("{other:?}"),
-        })
+        });
+        words.collect()
     }
 
     #[test]
@@ -304,7 +295,7 @@ mod tests {
             "git restore src/dates.py",
             "git restore --staged --worktree src/dates.py",
         ] {
-            assert!(found(command).is_some(), "{command}");
+            assert!(!found(command).is_empty(), "{command}");
         }
     }
 
@@ -341,15 +332,15 @@ mod tests {
             "git status",
             "ls -r",
         ] {
-            assert_eq!(found(command), None, "{command}");
+            assert_eq!(found(command), [""; 0], "{command}");
         }
     }
 
     #[test]
-    fn the_finding_names_the_words_of_the_call_that_loses_files() {
+    fn every_call_that_loses_files_is_named_once_with_its_words() {
         assert_eq!(
-            found("make && rm -rf dist \"$x\""),
-            Some(["rm", "-rf", "dist", "…"].map(str::to_owned).to_vec())
+            found("make && rm -rf dist \"$x\"; rm -rf src; ls; rm -rf src"),
+            ["rm -rf dist …", "rm -rf src"]
         );
     }
 
@@ -362,7 +353,7 @@ mod tests {
         std::fs::write(folder.join("shop/src/dates.py"), "").unwrap();
         let workspace = folder.join("shop").canonicalize().unwrap();
         let link = folder.join("link");
-        let finds = |command: &str| workspace_loss(command, &workspace).is_some();
+        let finds = |command: &str| !workspace_losses(command, &workspace).is_empty();
 
         assert!(finds("git checkout src/dates.py"));
         assert!(finds("git checkout --theirs src/dates.py"));

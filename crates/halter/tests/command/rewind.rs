@@ -327,6 +327,30 @@ fn the_model_is_told_what_no_checkpoint_holds_when_only_the_conversation_goes_ba
     );
 }
 
+#[test]
+fn a_rewind_with_no_call_to_take_back_names_nothing_no_checkpoint_holds() {
+    let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let workspace = scratch.workspace();
+    fs::write(workspace.join(".gitignore"), "build/\n").expect("the file is written");
+    fs::create_dir(workspace.join("build")).expect("the folder is made");
+    fs::write(workspace.join("build/out"), "").expect("the file is written");
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+
+    let said = rewound(&scratch, &["--to", &before_prompt(&scratch, 2)]);
+
+    assert_eq!(
+        said,
+        "rewound to before prompt 2 · files and conversation\n"
+    );
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert!(
+        matches!(last.entry, Entry::Rewound { message: None, .. }),
+        "{last:?}"
+    );
+}
+
 /// What the model is told after the last rewind.
 fn last_message(scratch: &Scratch) -> String {
     let message = scratch
@@ -346,8 +370,16 @@ fn the_list_names_every_prompt_with_its_line() {
     let server = ModelServer::start(two_prompts());
     let scratch = worked(&server, &["--sandbox", "outside"]);
 
-    let listed = rewound(&scratch, &["--list"]);
+    let ended = rewind(&scratch, &["--list"]);
 
+    assert_eq!(
+        last_error_line(&ended),
+        format!(
+            "halter: session {} can go back to 2 lines",
+            scratch.session_id()
+        )
+    );
+    let listed = String::from_utf8(ended.stdout).expect("the output is text");
     let rows: Vec<&str> = listed.lines().collect();
     assert_eq!(rows.len(), 2, "{listed}");
     let second = before_prompt(&scratch, 2);
@@ -541,8 +573,8 @@ fn a_prompt_that_waits_for_a_decision_ends_before_the_session_goes_back() {
 #[test]
 fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
     const TOKEN: &str = "made-up-ci-token-0123456789";
-    let make = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
-    let server = ModelServer::start(vec![tool_call("call_1", "shell", &make), text("Done.")]);
+    let input = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
+    let server = ModelServer::start(vec![tool_call("call_1", "shell", &input), text("Done.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
     let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
     let with_token = |mut command: Command| {

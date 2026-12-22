@@ -79,7 +79,7 @@ pub fn untouched_text(reason: &FilesUntouched) -> String {
 /// The session that is rewound.
 #[derive(Clone, Copy)]
 pub(crate) struct RewoundSession<'a> {
-    /// Its whole record up to where the rewind begins.
+    /// Its whole record.
     pub(crate) lines: &'a [Line],
     pub(crate) id: &'a str,
     pub(crate) sessions_dir: &'a Path,
@@ -367,6 +367,7 @@ mod tests {
                     (path, LeftAloneReason::ChangedOutsideHalter)
                 })
                 .collect(),
+            calls_without_checkpoint: 3,
             ..RewindPlan::default()
         };
         let restored = (0..501).rev().map(|number| {
@@ -384,5 +385,6 @@ mod tests {
         assert_eq!(restored, named.iter().collect::<Vec<_>>());
         assert_eq!(left, named.iter().collect::<Vec<_>>());
         assert_eq!((receipt.more_restored, receipt.more_left_alone), (1, 2));
+        assert_eq!(receipt.calls_without_checkpoint, 3);
     }
 }
