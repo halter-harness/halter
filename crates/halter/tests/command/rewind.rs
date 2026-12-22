@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output};
 
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::receipt::{FilesUntouched, RewindKind};
@@ -107,7 +107,21 @@ fn has(files: &BTreeMap<String, String>, path: &str) -> Option<String> {
     files.get(path).cloned()
 }
 
-fn rewind_goes_back_and_is_undone(flags: &[&str]) {
+/// What each row of a receipt after the files ends with, for commands that ran in the sandbox.
+const SANDBOX_FOLDERS: &str = "/  is outside the workspace";
+
+/// The same for commands that ran with no sandbox.
+const NO_SANDBOX: &str = "commands ran with no sandbox, so what they reached is not known";
+
+/// Checks that `said` is `files` and then only rows that end with `outside`.
+fn assert_receipt(said: &str, files: &str, outside: &str) {
+    let rest = said.strip_prefix(files);
+    let rest = rest.unwrap_or_else(|| panic!("{said}\ndoes not begin with\n{files}"));
+    assert!(!rest.is_empty(), "{said}");
+    assert!(rest.lines().all(|row| row.ends_with(outside)), "{said}");
+}
+
+fn rewind_goes_back_and_is_undone(flags: &[&str], outside: &str) {
     let server = ModelServer::start(two_prompts());
     let scratch = worked(&server, flags);
     let worked = files(&scratch);
@@ -115,15 +129,16 @@ fn rewind_goes_back_and_is_undone(flags: &[&str]) {
 
     let said = rewound(&scratch, &["--to", &target]);
 
-    assert_eq!(
-        said,
+    assert_receipt(
+        &said,
         "rewound to before prompt 2 · files and conversation\n\
          restored     3 files\n\
          \x20            kept.txt          contents put back\n\
          \x20            out/deep/new.txt  removed, created since\n\
          \x20            src/dates.py      brought back\n\
          left alone   1 file changed outside Halter\n\
-         \x20            shared.txt\n"
+         \x20            shared.txt\n",
+        outside,
     );
     let back = files(&scratch);
     assert_eq!(has(&back, "kept.txt").as_deref(), Some("one\n"));
@@ -146,18 +161,20 @@ fn rewind_goes_back_and_is_undone(flags: &[&str]) {
         listed.contains("undoes the rewind of files and conversation"),
         "{listed}"
     );
-    rewound(&scratch, &["--to", &left]);
+    let said = rewound(&scratch, &["--to", &left]);
     assert_eq!(files(&scratch), worked);
+    // No call ran after that line, so there is nothing to say of any.
+    assert!(!said.contains(outside), "{said}");
 }
 
 #[test]
 fn a_rewind_goes_back_and_can_be_undone_in_the_sandbox() {
-    rewind_goes_back_and_is_undone(&[]);
+    rewind_goes_back_and_is_undone(&[], SANDBOX_FOLDERS);
 }
 
 #[test]
 fn a_rewind_goes_back_and_can_be_undone_with_no_sandbox() {
-    rewind_goes_back_and_is_undone(&["--sandbox", "outside"]);
+    rewind_goes_back_and_is_undone(&["--sandbox", "outside"], NO_SANDBOX);
 }
 
 #[test]
@@ -177,6 +194,8 @@ fn the_next_prompt_follows_the_line_the_session_went_back_to() {
     assert!(last.contains("Wrote both."), "{last}");
     assert!(last.contains("Another way."), "{last}");
     assert!(!last.contains("Second prompt."), "{last}");
+    let told = "they could not be put back: \\\"shared.txt\\\"";
+    assert!(last.contains(told), "{last}");
     let numbers: Vec<u32> = prompts(&scratch.lines());
     assert_eq!(numbers, [1, 2, 3]);
 }
@@ -201,15 +220,16 @@ fn a_preview_says_what_would_be_done_and_changes_nothing() {
         &["--to", &before_prompt(&scratch, 2), "--preview"],
     );
 
-    assert_eq!(
-        said,
+    assert_receipt(
+        &said,
         "rewind to before prompt 2 · files and conversation\n\
          restore      3 files\n\
          \x20            kept.txt          contents will be put back\n\
          \x20            out/deep/new.txt  created since, will be removed\n\
          \x20            src/dates.py      deleted since, comes back\n\
          leave alone  1 file changed outside Halter\n\
-         \x20            shared.txt\n"
+         \x20            shared.txt\n",
+        SANDBOX_FOLDERS,
     );
     assert_eq!(files(&scratch), before);
     assert_eq!(scratch.record(), record);
@@ -223,8 +243,22 @@ fn a_rewind_takes_back_the_files_or_the_conversation_alone() {
     let target = before_prompt(&scratch, 2);
 
     let said = rewound(&scratch, &["--to", &target, "--conversation"]);
-    assert_eq!(said, "rewound to before prompt 2 · conversation only\n");
+    assert_receipt(
+        &said,
+        "rewound to before prompt 2 · conversation only\n",
+        NO_SANDBOX,
+    );
     assert_eq!(files(&scratch), worked);
+    assert_eq!(
+        last_message(&scratch),
+        "The user took this session back to this point. The conversation that came after it is \
+         gone, but the files were not put back.\n\n\
+         Halter changed these files after this point, and they still hold those changes: \
+         \"kept.txt\", \"out/deep/new.txt\", \"shared.txt\", \"src/dates.py\"\n\n\
+         1 command ran after this point with no sandbox, so what was done outside the workspace \
+         isn't known.\n\n\
+         Look at a file again before you rely on what this conversation says about it."
+    );
     let last = scratch.lines().pop().expect("the record has lines");
     assert_eq!(last.parent.map(|line| line.to_string()), Some(target));
 
@@ -236,6 +270,99 @@ fn a_rewind_takes_back_the_files_or_the_conversation_alone() {
     assert_eq!(has(&back, "src/dates.py").as_deref(), Some(DATES));
     let last = scratch.lines().pop().expect("the record has lines");
     assert_eq!(last.parent, last.seq.checked_sub(1));
+    let message = last_message(&scratch);
+    assert!(
+        message.contains("These files were put back: \"kept.txt\", "),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_model_is_told_nothing_when_all_is_as_the_conversation_says() {
+    let command = |id: &str, command: &str| tool_call(id, "shell", &json!({"command": command}));
+    let server = ModelServer::start(vec![
+        text("Hello."),
+        command("call_1", "echo new > new.txt"),
+        text("Wrote it."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+
+    let said = rewound(&scratch, &["--to", &before_prompt(&scratch, 2)]);
+
+    // The user hears of the folders in Halter's home that the command could write to.
+    assert_receipt(
+        &said,
+        "rewound to before prompt 2 · files and conversation\n\
+         restored     1 file\n\
+         \x20            new.txt  removed, created since\n",
+        SANDBOX_FOLDERS,
+    );
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert!(
+        matches!(last.entry, Entry::Rewound { message: None, .. }),
+        "{last:?}"
+    );
+}
+
+#[test]
+fn the_model_is_told_what_no_checkpoint_holds_when_only_the_conversation_goes_back() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let workspace = scratch.workspace();
+    fs::write(workspace.join(".gitignore"), "build/\n").expect("the file is written");
+    fs::create_dir(workspace.join("build")).expect("the folder is made");
+    fs::write(workspace.join("build/out"), "").expect("the file is written");
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+
+    let target = before_prompt(&scratch, 2);
+    rewound(&scratch, &["--to", &target, "--conversation"]);
+
+    let message = last_message(&scratch);
+    assert!(
+        message.contains("No checkpoint holds these, so they may have changed: \"build\"\n"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_rewind_with_no_call_to_take_back_names_nothing_no_checkpoint_holds() {
+    let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let workspace = scratch.workspace();
+    fs::write(workspace.join(".gitignore"), "build/\n").expect("the file is written");
+    fs::create_dir(workspace.join("build")).expect("the folder is made");
+    fs::write(workspace.join("build/out"), "").expect("the file is written");
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+
+    let said = rewound(&scratch, &["--to", &before_prompt(&scratch, 2)]);
+
+    assert_eq!(
+        said,
+        "rewound to before prompt 2 · files and conversation\n"
+    );
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert!(
+        matches!(last.entry, Entry::Rewound { message: None, .. }),
+        "{last:?}"
+    );
+}
+
+/// What the model is told after the last rewind.
+fn last_message(scratch: &Scratch) -> String {
+    let message = scratch
+        .lines()
+        .into_iter()
+        .rev()
+        .find_map(|line| match line.entry {
+            Entry::Rewound { message, .. } => Some(message),
+            _ => None,
+        });
+    let message = message.expect("the session was rewound");
+    message.expect("there is something to tell")
 }
 
 #[test]
@@ -323,10 +450,16 @@ fn without_checkpoints_only_the_conversation_goes_back() {
     );
     let said = rewound(&scratch, &["--to", &target]);
 
-    assert_eq!(
-        said,
+    assert_receipt(
+        &said,
         "rewound to before prompt 2 · files and conversation\n\
-         files        no file was touched: the session takes no checkpoints\n"
+         files        no file was touched: the session takes no checkpoints\n",
+        NO_SANDBOX,
+    );
+    let message = last_message(&scratch);
+    assert!(
+        message.contains("1 call ran after this point without a checkpoint, so"),
+        "{message}"
     );
     assert_eq!(files(&scratch), worked);
     let kinds: Vec<RewindKind> = scratch
@@ -383,6 +516,8 @@ fn a_cut_off_rewind_that_cannot_be_finished_says_so_and_can_be_undone() {
     assert_eq!(receipt.files_unfinished, Some(FilesUntouched::SnapshotGone));
     assert_eq!(receipt.files_untouched, None);
     assert!(workspace_after.is_some());
+    let message = last_message(&scratch);
+    assert!(message.contains("could not finish"), "{message}");
 }
 
 #[test]
@@ -433,4 +568,120 @@ fn a_prompt_that_waits_for_a_decision_ends_before_the_session_goes_back() {
     assert!(matches!(last.entry, Entry::Rewound { .. }), "{last:?}");
     lines.pop();
     assert_eq!(end_of(&lines), EndReason::Cancelled);
+}
+
+#[test]
+fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
+    // A path is shown with the backslash escaped, so the name is not the value's own text.
+    const TOKEN: &str = "made-up\\ci-token-0123456789";
+    const END: &str = "ci-token-0123456789";
+    let input = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
+    let server = ModelServer::start(vec![tool_call("call_1", "shell", &input), text("Done.")]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
+    let with_token = |mut command: Command| {
+        command.env("CI_TOKEN", TOKEN);
+        let ended = output(command);
+        assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+        String::from_utf8(ended.stdout).expect("the output is text")
+    };
+    with_token(scratch.run("First prompt.", &flags));
+    let made = scratch.workspace().join(format!("{TOKEN}.txt"));
+    assert!(made.exists());
+    let to = before_prompt(&scratch, 1);
+    let rewind =
+        |to: &str, flags: &[&str]| with_token(scratch.rewind(&[&["--to", to], flags].concat()));
+
+    let previewed = rewind(&to, &["--preview"]);
+    let kept = rewind(&to, &["--conversation"]);
+    let told = last_message(&scratch);
+    let left = scratch.lines().iter().find_map(|line| match line.entry {
+        Entry::RewindStarted { .. } => line.parent,
+        _ => None,
+    });
+    let left = left.expect("the rewind has its line").to_string();
+    rewind(&left, &[]);
+    let done = rewind(&to, &[]);
+
+    assert!(!made.exists());
+    let hidden = "[CI_TOKEN].txt";
+    assert!(previewed.contains(hidden), "{previewed}");
+    assert!(told.contains(hidden), "{told}");
+    assert!(done.contains(hidden), "{done}");
+    for said in [&previewed, &kept, &done, &scratch.record()] {
+        assert!(!said.contains(END), "{said}");
+    }
+}
+
+#[test]
+fn a_credential_that_could_not_be_granted_now_stops_no_rewind() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let with_token = |mut command: Command, value: &str| {
+        command.env("CI_TOKEN", value);
+        let ended = output(command);
+        assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+    };
+    let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
+    with_token(scratch.run("First prompt.", &flags), "made-up-token-1");
+    let to = before_prompt(&scratch, 1);
+    for value in [None, Some("short-1"), Some("not-short")] {
+        let mut preview = scratch.rewind(&["--to", &to, "--preview"]);
+        preview.envs(value.map(|value| ("CI_TOKEN", value)));
+        let said = String::from_utf8(output(preview).stderr).expect("the output is text");
+        let warned = said.contains("warning: CI_TOKEN was granted to this session");
+        assert_eq!(warned, value != Some("not-short"), "{said}");
+    }
+    for flags in [&["--preview"][..], &[]] {
+        let rewind = scratch.rewind(&[&["--to", &to], flags].concat());
+        with_token(rewind, "two\nlines-of-it");
+    }
+}
+
+#[test]
+fn what_the_store_can_no_longer_tell_is_told_as_not_known() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "true"})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &[]);
+    fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints"))
+        .expect("the store is removed");
+
+    rewound(
+        &scratch,
+        &["--to", &before_prompt(&scratch, 1), "--conversation"],
+    );
+
+    let message = last_message(&scratch);
+    assert!(message.contains("files in ignored folders"), "{message}");
+    // The one call had a checkpoint on both sides, and the two are the same.
+    assert!(!message.contains("without a checkpoint"), "{message}");
+}
+
+#[test]
+fn what_the_store_can_no_longer_tell_is_not_told_when_no_call_ran() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "true"})),
+        text("Done."),
+        text("Hello."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+    // Its snapshots are the only ones after the second prompt.
+    let to = before_prompt(&scratch, 1);
+    let second = before_prompt(&scratch, 2);
+    rewound(&scratch, &["--to", &to, "--files"]);
+    fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints"))
+        .expect("the store is removed");
+
+    rewound(&scratch, &["--to", &second, "--conversation"]);
+
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert!(
+        matches!(last.entry, Entry::Rewound { message: None, .. }),
+        "{last:?}"
+    );
 }

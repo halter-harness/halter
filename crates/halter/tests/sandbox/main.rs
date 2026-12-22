@@ -4,6 +4,7 @@
 
 mod both;
 mod edits;
+mod failed_snapshot;
 mod host_question;
 #[cfg(target_os = "linux")]
 mod linux;

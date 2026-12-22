@@ -2699,7 +2699,7 @@
       "type": "object",
       "properties": {
         "allowed_when_asked": {
-          "description": "Whether the gate asked about it and it was allowed.",
+          "description": "Whether the gate asked about it and it was allowed, by a person, the reviewer or the\nsession's setting.",
           "type": "boolean"
         },
         "call_seq": {
@@ -2729,6 +2729,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "requests_unnamed": {
+          "description": "How many more requests it sent once `hosts` had no room left. Some of them may have been\nrefused.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [

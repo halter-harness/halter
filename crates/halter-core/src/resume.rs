@@ -16,6 +16,7 @@ use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
 use crate::gate_environment::GateEnvironment;
+use crate::grant::Mask;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
@@ -24,7 +25,7 @@ use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
 use crate::reviewer::Reviewer;
-use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target, planned_receipt};
+use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
@@ -252,11 +253,13 @@ where
 /// leaves when every path goes as planned, or why it can't be done.
 ///
 /// It writes no line and changes no file. It takes one snapshot of the workspace, for which the
-/// caller holds the session's lock.
+/// caller holds the session's lock. A credential granted to the commands of `sandbox` is hidden
+/// in the receipt's names.
 pub async fn preview_rewind(
     lines: &[Line],
     sessions_dir: &Path,
     checkpoints: &CheckpointSetup,
+    sandbox: Option<&SessionSandbox>,
     to: RewindTo,
     clock: &impl Clock,
 ) -> Result<Result<Receipt, RewindRefused>, SessionError> {
@@ -264,12 +267,14 @@ pub async fn preview_rewind(
         return Err(no_manifest());
     };
     let workspace = workspace_folder(Path::new(&manifest.workspace))?;
+    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.names_mask().clone());
     let session = RewoundSession {
         lines,
         id: &manifest.session_id,
         sessions_dir,
         workspace: &workspace,
         jobs: checkpoints.jobs(),
+        mask: &mask,
     };
     if let Err(why) = check_target(lines, to) {
         return Ok(Err(why));
@@ -281,7 +286,7 @@ pub async fn preview_rewind(
         }
     };
     let files = session.prepare(to, taken.as_ref(), clock).await;
-    Ok(files.map(planned_receipt))
+    Ok(files.map(|files| session.preview(to, files)))
 }
 
 /// The model of a process that only rewinds, which calls none. A call would fail.
