@@ -153,8 +153,7 @@ fn part_rows(
     let room = width.saturating_sub(NAME_WIDTH).max(1);
     texts
         .iter()
-        // A line break in a name could pass for a row of Halter's own.
-        .flat_map(|text| wrap(&plain(&text.replace('\n', "\\n")), room))
+        .flat_map(|text| wrap(&plain(text), room))
         .enumerate()
         .map(|(index, row)| {
             let name = if index == 0 { name } else { "" };
@@ -268,16 +267,11 @@ fn outside_words(action: &OutsideAction) -> String {
     if !action.hosts.is_empty() {
         facts.push(format!("reached {}", action.hosts.join(", ")));
     }
-    match action.requests_unnamed {
-        0 => {}
-        1 => facts.push("sent 1 request to a host not named here".to_owned()),
-        more => facts.push(format!("sent {more} requests to hosts not named here")),
-    }
     if !action.credentials.is_empty() {
         facts.push(format!("held {}", action.credentials.join(", ")));
     }
     if action.allowed_when_asked {
-        facts.push("was asked about and allowed".to_owned());
+        facts.push("ran after you allowed it".to_owned());
     }
     if action.cut_off {
         facts.push("was cut off, so what it reached is not known".to_owned());
@@ -479,7 +473,6 @@ mod tests {
             call_seq: 4,
             command: command.to_owned(),
             hosts: Vec::new(),
-            requests_unnamed: 0,
             credentials: Vec::new(),
             allowed_when_asked: false,
             cut_off: false,
@@ -487,7 +480,7 @@ mod tests {
         let receipt = Receipt {
             not_tracked: NotTracked {
                 ignored_folders: vec!["node_modules/".to_owned()],
-                changed_large_files: vec!["video\n.mp4".to_owned()],
+                changed_large_files: vec!["video.mp4".to_owned()],
                 unreadable_files: vec!["secret".to_owned()],
                 nested_repositories: vec!["vendor/lib/".to_owned()],
                 outside_folders: vec!["/tmp/made-up".to_owned()],
@@ -496,7 +489,6 @@ mod tests {
             outside: vec![
                 OutsideAction {
                     hosts: vec!["pypi.org".to_owned(), "example.com".to_owned()],
-                    requests_unnamed: 7,
                     credentials: vec!["EXAMPLE_TOKEN".to_owned()],
                     ..action("pip install example")
                 },
@@ -514,13 +506,13 @@ mod tests {
             text(&receipt, 200),
             [
                 "not tracked    node_modules/",
-                "               video\\n.mp4   too large, and changed since",
+                "               video.mp4   too large, and changed since",
                 "               secret   could not be read",
                 "               vendor/lib/   a repository of its own",
                 "               /tmp/made-up   outside the workspace",
                 "               and 3 more",
-                "outside        `pip install example`   reached pypi.org, example.com, sent 7 requests to hosts not named here, held EXAMPLE_TOKEN",
-                "               `make \\ …`   was asked about and allowed, was cut off, so what it reached is not known",
+                "outside        `pip install example`   reached pypi.org, example.com, held EXAMPLE_TOKEN",
+                "               `make \\ …`   ran after you allowed it, was cut off, so what it reached is not known",
                 "network        the hosts that commands reached are not known",
                 "no checkpoint  2 calls ran without one, so what they changed was left",
             ]

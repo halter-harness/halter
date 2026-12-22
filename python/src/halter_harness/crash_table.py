@@ -18,8 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from halter_harness.crash_rules import broken_rules, in_doubt
-from halter_harness.crash_session import FILES_AFTER, PAYMENTS, Session, script
-from halter_harness.halter_session import SessionFailed
+from halter_harness.crash_session import FILES_AFTER, PAYMENTS, Session, SessionFailed, script
 from halter_harness.payment_service import Arrival, PaymentService
 from halter_harness.scripted_model import ScriptedModel
 

@@ -107,30 +107,6 @@ impl DiskHistory {
     }
 }
 
-/// The last snapshot that a line after `target` names, or none when none does.
-pub(super) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
-    let mut after = lines.iter().rev().take_while(|line| line.seq > target);
-    after.find_map(|line| match &line.entry {
-        Entry::ToolCallStarted {
-            workspace_before: snapshot,
-            ..
-        }
-        | Entry::RewindStarted {
-            workspace_before: snapshot,
-            ..
-        }
-        | Entry::ToolCallFinished {
-            workspace_after: snapshot,
-            ..
-        }
-        | Entry::Rewound {
-            workspace_after: snapshot,
-            ..
-        } => snapshot.as_deref(),
-        _ => None,
-    })
-}
-
 /// Builds a history from the lines of a record, one after the other.
 #[derive(Default)]
 struct Reader {

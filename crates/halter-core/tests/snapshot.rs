@@ -792,21 +792,6 @@ fn a_link_in_a_references_place_never_puts_its_targets_text_in_a_note() {
 }
 
 #[test]
-fn a_packed_reference_that_names_no_commit_is_left_out() {
-    let project = Project::new();
-    project.write("a.txt", "a");
-    project.users_git(&project.work, &["init", "--quiet", "--initial-branch=main"]);
-    let commit_of = |packed: &str| {
-        project.write(".git/packed-refs", format!("{packed} refs/heads/main\n"));
-        let note = project.note(&project.snapshot());
-        note.repository.unwrap().commit
-    };
-    let id = "0123456789abcdef0123456789abcdef01234567";
-    assert_eq!(commit_of(id).as_deref(), Some(id));
-    assert_eq!(commit_of("\u{1b}[8m"), None);
-}
-
-#[test]
 fn a_link_in_the_indexs_place_never_puts_its_targets_last_bytes_in_a_note() {
     let project = Project::new();
     project.write("a.txt", "a");

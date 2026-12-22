@@ -90,12 +90,11 @@ class ScriptedModel:
     """The server, running from `with` to its end, playing `steps`.
 
     A request it has no answer to gets the status 400, which Halter reports as the prompt's end,
-    and its reason is kept in `problems`. `steps` may grow between two prompts of a session, whose
-    conversation goes on.
+    and its reason is kept in `problems`.
     """
 
     def __init__(self, steps: Sequence[Step]) -> None:
-        self.steps = steps
+        self._steps = steps
         self.problems: list[str] = []
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         # The server looks every hundredth of a second whether it is told to stop.
@@ -126,7 +125,7 @@ class ScriptedModel:
                 length = int(self.headers.get("Content-Length", "0"))
                 asked = json.loads(self.rfile.read(length))
                 try:
-                    body = reply(next_call(model.steps, asked["messages"]))
+                    body = reply(next_call(model._steps, asked["messages"]))
                 except OutOfScript as problem:
                     model.problems.append(str(problem))
                     self.send_error(400)

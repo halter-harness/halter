@@ -35,7 +35,6 @@ pub mod meter;
 pub mod model;
 pub mod network_log;
 pub mod network_use;
-mod outside_actions;
 pub mod policy;
 pub mod profile;
 pub mod project_instructions;

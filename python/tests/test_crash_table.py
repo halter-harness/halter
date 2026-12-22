@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from halter_harness import crash_table
+from halter_harness.crash_session import SessionFailed
 from halter_harness.crash_table import KillPoint, PointResult, at_point, kill_points, main, table
-from halter_harness.halter_session import SessionFailed
 
 STAND_IN = Path(__file__).with_name("made_up_halter.py")
 

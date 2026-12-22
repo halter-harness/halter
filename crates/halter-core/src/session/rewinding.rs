@@ -8,8 +8,8 @@ use crate::model::ModelClient;
 use crate::receipt::{FilesUntouched, Receipt, RewindKind};
 use crate::resume::Step;
 use crate::rewind::{
-    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, receipt, restore,
-    unfinished_receipt, untouched_receipt,
+    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, planned_receipt, receipt,
+    restore, unfinished_receipt, untouched_receipt,
 };
 use crate::rewind_targets::unfinished_rewind;
 
@@ -17,13 +17,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Tells the client what the rewind `to` would do, or why it can't be done.
     pub(super) async fn preview_rewind(&mut self, to: RewindTo) -> Result<(), SessionError> {
         let event = match self.prepare_rewind(to).await? {
-            Ok((_, files)) => {
-                let session = self.rewound_session();
-                Event::RewindPreview {
-                    to,
-                    receipt: Box::new(session.preview(to, files, &self.grants.mask())),
-                }
-            }
+            Ok((_, files)) => Event::RewindPreview {
+                to,
+                receipt: Box::new(planned_receipt(files)),
+            },
             Err(why) => Event::RewindRefused { to, why },
         };
         send(&self.log.events, event).await;
@@ -173,14 +170,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 (receipt(files.plan, restored), after)
             }
         };
-        let session = self.rewound_session();
-        let mask = self.grants.mask();
-        let (receipt, message) = session.conclude(to, receipt, &mask, &self.clock).await;
         self.write(Entry::Rewound {
             target: to.target,
             kind: to.kind,
             receipt: Box::new(receipt),
-            message,
+            message: None,
             workspace_after,
             closed_late,
         })

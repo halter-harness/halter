@@ -6,8 +6,7 @@ from pathlib import Path
 import pytest
 
 from halter_harness import crash_session
-from halter_harness.crash_session import Session
-from halter_harness.halter_session import SessionFailed
+from halter_harness.crash_session import Session, SessionFailed
 
 
 def session(folder: Path, program: str = "exit 0") -> Session:
@@ -50,8 +49,8 @@ def test_a_halter_that_hangs_is_killed_and_named(
     hung = session(tmp_path, "exec sleep 30")
     with pytest.raises(SessionFailed, match=f"^halter run in {re.escape(str(tmp_path))}: .*timed"):
         hung.run(None)
-    assert hung._program._running is not None
-    assert hung._program._running.wait(3) < 0
+    assert hung._running is not None
+    assert hung._running.wait(3) < 0
 
 
 def test_a_halter_that_is_not_there_is_named(tmp_path: Path) -> None:

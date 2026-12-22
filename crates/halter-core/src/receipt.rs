@@ -158,13 +158,9 @@ pub struct OutsideAction {
     pub command: String,
     /// The hosts it reached, as the proxy counted them.
     pub hosts: Vec<String>,
-    /// How many requests went to hosts that `hosts` had no room for, let through or not.
-    #[serde(default, skip_serializing_if = "crate::approval::is_zero")]
-    pub requests_unnamed: u64,
     /// The names of the credentials it held.
     pub credentials: Vec<String>,
-    /// Whether the gate asked about it and it was allowed, by a person, the reviewer or the
-    /// session's setting.
+    /// Whether the gate asked about it and it was allowed.
     pub allowed_when_asked: bool,
     /// Whether it was cut off, so the hosts it reached are not known.
     pub cut_off: bool,

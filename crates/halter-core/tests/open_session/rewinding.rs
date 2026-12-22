@@ -119,17 +119,12 @@ async fn a_preview_says_what_a_rewind_would_do_and_leaves_no_line() {
         kind: RewindKind::FilesAndConversation,
         ..to
     };
-    // No command ran, so every host reached is known: none.
-    let nothing = Receipt {
-        network_known: true,
-        ..Receipt::default()
-    };
     let no_files = Receipt {
         files_untouched: Some(FilesUntouched::CheckpointsOff),
-        ..nothing.clone()
+        ..Receipt::default()
     };
 
-    for (asked, wanted) in [(to, nothing), (with_files, no_files)] {
+    for (asked, wanted) in [(to, Receipt::default()), (with_files, no_files)] {
         session.send(Command::PreviewRewind(asked)).await;
         let Event::RewindPreview { to, receipt } = session.answer().await else {
             panic!("the preview was refused");
@@ -239,10 +234,7 @@ async fn a_rewind_stops_a_prompt_that_was_cut_off_unless_it_is_refused() {
         "prompt_ended",
     ];
     assert_eq!(kinds(&sent), expected);
-    let asked = users(&model.requests()[0]);
-    let told = format!("{:?}", asked[0]);
-    assert!(told.contains("the files were not put back"), "{told}");
-    assert_eq!(asked[1..], [user("second")]);
+    assert_eq!(users(&model.requests()[0]), [user("second")]);
     assert_eq!(times_run(&scratch), 1);
 }
 
