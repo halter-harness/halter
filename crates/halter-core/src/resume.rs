@@ -24,7 +24,7 @@ use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
 use crate::reviewer::Reviewer;
-use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target, planned_receipt};
+use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
@@ -281,7 +281,7 @@ pub async fn preview_rewind(
         }
     };
     let files = session.prepare(to, taken.as_ref(), clock).await;
-    Ok(files.map(planned_receipt))
+    Ok(files.map(|files| session.preview(to, files)))
 }
 
 /// The model of a process that only rewinds, which calls none. A call would fail.

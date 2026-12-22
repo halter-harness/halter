@@ -121,14 +121,8 @@ pub async fn plan_rewind(
     jobs: &StoreJobs,
     clock: &impl Clock,
 ) -> Result<RewindPlan, FilesUntouched> {
-    let store_failed = |failure: CheckpointFailure| FilesUntouched::StoreFailed { failure };
     let history = DiskHistory::since(request.lines, request.target, request.now);
-    let pairs = pairs_to_compare(&history, others);
-    let compared = jobs.compare(&pairs, clock).await.map_err(store_failed)?;
-    let mut changes = Changes::new();
-    for (pair, changed) in pairs.into_iter().zip(compared) {
-        changes.insert(pair, changed.ok_or(FilesUntouched::SnapshotGone)?);
-    }
+    let changes = compare_all(pairs_to_compare(&history, others), jobs, clock).await?;
     let mut plan = sort_out(&history, others, &changes, request.include_interrupted);
 
     let removed: Vec<WorkspacePath> = plan
@@ -162,6 +156,57 @@ pub async fn plan_rewind(
     plan.not_tracked = not_tracked(then, now, &told);
     plan.repository = repository_change(then.repository.as_ref(), now.repository.as_ref());
     Ok(plan)
+}
+
+fn store_failed(failure: CheckpointFailure) -> FilesUntouched {
+    FilesUntouched::StoreFailed { failure }
+}
+
+/// The paths that a session's calls and rewinds changed, as its snapshots tell.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChangedBySession {
+    /// The paths that the session's last snapshot holds other than its first one after the
+    /// line, sorted by path. Someone else may have changed them too.
+    pub(crate) paths: Vec<WorkspacePath>,
+    /// How many calls ran without a snapshot on both sides, so their changes are not in `paths`.
+    pub(crate) calls_without_checkpoint: u32,
+}
+
+/// Works out which paths the session of `lines` changed after the line `target`, from the
+/// snapshots its record names. It takes none of its own, and fails when the record names none.
+pub(crate) async fn changed_by_session(
+    lines: &[Line],
+    target: u64,
+    jobs: &StoreJobs,
+    clock: &impl Clock,
+) -> Result<ChangedBySession, FilesUntouched> {
+    let latest =
+        disk_history::latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
+    let history = DiskHistory::since(lines, target, latest);
+    let changes = compare_all(pairs_to_compare(&history, &[]), jobs, clock).await?;
+    let plan = sort_out(&history, &[], &changes, true);
+    let put_back = plan.restore.into_iter().map(|path| path.path);
+    let left = plan.left_alone.into_iter().map(|(path, _)| path);
+    let mut paths: Vec<WorkspacePath> = put_back.chain(left).collect();
+    paths.sort();
+    Ok(ChangedBySession {
+        paths,
+        calls_without_checkpoint: plan.calls_without_checkpoint,
+    })
+}
+
+/// Compares every pair, or fails when the store lacks a snapshot of one.
+async fn compare_all(
+    pairs: Vec<SnapshotPair>,
+    jobs: &StoreJobs,
+    clock: &impl Clock,
+) -> Result<Changes, FilesUntouched> {
+    let compared = jobs.compare(&pairs, clock).await.map_err(store_failed)?;
+    pairs
+        .into_iter()
+        .zip(compared)
+        .map(|(pair, changed)| Ok((pair, changed.ok_or(FilesUntouched::SnapshotGone)?)))
+        .collect()
 }
 
 /// What differs between two snapshots, for each pair that was compared.

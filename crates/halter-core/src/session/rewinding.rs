@@ -8,8 +8,8 @@ use crate::model::ModelClient;
 use crate::receipt::{FilesUntouched, Receipt, RewindKind};
 use crate::resume::Step;
 use crate::rewind::{
-    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, planned_receipt, receipt,
-    restore, untouched_receipt,
+    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, receipt, restore,
+    untouched_receipt,
 };
 use crate::rewind_targets::unfinished_rewind;
 
@@ -19,7 +19,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let event = match self.prepare_rewind(to).await? {
             Ok((_, files)) => Event::RewindPreview {
                 to,
-                receipt: Box::new(planned_receipt(files)),
+                receipt: Box::new(self.rewound_session().preview(to, files)),
             },
             Err(why) => Event::RewindRefused { to, why },
         };
@@ -170,11 +170,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 (receipt(files.plan, restored), after)
             }
         };
+        let session = self.rewound_session();
+        let (receipt, message) = session.conclude(to, receipt, &self.clock).await;
         self.write(Entry::Rewound {
             target: to.target,
             kind: to.kind,
             receipt: Box::new(receipt),
-            message: None,
+            message,
             workspace_after,
             closed_late,
         })

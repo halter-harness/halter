@@ -88,6 +88,7 @@ mod tests {
     };
     use crate::refused_hosts::{ALLOWED_HOSTS_LINE, REFUSED_HOSTS_LINE};
     use crate::reviewer::REVIEWER_INSTRUCTIONS;
+    use crate::rewind::message::{CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT};
     use crate::tool::shell::{
         DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
         LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, SESSION_LIMIT_REASON,
@@ -176,6 +177,18 @@ mod tests {
             (
                 "Finish check message",
                 FINISH_CHECK_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                "Message after a rewind of files and conversation",
+                FILES_AND_CONVERSATION_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                "Message after a rewind of the conversation",
+                CONVERSATION_TEXT.as_bytes().to_vec(),
+            ),
+            (
+                "Message after a rewind of files",
+                FILES_TEXT.as_bytes().to_vec(),
             ),
             (
                 "Line naming refused hosts",
