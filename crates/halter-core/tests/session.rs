@@ -265,7 +265,9 @@ impl Running {
                     Event::Recorded(line) => Some(line.clone()),
                     Event::MessageDelta { .. }
                     | Event::ToolOutput { .. }
-                    | Event::CheckpointProgress(_) => None,
+                    | Event::CheckpointProgress(_)
+                    | Event::RewindPreview { .. }
+                    | Event::RewindRefused { .. } => None,
                 })
                 .collect();
             Ended {
@@ -2166,7 +2168,10 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
             Event::Recorded(line) => {
                 finished_seen |= matches!(line.entry, Entry::ToolCallFinished { .. });
             }
-            Event::MessageDelta { .. } | Event::CheckpointProgress(_) => {}
+            Event::MessageDelta { .. }
+            | Event::CheckpointProgress(_)
+            | Event::RewindPreview { .. }
+            | Event::RewindRefused { .. } => {}
         }
     }
     assert_eq!(watched, "one\ntwo\n");
@@ -2193,7 +2198,10 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                     !matches!(line.entry, Entry::ToolCallFinished { .. }),
                     "the command ended before its output was passed on"
                 ),
-                Event::MessageDelta { .. } | Event::CheckpointProgress(_) => {}
+                Event::MessageDelta { .. }
+                | Event::CheckpointProgress(_)
+                | Event::RewindPreview { .. }
+                | Event::RewindRefused { .. } => {}
             }
         }
     })
