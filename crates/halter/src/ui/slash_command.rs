@@ -16,6 +16,8 @@ pub(crate) enum SlashCommand {
     Help,
     /// Shows the meter's row for every model call.
     Status,
+    /// Shows the places the session can be rewound to.
+    Rewind,
     /// Leaves Halter.
     Quit,
 }
@@ -41,7 +43,7 @@ pub(crate) enum Then {
 }
 
 /// The commands, in the order the list shows them.
-const COMMANDS: [Choice; 6] = [
+const COMMANDS: [Choice; 7] = [
     Choice {
         label: "/view",
         about: "how much of each step to show: outline, folded or full",
@@ -61,6 +63,11 @@ const COMMANDS: [Choice; 6] = [
         label: "/status",
         about: "tokens, cache and cost for every turn",
         then: Then::Run(SlashCommand::Status),
+    },
+    Choice {
+        label: "/rewind",
+        about: "take back what an earlier prompt changed",
+        then: Then::Run(SlashCommand::Rewind),
     },
     Choice {
         label: "/help",
@@ -229,7 +236,9 @@ mod tests {
     fn a_slash_alone_lists_every_command() {
         assert_eq!(
             labels("/"),
-            ["/view", "/spacing", "/theme", "/status", "/help", "/quit"]
+            [
+                "/view", "/spacing", "/theme", "/status", "/rewind", "/help", "/quit"
+            ]
         );
     }
 

@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use crate::event::{Entry, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION};
+use crate::event::{
+    Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION,
+};
 use crate::manifest::Manifest;
 use crate::receipt::RewindKind;
 use crate::unknown_key::first_unknown_key;
@@ -50,7 +52,7 @@ pub struct Record {
 /// the lock with that copy for a moment, so dropping this unlocks the file first, which frees it
 /// for every copy.
 #[derive(Debug)]
-struct SessionLock(File);
+pub struct SessionLock(File);
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
@@ -284,6 +286,13 @@ impl Record {
             .expect("the record file is always inside its session's folder")
     }
 
+    /// The folder that holds every session's folder.
+    pub(crate) fn sessions_dir(&self) -> &Path {
+        self.folder()
+            .parent()
+            .expect("a session's folder is always inside the sessions folder")
+    }
+
     /// Writes one line and flushes it to disk, then returns it as written.
     ///
     /// The line gets the next `seq`, and `ts` cut to the millisecond. Its `parent` is the
@@ -398,11 +407,17 @@ pub(crate) fn record_path(sessions_dir: &Path, session_id: &str) -> Result<PathB
 /// The answer comes from taking the session's lock and giving it back at once, so a process that
 /// opens the session at that very moment is told that it is in use.
 pub fn in_use(sessions_dir: &Path, session_id: &str) -> Result<bool, RecordError> {
-    match take_lock(&session_folder(sessions_dir, session_id)?) {
+    match lock_session(sessions_dir, session_id) {
         Ok(_) => Ok(false),
         Err(RecordError::InUse { .. }) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// Takes the session's lock, so no process opens the session until it is dropped. Fails when
+/// there is no such session, when another process has it open, or when it can't be locked.
+pub fn lock_session(sessions_dir: &Path, session_id: &str) -> Result<SessionLock, RecordError> {
+    take_lock(&session_folder(sessions_dir, session_id)?)
 }
 
 /// The line a rewind goes back to, or none for any other entry.
@@ -430,7 +445,7 @@ fn named_parent(entry: &Entry) -> Option<u64> {
 
 /// The oldest record format that has a place for everything `entry` holds.
 fn oldest_version_with(entry: &Entry) -> u32 {
-    let needs_version_3 = match entry {
+    let holds_checkpoints = match entry {
         Entry::SessionStarted(manifest) => manifest.checkpoints.is_some(),
         Entry::ToolCallStarted {
             workspace_before, ..
@@ -457,7 +472,11 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ContextCleared { .. }
         | Entry::PromptEnded { .. } => false,
     };
-    if needs_version_3 { 3 } else { 2 }
+    if holds_checkpoints {
+        FIRST_VERSION_WITH_CHECKPOINTS
+    } else {
+        OLDEST_SCHEMA_VERSION
+    }
 }
 
 /// Turns a line into its bytes, newline included, once it is known to read back the same.

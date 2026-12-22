@@ -40,8 +40,8 @@ pub(crate) struct Scratch(PathBuf);
 /// temporary folder.
 ///
 /// Halter syncs every record line and every edit to disk, and a slow shared disk can make those
-/// syncs alone outlast the 3-second limit on a test. A sync to memory returns at once, so the
-/// tests time Halter rather than the disk.
+/// syncs alone take seconds. A sync to memory returns at once, so the tests time Halter rather
+/// than the disk.
 fn make_scratch_folder(name: &str) -> PathBuf {
     let in_memory = Path::new("/dev/shm").join(name);
     if fs::create_dir_all(&in_memory).is_ok() {
@@ -53,8 +53,18 @@ fn make_scratch_folder(name: &str) -> PathBuf {
 }
 
 impl Scratch {
-    /// Makes the folder, with a profile that points at `base_url`.
+    /// As [`Scratch::with_checkpoints`], but the user's policy switches checkpoints off. A run
+    /// that takes them needs several times as long, so only tests about them have them.
     pub(crate) fn new(base_url: &str) -> Scratch {
+        let scratch = Scratch::with_checkpoints(base_url);
+        let policy = scratch.path().join("home/.halter/policy.toml");
+        fs::create_dir_all(scratch.path().join("home/.halter")).unwrap();
+        fs::write(policy, "[checkpoints]\nenabled = false\n").unwrap();
+        scratch
+    }
+
+    /// Makes the folder, with a profile that points at `base_url`.
+    pub(crate) fn with_checkpoints(base_url: &str) -> Scratch {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "halter-command-test-{}-{}",
@@ -149,6 +159,15 @@ impl Scratch {
         self.halter(&args)
     }
 
+    /// Gives the record of the one session the format from before checkpoints.
+    pub(crate) fn make_the_record_older(&self) {
+        let record = self.sessions().join(self.session_id()).join("record.jsonl");
+        let written = fs::read_to_string(&record).expect("the record reads");
+        let older = written.replacen("\"schema_version\":3,", "\"schema_version\":2,", 1);
+        assert_ne!(older, written);
+        fs::write(&record, older).expect("the record is written");
+    }
+
     /// The only session's id.
     pub(crate) fn session_id(&self) -> String {
         let mut ids: Vec<String> = fs::read_dir(self.sessions())
@@ -166,10 +185,19 @@ impl Scratch {
 
     /// `halter resume` on this folder's sessions folder, with `extra` arguments after the id.
     pub(crate) fn resume(&self, extra: &[&str]) -> Command {
+        self.on_the_session("resume", extra)
+    }
+
+    /// `halter rewind`, in the same way.
+    pub(crate) fn rewind(&self, extra: &[&str]) -> Command {
+        self.on_the_session("rewind", extra)
+    }
+
+    fn on_the_session(&self, mode: &str, extra: &[&str]) -> Command {
         let id = self.session_id();
         let sessions = self.sessions();
         let mut args = vec![
-            "resume",
+            mode,
             id.as_str(),
             "--session-dir",
             sessions.to_str().unwrap(),
@@ -238,19 +266,23 @@ pub(crate) fn output(mut command: Command) -> Output {
     finish(child)
 }
 
-/// Waits for a started command and keeps what it printed. One that has not ended within 3
-/// seconds is killed and fails the test, so a broken build cannot hang the suite.
+/// How long a run of halter may take before the test counts it as hung. Most take a fraction of a
+/// second. On a busy Mac, where every record line is synced to a slow disk, one has taken 3.
+const HUNG_AFTER: Duration = Duration::from_secs(20);
+
+/// Waits for a started command and keeps what it printed. One that hangs is killed and fails
+/// the test, so a broken build cannot hang the suite.
 pub(crate) fn finish(mut child: Child) -> Output {
     drop(child.stdin.take());
     let pid = Pid::from_raw(child.id().cast_signed());
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || sender.send(child.wait_with_output()));
-    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(3)) {
+    if let Ok(output) = receiver.recv_timeout(HUNG_AFTER) {
         return output.unwrap();
     }
     // It may have ended just now, so a failed kill is no surprise.
     let _ = kill(pid, Signal::SIGKILL);
-    panic!("halter did not end within 3 seconds");
+    panic!("halter did not end within {} seconds", HUNG_AFTER.as_secs());
 }
 
 /// How the record's last prompt ended.

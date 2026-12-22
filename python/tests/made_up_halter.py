@@ -4,8 +4,7 @@ It plays a session as Halter does, with a record of the same shape, and can be t
 a file named `fault` beside it: `runs-again` sends a cut-off payment a second time by itself,
 `never-dies` has no crash points, `fails` ends every run at once, `breaks-the-record` spoils a
 line of it on the resume, `leaves-a-folder` makes one in the workspace then, `forgets-a-payment`
-never sends the third one, `forgets-the-edits` changes no file for them and `names-no-files` says
-that a cut-off command changed none.
+never sends the third one and `forgets-the-edits` changes no file for them.
 """
 
 import http.client
@@ -27,7 +26,6 @@ USAGE = {
     "output_tokens": 50,
 }
 UNKNOWN = "The harness stopped while this command was running."
-NOTHING_CHANGED = "No file that Halter tracks changed between its start and now."
 _beside = Path(__file__).with_name("fault")
 FAULT = _beside.read_text() if _beside.exists() else ""
 
@@ -123,24 +121,15 @@ def settle(session: Session) -> None:
         again = line["name"] == "edit" or FAULT == "runs-again"
         if again:
             do(line)
-        finish(session, line["call_id"], None if again else f"{UNKNOWN}\n{files_changed(line)}")
+        finish(session, line["call_id"], again)
 
 
-def files_changed(started: dict[str, Any]) -> str:
-    """What the result of a cut-off command says about the file it makes, if it makes one."""
-    made = re.search(r"echo '.*' > (\S+)$", started["input"]["command"])
-    if made and Path(made[1]).exists() and FAULT != "names-no-files":
-        return f"Changed on disk between its start and now: {made[1]} (created)."
-    return NOTHING_CHANGED
-
-
-def finish(session: Session, call: str, unknown: str | None = None) -> None:
-    """Write a call's result: that it completed, or what is said when nobody can know."""
+def finish(session: Session, call: str, is_known: bool) -> None:
     session.add(
         "tool_call_finished",
         call_id=call,
-        status="unknown" if unknown else "completed",
-        output=unknown or "exit code 0",
+        status="completed" if is_known else "unknown",
+        output="exit code 0" if is_known else UNKNOWN,
     )
 
 
@@ -153,7 +142,7 @@ def play(session: Session, base_url: str) -> None:
             break
         session.add("tool_call_started", **call)
         do(call)
-        finish(session, call["call_id"])
+        finish(session, call["call_id"], True)
     turns = len(session.of_kind("assistant_message"))
     session.add(
         "prompt_ended",

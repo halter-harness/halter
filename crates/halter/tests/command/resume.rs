@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -228,6 +229,29 @@ fn resumed_boundaries(scratch: &Scratch) -> Vec<Option<Box<Boundary>>> {
 }
 
 #[test]
+fn the_empty_files_of_a_killed_command_are_gone_after_a_resume_and_change_no_boundary() {
+    let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
+    let scratch = Scratch::new(&server.base_url);
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    let left = [".git", ".halter"].map(|name| scratch.workspace().join(name));
+    for path in &left {
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+
+    let second = output(scratch.resume(&[SECOND]));
+
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&second)
+    );
+    assert!(left.iter().all(|path| !path.exists()));
+    assert_eq!(resumed_boundaries(&scratch), vec![None]);
+}
+
+#[test]
 fn a_resume_under_the_same_policy_records_no_boundary() {
     let server = ModelServer::start(vec![text("Nothing to do."), text("Still nothing.")]);
     let scratch = Scratch::new(&server.base_url);
@@ -350,7 +374,7 @@ fn a_killed_session_leaves_no_command_running_and_resumes_with_the_command_unkno
          finish it"
     );
 
-    let resumed = output(scratch.resume(&[]));
+    let resumed = output(scratch.resume(&["--no-checkpoints"]));
 
     assert_eq!(
         resumed.status.code(),
@@ -395,7 +419,7 @@ fn a_resumed_prompt_keeps_the_turns_it_used_against_its_cap() {
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL).unwrap();
     child.wait().unwrap();
 
-    let resumed = output(scratch.resume(&["--max-turns", "1"]));
+    let resumed = output(scratch.resume(&["--max-turns", "1", "--no-checkpoints"]));
 
     assert_eq!(
         resumed.status.code(),
@@ -422,7 +446,7 @@ fn a_resumed_session_keeps_the_turn_cap_its_profile_named() {
     kill(Pid::from_raw(child.id().cast_signed()), Signal::SIGKILL).unwrap();
     child.wait().unwrap();
 
-    let resumed = output(scratch.resume(&[]));
+    let resumed = output(scratch.resume(&["--no-checkpoints"]));
 
     assert_eq!(last_error_line(&resumed), "halter: prompt ended: turn_cap");
 }

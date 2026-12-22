@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from halter_harness import crash_table
-from halter_harness.crash_session import SessionFailed
 from halter_harness.crash_table import KillPoint, PointResult, at_point, kill_points, main, table
+from halter_harness.halter_session import SessionFailed
 
 STAND_IN = Path(__file__).with_name("made_up_halter.py")
 
@@ -133,22 +133,6 @@ def test_a_payment_that_was_never_made_is_found(tmp_path: Path) -> None:
 
     assert result.paid_once == 4
     assert result.broken == ("p3 was paid 0 times",)
-
-
-@pytest.mark.parametrize("name", ["after:12", "before:13"])
-def test_a_file_command_that_was_cut_off_is_told_what_it_changed(tmp_path: Path, name: str) -> None:
-    result = at_point(halter(tmp_path), tmp_path / "out", KillPoint(name, "a kind", None))
-
-    assert result.broken == ()
-
-
-def test_a_result_that_names_no_file_for_a_made_one_is_found(tmp_path: Path) -> None:
-    point = KillPoint("before:13", "a kind", None)
-
-    result = at_point(halter(tmp_path, "names-no-files"), tmp_path / "out", point)
-
-    [said] = result.broken
-    assert said.startswith("write_report is unknown and does not say: ")
 
 
 def test_a_file_that_misses_its_edit_is_found(tmp_path: Path) -> None:

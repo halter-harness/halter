@@ -1,6 +1,7 @@
 //! Resuming a session: reading its record to find where it stopped, and carrying it on.
 
 use std::fs;
+use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -13,23 +14,27 @@ use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
-use crate::event::{EndReason, Entry, Line};
+use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
 use crate::gate_environment::GateEnvironment;
+use crate::grant::Mask;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
-use crate::model::{ModelClient, ModelFailure, StopReason};
+use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
 use crate::policy::Policy;
+use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
 use crate::reviewer::Reviewer;
+use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, StartingCall,
+    Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
     boundary_with_sandbox, checks_finish, end_after, gate_environment, granted_uses, hidden_keys,
-    os_sandbox, review_setup, spawn, spawn_open, workspace_folder,
+    os_sandbox, review_setup, session_and_client, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
+use crate::session_checkpoints::CheckpointSetup;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, plan_edit, temporary_path};
 use crate::tool_call::{Call, calls};
@@ -66,6 +71,10 @@ pub struct ResumeSetup<C> {
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
+    /// Whether this process takes checkpoints of the workspace, which the `session_resumed` line
+    /// records. The record of a session that an older Halter started has no place for them, so
+    /// it says nothing of them there and takes none.
+    pub checkpoints: CheckpointSetup,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -89,9 +98,7 @@ impl StoppedSession {
         let reopened = Record::open(sessions_dir, session_id)?;
         let Some(Entry::SessionStarted(manifest)) = reopened.lines.first().map(|line| &line.entry)
         else {
-            return Err(SessionError::RecordDoesNotFit {
-                problem: "line 0 is not the run manifest".to_owned(),
-            });
+            return Err(no_manifest());
         };
         let manifest = (**manifest).clone();
         Ok(StoppedSession { reopened, manifest })
@@ -117,8 +124,11 @@ impl StoppedSession {
 ///   torn bytes `StoppedSession::open` cut, when it cut any.
 /// - The first line written is `session_resumed`. Then a call that was running when the
 ///   harness stopped gets its result line before anything else happens: a shell command gets
-///   `unknown`, and an edit is made, reported as made, or reported `unknown`, by the file's
-///   hash. Calls of the same reply that never started then run.
+///   `unknown` with a list of what changed on disk since it started, and an edit is made,
+///   reported as made, or reported `unknown`, by the file's hash. When a snapshot was taken
+///   before the call and this process takes them too, the line comes no sooner than 3 seconds
+///   after this function was called and holds a snapshot from then, marked as closed late. Calls
+///   of the same reply that never started then run.
 /// - The prompt keeps the turns it used, its turn numbers carry on, and its time starts again.
 /// - Everything `session::start` promises about events and tool calls holds here too.
 ///
@@ -133,7 +143,7 @@ pub fn resume<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<SessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
     let decision = setup.decision.take();
@@ -182,15 +192,10 @@ pub fn reopen<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<OpenSessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
-    let cut_off = match next_step(stopped.lines(), None) {
-        Ok(step) => Ok(Some(step)),
-        Err(SessionError::NoPrompt | SessionError::NothingToResume { .. }) => Ok(None),
-        Err(error) => Err(error),
-    };
-    let cut_off = cut_off.and_then(|mut step| {
+    let cut_off = cut_off_step(stopped.lines()).and_then(|mut step| {
         // Under `ask` the question stays open, and the person answers it in the open session.
         if let Some(step) = &mut step
             && setup.when_asked != WhenAsked::Ask
@@ -206,6 +211,114 @@ where
     Ok(spawn_open(parts, move |mut session| async move {
         session.reopen(resumed, cut_off).await
     }))
+}
+
+/// Takes a stopped session back to an earlier line and leaves it stopped. Returns the `rewound`
+/// line, or why the rewind can't be done.
+///
+/// A caller can rely on this:
+/// - When `to` names no line to go back to, nothing is written but a `session_resumed` that keeps
+///   the count of torn bytes `StoppedSession::open` cut, when it cut any.
+/// - Otherwise the first line written is `session_resumed`. A rewind that was cut off is
+///   finished then, and a prompt that was cut off ends as cancelled, with nothing more of it run.
+///   A rewind refused after that, as when no snapshot can be taken, touches no file.
+/// - A rewind that is itself cut off, as when the future is dropped, is finished by the next
+///   process that carries the session on.
+/// - No model is called. The setup's `decision` is not used.
+///
+/// # Panics
+///
+/// When called outside a Tokio runtime.
+pub async fn rewind<C>(
+    stopped: StoppedSession,
+    setup: ResumeSetup<C>,
+    to: RewindTo,
+) -> Result<Result<Line, RewindRefused>, SessionError>
+where
+    C: Clock + Clone + 'static,
+{
+    let mut stopped = stopped;
+    if let Err(why) = check_target(stopped.lines(), to) {
+        keep_cut_count(&mut stopped.reopened, &setup)?;
+        return Ok(Err(why));
+    }
+    let planned = cut_off_step(stopped.lines()).map(|step| {
+        let in_doubt = step.as_ref().and_then(call_in_doubt);
+        (step, in_doubt)
+    });
+    let (parts, resumed, cut_off) = take_over(stopped, setup, planned, NoModel, None)?;
+    // Nobody listens and nobody asks for anything.
+    let (mut session, _, _) = session_and_client(parts);
+    session.resume_to_rewind(resumed, cut_off, to).await
+}
+
+/// What the rewind `to` would do to the session whose whole record is `lines`: the receipt it
+/// leaves when every path goes as planned, or why it can't be done.
+///
+/// It writes no line and changes no file. It takes one snapshot of the workspace, for which the
+/// caller holds the session's lock. A credential granted to the commands of `sandbox` is hidden
+/// in the receipt's names.
+pub async fn preview_rewind(
+    lines: &[Line],
+    sessions_dir: &Path,
+    checkpoints: &CheckpointSetup,
+    sandbox: Option<&SessionSandbox>,
+    to: RewindTo,
+    clock: &impl Clock,
+) -> Result<Result<Receipt, RewindRefused>, SessionError> {
+    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
+        return Err(no_manifest());
+    };
+    let workspace = workspace_folder(Path::new(&manifest.workspace))?;
+    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.names_mask().clone());
+    let session = RewoundSession {
+        lines,
+        id: &manifest.session_id,
+        sessions_dir,
+        workspace: &workspace,
+        jobs: checkpoints.jobs(),
+        mask: &mask,
+    };
+    if let Err(why) = check_target(lines, to) {
+        return Ok(Err(why));
+    }
+    let taken = match to.kind {
+        RewindKind::Conversation => None,
+        RewindKind::FilesAndConversation | RewindKind::Files => {
+            checkpoints.take_one(&manifest.session_id, clock).await
+        }
+    };
+    let files = session.prepare(to, taken.as_ref(), clock).await;
+    Ok(files.map(|files| session.preview(to, files)))
+}
+
+/// The model of a process that only rewinds, which calls none. A call would fail.
+struct NoModel;
+
+impl ModelClient for NoModel {
+    fn call(
+        &self,
+        _: &ModelRequest,
+        _: &DeltaSink,
+    ) -> impl Future<Output = Result<ModelReply, ModelFailure>> + Send {
+        ready(Err(ModelFailure::ConnectionLost))
+    }
+}
+
+/// The step that carries on a prompt that was cut off, or none when no prompt was.
+fn cut_off_step(lines: &[Line]) -> Result<Option<Step>, SessionError> {
+    match next_step(lines, None) {
+        Ok(step) => Ok(Some(step)),
+        Err(SessionError::NoPrompt | SessionError::NothingToResume { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The error for a record that does not begin with the run manifest.
+fn no_manifest() -> SessionError {
+    SessionError::RecordDoesNotFit {
+        problem: "line 0 is not the run manifest".to_owned(),
+    }
 }
 
 /// The id of the call that was running when the harness stopped, if one was.
@@ -272,13 +385,16 @@ fn take_over<C: Clock, M, T>(
         ),
         grants: granted_uses(sandbox.as_ref()),
     };
+    let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
+    let recorded_checkpoints =
+        (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
-        checkpoints: None,
+        checkpoints: recorded_checkpoints,
     };
     let started = reopened
         .lines
@@ -286,6 +402,7 @@ fn take_over<C: Clock, M, T>(
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
     let parts = Parts {
         started,
+        checkpoints,
         record: reopened.record,
         lines: reopened.lines,
         id: manifest.session_id,
@@ -334,7 +451,7 @@ fn answer_open_question(
                 asked,
             )),
             Asked::Nothing
-            | Asked::Allowed { .. }
+            | Asked::Allowed(_)
             | Asked::Refused { .. }
             | Asked::AnsweredOnResume { .. } => None,
         });
@@ -463,6 +580,10 @@ pub(crate) struct InDoubt {
     pub(crate) after_sha256: Option<String>,
     /// When the question about the hosts it reached was asked, if that question is still open.
     pub(crate) hosts_asked_at: Option<Timestamp>,
+    /// When its intent line was written.
+    pub(crate) started: Timestamp,
+    /// The snapshot taken just before it, if one was.
+    pub(crate) workspace_before: Option<String>,
 }
 
 /// Works out the next step from a record's lines and the prompt given, if any.
@@ -686,17 +807,19 @@ fn pair_calls(
     let mut not_started = Vec::new();
     for call in reply_calls {
         let asked = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
-        match rest.next().map(|line| &line.entry) {
+        match rest.next().map(|line| (&line.entry, line.ts)) {
             None => not_started.push(StartingCall { call, asked }),
-            Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
-            Some(Entry::ToolCallStarted {
-                call_id,
-                before_sha256,
-                after_sha256,
-                ..
-            }) if *call_id == call.id
-                && matches!(asked, Asked::Nothing | Asked::Allowed { .. }) =>
-            {
+            Some((Entry::ToolCallFinished { call_id, .. }, _)) if *call_id == call.id => {}
+            Some((
+                Entry::ToolCallStarted {
+                    call_id,
+                    before_sha256,
+                    after_sha256,
+                    workspace_before,
+                    ..
+                },
+                started,
+            )) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed(_)) => {
                 // A question about the hosts the command reached changes nothing about whether
                 // the command ran.
                 let hosts = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
@@ -710,10 +833,12 @@ fn pair_calls(
                             hosts_asked_at: match hosts {
                                 Asked::Open { asked_at, .. } => Some(asked_at),
                                 Asked::Nothing
-                                | Asked::Allowed { .. }
+                                | Asked::Allowed(_)
                                 | Asked::Refused { .. }
                                 | Asked::AnsweredOnResume { .. } => None,
                             },
+                            started,
+                            workspace_before: workspace_before.clone(),
                         }));
                     }
                     Some(_) => {
@@ -782,7 +907,10 @@ fn take_approval<'a>(
             decided_by,
             ..
         }) if ours(call_id) => match decision {
-            Decision::Allowed => Asked::Allowed { script_files },
+            Decision::Allowed => Asked::Allowed(Shown {
+                findings,
+                script_files,
+            }),
             Decision::Refused => Asked::Refused {
                 findings,
                 decided_by: *decided_by,
@@ -1852,9 +1980,10 @@ mod tests {
         assert_eq!(not_started[0].call.id, "call_3");
         assert_eq!(
             not_started[0].asked,
-            Asked::Allowed {
+            Asked::Allowed(Shown {
+                findings: call_3_findings(),
                 script_files: call_3_script_files()
-            }
+            })
         );
 
         let step = next_step(&boundary_record_through(15), None).unwrap();

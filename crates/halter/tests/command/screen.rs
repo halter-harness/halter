@@ -1,14 +1,17 @@
 //! `halter` with no command, on a pseudo-terminal: the screen comes up, takes a prompt, and gives
 //! the terminal back on every way out.
 
+use std::fs;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Child, Output, Stdio};
 use std::thread;
 
-use crate::model_server::{ModelServer, text};
+use crate::checkpoints_off::{off, recorded};
+use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{Scratch, finish, output};
+use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -16,6 +19,7 @@ use nix::pty::{Winsize, openpty};
 use nix::sys::signal::{Signal, kill};
 use nix::sys::termios::{LocalFlags, tcgetattr};
 use nix::unistd::Pid;
+use serde_json::json;
 
 /// Leaves the alternate screen.
 const LEAVE_ALTERNATE_SCREEN: &str = "\u{1b}[?1049l";
@@ -288,9 +292,15 @@ impl OnTerminal {
     /// Presses `keys` until `done` holds, since the bar about a cut-off prompt drops the keys
     /// pressed in its first moment. Fails after 3 seconds.
     fn press_until(&mut self, keys: &str, done: impl Fn() -> bool) {
-        for _ in 0..60 {
+        self.press_every(50, keys, done);
+    }
+
+    /// Presses `keys` each time the screen has been still for `quiet` milliseconds, until `done`
+    /// holds. Fails after 3 seconds.
+    fn press_every(&mut self, quiet: u16, keys: &str, done: impl Fn() -> bool) {
+        for _ in 0..3000 / quiet {
             self.press(keys);
-            while self.written.read_within(50) {}
+            while self.written.read_within(quiet) {}
             if done() {
                 return;
             }
@@ -745,9 +755,10 @@ fn a_copy_on_a_terminal_that_ignores_it_says_nothing_was_copied() {
 
     halter.press("\u{19}");
     // The status line, at the bottom.
-    halter
-        .written
-        .wait_for_row(38, "nothing was copied: this terminal ignores copies");
+    halter.written.wait_for_row(
+        STATUS_ROW,
+        "nothing was copied: this terminal ignores copies",
+    );
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -968,6 +979,15 @@ fn with_one_session(server: &ModelServer) -> Scratch {
     scratch
 }
 
+/// The row of the screen that says what the keys do.
+const STATUS_ROW: usize = 38;
+
+/// The row of the screen a page starts on, below its heading.
+const PAGE_ROW: usize = 7;
+
+/// The row of the first screen that tells of checkpoints.
+const CHECKPOINTS_ROW: usize = 12;
+
 /// The row of the screen the list's first session is on.
 const FIRST_SESSION_ROW: usize = 4;
 
@@ -1008,6 +1028,36 @@ fn a_session_picked_from_the_list_opens_as_it_was_and_takes_its_next_prompt() {
             .body
             .to_string()
             .contains("fix the dates")
+    );
+}
+
+#[test]
+fn a_session_opened_and_opened_again_with_checkpoints_switched_off_says_so() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with(
+        &scratch,
+        &["--profile", profile.to_str().unwrap(), "--no-checkpoints"],
+    );
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id, "--no-checkpoints"]);
+    halter.written.wait_for("The dates are fixed.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(
+        recorded(&scratch),
+        [
+            Some(off(CheckpointsOff::Flag)),
+            Some(off(CheckpointsOff::Flag))
+        ]
     );
 }
 
@@ -1136,4 +1186,92 @@ fn a_flag_that_would_change_an_earlier_session_is_refused_with_resume() {
         let said = String::from_utf8_lossy(&refused.stderr);
         assert!(said.contains("cannot be used with"), "{said}");
     }
+}
+
+#[test]
+fn the_first_screen_and_status_say_what_checkpoints_cover() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    fs::write(scratch.workspace().join(".gitignore"), "/made/\n").expect("it is writable");
+    let made = scratch.workspace().join("made");
+    fs::create_dir(&made).expect("the workspace is writable");
+    fs::write(made.join("output"), "text").expect("the workspace is writable");
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for_row(CHECKPOINTS_ROW, "on · 3 files");
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW, "not covered: made/");
+    halter.press("/status\r");
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW + 1, "Checkpoints: on · 3 files · ");
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW + 2, "Not covered: made/");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn status_says_that_a_session_from_an_older_record_format_takes_no_checkpoints() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let ran = output(scratch.run("Say hello.", &[]));
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    scratch.make_the_record_older();
+
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("Hello.");
+    halter.press("/status\r");
+    let why = "the session's record has no place for checkpoints";
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW + 4, &format!("Checkpoints: off, {why}"));
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_prompt_is_rewound_with_its_file_from_the_screen() {
+    let command = json!({"command": "echo new > made.txt"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &command),
+        text("The file is made."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let made = scratch.workspace().join("made.txt");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("make a file\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    assert!(made.exists());
+
+    halter.press("\u{1b}");
+    halter.written.wait_for_row(STATUS_ROW, "again to rewind");
+    halter.press("\u{1b}");
+    halter.written.wait_for_row(PAGE_ROW, "before prompt 1");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
+    // The page takes the key once the preview has been in sight a second with no early press.
+    halter.press_every(1050, "\r", || scratch.record().contains("rewind_started"));
+    halter.written.wait_until("the rewind's end", || {
+        scratch.record().contains("\"rewound\"")
+    });
+    halter.written.wait_for("1 file restored");
+    // The prompt is back in the writing area, so it is cleared before the key that quits.
+    halter.press("\u{3}");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(!made.exists());
+    let printed = printed_after_the_screen(&written);
+    assert!(
+        printed.contains("rewound to before prompt 1"),
+        "{printed:?}"
+    );
+    assert!(!printed.contains("The file is made."), "{printed:?}");
 }

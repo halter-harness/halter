@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
 use halter_core::policy::Policy;
+use halter_core::record::{RecordError, lock_session};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
+use halter_core::sandbox::stand_in::remove_left_stand_ins;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 
 use crate::exit::Outcome;
 use crate::halter_home::{halter_home, home_folder};
+use crate::own_runtime::wait_here;
 
 /// Where a session's sandbox is, and what it holds.
 pub(crate) struct SandboxPlaces<'a> {
@@ -77,13 +80,46 @@ const READ_ONLY_OUTSIDE: &str = "--read-only needs --sandbox os: only the sandbo
 const GRANT_OUTSIDE: &str = "--grant needs --sandbox os: with the sandbox outside, every command \
     gets Halter's whole environment, so there is nothing to grant";
 
+/// Removes the empty files that a Halter killed on Linux left in `workspace`. Call it before
+/// anything of the workspace is read. With no home folder there is no lock to look at, so any
+/// file there stays.
+pub(crate) fn clear_left_stand_ins(workspace: &Path) {
+    if let Ok(halter_home) = halter_home() {
+        remove_left_stand_ins(&halter_home, workspace);
+    }
+}
+
+/// Makes the session's temporary folder when it is not there. While the session's record is
+/// locked, no other Halter removes it.
+pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
+    let cannot = |problem: String| Outcome::CannotRun(format!("the os sandbox: {problem}"));
+    let temp = temp_folder(&halter_home().map_err(cannot)?, session_id);
+    private_folder(&temp)
+        .map_err(|error| cannot(format!("cannot make {}: {error}", temp.display())))
+}
+
 /// Removes the session's temporary folder, once the session no longer runs commands. A failure
 /// leaves a folder in Halter's home, which the next run of the same session uses again.
-pub(crate) fn remove_session_temp(session_id: &str) {
+pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
     if let Ok(halter_home) = halter_home() {
+        remove_temp_unless_in_use(
+            &temp_folder(&halter_home, session_id),
+            sessions_dir,
+            session_id,
+        );
+    }
+}
+
+/// Removes `temp`, the session's temporary folder, unless another Halter has opened the session
+/// since this one closed it. That one's commands need the folder.
+fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str) {
+    // Held while the folder goes, so no other Halter opens the session then. A session that
+    // never got a folder of its own has no lock, and nobody can open it.
+    let held = lock_session(sessions_dir, session_id);
+    if !matches!(held, Err(RecordError::InUse { .. })) {
         // `remove_dir_all` does not follow links, so a link a command left there is removed
         // and not what it points at.
-        let _ = fs::remove_dir_all(temp_folder(&halter_home, session_id));
+        let _ = fs::remove_dir_all(temp);
     }
 }
 
@@ -102,6 +138,14 @@ fn session_sandbox(
     for folder in [&temp, &cache] {
         private_folder(folder)
             .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
+        // Halter makes a real folder, so a command put the link there, and the sandbox would let
+        // this session's commands write what it points at.
+        if folder.is_symlink() {
+            return Err(cannot(format!(
+                "{} is a link and Halter needs a folder of its own there; remove the link",
+                folder.display()
+            )));
+        }
     }
     // The sandbox hides the sessions folder, which it can only do once the folder exists.
     private_folder(places.sessions_dir).map_err(|error| {
@@ -135,11 +179,7 @@ fn session_sandbox(
 /// Runs the start-up checks on a runtime of their own, on this thread, so every sandbox they
 /// start is tied to a thread that waits for it.
 fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
-    let checked = runtime.block_on(sandbox.check(&SystemClock));
+    let checked = wait_here(sandbox.check(&SystemClock)).map_err(Outcome::CannotRun)?;
     checked.map_err(|error| Outcome::CannotRun(error.to_string()))
 }
 
@@ -148,9 +188,15 @@ fn temp_folder(halter_home: &Path, session_id: &str) -> PathBuf {
     halter_home.join("temp").join(session_id)
 }
 
-/// The project's cache folder: the workspace's name, for a person reading the folder, and a
-/// hash of its whole path, so two projects with the same name never share packages.
+/// The project's cache folder.
 fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
+    halter_home.join("cache").join(project_name(workspace))
+}
+
+/// The name of a project's own folders in Halter's home: the workspace's name, for a person
+/// reading the folder, and a hash of its whole path, so two projects with the same name never
+/// share one.
+pub(crate) fn project_name(workspace: &Path) -> String {
     let name: String = workspace
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
@@ -164,9 +210,7 @@ fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
         })
         .collect();
     let hash = sha256_hex(workspace.as_os_str().as_encoded_bytes());
-    halter_home
-        .join("cache")
-        .join(format!("{name}-{}", &hash[..12]))
+    format!("{name}-{}", &hash[..12])
 }
 
 /// Makes `folder` and its parents, readable by the user only.
@@ -286,6 +330,31 @@ fn first_in(folders: &[&str], name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_temporary_folder_goes_unless_another_halter_has_the_session_open() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-temp-in-use-{}", std::process::id()));
+        let (sessions, temp) = (scratch.join("sessions"), scratch.join("temp"));
+        fs::create_dir_all(sessions.join("s1")).unwrap();
+        let is_kept = |session_id: &str| {
+            fs::create_dir_all(temp.join("inside")).unwrap();
+            remove_temp_unless_in_use(&temp, &sessions, session_id);
+            temp.exists()
+        };
+
+        let other = lock_session(&sessions, "s1").unwrap();
+        let while_open = is_kept("s1");
+        drop(other);
+        let once_closed = is_kept("s1");
+        let never_started = is_kept("s2");
+
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            [while_open, once_closed, never_started],
+            [true, false, false]
+        );
+    }
 
     #[test]
     fn the_cache_folder_names_the_project_and_tells_two_of_the_same_name_apart() {

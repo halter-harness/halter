@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::sandbox::bubblewrap::Bubblewrap;
+use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
+use halter_core::sandbox::stand_in::{StandInLock, remove_left_stand_ins};
 use halter_core::tool::shell::{Ending, Shell};
+use nix::sys::stat::Mode;
+use nix::unistd::mkfifo;
 
 use crate::support::{
     LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
@@ -337,6 +341,96 @@ async fn a_command_cannot_keep_a_git_pointer_by_locking_the_git_folder() {
     }
 }
 
+/// A shell for `rules` in a workspace that sessions share.
+fn sharing(scratch: &Scratch, rules: &FileRules) -> Shell {
+    let lock = StandInLock::new(&scratch.path("halter-home"), &rules.workspace);
+    let bubblewrap = Bubblewrap::new(
+        PathBuf::from("bwrap"),
+        PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+        rules,
+    )
+    .sharing_the_workspace(lock);
+    Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs())
+}
+
+#[tokio::test]
+async fn sessions_that_overlap_leave_nothing_behind_in_the_git_folder() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules_with_git_pointers();
+    for pipe in ["work/started", "work/go-on", "work/second"] {
+        mkfifo(&scratch.path(pipe), Mode::S_IRWXU | Mode::S_IRWXO).unwrap();
+    }
+    let mut first = sharing(&scratch, &rules);
+    let mut second = sharing(&scratch, &rules);
+
+    // The second starts while the first runs, and ends after it.
+    let (first_run, second_run) = tokio::join!(
+        async {
+            let ran = run(&mut first, "echo > started; read -r _ < second").await;
+            let go_on = scratch.path("work/go-on");
+            tokio::task::spawn_blocking(move || fs::write(go_on, "\n"))
+                .await
+                .unwrap()
+                .unwrap();
+            ran
+        },
+        async {
+            let started = scratch.path("work/started");
+            tokio::task::spawn_blocking(move || fs::read(started))
+                .await
+                .unwrap()
+                .unwrap();
+            run(&mut second, "echo > second; read -r _ < go-on").await
+        }
+    );
+
+    assert_eq!(first_run.ending, Ending::Exited(0), "{}", first_run.output);
+    assert_eq!(
+        second_run.ending,
+        Ending::Exited(0),
+        "{}",
+        second_run.output
+    );
+    let left: Vec<_> = fs::read_dir(scratch.path("work/.git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["hooks"]);
+}
+
+#[tokio::test]
+async fn a_command_of_one_session_does_not_open_a_missing_git_folder_to_anothers() {
+    let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.path("work/.git")).unwrap();
+    let rules = scratch.rules();
+    for pipe in ["work/started", "work/go-on"] {
+        mkfifo(&scratch.path(pipe), Mode::S_IRWXU | Mode::S_IRWXO).unwrap();
+    }
+    let started = scratch.path("work/started");
+    let go_on = scratch.path("work/go-on");
+
+    let mut first = sharing(&scratch, &rules);
+    let waits = "echo > started; read -r _ < go-on; mkdir -p .git/hooks && echo made";
+    let second = async {
+        tokio::task::spawn_blocking(move || fs::read(started))
+            .await
+            .unwrap()
+            .unwrap();
+        remove_left_stand_ins(&scratch.path("halter-home"), &rules.workspace);
+        let ran = run(&mut sharing(&scratch, &rules), "echo ran").await;
+        tokio::task::spawn_blocking(move || fs::write(go_on, "\n"))
+            .await
+            .unwrap()
+            .unwrap();
+        ran
+    };
+    let (first, second) = tokio::join!(run(&mut first, waits), second);
+
+    assert!(second.output.contains("ran"), "{}", second.output);
+    assert_eq!(first.ending, Ending::Exited(1), "{}", first.output);
+    assert!(!scratch.path("work/.git").exists());
+}
+
 #[tokio::test]
 async fn no_command_runs_while_a_git_pointer_is_in_the_git_folder() {
     let scratch = Scratch::new();
@@ -395,6 +489,102 @@ async fn git_still_works_inside_the_sandbox() {
     assert_eq!(run.ending, Ending::Exited(0), "{}", run.output);
     assert!(run.output.ends_with("1\n"), "{}", run.output);
     assert!(!scratch.path("work/.git/commondir").exists());
+}
+
+/// Runs `command`, which must be refused because `folder` leads somewhere else.
+async fn assert_refused(shell: &mut Shell, command: &str, folder: &str) {
+    let refused = run(shell, command).await;
+    let Ending::CouldNotStart(message) = refused.ending else {
+        panic!("it ran: {:?}, {}", refused.ending, refused.output);
+    };
+    assert!(
+        message.contains(&format!("{folder} now leads to")),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_link_another_session_put_on_the_way_to_a_writable_folder_stops_commands_until_it_goes() {
+    let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.path("work/.git")).unwrap();
+    fs::create_dir_all(scratch.path("work/build/out")).unwrap();
+    fs::create_dir(scratch.path("outside/out")).unwrap();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("work/build/out")];
+    let mut shell = sharing(&scratch, &rules);
+    let swap = run(
+        &mut scratch.unsandboxed(),
+        "mv build aside && ln -s ../outside build",
+    )
+    .await;
+    assert_eq!(exit_code(&swap), 0, "{}", swap.output);
+
+    assert_refused(&mut shell, "touch build/out/written", "build/out").await;
+
+    assert!(!scratch.path("outside/out/written").exists());
+    let back = run(&mut scratch.unsandboxed(), "rm build && mv aside build").await;
+    assert_eq!(exit_code(&back), 0, "{}", back.output);
+    let write = run(&mut shell, "touch build/out/written").await;
+    assert_eq!(exit_code(&write), 0, "{}", write.output);
+    // The refused command holds nothing back that would keep the empty file at `.git`.
+    assert!(!scratch.path("work/.git").exists());
+}
+
+#[tokio::test]
+async fn a_link_above_a_protected_or_hidden_path_stops_the_next_command() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("work/config/prod")).unwrap();
+    fs::create_dir(scratch.path("outside/prod")).unwrap();
+    let key = scratch.path("work/config/prod/key");
+    let (mut protects, mut hides) = (scratch.rules(), scratch.rules());
+    protects.protected.push(key.clone());
+    hides.hidden.push(key);
+    // Another session may write a workspace that is read-only in this one.
+    let reads = FileRules {
+        workspace_access: WorkspaceAccess::ReadOnly,
+        ..hides.clone()
+    };
+    let mut shells = [&protects, &hides, &reads].map(|rules| scratch.sandboxed_with(rules));
+    let swap = run(
+        &mut scratch.unsandboxed(),
+        "mv config aside && ln -s ../outside config",
+    )
+    .await;
+    assert_eq!(exit_code(&swap), 0, "{}", swap.output);
+
+    for shell in &mut shells {
+        assert_refused(shell, "touch config/written", "work/config").await;
+    }
+
+    assert!(!scratch.path("outside/written").exists());
+}
+
+#[tokio::test]
+async fn a_link_in_place_of_a_missing_folder_above_a_hidden_path_shows_no_hidden_folder() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("work/keys/prod.env"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let linked = run(&mut shell, "ln -s ../home/.ssh keys").await;
+    assert_eq!(exit_code(&linked), 0, "{}", linked.output);
+
+    assert_refused(&mut shell, "cat keys/id_test", "work/keys").await;
+}
+
+#[tokio::test]
+async fn a_file_above_a_protected_or_hidden_path_stops_no_command() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/config"), "a file\n").unwrap();
+    let mut rules = scratch.rules();
+    rules
+        .protected
+        .push(scratch.path("work/config/prod/app.toml"));
+    rules.hidden.push(scratch.path("work/config/prod/key"));
+
+    let read = run(&mut scratch.sandboxed_with(&rules), "cat config").await;
+
+    assert_eq!(exit_code(&read), 0, "{}", read.output);
+    assert!(read.output.ends_with("a file\n"), "{}", read.output);
 }
 
 /// A stand-in for bubblewrap that runs the real one without the flags in `dropped` and with

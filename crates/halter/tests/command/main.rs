@@ -6,6 +6,8 @@
     reason = "the helpers here belong to the tests, where a panic is a failed test"
 )]
 
+mod checkpoints_off;
+mod checkpoints_on;
 #[cfg(feature = "crash-points")]
 mod crash;
 mod gate_verdicts;
@@ -14,6 +16,7 @@ mod meter;
 mod model_server;
 mod resume;
 mod review_verdicts;
+mod rewind;
 mod run;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sandbox;

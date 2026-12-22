@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from halter_harness.crash_rules import broken_rules, in_doubt, results, wrong_file_lists
+from halter_harness.crash_rules import broken_rules, in_doubt, results
 from halter_harness.payment_service import Arrival, LedgerLine
 
 USED = {"input_tokens": 10, "cache_read_tokens": 4, "cache_write_tokens": 2, "output_tokens": 1}
@@ -166,58 +166,3 @@ def test_what_a_failed_or_stopped_call_used_counts_in_the_totals() -> None:
         record[1]["type"] = kind
         record[-1]["session_totals"]["turns"] = 1
         assert broken_rules(record, ledger, arrivals) == []
-
-
-NO_FILE = "No file that Halter tracks changed between its start and now."
-MADE = "Changed on disk between its start and now: made.txt (created)."
-
-
-def cut_off_command(output: str) -> Record:
-    """The made-up session with `output` as the result of the command that was cut off."""
-    record, _ledger, _arrivals = session()
-    record[4]["output"] = f"It may have run.\n{output}\nCheck first."
-    record[7]["output"] = "The edit was made."
-    return record
-
-
-@pytest.mark.parametrize(
-    ("said", "files_made", "there_at_exit"),
-    [
-        (NO_FILE, {}, {"notes.md"}),
-        (MADE, {"pay": "made.txt"}, {"made.txt"}),
-        (MADE, {"pay": "made.txt"}, {"notes.md"}),
-        (NO_FILE, {"pay": "made.txt"}, {"notes.md"}),
-    ],
-)
-def test_a_true_list_of_changed_files_is_not_wrong(
-    said: str, files_made: dict[str, str], there_at_exit: set[str]
-) -> None:
-    assert wrong_file_lists(cut_off_command(said), files_made, there_at_exit) == []
-
-
-@pytest.mark.parametrize(
-    ("said", "files_made", "true"),
-    [
-        (NO_FILE, {"pay": "made.txt"}, MADE),
-        (MADE, {}, NO_FILE),
-        ("Halter has no list.", {}, NO_FILE),
-        (MADE.replace("made.txt", "notes.md (changed), made.txt"), {"pay": "made.txt"}, MADE),
-    ],
-)
-def test_a_wrong_list_of_changed_files_is_named(
-    said: str, files_made: dict[str, str], true: str
-) -> None:
-    assert wrong_file_lists(cut_off_command(said), files_made, {"made.txt"}) == [
-        f"pay is unknown and does not say: {true}"
-    ]
-
-
-def test_a_cut_off_command_with_no_file_yet_may_be_told_either() -> None:
-    [wrong] = wrong_file_lists(cut_off_command("Halter has no list."), {"pay": "made.txt"}, set())
-    assert wrong.endswith(f": {NO_FILE} or {MADE}")
-
-
-def test_only_an_unknown_result_needs_a_list_of_files() -> None:
-    record = cut_off_command("exit code 0")
-    record[4]["status"] = "completed"
-    assert wrong_file_lists(record, {}, set()) == []

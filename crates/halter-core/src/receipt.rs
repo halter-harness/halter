@@ -43,6 +43,10 @@ pub struct Receipt {
     pub calls_without_checkpoint: u32,
     /// Why a rewind that takes back files touched none, or none when it ran.
     pub files_untouched: Option<FilesUntouched>,
+    /// Why the files of a rewind that was cut off could not be finished, so that some of its
+    /// paths may be back and others not. None when they were finished, or nothing cut it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_unfinished: Option<FilesUntouched>,
 }
 
 /// One path a rewind put back.
@@ -86,7 +90,7 @@ pub enum LeftAloneReason {
     CoverageChanged,
     /// It changed while a command was cut off, so nobody can tell who changed it.
     CutOff,
-    /// Another session changed it while one of this session's calls ran.
+    /// Another session changed it, or may have, while one of this session's calls ran.
     OtherSession {
         /// The other session's id.
         session_id: String,
@@ -120,6 +124,9 @@ pub struct NotTracked {
     pub nested_repositories: Vec<String>,
     /// The folders outside the workspace that commands could write to.
     pub outside_folders: Vec<String>,
+    /// How many more paths a snapshot left out, since the store was full or the list too long.
+    #[serde(default, skip_serializing_if = "crate::approval::is_zero")]
+    pub more_paths: u64,
 }
 
 /// How the user's own repository moved between a rewind's target and the rewind.
@@ -151,9 +158,14 @@ pub struct OutsideAction {
     pub command: String,
     /// The hosts it reached, as the proxy counted them.
     pub hosts: Vec<String>,
+    /// How many more requests it sent once `hosts` had no room left. Some of them may have been
+    /// refused.
+    #[serde(default, skip_serializing_if = "crate::approval::is_zero")]
+    pub requests_unnamed: u64,
     /// The names of the credentials it held.
     pub credentials: Vec<String>,
-    /// Whether the gate asked about it and it was allowed.
+    /// Whether the gate asked about it and it was allowed, by a person, the reviewer or the
+    /// session's setting.
     pub allowed_when_asked: bool,
     /// Whether it was cut off, so the hosts it reached are not known.
     pub cut_off: bool,
@@ -172,4 +184,14 @@ pub enum FilesUntouched {
     },
     /// A snapshot the rewind needs is no longer in the store.
     SnapshotGone,
+    /// The records of the other sessions could not be listed, so what they changed is not known.
+    RecordsUnread {
+        /// What went wrong, in one line.
+        problem: String,
+    },
+    /// The checkpoint store could not be read.
+    StoreFailed {
+        /// Why not.
+        failure: crate::checkpoints::CheckpointFailure,
+    },
 }

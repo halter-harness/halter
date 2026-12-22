@@ -346,7 +346,8 @@ def boundary_flags(run_help: str) -> list[str]:
     """The benchmark setting's flags, for those this build of Halter knows.
 
     Each task runs in its own container, which is the boundary, so Halter adds no sandbox. Nobody is
-    there to answer the gate's questions, so the answer is no and the run goes on. A build from
+    there to answer the gate's questions, so the answer is no and the run goes on. The container is
+    thrown away after the trial, so nothing would ever be rewound from a checkpoint. A build from
     before a flag existed is run as it was, so older builds in a comparison stay as measured.
     """
     flags: list[str] = []
@@ -354,6 +355,8 @@ def boundary_flags(run_help: str) -> list[str]:
         flags += ["--sandbox", "outside"]
     if "--when-asked" in run_help:
         flags += ["--when-asked", "refuse"]
+    if "--no-checkpoints" in run_help:
+        flags.append("--no-checkpoints")
     return flags
 
 

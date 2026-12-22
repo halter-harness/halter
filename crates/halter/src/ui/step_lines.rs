@@ -2,6 +2,7 @@
 //! notices and tool calls that never ran.
 
 use halter_core::event::ToolStatus;
+use halter_core::receipt::{Receipt, RewindKind};
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -9,6 +10,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
 use crate::ui::layout::View;
+use crate::ui::rewind_receipt::{self, Tense};
 use crate::ui::state::{StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
 
@@ -194,6 +196,31 @@ pub(crate) fn message_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line
         .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
         .collect();
     header(marks::MESSAGE, rows, theme)
+}
+
+/// What a rewind did: one line, and below it every part of its receipt in the full view.
+pub(crate) fn rewound_lines(
+    place: &str,
+    kind: RewindKind,
+    receipt: &Receipt,
+    view: View,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let summary = rewind_receipt::summary(place, kind, receipt);
+    let mut rows: Vec<_> = wrap(&plain(&summary), text_width(width))
+        .into_iter()
+        .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
+        .collect();
+    if view == View::Full {
+        rows.extend(rewind_receipt::rows(
+            receipt,
+            Tense::Past,
+            text_width(width),
+            theme,
+        ));
+    }
+    header(marks::REWOUND, rows, theme)
 }
 
 /// The command's text, bold, wrapped to the space beside the rail.

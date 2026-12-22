@@ -17,15 +17,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from halter_harness.crash_rules import broken_rules, in_doubt, wrong_file_lists
-from halter_harness.crash_session import (
-    FILES_AFTER,
-    FILES_MADE,
-    PAYMENTS,
-    Session,
-    SessionFailed,
-    script,
-)
+from halter_harness.crash_rules import broken_rules, in_doubt
+from halter_harness.crash_session import FILES_AFTER, PAYMENTS, Session, script
+from halter_harness.halter_session import SessionFailed
 from halter_harness.payment_service import Arrival, PaymentService
 from halter_harness.scripted_model import ScriptedModel
 
@@ -130,14 +124,12 @@ def _killed_and_resumed(halter: Path, folder: Path, point: KillPoint) -> PointRe
             raise SessionFailed("Halter was not killed. Was it built with its crash points?")
         # Reading the ledger waits for the payment that was on its way, so the resume finds it.
         paid_at_exit = len(service.ledger())
-        files_at_exit = {path.name for path in session.workspace.iterdir()}
         ended_already = session.record()[-1]["type"] == "prompt_ended"
         resumed = session.resume()
         record, ledger = session.record(), service.ledger()
         broken = broken_rules(record, ledger, service.arrivals())
     if resumed != (_NOTHING_TO_RESUME if ended_already else 0):
         broken.append(f"the resume exits with {resumed}")
-    broken += wrong_file_lists(record, FILES_MADE, files_at_exit)
     broken += model.problems + _wrong_files(session.workspace)
     paid_by = {line.call for line in ledger}
     doubted = [call for call in in_doubt(record) if call.startswith("pay_")]

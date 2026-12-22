@@ -231,6 +231,99 @@ fn a_sandbox_that_cannot_start_stops_the_run_before_line_0() {
     assert_eq!(fs::read_dir(scratch.sessions()).unwrap().count(), 0);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_temporary_folder_removed_while_a_session_is_opened_again_is_made_again() {
+    let server = ModelServer::start(vec![
+        text("Done."),
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo kept > \"$TMPDIR/note\" && cat \"$TMPDIR/note\""}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let first = output(scratch.run(TASK, &["--sandbox", "os"]));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    // Stands for a Halter that is closing the session: until the resume is in the record, the
+    // folder goes after each start of the sandbox.
+    let bwrap = scratch.path().join("bwrap");
+    let session_id = scratch.session_id();
+    fs::write(
+        &bwrap,
+        format!(
+            "#!/bin/sh\n\
+             grep -q '\"session_resumed\"' '{record}' && exec bwrap \"$@\"\n\
+             mkdir -p '{temp}'\nbwrap \"$@\"\nended=$?\nrm -r '{temp}'\nexit $ended\n",
+            record = scratch
+                .sessions()
+                .join(&session_id)
+                .join("record.jsonl")
+                .display(),
+            temp = scratch
+                .path()
+                .join("home/.halter/temp")
+                .join(&session_id)
+                .display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut resume = scratch.resume(&["Write a note."]);
+    resume.env("HALTER_BWRAP", &bwrap);
+
+    let resumed = output(resume);
+
+    assert_eq!(resumed.status.code(), Some(0), "{resumed:?}");
+    let shown = outputs(&scratch);
+    assert!(shown[0].contains("kept"), "{shown:?}");
+}
+
+#[test]
+fn a_link_in_place_of_the_projects_cache_folder_stops_the_run() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let first = output(scratch.run(TASK, &["--sandbox", "os"]));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let caches = scratch.path().join("home/.halter/cache");
+    let cache = fs::read_dir(caches)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_dir_all(&cache).unwrap();
+    std::os::unix::fs::symlink(scratch.path(), &cache).unwrap();
+
+    let second = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_eq!(second.status.code(), Some(2));
+    let error = last_error_line(&second);
+    assert!(
+        error.contains(&format!("{} is a link", cache.display())),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_session_whose_workspace_became_a_link_is_not_resumed() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let first = output(scratch.run(TASK, &["--sandbox", "os"]));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let workspace = scratch.workspace();
+    let aside = scratch.path().join("aside");
+    fs::rename(&workspace, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &workspace).unwrap();
+
+    let resumed = output(scratch.resume(&["Look again."]));
+
+    assert_eq!(resumed.status.code(), Some(2));
+    let error = last_error_line(&resumed);
+    assert!(error.contains("now leads to"), "{error}");
+}
+
 #[test]
 fn a_file_left_open_by_halters_parent_does_not_reach_a_command() {
     use std::os::fd::AsRawFd;
@@ -413,7 +506,8 @@ fn a_repeat_of_a_command_cut_off_with_a_credential_asks_until_it_runs_again() {
         );
     };
 
-    resume(&["--when-asked", "refuse"]);
+    // Closing the cut-off command waits for real time only when it had a checkpoint.
+    resume(&["--when-asked", "refuse", "--no-checkpoints"]);
 
     let refused = outputs(&scratch).pop().unwrap();
     assert!(

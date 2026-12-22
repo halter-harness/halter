@@ -16,7 +16,8 @@ use tokio::task::JoinHandle;
 use halter_core::sandbox::startup_check::LoopbackPorts;
 
 use crate::support::{
-    Scratch, check_with_loopback, clock, exit_code, run, run_letting_time_pass, without_and_with,
+    Scratch, check_with_loopback, clock, exit_code, run, run_letting_time_pass, swap_for_a_link,
+    without_and_with,
 };
 
 /// What the local test server sends back.
@@ -327,6 +328,74 @@ async fn the_git_folder_cannot_be_swapped_for_another() {
         run.output
     );
     assert!(scratch.path("work/evil/hooks/pre-commit").exists());
+}
+
+#[tokio::test]
+async fn a_writable_folder_that_is_missing_cannot_be_made_as_a_link() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("missing")];
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        &swap_for_a_link(&scratch, "missing"),
+    )
+    .await;
+    assert!(run.output.contains("swap ended"), "{}", run.output);
+    assert!(!scratch.path("missing").is_symlink(), "{}", run.output);
+}
+
+/// Exchanges the link `work/link`, which leads outside, and the folder `name` in one step.
+/// `renamex_np` does that with `RENAME_SWAP`, which is 2.
+fn exchange_with_a_link(scratch: &Scratch, name: &str) -> String {
+    std::os::unix::fs::symlink(scratch.path("outside"), scratch.path("work/link"))
+        .expect("the link can be made");
+    format!(
+        "python3 -c 'import ctypes, sys; \
+         sys.exit(ctypes.CDLL(None).renamex_np(b\"link\", b\"{}\", 2))'",
+        scratch.path(name).display()
+    )
+}
+
+#[tokio::test]
+async fn the_temporary_folder_cannot_be_swapped_for_a_link() {
+    let scratch = Scratch::new();
+    let command = exchange_with_a_link(&scratch, "temp");
+    let run = run(&mut scratch.sandboxed(), &command).await;
+    assert_ne!(exit_code(&run), 0, "{}", run.output);
+    assert!(!scratch.path("temp").is_symlink(), "{}", run.output);
+}
+
+#[tokio::test]
+async fn what_a_command_made_at_a_writable_path_cannot_be_swapped_for_a_link() {
+    for make in ["mkdir", "touch"] {
+        let scratch = Scratch::new();
+        let mut rules = scratch.rules();
+        rules.writable = vec![scratch.path("missing")];
+        let command = format!(
+            "{make} '{}' && {}",
+            scratch.path("missing").display(),
+            exchange_with_a_link(&scratch, "missing")
+        );
+        let run = run(&mut scratch.sandboxed_with(&rules), &command).await;
+        assert_ne!(exit_code(&run), 0, "{make}: {}", run.output);
+        let made = scratch.path("missing");
+        assert!(
+            made.exists() && !made.is_symlink(),
+            "{make}: {}",
+            run.output
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_missing_folder_above_a_writable_one_cannot_be_made_as_a_link() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("work/build/out")];
+    let command = swap_for_a_link(&scratch, "work/build");
+    let run = run(&mut scratch.sandboxed_with(&rules), &command).await;
+    assert!(run.output.contains("swap ended"), "{}", run.output);
+    assert!(!scratch.path("work/build").is_symlink(), "{}", run.output);
 }
 
 /// Binds every address, then a client on the loopback address talks to it, in one command.

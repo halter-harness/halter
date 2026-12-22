@@ -2,6 +2,7 @@
 //! exit status.
 
 mod adapter;
+mod checkpoint_setup;
 mod credential_warning;
 mod drive;
 mod edit_entry;
@@ -17,16 +18,19 @@ mod meter_line;
 mod model_catalog;
 mod os_sandbox;
 mod output;
+mod own_runtime;
 mod policy_file;
 mod price_list;
 mod private_process;
 mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
+mod receipt_text;
 mod restore_entry;
 mod resume;
 mod review_verdicts;
 mod reviewer_choice;
+mod rewind;
 mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
@@ -34,6 +38,7 @@ mod sandbox_entry;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
 mod signals;
+mod snapshot_entry;
 mod text_log;
 mod ui;
 mod when_asked_choice;
@@ -114,6 +119,9 @@ struct OpenArgs {
     /// They can still write the session's temporary folder
     #[arg(long)]
     read_only: bool,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -128,6 +136,8 @@ enum Command {
     Run(RunArgs),
     /// Carry on a session, or give it its next prompt.
     Resume(ResumeArgs),
+    /// Take a session back to an earlier point, with the files its commands and edits changed.
+    Rewind(RewindArgs),
     /// Show what each model call of a session used and cost, and whether the cache held.
     Meter(MeterArgs),
     /// Print the gate's verdict on each command read from standard input, one JSON string per
@@ -146,6 +156,9 @@ enum Command {
     /// person never does.
     #[command(hide = true)]
     RestoreEntry,
+    /// Do one job on the project's checkpoint store. Halter starts this; a person never does.
+    #[command(hide = true)]
+    SnapshotEntry(snapshot_entry::SnapshotEntryArgs),
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -222,6 +235,41 @@ struct MeterArgs {
     session_dir: Option<PathBuf>,
 }
 
+/// What `halter rewind` takes.
+#[derive(Args)]
+struct RewindArgs {
+    /// The session to rewind.
+    session_id: String,
+    /// Print the lines of the session's record it can go back to, the latest first
+    #[arg(long, required_unless_present = "to", conflicts_with = "to")]
+    list: bool,
+    /// Go back to this line, one that `--list` prints
+    #[arg(long, value_name = "LINE")]
+    to: Option<u64>,
+    /// Print what the rewind would do, and change nothing
+    #[arg(long, requires = "to")]
+    preview: bool,
+    #[command(flatten)]
+    what: RewindWhat,
+    /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
+    #[arg(long, value_name = "DIR")]
+    session_dir: Option<PathBuf>,
+}
+
+/// What `halter rewind` takes back: the files and the conversation, unless a flag says otherwise.
+#[derive(Args)]
+struct RewindWhat {
+    /// Take back the conversation and leave the files as they are
+    #[arg(long, requires = "to", conflicts_with = "files")]
+    conversation: bool,
+    /// Put the files back and leave the conversation as it is
+    #[arg(long, requires = "to")]
+    files: bool,
+    /// Put back what changed while a command was cut off too, whoever changed it
+    #[arg(long, requires = "to", conflicts_with = "conversation")]
+    include_interrupted: bool,
+}
+
 /// What `halter resume` takes.
 #[derive(Args)]
 struct ResumeArgs {
@@ -244,6 +292,9 @@ struct ResumeArgs {
     /// Don't run the command the session waits on. CALL is the id its last line names
     #[arg(long, value_name = "CALL")]
     refuse: Option<String>,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     #[command(flatten)]
     common: CommonArgs,
 }
@@ -280,6 +331,9 @@ struct RunArgs {
     /// They can still write the session's temporary folder
     #[arg(long)]
     read_only: bool,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     #[command(flatten)]
     common: CommonArgs,
 }
@@ -348,6 +402,10 @@ fn main() -> ExitCode {
     if let Some(Command::RestoreEntry) = &cli.command {
         return restore_entry::restore_entry();
     }
+    // And the snapshot mode's.
+    if let Some(Command::SnapshotEntry(args)) = &cli.command {
+        return snapshot_entry::snapshot_entry(args);
+    }
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
@@ -361,6 +419,7 @@ fn main() -> ExitCode {
         Ok(()) => match cli.command {
             Some(Command::Run(args)) => run::run(args),
             Some(Command::Resume(args)) => resume::resume(args),
+            Some(Command::Rewind(args)) => rewind::rewind(&args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(
@@ -373,6 +432,9 @@ fn main() -> ExitCode {
             }
             Some(Command::RestoreEntry) => {
                 Outcome::Bug("the restore mode is handled before this".to_owned())
+            }
+            Some(Command::SnapshotEntry(_)) => {
+                Outcome::Bug("the snapshot mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {

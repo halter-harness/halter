@@ -5,12 +5,15 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::boundary::{Boundary, SandboxTool};
+use crate::checkpoint_store::serve_job::StorePaths;
+use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::grant::{GrantError, Grants};
+use crate::grant::{GrantError, Grants, Mask, mask_for_names};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
@@ -22,9 +25,11 @@ use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess,
 };
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
+use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
+use crate::workspace_path::WorkspacePath;
 
 /// The program that builds the sandbox on this system.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +72,7 @@ pub struct SessionSandbox {
     loopback: LoopbackPorts,
     proxy: Arc<RunningProxy>,
     grants: Grants,
+    names_mask: Mask,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -138,7 +144,9 @@ impl SessionSandbox {
                     .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(BRIDGE_PORT);
                 proxy = Arc::new(running);
-                let bubblewrap = Bubblewrap::new(program, entry, &rules).through_proxy(socket);
+                let bubblewrap = Bubblewrap::new(program, entry, &rules)
+                    .through_proxy(socket)
+                    .sharing_the_workspace(StandInLock::new(&paths.halter_home, &paths.workspace));
                 (
                     Launcher::Bubblewrap(bubblewrap),
                     SandboxTool {
@@ -178,6 +186,7 @@ impl SessionSandbox {
             loopback,
             proxy,
             grants: Grants::default(),
+            names_mask: Mask::default(),
         })
     }
 
@@ -194,11 +203,34 @@ impl SessionSandbox {
         uses: &BTreeMap<String, GrantUse>,
         hidden_env: &[String],
     ) -> Result<SessionSandbox, GrantError> {
+        let current: Vec<(OsString, OsString)> = current.into_iter().collect();
+        self.names_mask = mask_for_names(names, &current);
         self.grants = Grants::new(names, current, uses, hidden_env, &self.environment.passed)?;
         self.environment
             .held_back
             .retain(|name| !self.grants.names().contains(name));
         Ok(self)
+    }
+
+    /// This sandbox for a session that was granted the credentials `names` when it started, with
+    /// their values from `current`, Halter's own environment. No command gets one by this. They
+    /// are hidden in the names of files and branches that a rewind or the result of a cut-off
+    /// command tells of, since an earlier command can have made one of that name.
+    #[must_use]
+    pub fn hiding(
+        mut self,
+        names: &[String],
+        current: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> SessionSandbox {
+        let current: Vec<(OsString, OsString)> = current.into_iter().collect();
+        self.names_mask = mask_for_names(names, &current);
+        self
+    }
+
+    /// The mask for the names of files and branches that a rewind or the result of a cut-off
+    /// command tells of.
+    pub(crate) fn names_mask(&self) -> &Mask {
+        &self.names_mask
     }
 
     /// The credentials granted to the session.
@@ -250,6 +282,34 @@ impl SessionSandbox {
             .keeping_open(Arc::clone(&self.proxy))
             .masking(self.grants.mask())
             .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
+    }
+
+    /// The jobs on the workspace's checkpoint store in the folder `store`, done with the git at
+    /// `git` in a sandbox of their own. It reads what a command here may read, writes the store
+    /// alone and has no network. The store's folder exists. A snapshot says of what is hidden
+    /// here that it is left out.
+    ///
+    /// Fails when either lies inside a folder commands may write. A command could then replace
+    /// the program or change what a rewind puts back.
+    pub fn store_jobs(&self, git: &Path, store: &Path) -> Result<StoreJobs, FileRulesError> {
+        let git = self.rules.outside_writable("the git program", git)?;
+        let store = self.rules.outside_writable("the checkpoint store", store)?;
+        let rules = self.rules.for_checkpoint_store(&store);
+        let place = match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => StorePlace::Bubblewrap(bubblewrap.under(&rules)),
+            Launcher::Seatbelt(seatbelt) => StorePlace::Seatbelt(seatbelt.under(&rules)),
+        };
+        let paths = StorePaths {
+            git,
+            store,
+            workspace: self.rules.workspace.clone(),
+        };
+        let workspace = &self.rules.workspace;
+        let hidden = self.rules.hidden.iter().filter_map(|path| {
+            let inside = path.strip_prefix(workspace).ok()?;
+            WorkspacePath::new(inside.as_os_str().as_bytes())
+        });
+        Ok(StoreJobs::new(place, paths).hiding(hidden.collect()))
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
@@ -367,6 +427,72 @@ mod tests {
         let shown = format!("{sandbox:?}");
         assert!(shown.contains("\"PATH\""), "{shown}");
         assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+
+    #[test]
+    fn the_store_and_its_git_must_lie_where_no_command_can_write() {
+        let paths = paths();
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let sandbox = SessionSandbox::new(
+            program,
+            &paths,
+            &Policy::default(),
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
+        let git = Path::new("/usr/bin/git");
+        let store = paths.halter_home.join("checkpoints/work-1");
+        assert!(sandbox.store_jobs(git, &store).is_ok());
+        assert!(
+            sandbox
+                .store_jobs(&paths.workspace.join("git"), &store)
+                .is_err()
+        );
+        assert!(
+            sandbox
+                .store_jobs(git, &paths.workspace.join("store"))
+                .is_err()
+        );
+
+        // A link on the way is followed once, so nobody can turn it to another program later.
+        let scratch = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = scratch.join(format!("halter-store-jobs-{}", std::process::id()));
+        std::fs::create_dir_all(scratch.join("real/store")).unwrap();
+        std::fs::write(scratch.join("real/git"), "").unwrap();
+        let link = scratch.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(scratch.join("real"), &link).unwrap();
+        let through_link = sandbox.store_jobs(&link.join("git"), &link.join("store"));
+        let direct = sandbox.store_jobs(&scratch.join("real/git"), &scratch.join("real/store"));
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(through_link.unwrap(), direct.unwrap());
+    }
+
+    #[test]
+    fn a_snapshot_is_told_what_is_hidden_in_the_workspace() {
+        let paths = paths();
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let policy = Policy {
+            hidden: vec![
+                paths.workspace.join("private/key"),
+                PathBuf::from("/no-such-root/elsewhere"),
+            ],
+            ..Policy::default()
+        };
+        let access = WorkspaceAccess::Writable;
+        let sandbox = SessionSandbox::new(program, &paths, &policy, &[], [], access).unwrap();
+        let store = paths.halter_home.join("checkpoints/work-1");
+        let jobs = sandbox.store_jobs(Path::new("/usr/bin/git"), &store);
+        let jobs = jobs.unwrap();
+        let hidden = WorkspacePath::new("private/key").unwrap();
+        assert_eq!(jobs.clone().hiding(vec![hidden]), jobs);
+        assert_ne!(jobs.clone().hiding(Vec::new()), jobs);
     }
 
     #[test]

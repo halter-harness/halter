@@ -3,6 +3,7 @@
 
 mod ansi_text;
 mod background;
+mod checkpoint_words;
 mod clipboard;
 mod code_colours;
 mod cut_off_bar;
@@ -21,6 +22,9 @@ mod layout;
 mod outline_lines;
 mod pager;
 mod reply_text;
+mod rewind_menu;
+mod rewind_page;
+mod rewind_receipt;
 #[cfg(test)]
 mod sample;
 mod screen;
@@ -31,6 +35,7 @@ mod session_picker;
 mod settings;
 mod short_id;
 mod slash_command;
+mod small_file;
 mod state;
 mod status_page;
 mod step_lines;
@@ -54,17 +59,21 @@ use halter_core::resume::reopen;
 use halter_core::session::{
     Command, Event, OpenSessionHandle, SessionError, SessionSetup, open as open_session,
 };
+use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, cut_off, sessions_of};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
+use crate::checkpoint_setup::checkpoint_setup;
 use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::resume::{ReadyToResume, get_ready};
@@ -298,12 +307,14 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         setup,
         model,
         reviewer,
+        no_checkpoints,
     } = get_ready(
         &sessions_folder,
         session_id,
         &args.grant,
         args.when_asked,
         Answering::AtTheTerminal,
+        args.no_checkpoints,
         &args.caps,
     )?;
     let manifest = stopped.manifest();
@@ -311,12 +322,14 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
     if let Some(sandbox) = &setup.os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }
+    start_notices.extend(no_checkpoints);
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),
         Path::new(&manifest.workspace),
         session_id,
         args.session_dir.as_deref(),
+        &setup.checkpoints,
     );
     let earlier = stopped.lines().to_vec();
     Ok(Opening {
@@ -337,6 +350,7 @@ fn facts(
     workspace: &Path,
     session_id: &str,
     session_dir: Option<&Path>,
+    checkpoints: &CheckpointSetup,
 ) -> Facts {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     Facts {
@@ -350,6 +364,10 @@ fn facts(
         meter_command: meter_command(session_id, session_dir),
         window_known: profile.model.window_tokens.is_some(),
         prices_known: profile.price_usd_per_million_tokens.is_some(),
+        checkpoints_off: match checkpoints {
+            CheckpointSetup::On(_) => None,
+            CheckpointSetup::Off(reason) => Some(reason.clone()),
+        },
     }
 }
 
@@ -367,6 +385,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let workspace = absolute_workspace(&args.workspace);
+    clear_left_stand_ins(&workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
@@ -401,13 +420,21 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     if let Some(sandbox) = &os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }
+    let (checkpoints, no_checkpoints) = checkpoint_setup(
+        args.no_checkpoints,
+        &policy,
+        &workspace,
+        os_sandbox.as_ref(),
+    );
     let facts = facts(
         &profile,
         with_home_as_tilde(&profile_file, home.as_deref()),
         &workspace,
         &session_id,
         session_dir.as_deref(),
+        &checkpoints,
     );
+    start_notices.extend(no_checkpoints);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -424,6 +451,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         gate_environment: gate_environment(),
         os_sandbox,
         credential_files,
+        checkpoints,
     };
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
@@ -470,8 +498,10 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         Ok::<_, Outcome>(run_both(handle, signals, facts, first, looks, mouse, print).await)
     });
     runtime.shutdown_background();
-    if !left_cut_off(&closed_session, closed_in) {
-        remove_session_temp(&closed_session);
+    if let Ok(folder) = sessions_dir(closed_in)
+        && !left_cut_off(&folder, &closed_session)
+    {
+        remove_session_temp(&folder, &closed_session);
     }
     let outcome = outcome?;
     leave_on_any_signal(&outcome);
@@ -481,11 +511,8 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
 /// Whether the session closed with a prompt still cut off, whose commands may need the files
 /// they left in the session's temporary folder. A record that can't be read may hold one, but a
 /// session that never got as far as its first line does not.
-fn left_cut_off(session_id: &str, session_dir: Option<PathBuf>) -> bool {
-    let Ok(folder) = sessions_dir(session_dir) else {
-        return true;
-    };
-    match read_lines(&folder, session_id) {
+fn left_cut_off(sessions_dir: &Path, session_id: &str) -> bool {
+    match read_lines(sessions_dir, session_id) {
         Ok(lines) => cut_off(&lines),
         Err(error) => !matches!(
             error,
@@ -497,7 +524,7 @@ fn left_cut_off(session_id: &str, session_dir: Option<PathBuf>) -> bool {
 /// Prints the conversation into the normal terminal, with the session's totals and the command
 /// that carries it on, once the screen has closed.
 fn print_conversation(state: &State, session_id: &str, resume_command: &str) {
-    if !state.has_prompts() {
+    if !state.has_conversation() {
         return;
     }
     let width = ratatui::crossterm::terminal::size()
@@ -687,7 +714,7 @@ fn mouse(no_mouse: bool) -> Mouse {
 /// Halter's outcome, from what the screen showed last or the failure that ended it.
 fn outcome_of(closed: &Result<State, Outcome>) -> Outcome {
     match closed {
-        Ok(state) if state.has_prompts() => Outcome::Shown("session closed".to_owned()),
+        Ok(state) if state.has_conversation() => Outcome::Shown("session closed".to_owned()),
         Ok(_) => Outcome::Shown("session closed with no prompt".to_owned()),
         Err(outcome) => outcome.clone(),
     }
@@ -855,6 +882,8 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::CarryOn) => Command::CarryOn,
         Some(Action::Cancel) => Command::Cancel,
         Some(Action::Decide { call_id, decision }) => Command::Decide { call_id, decision },
+        Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
+        Some(Action::Rewind(to)) => Command::Rewind(to),
         Some(Action::Quit) | None => Command::Close,
     }
 }
@@ -956,8 +985,7 @@ mod tests {
         std::fs::write(sessions.join("empty/record.jsonl"), "").unwrap();
         std::fs::write(sessions.join("damaged/record.jsonl"), "{}\n").unwrap();
 
-        let left =
-            ["missing", "empty", "damaged"].map(|id| left_cut_off(id, Some(sessions.clone())));
+        let left = ["missing", "empty", "damaged"].map(|id| left_cut_off(&sessions, id));
 
         std::fs::remove_dir_all(&sessions).unwrap();
         assert_eq!(left, [false, false, true]);
