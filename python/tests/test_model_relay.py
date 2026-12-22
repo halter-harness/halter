@@ -102,23 +102,21 @@ def test_what_every_reply_used_is_added_up(tmp_path: Path) -> None:
     assert twice == pytest.approx(2 * once)
 
 
-def test_the_end_waits_for_a_reply_whose_harness_has_gone_and_counts_it(tmp_path: Path) -> None:
-    addresses: list[tuple[str, int]] = []
+def test_the_end_waits_for_a_reply_whose_harness_has_gone_and_counts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ending = threading.Event()
+    close = ThreadingHTTPServer.server_close
 
-    def until_the_relay_closes() -> None:
-        for _ in range(100_000):
-            try:
-                socket.create_connection(addresses[0], timeout=0.05).close()
-            except TimeoutError:
-                continue
-            except ConnectionError:
-                return
+    def close_and_tell(server: ThreadingHTTPServer) -> None:
+        ending.set()
+        close(server)
 
-    with model(STREAM, before_reply=until_the_relay_closes) as (url, _):
+    monkeypatch.setattr(ThreadingHTTPServer, "server_close", close_and_tell)
+    with model(STREAM, before_reply=lambda: ending.wait(3)) as (url, _):
         with ModelRelay(upstream(url), tmp_path / "asked.jsonl") as relay:
             address = urlsplit(relay.url)
-            addresses.append((address.hostname or "", address.port or 0))
-            with socket.create_connection(addresses[0], timeout=5) as harness:
+            with socket.create_connection((address.hostname, address.port), timeout=5) as harness:
                 harness.sendall(b"POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
                 assert harness.recv(4) == b"HTTP"
         assert relay.spent_usd() == pytest.approx(860 / 1_000_000)
