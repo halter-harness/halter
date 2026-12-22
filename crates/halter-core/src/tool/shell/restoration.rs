@@ -52,11 +52,15 @@ impl Restoration {
         mut program: Command,
         start: Option<BubblewrapStart>,
     ) -> Result<Restoration, String> {
-        let mut process = EntryProcess::start(&mut program).inspect_err(|_| {
-            if let Some(start) = &start {
-                start.restore_protected();
+        let mut process = match EntryProcess::start(&mut program) {
+            Ok(process) => process,
+            Err(problem) => {
+                if let Some(start) = start {
+                    start.restore_protected();
+                }
+                return Err(problem);
             }
-        })?;
+        };
         let piped = "the restore mode was started with its input and output on pipes";
         let steps = process.child.stdin.take().expect(piped);
         let outcomes = BufReader::new(process.child.stdout.take().expect(piped));
@@ -167,6 +171,6 @@ impl SandboxedRestore {
         self.process.group.stop_watchdog().await;
         self.start
             .take()
-            .is_some_and(|start| start.restore_protected())
+            .is_some_and(BubblewrapStart::restore_protected)
     }
 }

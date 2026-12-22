@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::fd::RawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
-use crate::sandbox::stand_in::{HeldStandIns, StandInLock, is_left_stand_in, remove_stand_in};
+use crate::sandbox::stand_in::{HeldStandIns, StandInLock, remove_stand_in};
 use crate::tool::edit_step::EDIT_MODE;
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
@@ -256,14 +257,16 @@ impl Bubblewrap {
 
     /// The isolation flags and the mounts, with what the blocked paths will leave.
     fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
+        let cannot_lock =
+            |error: io::Error| format!("the lock on the workspace cannot be taken: {error}");
         let held = self
             .stand_in_lock
             .as_ref()
             .map(StandInLock::hold)
             .transpose()
-            .map_err(|error| format!("the lock on the workspace cannot be taken: {error}"))?;
+            .map_err(cannot_lock)?;
         let mounts = mounts(&self.rules);
-        let leftovers = mounts
+        let leftovers: Vec<PathBuf> = mounts
             .iter()
             .filter_map(|mount| match mount {
                 Mount::Blocked(path) => Some(path.clone()),
@@ -278,6 +281,10 @@ impl Bubblewrap {
                 _ => None,
             })
             .collect();
+        let held = match held {
+            Some(held) => Some(held.list(&leftovers).map_err(cannot_lock)?),
+            None => None,
+        };
         Ok(BubblewrapStart {
             arguments: layout(&self.rules, &mounts, self.as_root),
             held,
@@ -307,17 +314,18 @@ impl BubblewrapStart {
     /// nothing may be made. Call it once the command and everything it started have ended.
     ///
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
-    /// file a person made at that path since is kept. It also stays while another session's
-    /// sandbox in the workspace needs it, and that session removes it. Something the command
-    /// made that cannot be removed stays, and the next start refuses to run while it is there.
+    /// file a person made at that path since is kept. While another session's sandbox in the
+    /// workspace may need it, it stays, and the last of them to end removes it. Something the
+    /// command made that cannot be removed stays, and the next start refuses to run while it is
+    /// there.
     ///
     /// Returns whether the command had made anything where nothing may be made.
-    pub fn restore_protected(&self) -> bool {
+    pub fn restore_protected(self) -> bool {
         for path in self.leftovers.iter().chain(&self.undone) {
             open_parent_to_owner(path);
         }
-        match &self.held {
-            Some(held) => held.remove(&self.leftovers),
+        match self.held {
+            Some(held) => held.remove(),
             None => self.leftovers.iter().for_each(|path| remove_stand_in(path)),
         }
         let mut made = false;
@@ -432,12 +440,9 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
 fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     let mut mounts = Vec::new();
     for folder in rules.folders_between(path) {
-        let metadata = match fs::symlink_metadata(&folder) {
-            Ok(metadata) if !is_left_stand_in(&rules.workspace, &folder) => metadata,
-            _ => {
-                mounts.push(Mount::Blocked(folder));
-                return mounts;
-            }
+        let Ok(metadata) = fs::symlink_metadata(&folder) else {
+            mounts.push(Mount::Blocked(folder));
+            return mounts;
         };
         // A file on the way, such as the `.git` file of a linked worktree, has nothing under
         // it. It names where Git finds its settings, so it is kept read-only itself.
@@ -454,7 +459,7 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     // `start` refuses to run while Git's pointer exists, so it is always undone after.
     if *path == rules.workspace.join(GIT_COMMON_FOLDER_FILE) {
         mounts.push(Mount::Undone(path.to_owned()));
-    } else if fs::symlink_metadata(path).is_ok() && !is_left_stand_in(&rules.workspace, path) {
+    } else if fs::symlink_metadata(path).is_ok() {
         mounts.push(Mount::Protected(path.to_owned()));
     } else {
         mounts.push(Mount::Blocked(path.to_owned()));
@@ -628,19 +633,6 @@ mod tests {
         let mounts = mounts(&rules);
         assert!(!mounts.contains(&Mount::Pinned(scratch.0.join(".git/hooks"))));
         assert!(mounts.contains(&Mount::Protected(scratch.0.join(".git/hooks"))));
-    }
-
-    #[test]
-    fn a_git_file_left_by_a_killed_run_is_blocked_as_if_it_were_missing() {
-        let scratch = Scratch::new("stale");
-        let git = scratch.0.join(".git");
-        fs::write(&git, "").unwrap();
-        fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
-        let mut rules = rules(&scratch.0);
-        rules.protected = vec![git.join("hooks")];
-        let mounts = mounts(&rules);
-        assert!(mounts.contains(&Mount::Blocked(git.clone())));
-        assert!(!mounts.contains(&Mount::Protected(git)));
     }
 
     #[test]

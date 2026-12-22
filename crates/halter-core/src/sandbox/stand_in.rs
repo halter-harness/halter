@@ -3,11 +3,18 @@
 //!
 //! bubblewrap binds over such a path, so it first makes an empty file there on the real disk.
 //! Removing that file also removes the bind from every sandbox that is still running, and with
-//! it the protection of the path. So a file is removed only while no sandbox in the workspace
-//! holds the lock, and a Halter that was killed leaves its files for the next one.
+//! it the protection of the path. So every sandbox holds a lock on its workspace and lists its
+//! files there, and the last one to end removes them all. A Halter that was killed leaves its
+//! list for the next one.
+//!
+//! The lock goes with Halter, and the sandbox of a killed Halter ends a moment later. Another
+//! session that ends a command in that moment can still remove a file too early.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Seek, Write};
+use std::mem::ManuallyDrop;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -24,9 +31,12 @@ const NEVER_THE_USERS: [&str; 2] = [".git", ".halter"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandInLock(PathBuf);
 
-/// A [`StandInLock`] held together with any other sandbox in the workspace, until it is dropped.
+/// A [`StandInLock`] held together with any other sandbox in the workspace.
+///
+/// Dropped without a call to `remove`, it is held until Halter ends, since nobody waited for
+/// the sandbox to end.
 #[derive(Debug)]
-pub(crate) struct HeldStandIns(File);
+pub(crate) struct HeldStandIns(ManuallyDrop<File>);
 
 impl StandInLock {
     /// The lock for `workspace` in Halter's home at `halter_home`. Nothing is made until it is
@@ -44,12 +54,15 @@ impl StandInLock {
         )
     }
 
-    /// Takes the lock for one sandbox, before its stand-ins are made. It waits only while
-    /// another Halter removes a few files. Fails when the lock's file cannot be made or locked.
+    /// Takes the lock for one sandbox. Call it before looking at the paths the sandbox protects,
+    /// so a stand-in seen there is not removed before the sandbox binds it.
+    ///
+    /// It waits only while another Halter removes a few files. Fails when the lock's file cannot
+    /// be made or locked.
     pub(crate) fn hold(&self) -> io::Result<HeldStandIns> {
         let file = self.open()?;
         file.lock_shared()?;
-        Ok(HeldStandIns(file))
+        Ok(HeldStandIns(ManuallyDrop::new(file)))
     }
 
     fn open(&self) -> io::Result<File> {
@@ -60,60 +73,97 @@ impl StandInLock {
                 .create(folder)?;
         }
         OpenOptions::new()
-            .write(true)
+            .read(true)
+            .append(true)
             .create(true)
-            .truncate(false)
             .mode(0o600)
             .open(&self.0)
     }
 }
 
 impl HeldStandIns {
-    /// Lets the lock go, and removes the stand-ins among `paths` when no other sandbox in the
-    /// workspace holds it. The last sandbox to end removes them otherwise.
+    /// Lists `paths`, where the sandbox will make its stand-ins. Call it before the sandbox
+    /// starts, and don't start it when this fails. The lock is let go then.
+    pub(crate) fn list(self, paths: &[PathBuf]) -> io::Result<HeldStandIns> {
+        if let Err(error) = list(&self.0, paths) {
+            self.remove();
+            return Err(error);
+        }
+        Ok(self)
+    }
+
+    /// Lets the lock go, and removes every listed stand-in when no other sandbox in the workspace
+    /// holds it. The last sandbox to end removes them otherwise.
     ///
     /// Call it once everything in the sandbox has ended.
-    pub(crate) fn remove(&self, paths: &[PathBuf]) {
-        // Taking the lock alone would keep the shared one when it fails on some systems.
-        let _ = self.0.unlock();
-        remove_when_alone(&self.0, paths);
-    }
-}
-
-impl Drop for HeldStandIns {
-    fn drop(&mut self) {
+    pub(crate) fn remove(self) {
+        let file = ManuallyDrop::into_inner(self.0);
         // A process forked at the wrong moment holds a copy of the file until it starts its
         // program, and would keep the lock with it. Unlocking frees every copy.
-        let _ = self.0.unlock();
+        let _ = file.unlock();
+        remove_when_alone(&file, &[]);
     }
 }
 
-/// Removes the stand-ins a Halter that was killed left at the workspace's `.git` and `.halter`,
-/// unless another session's sandbox in the workspace is using them.
+/// Removes the stand-ins a Halter that was killed left in `workspace`, unless another session's
+/// sandbox there may be using them.
 ///
 /// Call it before a session reads anything of the workspace. A stand-in that cannot be removed
-/// stays, and the policy and the sandbox's rules treat its path as missing.
+/// stays, and the policy and the sandbox's rules treat one at `.git` or `.halter` as missing.
 pub fn remove_left_stand_ins(halter_home: &Path, workspace: &Path) {
-    let left: Vec<PathBuf> = NEVER_THE_USERS
+    let named: Vec<PathBuf> = NEVER_THE_USERS
         .iter()
         .map(|name| workspace.join(name))
         .filter(|path| is_stand_in(path))
         .collect();
-    if !left.is_empty()
-        && let Ok(file) = StandInLock::new(halter_home, workspace).open()
-    {
-        remove_when_alone(&file, &left);
+    let lock = StandInLock::new(halter_home, workspace);
+    if named.is_empty() && !lock.0.exists() {
+        return;
+    }
+    if let Ok(file) = lock.open() {
+        remove_when_alone(&file, &named);
     }
 }
 
-/// Removes the stand-ins among `paths` while holding `lock` alone, or none when another holds it.
-fn remove_when_alone(lock: &File, paths: &[PathBuf]) {
-    if lock.try_lock().is_ok() {
-        for path in paths {
-            remove_stand_in(path);
-        }
-        let _ = lock.unlock();
+/// Adds `paths` to the list in the lock's file, each between two zero bytes, which no path holds.
+/// So a path cut short by a full disk stays apart from the next one.
+fn list(mut lock: &File, paths: &[PathBuf]) -> io::Result<()> {
+    let mut entries = Vec::new();
+    for path in paths {
+        entries.push(0);
+        entries.extend_from_slice(path.as_os_str().as_bytes());
+        entries.push(0);
     }
+    lock.write_all(&entries)
+}
+
+/// Removes the stand-ins at `also` and at every path the lock's file lists, while holding the
+/// lock alone, or none when another holds it. One that could not be removed stays listed.
+fn remove_when_alone(lock: &File, also: &[PathBuf]) {
+    if lock.try_lock().is_err() {
+        return;
+    }
+    // What cannot be read or written here is left for the next sandbox to end.
+    let _ = remove_listed(lock, also);
+    let _ = lock.unlock();
+}
+
+fn remove_listed(mut lock: &File, also: &[PathBuf]) -> io::Result<()> {
+    let mut entries = Vec::new();
+    lock.rewind()?;
+    lock.read_to_end(&mut entries)?;
+    let mut paths = also.to_vec();
+    for entry in entries.split(|byte| *byte == 0) {
+        if !entry.is_empty() {
+            paths.push(OsString::from_vec(entry.to_vec()).into());
+        }
+    }
+    for path in &paths {
+        remove_stand_in(path);
+    }
+    paths.retain(|path| is_stand_in(path));
+    lock.set_len(0)?;
+    list(lock, &paths)
 }
 
 /// Removes `path` when it is a stand-in, and leaves any other file alone.
@@ -227,30 +277,63 @@ mod tests {
     }
 
     #[test]
-    fn the_last_sandbox_to_end_removes_the_files() {
+    fn the_last_sandbox_to_end_removes_every_file_listed() {
         let scratch = Scratch::new("last");
         let git = scratch.file(".git", "", 0o444);
         let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
         let first = lock.hold().unwrap();
+        let first = first.list(std::slice::from_ref(&git)).unwrap();
         let second = lock.hold().unwrap();
 
-        first.remove(std::slice::from_ref(&git));
+        first.remove();
         remove_left_stand_ins(&scratch.halter_home(), &scratch.0);
         assert!(git.exists(), "another sandbox still uses it");
 
-        second.remove(std::slice::from_ref(&git));
+        second.remove();
         assert!(!git.exists());
     }
 
     #[test]
-    fn a_sandbox_that_was_dropped_holds_nothing() {
+    fn a_file_a_killed_halter_listed_is_removed_at_the_next_start_and_only_then() {
+        let scratch = Scratch::new("listed");
+        let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
+        let left = scratch.file("config", "", 0o444);
+        // What a kill leaves: the list with no lock, after an entry a full disk cut short.
+        fs::create_dir_all(scratch.halter_home().join("locks")).unwrap();
+        fs::write(&lock.0, scratch.0.join("conf").as_os_str().as_bytes()).unwrap();
+        list(&lock.open().unwrap(), std::slice::from_ref(&left)).unwrap();
+
+        remove_left_stand_ins(&scratch.halter_home(), &scratch.0);
+        assert!(!left.exists());
+
+        let own = scratch.file("config", "", 0o444);
+        remove_left_stand_ins(&scratch.halter_home(), &scratch.0);
+        assert!(own.exists(), "the list was emptied");
+    }
+
+    #[test]
+    fn a_listed_file_that_was_written_since_is_kept_and_no_longer_listed() {
+        let scratch = Scratch::new("written");
+        let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
+        let path = scratch.file("config", "text", 0o444);
+        let gone = scratch.0.join("gone");
+        let held = lock.hold().unwrap();
+        held.list(&[path.clone(), gone]).unwrap().remove();
+        assert_eq!(fs::read(&lock.0).unwrap(), b"");
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_sandbox_that_was_never_waited_for_keeps_the_lock() {
         let scratch = Scratch::new("dropped");
         let git = scratch.file(".git", "", 0o444);
         let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
-        drop(lock.hold().unwrap());
+        {
+            let _never_waited_for = lock.hold().unwrap();
+        }
 
         remove_left_stand_ins(&scratch.halter_home(), &scratch.0);
 
-        assert!(!git.exists());
+        assert!(git.exists());
     }
 }

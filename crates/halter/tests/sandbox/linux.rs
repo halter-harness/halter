@@ -354,6 +354,51 @@ fn sharing(scratch: &Scratch, rules: &FileRules) -> Shell {
 }
 
 #[tokio::test]
+async fn sessions_that_overlap_leave_nothing_behind_in_the_git_folder() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules_with_git_pointers();
+    for pipe in ["work/started", "work/go-on", "work/second"] {
+        mkfifo(&scratch.path(pipe), Mode::S_IRWXU | Mode::S_IRWXO).unwrap();
+    }
+    let mut first = sharing(&scratch, &rules);
+    let mut second = sharing(&scratch, &rules);
+
+    // The second starts while the first runs, and ends after it.
+    let (first_run, second_run) = tokio::join!(
+        async {
+            let ran = run(&mut first, "echo > started; read -r _ < second").await;
+            let go_on = scratch.path("work/go-on");
+            tokio::task::spawn_blocking(move || fs::write(go_on, "\n"))
+                .await
+                .unwrap()
+                .unwrap();
+            ran
+        },
+        async {
+            let started = scratch.path("work/started");
+            tokio::task::spawn_blocking(move || fs::read(started))
+                .await
+                .unwrap()
+                .unwrap();
+            run(&mut second, "echo > second; read -r _ < go-on").await
+        }
+    );
+
+    assert_eq!(first_run.ending, Ending::Exited(0), "{}", first_run.output);
+    assert_eq!(
+        second_run.ending,
+        Ending::Exited(0),
+        "{}",
+        second_run.output
+    );
+    let left: Vec<_> = fs::read_dir(scratch.path("work/.git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["hooks"]);
+}
+
+#[tokio::test]
 async fn a_command_of_one_session_does_not_open_a_missing_git_folder_to_anothers() {
     let scratch = Scratch::new();
     fs::remove_dir_all(scratch.path("work/.git")).unwrap();
