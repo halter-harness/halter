@@ -158,7 +158,7 @@ async fn a_job_that_gives_no_answer_says_why() {
         let error = within_3_seconds(jobs.open(&clock())).await.unwrap_err();
         let error = error.to_string();
         assert!(error.contains("cannot be opened"), "{error}");
-        assert!(error.contains("option"), "{error}");
+        assert!(error.contains("cat: "), "{error}");
     }
 }
 
