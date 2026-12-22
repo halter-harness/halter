@@ -527,6 +527,13 @@ def test_a_record_with_a_line_missing_has_no_path():
         active_path(lines)
 
 
+def test_a_record_with_a_line_twice_has_no_path():
+    lines = fixture_lines()
+    lines.insert(3, lines[3])
+    with pytest.raises(RecordNotTraceable, match="line 4: its seq is 3"):
+        active_path(lines)
+
+
 def tokens_and_cost(lines: list[dict[str, Any]]) -> tuple[int, int, int, float]:
     """The input read, the part of it from the cache, the output and the cost of these lines."""
     usages = [line["usage"] for line in lines if line.get("usage")]
@@ -557,6 +564,14 @@ def test_a_rewound_session_gives_the_conversation_it_ended_on():
     rewind = document["steps"][4]["extra"]["rewind"]
     assert (rewind["target"], rewind["receipt"]) == (8, lines[19]["receipt"])
     assert [ending["prompt"] for ending in document["extra"]["prompt_endings"]] == [1, 3]
+
+
+def test_a_message_about_a_rewind_takes_the_next_step_id_after_any_number_of_steps():
+    lines = read_record(REWOUND)[:20]
+    lines[19] |= {"target": 0, "parent": 0}
+    document = trace_from_record(lines)
+    assert document["steps"][-1]["message"] == lines[19]["message"]
+    assert [step["step_id"] for step in document["steps"]] == [1, 2]
 
 
 def test_the_branch_a_rewind_left_travels_whole_and_its_tokens_make_up_the_totals():
