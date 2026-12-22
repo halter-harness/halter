@@ -60,7 +60,7 @@ use crate::rewind::{RewindRefused, RewindTo};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
-use crate::session::masked_line::{masked_line, masked_paths};
+use crate::session::masked_line::masked_line;
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
 use crate::sha256::sha256_hex;
@@ -68,6 +68,7 @@ use crate::tool::edit::EditInput;
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
 use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
+use crate::tool::script_read::ReadScript;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
@@ -1727,7 +1728,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// The script files `command` runs, as they are now, read where its commands run, with
     /// what else the question shows about the code it runs. Fails with the reason when they
-    /// could not be read.
+    /// could not be read, or when the path of one holds a credential: the question could not
+    /// name the file.
     async fn script_files(&self, command: &str) -> Result<ScriptsSeen, String> {
         let named = named_script_files(command);
         if named.paths.is_empty() {
@@ -1744,6 +1746,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .shell
             .read_scripts(&self.workspace, named.paths, since)
             .await?;
+        let holds_credential = |script: &&ReadScript| self.mask.text(&script.path) != script.path;
+        if let Some(script) = read.files.iter().find(holds_credential) {
+            return Err(format!(
+                "{} has a credential's value in its path",
+                script.path
+            ));
+        }
         let files = read
             .files
             .into_iter()
@@ -1775,11 +1784,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// `shown`, or none when each is as it was.
     async fn scripts_not_as_shown(&self, command: &str, shown: &[ScriptFile]) -> Option<String> {
         match self.script_files(command).await {
-            // A question from the record has the paths masked, and one from this process does not.
-            Ok(now) => scripts_changed(
-                &masked_paths(shown, &self.mask),
-                &masked_paths(&now.files, &self.mask),
-            ),
+            Ok(now) => scripts_changed(shown, &now.files),
             Err(problem) => Some(REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem)),
         }
     }

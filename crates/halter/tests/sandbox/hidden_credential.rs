@@ -3,7 +3,6 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::symlink;
 
 use halter_core::approval::Question;
 use halter_core::clock::ManualClock;
@@ -28,9 +27,7 @@ async fn a_credential_an_earlier_command_left_is_hidden_in_the_question_the_revi
         fs::write(path, contents).expect("the workspace is writable");
     };
     write(&format!("held-{TOKEN}"), &format!("key {TOKEN}\n"));
-    let script = format!("script-{TOKEN}.sh");
-    write(&script, &format!("# {TOKEN}\ncat held-*\n"));
-    symlink(script, scratch.0.join("work/deploy.sh")).expect("the workspace is writable");
+    write("deploy.sh", &format!("# {TOKEN}\ncat held-*\n"));
     let mut setup = scratch.setup(Policy {
         rules: vec![SourcedRule {
             rule: PolicyRule::Ask(vec!["sh".to_owned()]),
@@ -65,24 +62,17 @@ async fn a_credential_an_earlier_command_left_is_hidden_in_the_question_the_revi
     assert_eq!(ended.await, EndReason::Completed);
 
     let review = format!("{:?}", reviewer_model.requests());
-    assert!(review.contains("script-[CI_TOKEN].sh"), "{review}");
     assert!(review.contains("# [CI_TOKEN]"), "{review}");
     assert!(!review.contains(TOKEN), "{review}");
     let lines = scratch.lines();
-    let shown = lines.iter().find_map(|line| match &line.entry {
+    let beside = lines.iter().find_map(|line| match &line.entry {
         Entry::ApprovalRequested {
-            question:
-                Question::Command {
-                    script_files,
-                    changed_beside,
-                    ..
-                },
+            question: Question::Command { changed_beside, .. },
             ..
-        } => Some((script_files[0].path.as_str(), changed_beside.clone())),
+        } => Some(changed_beside.clone()),
         _ => None,
     });
-    let beside = vec!["held-[CI_TOKEN]".to_owned()];
-    assert_eq!(shown, Some(("script-[CI_TOKEN].sh", beside)));
+    assert_eq!(beside, Some(vec!["held-[CI_TOKEN]".to_owned()]));
     let result = lines.iter().find_map(|line| match &line.entry {
         Entry::ToolCallFinished { output, .. } => Some(output.as_str()),
         _ => None,
