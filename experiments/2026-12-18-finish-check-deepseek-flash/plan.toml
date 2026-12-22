@@ -11,15 +11,17 @@ final answer again. Harbor runs `halter run`, which is headless, so the check ap
 candidate trial. Terminus 2, Harbor's own agent, asks a similar question before a task is graded.
 If the model finds some of its own mistakes when asked, the candidate passes more tries.
 
-The claim is a higher score, so the score rule decides. Both arms run the same build, the first
-commit on main that holds the finish check, and differ only in the profile's guards table. The run
-against itself used an older build, so its 77.4% pass rate shows how much room is left, not what
+The claim is a higher score, so the score rule decides. Both arms run the same build, which holds
+the finish check and caps a prompt at 400 model calls instead of 150, and differ only in the
+profile's guards table. The run against itself used an older build, so its 77.4% pass rate shows how much room is left, not what
 this baseline will score. Only failing tries can turn into passes, and the 83 sessions above are
 the share of those the check aims at.
 
 The check costs each candidate session at least one more model call, and more when the model finds
 something to fix. The run against itself made 44 calls a session on average, mostly read from the
-cache, so the run cap stays at $45 of peak prices, the same as the effort screen. The notes give
+cache, and cost $39.62 at peak prices. The cap of 150 calls ended 6 of its sessions, which cost
+$2.18, and running such sessions on to 400 calls may add up to $8, so the run cap is $55 of peak
+prices. The notes give
 each arm's cost per solve and, from halter-failure-mix, what the model did after the message:
 ended at once, read more, or changed files.
 
@@ -30,17 +32,17 @@ change = "The profile turns the finish check on, where the baseline has no guard
 claim = "score"
 tries_per_task = 3
 sandbox = "docker"
-cost_cap_usd = 45.0
+cost_cap_usd = 55.0
 trial_cost_cap_usd = 3.0
 
 [baseline]
 kind = "halter"
-commit = "a917c6b2fa2d4d7e5856937fa8467509a33ad1e6"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/deepseek-flash.toml"
 
 [candidate]
 kind = "halter"
-commit = "a917c6b2fa2d4d7e5856937fa8467509a33ad1e6"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/deepseek-flash-finish-check.toml"
 
 [model]

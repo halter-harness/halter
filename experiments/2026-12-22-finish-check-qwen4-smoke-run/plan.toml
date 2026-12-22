@@ -1,0 +1,48 @@
+schema_version = 2
+kind = "comparison"
+title = "Smoke run: the Qwen4 finish-check screen's two arms at the 400-call cap"
+hypothesis = """
+The Qwen4 finish-check screen runs a newer build than Qwen4's run against itself, with a cap of
+400 model calls in place of 150 and a new candidate profile. This run uses the screen's exact arms,
+build and profiles, with one try each on the first 2 development tasks of each benchmark in the
+split file's order, so a fault in the build, the profile, the key or the check costs cents before
+the screen's 402 trials. Nothing is decided:
+the decision halter-result writes is not acted on.
+
+The smoke run passes when all of these hold, and the screen waits for it:
+- every trial is counted, with none lost and no exception class the eval tool's table does not
+  list;
+- every session record reads, and halter-failure-mix counts the run;
+- in each candidate session that ended as completed after a tool call ran, the record holds
+  exactly one guard message, unless a turn, time or cost cap was reached first, since then the
+  check is skipped; no baseline session holds one.
+
+The notes give each session's turns, tokens and cost, and what each candidate session did after
+the guard message.
+"""
+change = "The profile turns the finish check on, where the baseline has no guards table and the check is off."
+claim = "score"
+tries_per_task = 1
+sandbox = "docker"
+cost_cap_usd = 2.0
+trial_cost_cap_usd = 1.0
+
+[baseline]
+kind = "halter"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
+profile = "harbor/qwen4-35b-a3b-deepinfra.toml"
+
+[candidate]
+kind = "halter"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
+profile = "harbor/qwen4-35b-a3b-deepinfra-finish-check.toml"
+
+[model]
+id = "Qwen/Qwen4-35B-A3B"
+provider = "deepinfra"
+snapshot = "Qwen4-35B-A3B, its first and only release; DeepInfra serves no dated id"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
+tasks_per_benchmark = 2

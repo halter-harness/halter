@@ -1,0 +1,48 @@
+schema_version = 2
+kind = "comparison"
+title = "Smoke run: the two deepseek-flash screens' candidate profiles on 4 development tasks"
+hypothesis = """
+The finish-check screen and the low-effort screen on deepseek-flash run a build that caps a prompt
+at 400 model calls instead of 150. This run uses that build with each screen's candidate profile
+as one arm, one try each on the first 2 development tasks of each benchmark in the split file's
+order, so a fault in the build, a profile, the key or the check costs cents before the screens'
+804 trials. Both screens' baseline profile is each of these profiles with one setting taken out.
+Nothing is decided: the arms differ in two settings, and the decision halter-result writes is not
+acted on.
+
+The smoke run passes when all of these hold, and both screens wait for it:
+- every trial is counted, with none lost and no exception class the eval tool's table does not
+  list;
+- every session record reads, and halter-failure-mix counts the run;
+- in each finish-check session that ended as completed after a tool call ran, the record holds
+  exactly one guard message, unless a turn, time or cost cap was reached first, since then the
+  check is skipped; no low-effort session holds one.
+
+The notes give each session's turns, tokens and cost.
+"""
+change = "The candidate turns the finish check on and keeps DeepSeek's default effort, where the baseline asks for low effort and has no guards table."
+claim = "score"
+tries_per_task = 1
+sandbox = "docker"
+cost_cap_usd = 5.0
+trial_cost_cap_usd = 3.0
+
+[baseline]
+kind = "halter"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
+profile = "harbor/deepseek-flash-low-effort.toml"
+
+[candidate]
+kind = "halter"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
+profile = "harbor/deepseek-flash-finish-check.toml"
+
+[model]
+id = "deepseek-flash"
+provider = "deepseek"
+snapshot = "DeepSeek-V4.1-Flash-1214"
+
+[tasks]
+split_file = "splits/harness-board-2026-12.json"
+split = "dev"
+tasks_per_benchmark = 2

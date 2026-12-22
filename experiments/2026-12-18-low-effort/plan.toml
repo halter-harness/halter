@@ -12,9 +12,10 @@ quarter less.
 The claim is a lower cost, so the cost rule decides: keep-for-cost when the 90% bootstrap interval
 of the difference in cost per solve lies below zero and the score estimate is no more than 2
 points down. Both arms are priced from the baseline profile's prices, so a difference in cost per
-solve comes from the tokens alone. The build is the one deepseek-flash's run against itself used,
-so the baseline arm repeats that run's arms. The best effort differs by model, so nothing here
-carries over to another model.
+solve comes from the tokens alone. The build caps a prompt at 400 model calls. The run against
+itself used an older build with a cap of 150, which ended 6 of its 402 sessions, so the baseline
+arm is close to that run's arms but not the same. The best effort differs by model, so nothing
+here carries over to another model.
 
 A keep sends the setting to a confirm on the held-out tasks, planned separately. The notes give
 each arm's output tokens and the share that was reasoning.
@@ -28,12 +29,12 @@ trial_cost_cap_usd = 3.0
 
 [baseline]
 kind = "halter"
-commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/deepseek-flash.toml"
 
 [candidate]
 kind = "halter"
-commit = "787bad6da81280acbfd2a6bef877db3ab07d5c9b"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/deepseek-flash-low-effort.toml"
 
 [model]
