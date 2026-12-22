@@ -27,6 +27,7 @@ use crate::call_gate::{
 };
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
@@ -169,6 +170,14 @@ pub enum Event {
     /// How far a snapshot with many files to store is, such as a project's first one. A call
     /// waits for it. When the client falls behind, some of these are dropped.
     CheckpointProgress(SnapshotProgress),
+    /// What the project's checkpoint store holds as the last snapshot left it, or why that one
+    /// could not be taken. None when the snapshot was taken and the store can't be looked at.
+    ///
+    /// Only a session that stays open sends it: after its first snapshot, once the store is tidied,
+    /// after a prompt or a rewind that took snapshots, and at once when snapshots stop working or
+    /// work again. A snapshot the user stopped is not told of, and the one before it counts as the
+    /// last.
+    CheckpointStore(Result<Option<Box<StoreSummary>>, CheckpointFailure>),
     /// What a rewind would do, as `Command::PreviewRewind` asked.
     RewindPreview {
         /// The rewind.
@@ -698,7 +707,10 @@ where
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), SessionError>> + Send + 'static,
 {
-    let (events, commands, task) = spawn_task(parts, body);
+    let (events, commands, task) = spawn_task(parts, |mut session| {
+        session.checkpoints.keep_telling(&session.clock);
+        body(session)
+    });
     OpenSessionHandle {
         events,
         commands,
@@ -982,7 +994,11 @@ enum AttemptEnd {
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Takes prompts one after another until the session is closed.
     async fn serve(&mut self) -> Result<(), SessionError> {
-        while let Some(asked) = self.inbox.next_while_idle().await {
+        loop {
+            self.checkpoints.tell_newest();
+            let Some(asked) = self.inbox.next_while_idle().await else {
+                return Ok(());
+            };
             match asked {
                 WhileIdle::Prompt(text) => {
                     self.run_prompt(self.prompt + 1, text).await?;
@@ -991,7 +1007,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
             }
         }
-        Ok(())
     }
 
     /// Runs the prompt with this number until something ends it, and returns why it ended.
@@ -2377,7 +2392,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let stopped = ended.is_none();
         let taken = match ended {
             None => Some(Err(CheckpointFailure::Stopped)),
-            Some(None) => Some(Err(CheckpointFailure::TimedOut)),
+            Some(None) => {
+                let failure = CheckpointFailure::TimedOut;
+                self.checkpoints.tell_of_failure(failure.clone());
+                Some(Err(failure))
+            }
             Some(Some(taken)) => taken,
         };
         Ok(After {

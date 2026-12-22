@@ -1,6 +1,7 @@
 //! `halter` with no command, on a pseudo-terminal: the screen comes up, takes a prompt, and gives
 //! the terminal back on every way out.
 
+use std::fs;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -984,6 +985,9 @@ const STATUS_ROW: usize = 38;
 /// The row of the screen a page starts on, below its heading.
 const PAGE_ROW: usize = 7;
 
+/// The row of the first screen that tells of checkpoints.
+const CHECKPOINTS_ROW: usize = 12;
+
 /// The row of the screen the list's first session is on.
 const FIRST_SESSION_ROW: usize = 4;
 
@@ -1182,6 +1186,51 @@ fn a_flag_that_would_change_an_earlier_session_is_refused_with_resume() {
         let said = String::from_utf8_lossy(&refused.stderr);
         assert!(said.contains("cannot be used with"), "{said}");
     }
+}
+
+#[test]
+fn the_first_screen_and_status_say_what_checkpoints_cover() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    fs::write(scratch.workspace().join(".gitignore"), "/made/\n").expect("it is writable");
+    let made = scratch.workspace().join("made");
+    fs::create_dir(&made).expect("the workspace is writable");
+    fs::write(made.join("output"), "text").expect("the workspace is writable");
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for_row(CHECKPOINTS_ROW, "on · 3 files");
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW, "not covered: made/");
+    halter.press("/status\r");
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW + 1, "Checkpoints: on · 3 files · ");
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW + 2, "Not covered: made/");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn status_says_that_a_session_from_an_older_record_format_takes_no_checkpoints() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let ran = output(scratch.run("Say hello.", &[]));
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    scratch.make_the_record_older();
+
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("Hello.");
+    halter.press("/status\r");
+    let why = "the session's record has no place for checkpoints";
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW + 4, &format!("Checkpoints: off, {why}"));
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]

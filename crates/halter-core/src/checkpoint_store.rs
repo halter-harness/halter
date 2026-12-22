@@ -21,6 +21,7 @@ pub mod store_folder;
 pub mod store_git;
 pub mod store_jobs;
 pub mod store_lock;
+pub mod store_summary;
 pub mod stored_contents;
 pub mod tidying;
 pub mod user_repository;
