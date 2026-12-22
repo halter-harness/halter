@@ -4213,6 +4213,30 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_that_was_cut_off_and_rewound_counts_with_the_one_after_it() {
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        // Halter died while the command ran, and the prompt was rewound without being ended.
+        lines.drain(running + 1..18);
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let before = state.seconds_run();
+        let mut next = lines
+            .iter()
+            .find(|line| matches!(line.entry, Entry::PromptStarted { .. }))
+            .expect("the session has a prompt")
+            .clone();
+        next.ts = lines.last().expect("the rewind is there").ts;
+        lines.push(next);
+
+        let mut opened = State::new();
+        opened.show_earlier(&lines);
+
+        assert!(before > 11, "both prompts ran: {before}");
+        assert_eq!(opened.seconds_run(), before);
+    }
+
+    #[test]
     fn a_rewind_keeps_what_is_being_written_and_the_notices_from_the_start() {
         let mut state = before_the_rewind(&["The sandbox is off."]);
         typed(&mut state, "and now");
