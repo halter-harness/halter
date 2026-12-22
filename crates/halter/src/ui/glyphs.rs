@@ -75,7 +75,7 @@ fn stand_in(character: char) -> Option<char> {
         '┆' => ':',
         '●' | '◆' | '•' => '*',
         '±' => '%',
-        '↳' | '→' => '>',
+        '↳' | '→' | '❯' => '>',
         '←' => '<',
         '✓' | '↓' => 'v',
         '✗' => 'x',
@@ -133,6 +133,7 @@ mod tests {
             marks::HALTER,
             marks::METER,
             marks::METER_HALF,
+            marks::CHOSEN,
         ] {
             let plain = Glyphs::Plain.text(mark.to_owned());
             assert!(plain.is_ascii(), "{mark} became {plain}");

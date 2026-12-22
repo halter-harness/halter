@@ -675,6 +675,7 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
         // A command runs on the screen and not in the session, so its bar is neither colour.
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
+        Activity::CutOff => theme.red,
         Activity::Waiting(_) | Activity::Working if state.stop_armed => theme.red,
         Activity::Waiting(_) | Activity::Working => theme.amber,
     };
@@ -753,6 +754,7 @@ fn placeholder(state: &State) -> &'static str {
     match (state.activity, state.has_prompts()) {
         (Activity::Idle, false) => "Say what you want done",
         (Activity::Idle, true) => "Say what you want done next",
+        (Activity::CutOff, _) => "The last prompt was cut off. A message carries it on.",
         (Activity::Waiting(_) | Activity::Working, _) if state.stop_armed => "esc again to stop",
         (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
@@ -839,7 +841,7 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             View::Outline | View::Folded => "shows more",
         };
         let then = match state.activity {
-            Activity::Idle => format!("{} scroll", keys.page),
+            Activity::Idle | Activity::CutOff => format!("{} scroll", keys.page),
             Activity::Waiting(_) | Activity::Working => {
                 format!("{} {} stop", keys.escape, keys.escape)
             }
@@ -851,7 +853,7 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         )
     } else {
         match state.activity {
-            Activity::Idle => format!(
+            Activity::Idle | Activity::CutOff => format!(
                 "{} send · {} new line · / commands · ? keys",
                 keys.send, keys.new_line
             ),
@@ -1012,6 +1014,7 @@ mod tests {
         call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
+    use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::state::ScreenAction;
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::sha256::sha256_hex;
@@ -1050,59 +1053,6 @@ mod tests {
             .draw(|frame| draw(frame, state, &facts(), &LOOK.keys, at(now)))
             .expect("a test backend never fails");
         terminal.backend().buffer().clone()
-    }
-
-    /// The screen's text, one row a line, with the spaces at each row's end dropped.
-    fn text(buffer: &Buffer) -> String {
-        let area = buffer.area;
-        let mut rows = Vec::new();
-        for y in 0..area.height {
-            let row: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
-            rows.push(row.trim_end().to_owned());
-        }
-        rows.join("\n") + "\n"
-    }
-
-    /// Where the screen has fills, one character a cell: `b` for the prompt's band, `w` for the
-    /// writing area, `h` for a list's chosen row, `r` and `a` for removed and added lines, `c`
-    /// for the cursor and a space for none.
-    fn fills(buffer: &Buffer) -> String {
-        let area = buffer.area;
-        let mut rows = Vec::new();
-        for y in 0..area.height {
-            let row: String = (0..area.width)
-                .map(|x| match buffer[(x, y)].bg {
-                    fill if fill == DARK.band_fill => 'b',
-                    fill if fill == DARK.writing_fill => 'w',
-                    fill if fill == DARK.chosen_fill => 'h',
-                    fill if fill == DARK.removed_fill => 'r',
-                    fill if fill == DARK.added_fill => 'a',
-                    fill if fill == DARK.text => 'c',
-                    fill if fill == DARK.background => ' ',
-                    _ => '?',
-                })
-                .collect();
-            rows.push(row.trim_end().to_owned());
-        }
-        rows.join("\n") + "\n"
-    }
-
-    /// Compares the screen's text with a fixture, or rewrites the fixture when `HALTER_BLESS` is
-    /// set.
-    fn assert_fixture(name: &str, buffer: &Buffer) {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/screen")
-            .join(format!("{name}.txt"));
-        let got = format!("{}--- fills\n{}", text(buffer), fills(buffer));
-        if std::env::var_os("HALTER_BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().expect("the path has a folder"))
-                .expect("the fixtures folder is writable");
-            std::fs::write(&path, &got).expect("the fixture is writable");
-            return;
-        }
-        let want = std::fs::read_to_string(&path)
-            .unwrap_or_else(|_| panic!("{} is missing; HALTER_BLESS=1 writes it", path.display()));
-        assert_eq!(got, want, "the screen differs from {}", path.display());
     }
 
     fn colour_at(buffer: &Buffer, x: u16, y: u16) -> (Color, Color) {
@@ -2988,5 +2938,46 @@ mod tests {
 
         let question = state.question.as_ref().unwrap();
         assert_eq!(question.shown_at, Some(at("00:30.000")));
+    }
+    #[test]
+    fn a_session_opened_on_a_cut_off_command_says_so_beside_a_red_bar() {
+        let command = json!({"command": "npm run build"});
+        let edit = json!({"path": "src/dates.py", "old_text": "31", "new_text": "30"});
+        for (view, fixture) in [
+            (View::Folded, "cut-off"),
+            (View::Outline, "cut-off-outline"),
+        ] {
+            let mut state = State::new();
+            let lines: Vec<_> = [
+                session_started(),
+                prompt_started(1, "00:00.000", "build the site"),
+                turn_started(2, "00:00.010"),
+                reply_with_calls(
+                    3,
+                    "00:01.000",
+                    "I'll build it.",
+                    &[("call_1", "shell", command.clone())],
+                ),
+                command_started(4, "00:01.010", "call_1", "npm run build"),
+                edit_started(5, "00:01.020", "call_2", &edit, (None, "0")),
+            ]
+            .into_iter()
+            .map(|event| match event {
+                halter_core::session::Event::Recorded(line) => line,
+                _ => unreachable!("the made-up events are recorded lines"),
+            })
+            .collect();
+            state.show_earlier(&lines);
+            state.view = view;
+
+            let buffer = drawn(&mut state, 100, 38, "45:00.000");
+
+            assert_fixture(fixture, &buffer);
+            let bar_row = (0..38)
+                .rev()
+                .find(|row| buffer[(3, *row)].symbol() == marks::BAR)
+                .expect("the writing area has its bar");
+            assert_eq!(colour_at(&buffer, 3, bar_row).0, DARK.red);
+        }
     }
 }

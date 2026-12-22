@@ -1310,9 +1310,15 @@ async fn a_message_to_a_cut_off_prompt_is_answered_in_it_or_in_the_next_one() {
     let record = one_prompt(&scratch, ByTurnModel(script.clone())).await;
     let clean: Vec<&str> = record.lines().collect();
 
-    for cut in 1..clean.len() - 1 {
+    let carried_on_first = [false, true];
+    for (cut, carry_on) in
+        (1..clean.len() - 1).flat_map(|cut| carried_on_first.map(|carry_on| (cut, carry_on)))
+    {
         fs::write(scratch.record_path(), clean[..=cut].join("\n") + "\n").unwrap();
         let mut session = reopened(&scratch, ByTurnModel(script.clone()));
+        if carry_on {
+            session.send(Command::CarryOn).await;
+        }
         session.send(Command::Message(MESSAGE.to_owned())).await;
         // The last cut is after the final reply, so the prompt had ended in all but its line.
         let prompts = if cut == clean.len() - 2 { 2 } else { 1 };
@@ -1326,7 +1332,7 @@ async fn a_message_to_a_cut_off_prompt_is_answered_in_it_or_in_the_next_one() {
             .iter()
             .filter(|kind| *kind == "prompt_started")
             .count();
-        assert_eq!(started, prompts, "cut after line {cut}");
+        assert_eq!(started, prompts, "cut after line {cut}, {carry_on}");
         let messages = build_request(&lines).unwrap().messages;
         let at = messages
             .iter()
@@ -1336,7 +1342,7 @@ async fn a_message_to_a_cut_off_prompt_is_answered_in_it_or_in_the_next_one() {
             messages[at..]
                 .iter()
                 .any(|message| matches!(message, Message::Assistant { .. })),
-            "cut after line {cut}: the model answered after the message"
+            "cut after line {cut}, {carry_on}: the model answered after the message"
         );
     }
 }
@@ -1448,35 +1454,89 @@ async fn a_message_that_joins_a_checked_prompt_and_fails_is_not_reported_as_comp
     session.close().await;
 }
 
+/// A command the gate can't read, so it is asked about.
+const QUESTIONED: &str = "$(echo echo) ran >> ran.txt";
+
+/// A session whose command ran once and whose record then lost everything after the question
+/// about it.
+async fn stopped_at_a_question() -> Scratch {
+    let scratch = Scratch::new();
+    let is_question = |entry: &Entry| matches!(entry, Entry::ApprovalRequested { .. });
+    let script = vec![shell("call_1", QUESTIONED), done("done")];
+    let mut session = Opened::new(&scratch, ByTurnModel(script));
+    session.send(Command::Message("run it".to_owned())).await;
+    session.until(is_question).await;
+    session.send(decide("call_1", Decision::Allowed)).await;
+    session.prompt_end().await;
+    session.close().await;
+    let record = fs::read_to_string(scratch.record_path()).expect("the session has a record");
+    fs::write(scratch.record_path(), text_through(&record, is_question))
+        .expect("the record is cut");
+    scratch
+}
+
+fn decide(call_id: &str, decision: Decision) -> Command {
+    Command::Decide {
+        call_id: call_id.to_owned(),
+        decision,
+    }
+}
+
+#[tokio::test]
+async fn an_answer_sent_as_the_prompt_is_carried_on_is_taken() {
+    for (decision, other, status, runs) in [
+        (
+            Decision::Allowed,
+            Decision::Refused,
+            ToolStatus::Completed,
+            2,
+        ),
+        (
+            Decision::Refused,
+            Decision::Allowed,
+            ToolStatus::RefusedByBoundary,
+            1,
+        ),
+    ] {
+        let scratch = stopped_at_a_question().await;
+        let mut session = reopened(&scratch, ByTurnModel(vec![done("unused"), done("done")]));
+        session.send(Command::CarryOn).await;
+        session.send(decide("call_9", other)).await;
+        session.send(decide("call_1", decision)).await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        let sent = session.close().await;
+
+        assert!(
+            sent.iter().any(|line| matches!(
+                &line.entry,
+                Entry::ApprovalDecided { decision: written, decided_by: DecidedBy::Person, .. }
+                    if *written == decision
+            )),
+            "{sent:?}"
+        );
+        assert_eq!(results(&sent), [("call_1".to_owned(), status)]);
+        assert_eq!(times_run(&scratch), runs);
+    }
+}
+
 #[tokio::test]
 async fn a_question_left_open_is_answered_in_the_session_opened_again() {
-    // A command the gate can't read is asked about.
-    let command = "$(echo echo) ran >> ran.txt";
     for (decision, status, runs) in [
         (Decision::Allowed, ToolStatus::Completed, 2),
         (Decision::Refused, ToolStatus::RefusedByBoundary, 1),
     ] {
-        let scratch = Scratch::new();
-        let script = vec![shell("call_1", command), done("done")];
-        let answer = |decision| Command::Decide {
-            call_id: "call_1".to_owned(),
-            decision,
-        };
-        let is_question = |entry: &Entry| matches!(entry, Entry::ApprovalRequested { .. });
-        let mut session = Opened::new(&scratch, ByTurnModel(script.clone()));
-        session.send(Command::Message("run it".to_owned())).await;
-        session.until(is_question).await;
-        session.send(answer(Decision::Allowed)).await;
-        session.prompt_end().await;
-        session.close().await;
-        let record = fs::read_to_string(scratch.record_path()).unwrap();
-        fs::write(scratch.record_path(), text_through(&record, is_question)).unwrap();
-
+        let scratch = stopped_at_a_question().await;
         let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
         let setup = resume_setup(WhenAsked::Ask);
         let clock = setup.clock.clone();
         let mut session = Opened {
-            handle: reopen(stopped, setup, ByTurnModel(script), None).unwrap(),
+            handle: reopen(
+                stopped,
+                setup,
+                ByTurnModel(vec![done("unused"), done("done")]),
+                None,
+            )
+            .unwrap(),
             lines: Vec::new(),
         };
         session.send(Command::CarryOn).await;
@@ -1485,7 +1545,7 @@ async fn a_question_left_open_is_answered_in_the_session_opened_again() {
         // it is not the prompt's, however long it is.
         session.until(is_user_message).await;
         clock.advance(Duration::from_secs(3 * limits().max_seconds));
-        session.send(answer(decision)).await;
+        session.send(decide("call_1", decision)).await;
         assert_eq!(session.prompt_end().await, EndReason::Completed);
         let sent = session.close().await;
 
