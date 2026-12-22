@@ -158,7 +158,8 @@ pub struct OutsideAction {
     pub command: String,
     /// The hosts it reached, as the proxy counted them.
     pub hosts: Vec<String>,
-    /// How many requests went to hosts that `hosts` had no room for, let through or not.
+    /// How many more requests it sent once `hosts` had no room left. Some of them may have been
+    /// refused.
     #[serde(default, skip_serializing_if = "crate::approval::is_zero")]
     pub requests_unnamed: u64,
     /// The names of the credentials it held.

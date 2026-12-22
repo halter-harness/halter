@@ -186,7 +186,9 @@ fn action(action: &OutsideAction) -> String {
         facts.push(format!("reached {hosts}"));
     }
     if let Some(requests) = count(action.requests_unnamed, "request") {
-        facts.push(format!("sent {requests} to hosts that aren't named here"));
+        facts.push(format!(
+            "sent up to {requests} to hosts that aren't named here"
+        ));
     }
     if action.cut_off {
         facts.push("was cut off, so the hosts it reached aren't known".to_owned());
@@ -296,7 +298,7 @@ The git repository was not taken back: it was on branch "main" at 1111 and is on
 
 2 calls ran after this point without a checkpoint, so anything changed then is still there.
 
-These commands ran after this point, and what they did outside the workspace is still done: "pip install x" (reached pypi.org, files.example, sent 4 requests to hosts that aren't named here), "./deploy" (was cut off, so the hosts it reached aren't known), "npm publish"
+These commands ran after this point, and what they did outside the workspace is still done: "pip install x" (reached pypi.org, files.example, sent up to 4 requests to hosts that aren't named here), "./deploy" (was cut off, so the hosts it reached aren't known), "npm publish"
 
 1 command ran after this point with no sandbox, so what was done outside the workspace isn't known.
 
@@ -327,7 +329,7 @@ Halter changed these files after this point, and they still hold those changes: 
 
 No checkpoint holds these, so they may have changed: "build"
 
-The git repository stays as it is now: it was on branch "main" at 1111 and is on branch "main" at 2222
+The git repository was not taken back. This is how it had moved when the last call ended: it was on branch "main" at 1111 and is on branch "main" at 2222
 
 1 call ran after this point without a checkpoint, so anything changed then is still there and isn't named here.
 

@@ -572,7 +572,9 @@ fn a_prompt_that_waits_for_a_decision_ends_before_the_session_goes_back() {
 
 #[test]
 fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
-    const TOKEN: &str = "made-up-ci-token-0123456789";
+    // A path is shown with the backslash escaped, so the name is not the value's own text.
+    const TOKEN: &str = "made-up\\ci-token-0123456789";
+    const END: &str = "ci-token-0123456789";
     let input = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
     let server = ModelServer::start(vec![tool_call("call_1", "shell", &input), text("Done.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
@@ -607,6 +609,47 @@ fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
     assert!(told.contains(hidden), "{told}");
     assert!(done.contains(hidden), "{done}");
     for said in [&previewed, &kept, &done, &scratch.record()] {
-        assert!(!said.contains(TOKEN), "{said}");
+        assert!(!said.contains(END), "{said}");
     }
+}
+
+#[test]
+fn a_credential_that_could_not_be_granted_now_stops_no_rewind() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let with_token = |mut command: Command, value: &str| {
+        command.env("CI_TOKEN", value);
+        let ended = output(command);
+        assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+    };
+    let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
+    with_token(scratch.run("First prompt.", &flags), "made-up-token-1");
+    let to = before_prompt(&scratch, 1);
+    for flags in [&["--preview"][..], &[]] {
+        let rewind = scratch.rewind(&[&["--to", &to], flags].concat());
+        with_token(rewind, "two\nlines-of-it");
+    }
+}
+
+#[test]
+fn calls_that_changed_nothing_stay_known_when_the_store_is_gone() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "true"})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &[]);
+    fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints"))
+        .expect("the store is removed");
+
+    rewound(
+        &scratch,
+        &["--to", &before_prompt(&scratch, 1), "--conversation"],
+    );
+
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert!(
+        matches!(last.entry, Entry::Rewound { message: None, .. }),
+        "{last:?}"
+    );
 }
