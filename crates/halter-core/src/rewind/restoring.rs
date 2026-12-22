@@ -178,21 +178,54 @@ mod tests {
     use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
     use crate::clock::ManualClock;
     use crate::rewind_plan::RewindPlan;
+    use crate::workspace_path::WorkspacePath;
 
-    #[tokio::test]
-    async fn no_restore_is_started_for_a_plan_with_nothing_to_put_back() {
+    fn planned(restore: Vec<PathToRestore>) -> PlannedFiles {
         let nowhere = StorePaths {
             git: "/nowhere/git".into(),
             store: "/nowhere/store".into(),
             workspace: "/nowhere/workspace".into(),
         };
-        let files = PlannedFiles {
-            plan: RewindPlan::default(),
+        PlannedFiles {
+            plan: RewindPlan {
+                restore,
+                ..RewindPlan::default()
+            },
             jobs: StoreJobs::new(StorePlace::Outside("/nowhere/halter".into()), nowhere),
+        }
+    }
+
+    #[tokio::test]
+    async fn no_restore_is_started_for_a_plan_with_nothing_to_put_back() {
+        let start = || panic!("a restore was started");
+        let clock = ManualClock::new(jiff::Timestamp::UNIX_EPOCH);
+
+        assert_eq!(restore(&planned(Vec::new()), start, &clock).await, []);
+    }
+
+    #[tokio::test]
+    async fn every_path_is_told_as_not_written_when_the_store_cannot_be_read() {
+        let path = |name: &str| PathToRestore {
+            path: WorkspacePath::new(name).unwrap(),
+            now: None,
+            then: None,
+            stays: Vec::new(),
         };
         let start = || panic!("a restore was started");
         let clock = ManualClock::new(jiff::Timestamp::UNIX_EPOCH);
 
-        assert_eq!(restore(&files, start, &clock).await, []);
+        let restored = restore(&planned(vec![path("a"), path("b")]), start, &clock).await;
+
+        let not_written: Vec<_> = restored
+            .iter()
+            .map(|path| match path {
+                Err(LeftAlonePath {
+                    path,
+                    reason: LeftAloneReason::WriteFailed { .. },
+                }) => path.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(not_written, ["a", "b"]);
     }
 }

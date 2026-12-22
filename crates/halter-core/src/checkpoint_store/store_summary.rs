@@ -88,24 +88,35 @@ fn size_below(folder: &Path) -> io::Result<u64> {
     let mut size = 0;
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
-        let entries = match fs::read_dir(&folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            entries => entries?,
-        };
-        for entry in entries {
+        for entry in unless_gone(fs::read_dir(&folder))?.into_iter().flatten() {
             let entry = entry?;
-            match entry.metadata() {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                metadata => {
-                    let metadata = metadata?;
-                    if metadata.is_dir() {
-                        folders.push(entry.path());
-                    } else {
-                        size += metadata.len();
-                    }
-                }
+            match unless_gone(entry.metadata())? {
+                Some(metadata) if metadata.is_dir() => folders.push(entry.path()),
+                Some(metadata) => size += metadata.len(),
+                None => {}
             }
         }
     }
     Ok(size)
+}
+
+/// What was `found`, or none when it is no longer there.
+fn unless_gone<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+    match found {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        found => found.map(Some),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_has_gone_has_no_size_and_what_cannot_be_read_is_an_error() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+
+        assert_eq!(size_below(&source.join("nothing")).ok(), None);
+        assert_eq!(size_below(&source.with_file_name("nothing")).ok(), Some(0));
+    }
 }

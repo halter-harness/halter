@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "description": "The versions of the harnesses that this experiment runs",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.355",
+    "@openai/codex": "0.179.0",
+    "opencode-ai": "1.19.6"
+  }
+}

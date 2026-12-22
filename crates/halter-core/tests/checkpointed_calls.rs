@@ -1156,6 +1156,7 @@ fn loses(words: &[&str]) -> Finding {
 }
 
 const LOSE: &str = "rm -rf state.txt";
+const LOSE_TWICE: &str = "rm -rf build; rm -rf state.txt";
 
 #[tokio::test]
 async fn a_command_that_loses_files_runs_unasked_once_its_snapshot_is_taken() {
@@ -1178,11 +1179,17 @@ async fn a_command_that_loses_files_runs_unasked_once_its_snapshot_is_taken() {
 async fn a_command_that_loses_files_is_asked_about_when_its_snapshot_fails() {
     let scratch = Scratch::new();
     scratch.fail(2, &git_failed());
-    let script = vec![vec![shell("call_1", LOSE), shell("call_2", LOSE)]];
+    let script = vec![vec![shell("call_1", LOSE_TWICE), shell("call_2", LOSE)]];
 
     let (_, lines) = scratch.start(&clock(), script).await.end().await;
 
-    assert_eq!(asked(&lines), [[loses(&["rm", "-rf", "state.txt"])]]);
+    assert_eq!(
+        asked(&lines),
+        [[
+            loses(&["rm", "-rf", "build"]),
+            loses(&["rm", "-rf", "state.txt"])
+        ]]
+    );
     assert_eq!(
         said(&lines),
         [
@@ -1327,6 +1334,32 @@ async fn an_answer_a_resume_brings_does_not_cover_a_loss_the_question_did_not_sh
             .collect();
         assert_eq!(ends, [status]);
         assert_eq!(scratch.path("workspace/state.txt").exists(), fails);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_a_resume_brings_covers_only_the_losses_the_question_showed() {
+    for (shown, status) in [(1, ToolStatus::RefusedByBoundary), (2, DONE)] {
+        let scratch = Scratch::new();
+        scratch.fail(2, &git_failed());
+        let script = vec![vec![shell("call_1", LOSE_TWICE)]];
+        scratch.start(&clock(), script).await.end().await;
+        cut_after(&scratch, "approval_requested", |line| {
+            if let Some(findings) = line.pointer_mut("/question/findings") {
+                findings.as_array_mut().unwrap().truncate(shown);
+            }
+        });
+        scratch.fail(2, &git_failed());
+        scratch.fail(3, &git_failed());
+        let decision = ResumeDecision {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        };
+
+        let lines = carry_on_with(&scratch, Some(decision), Vec::new()).await;
+
+        let end = said(&lines).pop();
+        assert_eq!(end, Some(finished("call_1", status, None)));
     }
 }
 
