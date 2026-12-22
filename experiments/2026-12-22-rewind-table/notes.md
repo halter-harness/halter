@@ -76,4 +76,4 @@ At 150,000 files its later snapshots took nearly twice as long as the Intel Mac'
 
 - A rewind does what the design says, on both systems and at every size tried. What it misses in silence is what the plan said it would miss.
 - The cost to watch is the first snapshot of a very large project. It stays well under its limit now, and it is still a wait of minutes on a slow Mac: 107 s here, and 170 s in the run on the same kind of machine before the merge.
-- The proxy's fault and the snapshot that ran out of time showed on Macs alone. Storing file by file was slow on both systems, and the pack made the first wait at least five times shorter on each machine.
+- The proxy's fault and the snapshot that ran out of time showed on Macs alone. Storing file by file was slow on both systems, and the pack made the first wait at 150,000 files at least three times shorter in every pair of runs.
