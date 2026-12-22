@@ -92,10 +92,12 @@ fn references_in(shared: &Path) -> BTreeMap<String, String> {
         }
         _ => String::new(),
     };
+    // A command can write the list, and what stands for a commit is shown to the user and to the
+    // model. So it has to be an id.
     let mut references: BTreeMap<String, String> = packed
         .lines()
         .filter_map(|line| line.split_once(' '))
-        .filter(|(_, name)| is_the_users(name))
+        .filter(|(commit, name)| is_object_id(commit) && is_the_users(name))
         .map(|(commit, name)| (name.to_owned(), commit.to_owned()))
         .collect();
     let mut folders = vec![PathBuf::from("refs/heads"), PathBuf::from("refs/tags")];
