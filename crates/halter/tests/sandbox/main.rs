@@ -11,5 +11,6 @@ mod linux;
 mod linux_proxy;
 #[cfg(target_os = "macos")]
 mod macos;
+mod restore;
 mod scripts;
 mod support;
