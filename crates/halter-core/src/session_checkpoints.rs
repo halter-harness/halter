@@ -1,7 +1,7 @@
 //! The checkpoints a session's process takes of its workspace: one when it starts, and one just
 //! before and just after every call that can change a file.
 
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -71,6 +71,30 @@ impl CheckpointSetup {
             CheckpointSetup::Off(reason) => Checkpoints::Off {
                 reason: reason.clone(),
             },
+        }
+    }
+
+    /// Takes one snapshot of `session`'s workspace, in a process that runs nothing of the session.
+    /// Returns its id, or none when the process takes no checkpoints.
+    pub(crate) async fn take_one(
+        &self,
+        session: &str,
+        clock: &impl Clock,
+    ) -> Option<Result<String, CheckpointFailure>> {
+        let store = match self {
+            CheckpointSetup::On(store) => store,
+            CheckpointSetup::Off(_) => return None,
+        };
+        // Nobody hears how far it is.
+        let (events, _) = mpsc::channel(1);
+        Some(store.snapshot(session, clock, &events).await)
+    }
+
+    /// What works on the store, or none when the process takes no checkpoints.
+    pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
+        match self {
+            CheckpointSetup::On(store) => Some(&store.jobs),
+            CheckpointSetup::Off(_) => None,
         }
     }
 
@@ -161,6 +185,11 @@ impl SessionCheckpoints {
         let failure = ended.ok()?.err()?;
         self.end_when_too_large(&failure);
         Some(failure)
+    }
+
+    /// What works on the store, or none when the process takes no checkpoints.
+    pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
+        self.store.as_ref().map(|store| &store.jobs)
     }
 
     /// Takes a snapshot of the workspace as it is now and returns its id, or none when the

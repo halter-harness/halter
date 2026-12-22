@@ -66,6 +66,8 @@ Halter keeps a snapshot of the workspace before and after every command and edit
 
 A snapshot leaves out ignored folders such as `node_modules/`, ignored files over 1 MB, files over 10 MB, files that can't be read, nested repositories and your own `.git`. When a snapshot fails the call still runs, and the record says what went wrong. The exception is a command that would delete or overwrite files of the workspace for good, such as `rm -rf src`, `find . -delete` or `git reset --hard`: with a snapshot it runs unasked, and without one it stops for a decision first. A session in your home folder itself, or in a workspace of more than 300,000 files or 4 GB, takes none and says so.
 
+`halter rewind <session id>` takes a session back to just before one of its prompts. `--list` prints the lines it can go back to, and `--to <line>` goes there, with the files and the conversation. `--conversation` or `--files` takes back one of the two, and `--preview` only says what would happen. A file goes back only when Halter alone changed it since, so your own edits stay, and the receipt names every file that was left alone. A rewind can be undone: `--list` has the line each one began from. The session has to be stopped.
+
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
 ## The boundary

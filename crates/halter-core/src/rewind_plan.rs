@@ -18,7 +18,7 @@ use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::event::Line;
 use crate::receipt::{
-    FilesUntouched, LeftAloneReason, NotTracked, RepositoryChange, RestoreAction,
+    FilesUntouched, LeftAloneReason, NotTracked, RepositoryChange, RestoreAction, RestoredPath,
 };
 use crate::rewind_plan::disk_history::{DiskHistory, Span, Whose};
 use crate::rewind_plan::not_covered::{not_tracked, repository_change};
@@ -72,12 +72,15 @@ pub struct PathToRestore {
 }
 
 impl PathToRestore {
-    /// What putting the path back does to it.
-    pub fn action(&self) -> RestoreAction {
-        match (&self.now, &self.then) {
-            (_, None) => RestoreAction::Removed,
-            (None, Some(_)) => RestoreAction::BroughtBack,
-            (Some(_), Some(_)) => RestoreAction::ContentsPutBack,
+    /// The path's entry in the receipt, once it is put back.
+    pub fn put_back(&self) -> RestoredPath {
+        RestoredPath {
+            path: self.path.to_string(),
+            action: match (&self.now, &self.then) {
+                (_, None) => RestoreAction::Removed,
+                (None, Some(_)) => RestoreAction::BroughtBack,
+                (Some(_), Some(_)) => RestoreAction::ContentsPutBack,
+            },
         }
     }
 }
@@ -550,7 +553,11 @@ mod tests {
                 put_back("old", "nothing", "1"),
             ]
         );
-        let actions: Vec<_> = plan.restore.iter().map(PathToRestore::action).collect();
+        let actions: Vec<_> = plan
+            .restore
+            .iter()
+            .map(|path| path.put_back().action)
+            .collect();
         assert_eq!(
             actions,
             [
@@ -658,6 +665,35 @@ mod tests {
             assert_eq!(restored(&plan), both);
             assert_eq!(left_alone(&plan), []);
         }
+    }
+
+    #[test]
+    fn what_changed_since_something_began_that_has_no_end_counts_as_cut_off() {
+        let changes = [PathChange {
+            path: WorkspacePath::new("x").unwrap(),
+            before: AtPath::Nothing,
+            after: AtPath::File {
+                contents: "1".to_owned(),
+                mode: 0o644,
+            },
+        }];
+        let pair = SnapshotPair {
+            before: "a".to_owned(),
+            after: "now".to_owned(),
+        };
+        let changes = Changes::from([(pair, changes.to_vec())]);
+        let plan = |began: Did, include_interrupted| {
+            let mut lines = record(&[began]);
+            lines.pop();
+            let history = DiskHistory::since(&lines, 0, "now");
+            sort_out(&history, &[], &changes, include_interrupted)
+        };
+        for began in [Did::Call("a", "b"), Did::Rewind(0, "a", "b")] {
+            let left_out = left_alone(&plan(began, false));
+            assert_eq!(left_out, [left("x", LeftAloneReason::CutOff)]);
+        }
+        let restored = restored(&plan(Did::Call("a", "b"), true));
+        assert_eq!(restored, [put_back("x", "1", "nothing")]);
     }
 
     #[test]

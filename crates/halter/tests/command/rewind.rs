@@ -1,0 +1,393 @@
+//! `halter rewind`: goes back in a stopped session, with its files or without them, says first
+//! what it would do, and undoes itself.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::process::Output;
+
+use halter_core::event::{EndReason, Entry, Line};
+use halter_core::receipt::RewindKind;
+use serde_json::json;
+
+use crate::checkpoints_off::{resume, run};
+use crate::model_server::{ModelServer, Reply, text, tool_call};
+use crate::scratch::{DATES, Scratch, end_of, last_error_line, output};
+
+/// A prompt that writes two files, and one that changes one of them, makes files in a new
+/// folder, and deletes a folder of the user's.
+fn two_prompts() -> Vec<Reply> {
+    let command = |id: &str, command: &str| tool_call(id, "shell", &json!({"command": command}));
+    vec![
+        command("call_1", "echo one > kept.txt; echo one > shared.txt"),
+        text("Wrote both."),
+        command(
+            "call_2",
+            "echo two > kept.txt; echo two >> shared.txt; mkdir -p out/deep; \
+             echo new > out/deep/new.txt; rm -r src",
+        ),
+        text("Changed them."),
+        text("Carried on."),
+    ]
+}
+
+/// Runs both prompts of [`two_prompts`], and then changes `shared.txt` as the user.
+fn worked(server: &ModelServer, flags: &[&str]) -> Scratch {
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, flags);
+    resume(&scratch, &["Second prompt."]);
+    fs::write(scratch.workspace().join("shared.txt"), "mine\n").expect("the file is written");
+    scratch
+}
+
+/// Every file in the workspace with its text, by its path.
+fn files(scratch: &Scratch) -> BTreeMap<String, String> {
+    fn add(folder: &Path, root: &Path, files: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(folder).expect("the folder lists") {
+            let path = entry.expect("the folder reads").path();
+            if path.is_dir() {
+                files.insert(format!("{}/", below(&path, root)), String::new());
+                add(&path, root, files);
+            } else {
+                let text = fs::read_to_string(&path).expect("the file is text");
+                files.insert(below(&path, root), text);
+            }
+        }
+    }
+    fn below(path: &Path, root: &Path) -> String {
+        let path = path.strip_prefix(root).expect("it is in the workspace");
+        path.display().to_string()
+    }
+    let root = scratch.workspace();
+    let mut files = BTreeMap::new();
+    add(&root, &root, &mut files);
+    files
+}
+
+fn rewind(scratch: &Scratch, flags: &[&str]) -> Output {
+    output(scratch.rewind(flags))
+}
+
+/// What a rewind that has to work printed.
+fn rewound(scratch: &Scratch, flags: &[&str]) -> String {
+    let ended = rewind(scratch, flags);
+    assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+    String::from_utf8(ended.stdout).expect("the output is text")
+}
+
+/// The line just before the prompt with this number.
+fn before_prompt(scratch: &Scratch, number: u32) -> String {
+    let lines = scratch.lines();
+    let started = lines
+        .iter()
+        .find(|line| matches!(line.entry, Entry::PromptStarted { prompt, .. } if prompt == number));
+    let before = started.and_then(|line| line.parent);
+    before.expect("a line comes before the prompt").to_string()
+}
+
+fn has(files: &BTreeMap<String, String>, path: &str) -> Option<String> {
+    files.get(path).cloned()
+}
+
+fn rewind_goes_back_and_is_undone(flags: &[&str]) {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, flags);
+    let worked = files(&scratch);
+    let target = before_prompt(&scratch, 2);
+
+    let said = rewound(&scratch, &["--to", &target]);
+
+    assert_eq!(
+        said,
+        "rewound to before prompt 2 · files and conversation\n\
+         restored     3 files\n\
+         \x20            kept.txt          contents put back\n\
+         \x20            out/deep/new.txt  removed, created since\n\
+         \x20            src/dates.py      brought back\n\
+         left alone   1 file changed outside Halter\n\
+         \x20            shared.txt\n"
+    );
+    let back = files(&scratch);
+    assert_eq!(has(&back, "kept.txt").as_deref(), Some("one\n"));
+    assert_eq!(has(&back, "src/dates.py").as_deref(), Some(DATES));
+    assert_eq!(has(&back, "shared.txt").as_deref(), Some("mine\n"));
+    assert_eq!(has(&back, "out/"), None);
+
+    // The rewind began at the last line of the second prompt, so going back there undoes it.
+    let left = scratch.lines().iter().find_map(|line| match line.entry {
+        Entry::RewindStarted { .. } => line.parent,
+        _ => None,
+    });
+    let left = left.expect("the rewind has its line").to_string();
+    let listed = rewound(&scratch, &["--list"]);
+    assert!(
+        listed.starts_with(&format!("{left:>6}  after prompt 2")),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("undoes the rewind of files and conversation"),
+        "{listed}"
+    );
+    rewound(&scratch, &["--to", &left]);
+    assert_eq!(files(&scratch), worked);
+}
+
+#[test]
+fn a_rewind_goes_back_and_can_be_undone_in_the_sandbox() {
+    rewind_goes_back_and_is_undone(&[]);
+}
+
+#[test]
+fn a_rewind_goes_back_and_can_be_undone_with_no_sandbox() {
+    rewind_goes_back_and_is_undone(&["--sandbox", "outside"]);
+}
+
+#[test]
+fn the_next_prompt_follows_the_line_the_session_went_back_to() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &["--sandbox", "outside"]);
+    rewound(&scratch, &["--to", &before_prompt(&scratch, 2)]);
+
+    resume(&scratch, &["Another way."]);
+
+    let requests = server.finish();
+    let last = requests
+        .last()
+        .expect("the model was called")
+        .body
+        .to_string();
+    assert!(last.contains("Wrote both."), "{last}");
+    assert!(last.contains("Another way."), "{last}");
+    assert!(!last.contains("Second prompt."), "{last}");
+    let numbers: Vec<u32> = prompts(&scratch.lines());
+    assert_eq!(numbers, [1, 2, 3]);
+}
+
+/// The number of each prompt in the record, in file order.
+fn prompts(lines: &[Line]) -> Vec<u32> {
+    let number = |line: &Line| match line.entry {
+        Entry::PromptStarted { prompt, .. } => Some(prompt),
+        _ => None,
+    };
+    lines.iter().filter_map(number).collect()
+}
+
+#[test]
+fn a_preview_says_what_would_be_done_and_changes_nothing() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &[]);
+    let (before, record) = (files(&scratch), scratch.record());
+
+    let said = rewound(
+        &scratch,
+        &["--to", &before_prompt(&scratch, 2), "--preview"],
+    );
+
+    assert_eq!(
+        said,
+        "rewind to before prompt 2 · files and conversation\n\
+         restore      3 files\n\
+         \x20            kept.txt          contents will be put back\n\
+         \x20            out/deep/new.txt  created since, will be removed\n\
+         \x20            src/dates.py      deleted since, comes back\n\
+         leave alone  1 file changed outside Halter\n\
+         \x20            shared.txt\n"
+    );
+    assert_eq!(files(&scratch), before);
+    assert_eq!(scratch.record(), record);
+}
+
+#[test]
+fn a_rewind_takes_back_the_files_or_the_conversation_alone() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &["--sandbox", "outside"]);
+    let worked = files(&scratch);
+    let target = before_prompt(&scratch, 2);
+
+    let said = rewound(&scratch, &["--to", &target, "--conversation"]);
+    assert_eq!(said, "rewound to before prompt 2 · conversation only\n");
+    assert_eq!(files(&scratch), worked);
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert_eq!(last.parent.map(|line| line.to_string()), Some(target));
+
+    // Prompt 1 is still in the conversation, and its files are not.
+    let target = before_prompt(&scratch, 1);
+    rewound(&scratch, &["--to", &target, "--files"]);
+    let back = files(&scratch);
+    assert_eq!(has(&back, "kept.txt"), None);
+    assert_eq!(has(&back, "src/dates.py").as_deref(), Some(DATES));
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert_eq!(last.parent, last.seq.checked_sub(1));
+}
+
+#[test]
+fn the_list_names_every_prompt_with_its_line() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &["--sandbox", "outside"]);
+
+    let listed = rewound(&scratch, &["--list"]);
+
+    let rows: Vec<&str> = listed.lines().collect();
+    assert_eq!(rows.len(), 2, "{listed}");
+    let second = before_prompt(&scratch, 2);
+    assert!(
+        rows[0].starts_with(&format!("{second:>6}  before prompt 2 ")),
+        "{listed}"
+    );
+    assert!(rows[0].ends_with("UTC  Second prompt."), "{listed}");
+    assert!(rows[1].starts_with("     0  before prompt 1 "), "{listed}");
+}
+
+#[test]
+fn a_line_that_is_no_target_is_refused_and_nothing_is_written() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &["--sandbox", "outside"]);
+    let record = scratch.record();
+
+    let ended = rewind(&scratch, &["--to", "3"]);
+
+    assert_eq!(ended.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&ended),
+        "halter: line 3 is not one a rewind can go back to; --list prints those it can go back to"
+    );
+    assert_eq!(scratch.record(), record);
+}
+
+#[test]
+fn a_session_from_an_older_record_format_is_not_rewound() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &["--no-checkpoints"]);
+    let record = scratch
+        .sessions()
+        .join(scratch.session_id())
+        .join("record.jsonl");
+    let older = scratch
+        .record()
+        .replacen(r#""schema_version":3"#, r#""schema_version":2"#, 1)
+        .replacen(r#","checkpoints":{"status":"off","reason":"flag"}"#, "", 1);
+    fs::write(&record, older).expect("the record is written");
+
+    for flags in [["--list"].as_slice(), &["--to", "0"]] {
+        let ended = rewind(&scratch, flags);
+        assert_eq!(ended.status.code(), Some(2));
+        assert_eq!(
+            last_error_line(&ended),
+            "halter: an older Halter started this session, and such a session can't be rewound"
+        );
+    }
+}
+
+#[test]
+fn without_checkpoints_only_the_conversation_goes_back() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &["--sandbox", "outside"]);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::write(&policy, "[checkpoints]\nenabled = false\n").expect("the policy is written");
+    let worked = files(&scratch);
+    let target = before_prompt(&scratch, 2);
+
+    let ended = rewind(&scratch, &["--to", &target, "--files"]);
+    assert_eq!(ended.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&ended),
+        "halter: the files can't be put back: the session takes no checkpoints; --conversation \
+         takes back the conversation alone"
+    );
+    let said = rewound(&scratch, &["--to", &target]);
+
+    assert_eq!(
+        said,
+        "rewound to before prompt 2 · files and conversation\n\
+         files        no file was touched: the session takes no checkpoints\n"
+    );
+    assert_eq!(files(&scratch), worked);
+    let kinds: Vec<RewindKind> = scratch
+        .lines()
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::Rewound { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [RewindKind::FilesAndConversation]);
+}
+
+#[test]
+fn a_store_that_lost_a_snapshot_leaves_every_file_alone() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &["--sandbox", "outside"]);
+    fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints")).expect("it is removed");
+    let worked = files(&scratch);
+
+    let ended = rewind(&scratch, &["--to", &before_prompt(&scratch, 2)]);
+
+    assert_eq!(ended.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&ended),
+        "halter: the files can't be put back: the checkpoint store no longer has the snapshots; \
+         --conversation takes back the conversation alone"
+    );
+    assert_eq!(files(&scratch), worked);
+}
+
+#[test]
+fn a_preview_leaves_alone_what_a_command_changed_before_it_was_cut_off_unless_asked() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = worked(&server, &[]);
+    let target = before_prompt(&scratch, 2);
+    let record = scratch
+        .sessions()
+        .join(scratch.session_id())
+        .join("record.jsonl");
+    let started = scratch
+        .lines()
+        .into_iter()
+        .rfind(|line| matches!(line.entry, Entry::ToolCallStarted { .. }));
+    let kept = started.expect("a command ran").seq + 1;
+    let whole = scratch.record();
+    let kept = usize::try_from(kept).expect("the record is short");
+    let cut: String = whole.split_inclusive('\n').take(kept).collect();
+    fs::write(record, cut).expect("the record is written");
+
+    let cut_off = "changed while a command was cut off (--include-interrupted puts them back)";
+    let said = rewound(&scratch, &["--to", &target, "--preview"]);
+    assert!(said.contains(&format!("4 files {cut_off}")), "{said}");
+    let flags = ["--to", &target, "--preview", "--include-interrupted"];
+    let said = rewound(&scratch, &flags);
+    assert!(!said.contains(cut_off), "{said}");
+    assert!(
+        said.contains("kept.txt          contents will be put back"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_prompt_that_waits_for_a_decision_ends_before_the_session_goes_back() {
+    let server = ModelServer::start(vec![
+        text("Hello."),
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "git push --force origin main"}),
+        ),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &["--sandbox", "outside"]);
+    let waiting = output(scratch.resume(&["Push it."]));
+    assert_eq!(
+        waiting.status.code(),
+        Some(5),
+        "{}",
+        last_error_line(&waiting)
+    );
+
+    rewound(&scratch, &["--to", &before_prompt(&scratch, 2)]);
+
+    let mut lines = scratch.lines();
+    let last = lines.pop().expect("the record has lines");
+    assert!(matches!(last.entry, Entry::Rewound { .. }), "{last:?}");
+    lines.pop();
+    assert_eq!(end_of(&lines), EndReason::Cancelled);
+}

@@ -136,7 +136,7 @@ async fn a_rewind_is_planned_from_the_store_and_every_sessions_record() {
     let restored: Vec<_> = planned
         .restore
         .iter()
-        .map(|path| (path.path.to_string(), path.action()))
+        .map(|path| (path.path.to_string(), path.put_back().action))
         .collect();
     assert_eq!(
         restored,

@@ -1804,6 +1804,24 @@
           ]
         },
         {
+          "description": "The records of the other sessions could not be listed, so what they changed is not known.",
+          "type": "object",
+          "properties": {
+            "problem": {
+              "description": "What went wrong, in one line.",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "records_unread"
+            }
+          },
+          "required": [
+            "reason",
+            "problem"
+          ]
+        },
+        {
           "description": "The checkpoint store could not be read.",
           "type": "object",
           "properties": {

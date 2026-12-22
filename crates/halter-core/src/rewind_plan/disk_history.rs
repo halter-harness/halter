@@ -78,7 +78,7 @@ impl Begun {
 
 impl DiskHistory {
     /// The history after the line `target` of `lines`, up to `now`, the snapshot of the
-    /// workspace as it is.
+    /// workspace as it is. What had begun by the last line and not ended counts as cut off.
     ///
     /// It reads every line in the record's order, whichever branch it is on, since the disk has
     /// one history and a rewind doesn't change what happened to it.
@@ -93,7 +93,14 @@ impl DiskHistory {
             }
             last_line = Some(line.ts);
         }
-        reader.add(now, Whose::Others);
+        let whose = match &reader.unfinished {
+            Some(begun) if begun.before.is_some() => Whose::CutOff(Span {
+                began: begun.began,
+                ended: Timestamp::MAX,
+            }),
+            Some(_) | None => Whose::Others,
+        };
+        reader.add(now, whose);
         let first = reader.stretches.first();
         DiskHistory {
             overall: SnapshotPair {

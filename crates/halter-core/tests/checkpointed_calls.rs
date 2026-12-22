@@ -276,7 +276,10 @@ impl Running {
                 match self.handle.events.recv().await.unwrap() {
                     Event::CheckpointProgress(progress) => return progress,
                     Event::Recorded(line) => self.lines.push(line),
-                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => {}
+                    Event::MessageDelta { .. }
+                    | Event::ToolOutput { .. }
+                    | Event::RewindPreview { .. }
+                    | Event::RewindRefused { .. } => {}
                 }
             }
         })
