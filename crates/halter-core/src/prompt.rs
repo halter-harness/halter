@@ -78,8 +78,9 @@ mod tests {
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
-        REFUSED_BY_THE_USER, REFUSED_SCRIPT_CHANGED, REFUSED_SCRIPT_NOT_SHOWN,
-        REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT, REFUSED_WITH_NOBODY_TO_ASK, step_text,
+        REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
+        REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
+        REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::CLEARED_LINE;
@@ -88,6 +89,9 @@ mod tests {
     };
     use crate::refused_hosts::{ALLOWED_HOSTS_LINE, REFUSED_HOSTS_LINE};
     use crate::reviewer::REVIEWER_INSTRUCTIONS;
+    use crate::rewind::message::{
+        CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
+    };
     use crate::tool::shell::{
         DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
         LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, SESSION_LIMIT_REASON,
@@ -177,6 +181,9 @@ mod tests {
                 "Finish check message",
                 FINISH_CHECK_TEXT.as_bytes().to_vec(),
             ),
+        ]);
+        texts.extend(rewind_messages());
+        texts.extend([
             (
                 "Line naming refused hosts",
                 REFUSED_HOSTS_LINE.as_bytes().to_vec(),
@@ -187,6 +194,28 @@ mod tests {
             ),
         ]);
         texts
+    }
+
+    /// The messages after a rewind, by their names in the changelog.
+    fn rewind_messages() -> Vec<(&'static str, Vec<u8>)> {
+        let messages = [
+            (
+                "Message after a rewind of files and conversation",
+                FILES_AND_CONVERSATION_TEXT,
+            ),
+            (
+                "Message after a rewind of the conversation",
+                CONVERSATION_TEXT,
+            ),
+            ("Message after a rewind of files", FILES_TEXT),
+            (
+                "Message after a rewind that could not be finished",
+                UNFINISHED_TEXT,
+            ),
+        ];
+        messages
+            .map(|(name, text)| (name, text.as_bytes().to_vec()))
+            .into()
     }
 
     /// The step each kind of finding names for the reviewer, with `{name}` and `{words}` where
@@ -210,6 +239,7 @@ mod tests {
                 Effect::DatabaseWipe,
                 Effect::RemoteHistoryRewrite,
                 Effect::HttpDelete,
+                Effect::WorkspaceLoss,
             ]
             .map(|effect| Finding::Listed {
                 effect,
@@ -269,6 +299,10 @@ mod tests {
             (
                 "Refusal when script files can't be read",
                 REFUSED_SCRIPTS_UNREAD.as_bytes().to_vec(),
+            ),
+            (
+                "Refusal of a loss the question did not show",
+                REFUSED_LOSS_NOT_SHOWN.as_bytes().to_vec(),
             ),
         ]
     }

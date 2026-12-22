@@ -71,7 +71,7 @@ class FakeSandbox:
     machine: str = "x86_64"
     halter_output: Executed = field(default_factory=Executed)
     halter_is_cancelled: bool = False
-    run_help: str = "      --sandbox <SANDBOX>\n      --when-asked <WHO>\n"
+    run_help: str = "      --sandbox <SANDBOX>\n      --when-asked <WHO>\n      --no-checkpoints\n"
     run_help_status: int = 0
     default_user: str | None = None
     commands: list[tuple[str, dict[str, str] | None, str | None]] = field(default_factory=list)
@@ -270,13 +270,18 @@ def test_a_build_that_knows_the_flags_runs_outside_and_refuses_what_the_gate_sto
     command, _ = halter_call(sandbox)
     assert "--sandbox outside" in command
     assert "--when-asked refuse" in command
+    assert "--no-checkpoints" in command
 
 
 @pytest.mark.parametrize(
     ("run_help", "passed", "left_out"),
     [
-        ("", [], ["--sandbox", "--when-asked"]),
-        ("      --sandbox <SANDBOX>\n", ["--sandbox outside"], ["--when-asked"]),
+        ("", [], ["--sandbox", "--when-asked", "--no-checkpoints"]),
+        (
+            "      --sandbox <SANDBOX>\n",
+            ["--sandbox outside"],
+            ["--when-asked", "--no-checkpoints"],
+        ),
     ],
 )
 def test_an_older_build_gets_only_the_flags_it_knows(

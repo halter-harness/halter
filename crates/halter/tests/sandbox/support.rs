@@ -46,7 +46,6 @@ fn scratch_parent() -> PathBuf {
 ///
 /// Another process writes it. A child that a test beside this one starts can hold a copy of a
 /// file this process is writing, and the system starts no program that is open for writing.
-#[cfg(target_os = "linux")]
 pub(crate) fn write_program(at: &Path, script: &str) {
     let written = std::process::Command::new("sh")
         .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
@@ -54,6 +53,13 @@ pub(crate) fn write_program(at: &Path, script: &str) {
         .arg(script)
         .status();
     assert!(written.expect("sh starts").success());
+}
+
+/// A program that knows none of halter's modes, and says so with the mode's name.
+pub(crate) fn program_without_modes(scratch: &Scratch) -> PathBuf {
+    let program = scratch.path("outside/no-modes");
+    write_program(&program, "#!/bin/sh\necho \"no mode $1\" >&2\nexit 1\n");
+    program
 }
 
 impl Scratch {
@@ -147,6 +153,17 @@ impl Drop for Scratch {
         // A drop cannot report an error, and a folder left in the temporary folder is harmless.
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// A command that tries to put a link to another folder in the place of `name`: made there, and
+/// made in the workspace and moved.
+pub(crate) fn swap_for_a_link(scratch: &Scratch, name: &str) -> String {
+    format!(
+        "mv '{folder}' aside; ln -s '{outside}' '{folder}'; \
+         ln -s '{outside}' made; mv made '{folder}'; echo swap ended",
+        folder = scratch.path(name).display(),
+        outside = scratch.path("outside").display(),
+    )
 }
 
 /// The short environment the tests give a sandbox.

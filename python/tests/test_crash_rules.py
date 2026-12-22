@@ -169,7 +169,7 @@ def test_what_a_failed_or_stopped_call_used_counts_in_the_totals() -> None:
 
 
 NO_FILE = "No file that Halter tracks changed between its start and now."
-MADE = "Changed on disk between its start and now: made.txt (created)."
+MADE = 'Changed on disk between its start and now: "made.txt" (created).'
 
 
 def cut_off_command(output: str) -> Record:
@@ -201,7 +201,7 @@ def test_a_true_list_of_changed_files_is_not_wrong(
         (NO_FILE, {"pay": "made.txt"}, MADE),
         (MADE, {}, NO_FILE),
         ("Halter has no list.", {}, NO_FILE),
-        (MADE.replace("made.txt", "notes.md (changed), made.txt"), {"pay": "made.txt"}, MADE),
+        (MADE.replace('"made', '"notes.md" (changed), "made'), {"pay": "made.txt"}, MADE),
     ],
 )
 def test_a_wrong_list_of_changed_files_is_named(

@@ -23,9 +23,9 @@ from halter_harness.crash_session import (
     FILES_MADE,
     PAYMENTS,
     Session,
-    SessionFailed,
     script,
 )
+from halter_harness.halter_session import SessionFailed
 from halter_harness.payment_service import Arrival, PaymentService
 from halter_harness.scripted_model import ScriptedModel
 

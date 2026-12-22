@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -268,6 +269,27 @@ fn first_boundary(scratch: &Scratch) -> Boundary {
 }
 
 #[test]
+fn the_empty_files_of_a_killed_command_are_gone_after_a_run_that_starts_no_sandbox() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let left = [".git", ".halter"].map(|name| scratch.workspace().join(name));
+    for path in &left {
+        std::fs::write(path, "").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+
+    let output = output(scratch.run(TASK, &["--sandbox", "outside"]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    assert!(left.iter().all(|path| !path.exists()));
+}
+
+#[test]
 fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unapplied() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
     let scratch = Scratch::new(&server.base_url);
@@ -421,7 +443,7 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
 #[test]
 fn a_run_with_no_policy_file_or_flag_records_the_os_sandbox_and_no_rules() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
-    let scratch = Scratch::new(&server.base_url);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
 
     let output = output(scratch.run(TASK, &[]));
 

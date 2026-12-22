@@ -223,6 +223,8 @@ pub(crate) mod marks {
     pub(crate) const NOTICE: &str = "!";
     /// A message the user added while a prompt ran.
     pub(crate) const MESSAGE: &str = "↳";
+    /// What a rewind did.
+    pub(crate) const REWOUND: &str = "↶";
     /// A step that passed.
     pub(crate) const PASSED: &str = "✓";
     /// A step that failed.

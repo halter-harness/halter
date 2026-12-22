@@ -51,7 +51,7 @@ def wrong_file_lists(
         made = files_made.get(line["call_id"])
         true = [] if made in there_at_exit else [_NOTHING_CHANGED]
         if made is not None:
-            true.append(f"Changed on disk between its start and now: {made} (created).")
+            true.append(f'Changed on disk between its start and now: "{made}" (created).')
         if not any(text in line["output"].splitlines() for text in true):
             wrong.append(f"{line['call_id']} is unknown and does not say: {' or '.join(true)}")
     return wrong

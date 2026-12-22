@@ -12,6 +12,8 @@ use crate::request_target::{Target, TargetHost, read_host, split_port};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRule {
     allowed: Vec<HostEntry>,
+    /// The hosts the user allowed while the session ran.
+    allowed_in_session: Vec<HostEntry>,
     refused: Vec<HostEntry>,
 }
 
@@ -64,6 +66,7 @@ impl HostRule {
     pub fn new(allowed_hosts: &[String], refused_hosts: &[String]) -> Result<HostRule, BadHost> {
         Ok(HostRule {
             allowed: read_entries(allowed_hosts, "allowed_hosts")?,
+            allowed_in_session: Vec::new(),
             refused: read_entries(refused_hosts, "refused_hosts")?,
         })
     }
@@ -87,10 +90,15 @@ impl HostRule {
             Pattern::Exact(_) => {}
             Pattern::Under(_) => return Err(bad()),
         }
-        if !self.allowed.contains(&entry) {
-            self.allowed.push(entry);
+        if !self.allowed_in_session.contains(&entry) {
+            self.allowed_in_session.push(entry);
         }
         Ok(())
+    }
+
+    /// Takes back every host that `allow` added.
+    pub fn forget_allowed(&mut self) {
+        self.allowed_in_session.clear();
     }
 
     /// The address to connect to for `target`, or why the proxy refuses it.
@@ -116,6 +124,7 @@ impl HostRule {
         let named: Vec<&HostEntry> = self
             .allowed
             .iter()
+            .chain(&self.allowed_in_session)
             .filter(|entry| entry.pattern.matches(&target.host))
             .collect();
         let name = match &target.host {

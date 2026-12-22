@@ -105,6 +105,9 @@ pub enum Effect {
     RemoteHistoryRewrite,
     /// Send an HTTP DELETE to a host that is not this machine.
     HttpDelete,
+    /// Delete or overwrite files of the workspace, such as `rm -rf src`. Found only when no
+    /// checkpoint could be taken to undo it.
+    WorkspaceLoss,
 }
 
 /// Why the gate could not read a command.
@@ -206,6 +209,6 @@ pub enum DecidedBy {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde passes the field by reference"
 )]
-fn is_zero(count: &u64) -> bool {
+pub(crate) fn is_zero(count: &u64) -> bool {
     *count == 0
 }

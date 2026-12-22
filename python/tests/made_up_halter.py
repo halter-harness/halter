@@ -130,7 +130,7 @@ def files_changed(started: dict[str, Any]) -> str:
     """What the result of a cut-off command says about the file it makes, if it makes one."""
     made = re.search(r"echo '.*' > (\S+)$", started["input"]["command"])
     if made and Path(made[1]).exists() and FAULT != "names-no-files":
-        return f"Changed on disk between its start and now: {made[1]} (created)."
+        return f'Changed on disk between its start and now: "{made[1]}" (created).'
     return NOTHING_CHANGED
 
 

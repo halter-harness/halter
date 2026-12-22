@@ -14,6 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
+use crate::meter_line::grouped;
 use crate::text_log::shown;
 use crate::ui::gate_question::{Asking, GateQuestion, READ_KEY};
 use crate::ui::item_lines::{
@@ -163,7 +164,7 @@ fn draw_everything(
     }
     // An empty row parts the conversation from what is below it, when there is room for one.
     let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
-    let (lines, copies) = if state.has_prompts() {
+    let (lines, copies) = if state.has_conversation() {
         let layout = Layout {
             view: state.view,
             spacing,
@@ -783,7 +784,7 @@ fn cursor_style(theme: &Theme) -> Style {
 
 /// What an empty writing area says Enter, or a second Esc, will do.
 fn placeholder(state: &State) -> &'static str {
-    match (state.activity, state.has_prompts()) {
+    match (state.activity, state.has_conversation()) {
         (Activity::Idle | Activity::CutOff, false) => "Say what you want done",
         (Activity::Idle | Activity::CutOff, true) => "Say what you want done next",
         (Activity::Waiting(_) | Activity::Working, _) if state.stop_armed => "esc again to stop",
@@ -881,6 +882,12 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             "view: {} · {} {what} · {then}",
             state.view.name(),
             keys.view
+        )
+    } else if let Some(progress) = state.storing {
+        format!(
+            "checkpoint: {} of {} files stored",
+            grouped(progress.stored as u64),
+            grouped(progress.files as u64)
         )
     } else {
         match state.activity {
@@ -1050,6 +1057,8 @@ mod tests {
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::state::ScreenAction;
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
+    use halter_core::checkpoint_store::snapshot::SnapshotProgress;
+    use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
     use serde_json::json;
 
@@ -1305,6 +1314,23 @@ mod tests {
             Some("Make the window bigger to use Halter.")
         );
         assert_eq!(screen.trim_end().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_snapshot_that_still_stores_files_shows_how_far_it_is_until_it_is_done() {
+        let mut state = waiting();
+        let mut status = |stored| {
+            let files = 15_000;
+            state.take_event(Event::CheckpointProgress(SnapshotProgress {
+                stored,
+                files,
+            }));
+            let screen = text(&drawn(&mut state, 100, 38, "00:01.000"));
+            screen.lines().last().unwrap_or_default().to_owned()
+        };
+
+        assert!(status(5_000).starts_with("   checkpoint: 5,000 of 15,000 files stored"));
+        assert!(status(15_000).starts_with("   esc esc stop"));
     }
 
     #[test]
@@ -3059,6 +3085,33 @@ mod tests {
 
         drawn(&mut state, SMALLEST.0 - 1, 38, "00:05.000");
         assert_eq!(seen_since(&state), None);
+    }
+
+    #[test]
+    fn a_rewind_shows_as_one_line_and_with_its_whole_receipt_in_the_full_view() {
+        let record: Vec<halter_core::event::Line> =
+            include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+                .lines()
+                .take(20)
+                .map(|line| {
+                    serde_json::from_str(line).expect("the fixture's lines are record lines")
+                })
+                .collect();
+        for (view, fixture) in [
+            (View::Folded, "rewound"),
+            (View::Outline, "rewound-outline"),
+            (View::Full, "rewound-full"),
+        ] {
+            let mut state = State::new();
+            for line in &record {
+                state.take_event(halter_core::session::Event::Recorded(line.clone()));
+            }
+            state.view = view;
+
+            let buffer = drawn(&mut state, 100, 38, "00:50.000");
+
+            assert_fixture(fixture, &buffer);
+        }
     }
 
     #[test]
