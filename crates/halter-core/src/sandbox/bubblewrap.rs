@@ -194,8 +194,8 @@ impl Bubblewrap {
     /// never makes one there, and it would point Git outside the sandbox at another folder's
     /// settings and hooks, so it is left for the user to look at and remove. Fails in the same
     /// way while the workspace looks like a bare Git repository. Fails too when a writable folder
-    /// or the workspace now leads somewhere else, and when the lock that other sessions in the
-    /// workspace look at cannot be taken.
+    /// or the workspace now leads somewhere else, when a command closed a folder above a hidden
+    /// path, and when the lock that other sessions in the workspace look at cannot be taken.
     ///
     /// bubblewrap and the halter binary inside are told the numbers of the `pipes`.
     pub fn start(&self, grace_ms: u128, pipes: PassedPipes) -> Result<BubblewrapStart, String> {
@@ -241,9 +241,8 @@ impl Bubblewrap {
     /// that read their requests on standard input, under the same file rules as a command.
     ///
     /// Unlike `start` it does not look for a planted repository, so it is for a mode that
-    /// starts no Git there. That lets a restore remove such a repository. It fails when a
-    /// writable folder now leads somewhere else, and when the lock that other sessions in the
-    /// workspace look at cannot be taken.
+    /// starts no Git there. That lets a restore remove such a repository. It fails for every
+    /// other reason `start` does.
     pub fn start_mode(&self, mode: &str) -> Result<BubblewrapStart, String> {
         let mut start = self.start_with_rules()?;
         start.push_entry(&self.entry);
@@ -265,8 +264,8 @@ impl Bubblewrap {
     }
 
     /// Fails while a folder commands may use, or one on the way to a protected path, leads
-    /// somewhere else than at the session's start or can't be looked at. bubblewrap follows links for every command anew, and a session in
-    /// a folder above can have put a link on the way.
+    /// somewhere else than at the session's start or can't be looked at. bubblewrap follows links
+    /// for every command anew, and a session in a folder above can have put a link on the way.
     ///
     /// A session that does so between this look and bubblewrap's is not caught.
     fn refuse_moved_folders(&self) -> Result<(), String> {
@@ -301,9 +300,37 @@ impl Bubblewrap {
         Ok(())
     }
 
+    /// Fails while a hidden path can't be looked at because a command may have closed a folder
+    /// above it. Such a path looks as if it were missing, so nothing would hide it, and the next
+    /// command could open the folder again. bubblewrap can't be told to hide it all the same.
+    fn refuse_closed_folders(&self) -> Result<(), String> {
+        for path in &self.rules.hidden {
+            let Err(error) = fs::metadata(path) else {
+                continue;
+            };
+            let is_missing = matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            );
+            let in_reach = path
+                .ancestors()
+                .skip(1)
+                .any(|folder| is_open_for_writing(&self.rules, folder));
+            if !is_missing && in_reach {
+                return Err(format!(
+                    "the hidden path {} cannot be looked at: {error}. A command may have closed a \
+                     folder above it, so no command runs until that folder can be opened again",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The isolation flags and the mounts, with what the blocked paths will leave.
     fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
         self.refuse_moved_folders()?;
+        self.refuse_closed_folders()?;
         let cannot_lock =
             |error: io::Error| format!("the lock on the workspace cannot be taken: {error}");
         let held = self

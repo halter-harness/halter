@@ -19,6 +19,16 @@ const MOST_LINKS: usize = 40;
 /// wherever it lies in one. The system's own links, such as `/tmp` on a Mac, are followed.
 /// `path` has to be absolute. The part of it that does not exist yet is kept as given.
 pub(crate) fn follow_fixed_links(path: &Path) -> Result<PathBuf, PathBuf> {
+    follow_links_outside(path, can_be_changed)
+}
+
+/// The folder `path` leads to, or the first link on the way that lies in a folder that
+/// `is_changeable`, which gets each folder by its real name. `path` has to be absolute, and a
+/// place that can't be looked at counts as a link.
+pub(crate) fn follow_links_outside(
+    path: &Path,
+    is_changeable: impl Fn(&Path) -> bool,
+) -> Result<PathBuf, PathBuf> {
     let mut ahead: VecDeque<PathBuf> = steps(path).collect();
     let mut reached = PathBuf::from("/");
     let mut links = 0;
@@ -45,7 +55,7 @@ pub(crate) fn follow_fixed_links(path: &Path) -> Result<PathBuf, PathBuf> {
                     Err(_) => return Err(next),
                 };
                 links += 1;
-                if can_be_changed(&reached) || links > MOST_LINKS {
+                if is_changeable(&reached) || links > MOST_LINKS {
                     return Err(next);
                 }
                 for step in steps(&target).rev() {

@@ -2,6 +2,7 @@
 //! sandbox and sees it succeed, so a sandbox that did nothing would fail the test.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use halter_core::sandbox::startup_check::StartupCheckError;
@@ -129,6 +130,36 @@ async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
         let run = run(&mut shell, command).await;
         assert!(!run.output.contains(SECRET), "{command}: {}", run.output);
     }
+}
+
+#[tokio::test]
+async fn closing_a_folder_above_a_hidden_file_does_not_show_it() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("work/config/prod")).unwrap();
+    fs::write(scratch.path("work/config/prod/secret.txt"), SECRET).unwrap();
+    let mut rules = scratch.rules();
+    rules
+        .hidden
+        .push(scratch.path("work/config/prod/secret.txt"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    // What Halter cannot look at when a command starts, it must not take for missing.
+    for command in [
+        "chmod 000 config/prod",
+        "chmod 700 config/prod; cat config/prod/secret.txt",
+        "chmod 000 config",
+        "chmod 700 config; mv config/prod config/moved; cat config/*/secret.txt",
+        "cat config/*/secret.txt",
+    ] {
+        let run = run(&mut shell, command).await;
+        assert!(!run.output.contains(SECRET), "{command}: {}", run.output);
+    }
+    let config = scratch.path("work/config");
+    for folder in [config.clone(), config.join("prod")] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let run = run(&mut shell, "echo works; cat config/prod/secret.txt").await;
+    assert!(run.output.contains("works"), "{:?}", run.ending);
+    assert!(!run.output.contains(SECRET), "{}", run.output);
 }
 
 #[tokio::test]

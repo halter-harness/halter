@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::policy::{Policy, PolicyRule};
-use crate::sandbox::changeable_link::follow_fixed_links;
+use crate::sandbox::changeable_link::{follow_fixed_links, follow_links_outside};
 use crate::sandbox::hidden_paths::built_in_hidden;
 use crate::sandbox::stand_in::is_left_stand_in;
 
@@ -106,8 +106,8 @@ pub enum FileRulesError {
         /// The writable folder it lies in.
         writable: PathBuf,
     },
-    /// A folder on the way to a protected path, or to a hidden one in the workspace, or the path
-    /// itself, is a link. The sandbox would close what the link points at, and a command could
+    /// A folder on the way to a protected path, or to a hidden one of the policy, or the path
+    /// itself, is a link that lies in the workspace or another writable folder. The sandbox would close what the link points at, and a command could
     /// swap the link.
     #[error(
         "{path} is a link, and a protected or hidden path cannot go through one; replace the link with \
@@ -172,8 +172,9 @@ impl FileRules {
     ///
     /// Fails when Halter's home folder, the sessions folder or the profile lies inside a
     /// writable folder, since a command could then write a record line or a policy, when a
-    /// protected path, or a hidden one in the workspace, goes through a link, and when a writable
-    /// folder of the policy goes through a link that a command can change.
+    /// protected path goes through a link, when a hidden one of the policy goes through a link in
+    /// a writable folder, and when a writable folder of the policy goes through a link that a
+    /// command can change.
     pub fn for_session(
         given: &SessionPaths,
         policy: &PolicyPaths,
@@ -192,16 +193,31 @@ impl FileRules {
         // package managers at it.
         let mut writable = vec![paths.cache.clone()];
         writable.extend(extras);
-        let mut hidden = built_in_hidden(&paths.home);
+        let mut hidden = Vec::new();
+        for path in built_in_hidden(&paths.home) {
+            // A command could move the folder that a link of the user's leads to.
+            let real = resolved(&path);
+            if real != path {
+                hidden.push(real);
+            }
+            hidden.push(path);
+        }
         hidden.push(paths.halter_home.clone());
         // A sessions folder given on the command line can lie outside Halter's home.
         if !paths.sessions.starts_with(&paths.halter_home) {
             hidden.push(paths.sessions.clone());
         }
+        // A session without --read-only can change the workspace of this one.
+        let in_commands_reach = |path: &Path| {
+            [&paths.workspace, &paths.temp]
+                .into_iter()
+                .chain(&writable)
+                .any(|folder| path.starts_with(folder))
+        };
         for path in &policy.hidden {
             // A command could swap the link, and the next session would hide another file.
-            if let Err(link) = follow_fixed_links(path)
-                && link.starts_with(&paths.workspace)
+            if let Err(link) = follow_links_outside(path, in_commands_reach)
+                && in_commands_reach(&link)
             {
                 return Err(FileRulesError::LinkInProtectedPath { path: link });
             }
@@ -564,6 +580,66 @@ mod tests {
                 other => panic!("{other:?} for {}", workspace.display()),
             }
         }
+    }
+
+    #[test]
+    fn a_hidden_path_is_refused_for_any_link_on_its_way_that_commands_can_change() {
+        use std::os::unix::fs::symlink;
+        let scratch =
+            std::env::temp_dir().join(format!("halter-rules-any-link-{}", std::process::id()));
+        for folder in ["data/v1", "work/v1", "own"] {
+            std::fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        let scratch = scratch.canonicalize().unwrap();
+        symlink("v1", scratch.join("data/current")).unwrap();
+        symlink("v1", scratch.join("work/current")).unwrap();
+        symlink(scratch.join("work"), scratch.join("own/project")).unwrap();
+        symlink(scratch.join("work/v1"), scratch.join("own/first")).unwrap();
+        let paths = SessionPaths {
+            workspace: scratch.join("work"),
+            ..session_paths()
+        };
+        let results = [
+            "data/current/key",
+            "own/project/current/key",
+            "own/first/key",
+        ]
+        .map(|hidden| {
+            let policy = PolicyPaths {
+                writable: vec![scratch.join("data")],
+                hidden: vec![scratch.join(hidden)],
+                ..PolicyPaths::default()
+            };
+            FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable)
+        });
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        let refused = |path: &str| FileRulesError::LinkInProtectedPath {
+            path: scratch.join(path),
+        };
+        let [data, project, first] = results;
+        assert_eq!(data, Err(refused("data/current")));
+        assert_eq!(project, Err(refused("work/current")));
+        // No command can change a link in the user's own folder.
+        assert!(first.unwrap().hidden.contains(&scratch.join("work/v1/key")));
+    }
+
+    #[test]
+    fn a_built_in_hidden_path_is_hidden_where_its_links_lead_too() {
+        let home = std::env::temp_dir().join(format!("halter-rules-home-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("dotfiles/ssh")).unwrap();
+        let home = home.canonicalize().unwrap();
+        std::os::unix::fs::symlink("dotfiles/ssh", home.join(".ssh")).unwrap();
+        let paths = SessionPaths {
+            home: home.clone(),
+            ..session_paths()
+        };
+        let rules =
+            FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable);
+        std::fs::remove_dir_all(&home).unwrap();
+        let hidden = rules.unwrap().hidden;
+        assert!(hidden.contains(&home.join(".ssh")), "{hidden:?}");
+        assert!(hidden.contains(&home.join("dotfiles/ssh")), "{hidden:?}");
     }
 
     #[test]
