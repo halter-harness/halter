@@ -512,6 +512,14 @@ impl State {
         let last_line = path
             .iter()
             .rfind(|line| !matches!(line.entry, Entry::SessionResumed { .. }))?;
+        // Only the prompt's own last line is missing after a call that is not tried again.
+        let gave_up = matches!(
+            last_line.entry,
+            Entry::ModelCallFailed {
+                retry_in_ms: None,
+                ..
+            }
+        );
         let doing = match (question, self.items.last(), self.activity) {
             (Some(question), _, _) => Some(Doing::Question(question.command.clone())),
             (
@@ -528,8 +536,8 @@ impl State {
                 }),
                 _,
             ) => Some(Doing::Edit(path.clone())),
-            (None, _, Activity::Waiting(_)) => Some(Doing::ModelCall),
-            (None, _, Activity::Idle | Activity::Working | Activity::CutOff) => None,
+            (None, _, Activity::Waiting(_)) if !gave_up => Some(Doing::ModelCall),
+            (None, _, _) => None,
         };
         let asked = question.and(path.iter().rev().find_map(|line| match &line.entry {
             Entry::ApprovalRequested {
@@ -1032,16 +1040,25 @@ impl State {
     /// every key is dropped, so a key meant for the text being written can't answer it. The keys
     /// that settle a cut-off prompt wait the same way.
     pub(crate) fn take_key_at(&mut self, key: KeyEvent, now: Timestamp) -> Option<Action> {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ends = !control && matches!(key.code, KeyCode::Char('s' | 'S'));
         let early = match (&self.question, &self.cut_off) {
             (Some(question), _) => !question.takes_keys_at(now),
             (None, Some(cut_off)) => {
                 self.page.is_none()
-                    && matches!(key.code, KeyCode::Enter | KeyCode::Char('s' | 'S'))
+                    && (ends || key.code == KeyCode::Enter)
                     && !cut_off.takes_keys_at(now)
             }
             (None, None) => false,
         };
-        if early { None } else { self.take_key(key) }
+        if !early {
+            return self.take_key(key);
+        }
+        // A key that is held down, or a word with two of the letter, never settles.
+        if ends && let Some(cut_off) = &mut self.cut_off {
+            cut_off.shown_at = None;
+        }
+        None
     }
 
     /// Shows the newest lines, wherever the user had scrolled to.
@@ -1051,7 +1068,8 @@ impl State {
     }
 
     /// Takes a key while a cut-off prompt waits: the send key carries it on, up to the question
-    /// it was waiting on, and `s` twice in a row ends it, which `ends_armed` says is due. Nothing
+    /// it was waiting on, and a second `s` in a row, which `ends_armed` says this would be, ends
+    /// it. Nothing
     /// can be written before the choice, so any other key is most likely text meant for the
     /// writing area: it does nothing, and the bar's own keys have to settle again after it.
     fn key_in_cut_off_bar(
@@ -1066,6 +1084,7 @@ impl State {
             KeyCode::Char('s' | 'S') if !control && ends_armed => Action::Cancel,
             KeyCode::Char('s' | 'S') if !control => {
                 cut_off.stop_armed = true;
+                cut_off.shown_at = None;
                 return None;
             }
             _ => {
@@ -4056,18 +4075,37 @@ mod tests {
         };
         seen_at(&mut state, "50:00.000");
 
-        // The first `s` of a word arms the stop, and the letter after it disarms it.
-        for letter in "sort the class".chars() {
+        for (index, letter) in "ssh in, sort the class sss".chars().enumerate() {
+            let now = format!("50:1{}.{}00", index / 10, index % 10);
             let key = press(KeyCode::Char(letter));
-            assert_eq!(state.take_key_at(key, at("50:10.000")), None, "{letter}");
-            seen_at(&mut state, "50:10.000");
+            assert_eq!(state.take_key_at(key, at(&now)), None, "{letter} at {now}");
+            seen_at(&mut state, &now);
         }
 
         // Enter right after the text is the text's, and one after a pause is a choice.
         let enter = || press(KeyCode::Enter);
-        assert_eq!(state.take_key_at(enter(), at("50:10.100")), None);
-        let chosen = state.take_key_at(enter(), at("50:11.000"));
+        assert_eq!(state.take_key_at(enter(), at("50:12.600")), None);
+        let chosen = state.take_key_at(enter(), at("50:13.100"));
         assert_eq!(chosen, Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn a_second_stop_key_counts_once_the_bar_has_asked_for_it() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let press_at = |state: &mut State, time: &str| {
+            let ended = state.take_key_at(press(KeyCode::Char('s')), at(time));
+            if let Some(cut_off) = &mut state.cut_off {
+                cut_off.drawn_at(at(time));
+            }
+            ended
+        };
+        assert_eq!(press_at(&mut state, "50:00.000"), None);
+        assert_eq!(press_at(&mut state, "50:01.000"), None);
+        assert!(state.cut_off.as_ref().is_some_and(|bar| bar.stop_armed));
+        assert_eq!(press_at(&mut state, "50:01.400"), None);
+        assert_eq!(press_at(&mut state, "50:01.800"), None);
+        assert_eq!(press_at(&mut state, "50:02.300"), Some(Action::Cancel));
     }
 
     #[test]
@@ -4106,6 +4144,26 @@ mod tests {
             assert_eq!(cut_off.last_line, at(last_line), "after {count} lines");
         }
         assert_eq!(opened_again(a_prompt_with_a_command()).cut_off, None);
+
+        for (retry_in_ms, doing) in [(Some(2000), Some(Doing::ModelCall)), (None, None)] {
+            let mut events = a_prompt_with_a_command();
+            events.truncate(3);
+            events.push(line(
+                3,
+                "00:02.000",
+                "model_call_failed",
+                serde_json::json!({
+                    "turn": 1,
+                    "attempt": 1,
+                    "failure": {"kind": "overloaded"},
+                    "retry_in_ms": retry_in_ms,
+                    "usage": null,
+                    "cost_usd": null
+                }),
+            ));
+            let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
+            assert_eq!(cut_off.doing, doing);
+        }
 
         let edit = serde_json::json!({"path": "src/dates.py", "old_text": "31", "new_text": "30"});
         let state = opened_again(vec![

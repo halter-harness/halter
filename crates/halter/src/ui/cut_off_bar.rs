@@ -5,7 +5,7 @@ use halter_core::approval::Question;
 use jiff::Timestamp;
 
 use crate::ui::gate_question::settled;
-use crate::ui::item_lines::plain;
+use crate::ui::item_lines::{display_width, plain};
 use crate::ui::key_names::KeyNames;
 use crate::ui::state::seconds_between;
 use crate::ui::step_lines::cut;
@@ -26,7 +26,8 @@ pub(crate) struct CutOffPrompt {
     pub(crate) open: bool,
     /// Since when the bar has been in sight with the session open and no text typed at it.
     pub(crate) shown_at: Option<Timestamp>,
-    /// Whether the last key was the one that ends the prompt, which ends it when pressed again.
+    /// Whether the last key was the one that ends the prompt, which ends it when pressed again
+    /// after a moment.
     pub(crate) stop_armed: bool,
 }
 
@@ -64,19 +65,18 @@ impl CutOffPrompt {
             self.number,
             time_ago(self.last_line, now)
         );
+        // A long command is cut on its own, so how it stood still shows after it.
+        let with_command = |command: &str, stood: &str| {
+            let room = width.saturating_sub(display_width(&format!("{start} while `` {stood}")));
+            let command = cut(&one_line(command), room);
+            format!("{start} while `{command}` {stood}")
+        };
         let said = match &self.doing {
             None => start,
             Some(Doing::ModelCall) => format!("{start} while it waited for the model"),
-            Some(Doing::Command(command)) => {
-                format!("{start} while `{}` was running", one_line(command))
-            }
+            Some(Doing::Command(command)) => with_command(command, "was running"),
             Some(Doing::Edit(path)) => format!("{start} while it was editing {}", one_line(path)),
-            Some(Doing::Question(command)) => {
-                format!(
-                    "{start} while `{}` waited for your answer",
-                    one_line(command)
-                )
-            }
+            Some(Doing::Question(command)) => with_command(command, "waited for your answer"),
         };
         let stop = if self.stop_armed {
             "s again to stop it here"
@@ -177,10 +177,17 @@ mod tests {
 
     #[test]
     fn a_long_command_is_cut_to_the_bars_width() {
-        let long = Doing::Command("x".repeat(200));
-        let [said, _] = cut_off(Some(long)).lines(at("2026-12-22T14:14:00Z"), 60, &MAC);
-        assert_eq!(said.chars().count(), 60);
-        assert!(said.ends_with('…'), "{said}");
+        let now = at("2026-12-22T14:14:00Z");
+        let long = || "x".repeat(200);
+        for (doing, ending) in [
+            (Doing::Command(long()), "x…` was running"),
+            (Doing::Question(long()), "x…` waited for your answer"),
+            (Doing::Edit(long()), "x…"),
+        ] {
+            let [said, _] = cut_off(Some(doing)).lines(now, 80, &MAC);
+            assert_eq!(said.chars().count(), 80, "{said}");
+            assert!(said.ends_with(ending), "{said}");
+        }
     }
 
     #[test]
