@@ -222,6 +222,13 @@ impl SessionCheckpoints {
         });
     }
 
+    /// Has the client told that the last snapshot could not be taken. [`SessionCheckpoints::take`]
+    /// does so itself, but not when its future is dropped because the snapshot's time ran out.
+    pub(crate) fn tell_of_failure(&mut self, failure: CheckpointFailure) {
+        self.untold = None;
+        self.told.send_replace(Some(Err(failure)));
+    }
+
     /// Has the client told of the store as the last snapshot left it, if one was taken since it
     /// was last told.
     pub(crate) fn tell_newest(&mut self) {
@@ -277,8 +284,7 @@ impl SessionCheckpoints {
                 }
             }
             Err(failure) => {
-                self.untold = None;
-                self.told.send_replace(Some(Err(failure.clone())));
+                self.tell_of_failure(failure.clone());
                 self.end_when_too_large(failure);
             }
         }

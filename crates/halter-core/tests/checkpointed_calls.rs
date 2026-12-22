@@ -150,9 +150,13 @@ impl Scratch {
 
     /// Opens a session that waits for prompts.
     async fn open(&self, script: Vec<Vec<Block>>) -> OpenSessionHandle {
+        self.open_at(&clock(), script).await
+    }
+
+    async fn open_at(&self, clock: &ManualClock, script: Vec<Vec<Block>>) -> OpenSessionHandle {
         let policy = Policy::default();
         let checkpoints = self.store(&policy.checkpoints).await;
-        let setup = self.setup(&clock(), policy, checkpoints, WhenAsked::Refuse);
+        let setup = self.setup(clock, policy, checkpoints, WhenAsked::Refuse);
         open(setup, model(script), None).unwrap()
     }
 
@@ -940,6 +944,35 @@ async fn an_open_session_tells_at_once_when_snapshots_stop_working_and_when_they
         Err(CheckpointFailure::LockBusy)
     );
     close(session).await;
+}
+
+#[tokio::test]
+async fn an_open_session_tells_when_a_snapshot_ran_out_of_the_prompts_time() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    scratch.answer(3, STUCK);
+    let script = vec![vec![edit("call_1", "start", "one")]];
+    let mut session = scratch.open_at(&clock, script).await;
+    assert_eq!(told_of_store(&mut session).await, Ok(1));
+    assert_eq!(told_of_store(&mut session).await, Ok(1));
+
+    send(&session, "change it").await;
+    within_3_seconds(async {
+        let events = &mut session.events;
+        while !matches!(events.recv().await.unwrap(), Event::CheckpointProgress(_)) {}
+    })
+    .await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
+    assert_eq!(
+        told_of_store(&mut session).await,
+        Err(CheckpointFailure::TimedOut)
+    );
+    let left = close(session).await;
+    assert!(
+        !left
+            .iter()
+            .any(|event| matches!(event, Event::CheckpointStore(_)))
+    );
 }
 
 #[tokio::test]

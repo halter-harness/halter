@@ -166,7 +166,8 @@ pub enum Event {
     ///
     /// Only a session that stays open sends it: after its first snapshot, once the store is tidied,
     /// after a prompt or a rewind that took snapshots, and at once when snapshots stop working or
-    /// work again.
+    /// work again. A snapshot the user stopped is not told of, and the one before it counts as the
+    /// last.
     CheckpointStore(Result<Option<Box<StoreSummary>>, CheckpointFailure>),
     /// What a rewind would do, as `Command::PreviewRewind` asked.
     RewindPreview {
@@ -2348,7 +2349,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let stopped = ended.is_none();
         let taken = match ended {
             None => Some(Err(CheckpointFailure::Stopped)),
-            Some(None) => Some(Err(CheckpointFailure::TimedOut)),
+            Some(None) => {
+                let failure = CheckpointFailure::TimedOut;
+                self.checkpoints.tell_of_failure(failure.clone());
+                Some(Err(failure))
+            }
             Some(Some(taken)) => taken,
         };
         Ok(After {
