@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::approval::{DecidedBy, Decision, Question};
+use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line};
@@ -28,6 +29,7 @@ use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open};
+use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
@@ -123,7 +125,7 @@ impl Scratch {
             environment_names: vec!["PATH".to_owned()],
             gate_environment: GateEnvironment::default(),
             credential_files: CredentialFiles::default(),
-            checkpoints: None,
+            checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         }
     }
 }
@@ -466,7 +468,7 @@ fn resume_setup(
         when_asked,
         environment_names: vec!["PATH".to_owned()],
         gate_environment: GateEnvironment::default(),
-        checkpoints: None,
+        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision: None,
     }
 }

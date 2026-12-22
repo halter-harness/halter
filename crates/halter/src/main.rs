@@ -2,7 +2,7 @@
 //! exit status.
 
 mod adapter;
-mod checkpoint_choice;
+mod checkpoint_setup;
 mod credential_warning;
 mod drive;
 mod edit_entry;
@@ -18,6 +18,7 @@ mod meter_line;
 mod model_catalog;
 mod os_sandbox;
 mod output;
+mod own_runtime;
 mod policy_file;
 mod price_list;
 mod private_process;

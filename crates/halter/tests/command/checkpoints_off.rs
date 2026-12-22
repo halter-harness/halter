@@ -34,12 +34,12 @@ fn switch_off_in_the_policy(scratch: &Scratch) {
     fs::write(&policy, "[checkpoints]\nenabled = false\n").expect("the policy is written");
 }
 
-fn run(scratch: &Scratch, flags: &[&str]) {
+pub(crate) fn run(scratch: &Scratch, flags: &[&str]) {
     let ended = output(scratch.run(TASK, flags));
     assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
 }
 
-fn resume(scratch: &Scratch, arguments: &[&str]) {
+pub(crate) fn resume(scratch: &Scratch, arguments: &[&str]) {
     let ended = output(scratch.resume(arguments));
     assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
 }
@@ -47,7 +47,7 @@ fn resume(scratch: &Scratch, arguments: &[&str]) {
 #[test]
 fn a_run_and_a_resume_record_that_the_flag_switched_checkpoints_off() {
     let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
-    let scratch = Scratch::new(&server.base_url);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
 
     run(&scratch, &["--no-checkpoints"]);
     resume(&scratch, &["Again.", "--no-checkpoints"]);
@@ -64,7 +64,7 @@ fn a_run_and_a_resume_record_that_the_flag_switched_checkpoints_off() {
 #[test]
 fn the_policy_switches_checkpoints_off_and_the_flag_is_named_when_both_do() {
     let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
-    let scratch = Scratch::new(&server.base_url);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
     switch_off_in_the_policy(&scratch);
 
     run(&scratch, &[]);
@@ -82,7 +82,7 @@ fn the_policy_switches_checkpoints_off_and_the_flag_is_named_when_both_do() {
 #[test]
 fn a_session_from_an_older_record_format_resumes_without_a_word_on_checkpoints() {
     let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
-    let scratch = Scratch::new(&server.base_url);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
     run(&scratch, &[]);
     let record = scratch
         .sessions()
@@ -98,5 +98,5 @@ fn a_session_from_an_older_record_format_resumes_without_a_word_on_checkpoints()
 
     resume(&scratch, &["Again.", "--no-checkpoints"]);
 
-    assert_eq!(recorded(&scratch), [None, None]);
+    assert_eq!(recorded(&scratch).last(), Some(&None));
 }

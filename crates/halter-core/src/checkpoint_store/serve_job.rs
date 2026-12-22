@@ -42,8 +42,9 @@ pub struct StorePaths {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case")]
 pub enum StoreJob {
-    /// Checks git's version and makes the store, or opens the one that is there. The answer is
-    /// the version, or a [`StoreError`].
+    /// Checks git's version and makes the store, or opens the one that is there. A store that
+    /// another process has locked is left to that one. The answer is the version, or a
+    /// [`StoreError`].
     Open,
     /// Takes a snapshot of the workspace. The answer is its id, or a [`CheckpointFailure`].
     Snapshot {
@@ -109,7 +110,7 @@ pub async fn serve_job(
         .map_err(|error| format!("the job cannot be read: {error}"))?;
     match job {
         StoreJob::Open => {
-            let answer = open(paths, clock).await;
+            let answer = open(paths);
             write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Snapshot { session, coverage } => {
@@ -165,12 +166,16 @@ fn write_line(output: &mut impl Write, line: &impl Serialize) -> Result<(), Stri
         .map_err(|error| format!("the answer cannot be written: {error}"))
 }
 
-async fn open(paths: &StorePaths, clock: &impl Clock) -> Result<String, StoreError> {
+fn open(paths: &StorePaths) -> Result<String, StoreError> {
     let version = usable_version(&paths.git)?;
     let failed = |problem: String| StoreError::Failed { problem };
-    let lock = StoreLock::take(&paths.store, clock)
-        .await
-        .map_err(|error| failed(error.to_string()))?;
+    let lock = StoreLock::try_take(&paths.store)
+        .map_err(|error| failed(LockError::from(error).to_string()))?;
+    // Whoever holds it has made the store ready or is doing so, and may keep it for the minutes
+    // a first snapshot takes. The snapshots of this session wait for their turn.
+    let Some(lock) = lock else {
+        return Ok(version);
+    };
     let git = locked_git(paths, &lock).map_err(|error| failed(error.to_string()))?;
     prepare_store(&git)?;
     Ok(version)
