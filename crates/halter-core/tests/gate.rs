@@ -31,9 +31,11 @@ fn effects(command: &str) -> Vec<Effect> {
             .into_iter()
             .filter_map(|finding| match finding {
                 Finding::Listed { effect, .. } => Some(effect),
-                Finding::Grant { .. } | Finding::AskRule { .. } | Finding::Unreadable { .. } => {
-                    None
-                }
+                Finding::Grant { .. }
+                | Finding::AskRule { .. }
+                | Finding::Unreadable { .. }
+                | Finding::RepeatsCutOff { .. }
+                | Finding::SharesCutOffGrant { .. } => None,
             })
             .collect(),
         Verdict::Clear | Verdict::Refused { .. } => Vec::new(),
@@ -727,7 +729,11 @@ fn unreadable(command: &str) -> Vec<UnreadableReason> {
             .into_iter()
             .filter_map(|finding| match finding {
                 Finding::Unreadable { reason } => Some(reason),
-                Finding::Grant { .. } | Finding::AskRule { .. } | Finding::Listed { .. } => None,
+                Finding::Grant { .. }
+                | Finding::AskRule { .. }
+                | Finding::Listed { .. }
+                | Finding::RepeatsCutOff { .. }
+                | Finding::SharesCutOffGrant { .. } => None,
             })
             .collect(),
         Verdict::Clear | Verdict::Refused { .. } => Vec::new(),
