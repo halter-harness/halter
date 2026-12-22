@@ -74,14 +74,14 @@ impl Project {
         take_snapshot(&git, session, &coverage, now, &mut |_| ()).expect("the snapshot is taken")
     }
 
-    fn tidy(&self, keep_days: i64, now: Timestamp) -> Result<Tidied, CheckpointFailure> {
+    fn tidy(&self, keep_days: u32, now: Timestamp) -> Result<Tidied, CheckpointFailure> {
         self.tidy_with(self.git.clone(), keep_days, now)
     }
 
     fn tidy_with(
         &self,
         git: PathBuf,
-        keep_days: i64,
+        keep_days: u32,
         now: Timestamp,
     ) -> Result<Tidied, CheckpointFailure> {
         let paths = StorePaths {
@@ -89,15 +89,14 @@ impl Project {
             store: self.store(),
             workspace: self.root.join("work"),
         };
-        let keep = SignedDuration::from_secs(keep_days * DAY);
         let clock = ManualClock::new(now);
         let runtime = tokio::runtime::Builder::new_current_thread().build();
         let runtime = runtime.expect("the runtime starts");
-        runtime.block_on(tidy(&paths, keep, &clock))
+        runtime.block_on(tidy(&paths, keep_days, &clock))
     }
 
     /// How many sessions a tidying drops.
-    fn dropped(&self, keep_days: i64, now: Timestamp) -> usize {
+    fn dropped(&self, keep_days: u32, now: Timestamp) -> usize {
         let tidied = self.tidy(keep_days, now);
         tidied.expect("the store can be tidied").dropped_sessions
     }

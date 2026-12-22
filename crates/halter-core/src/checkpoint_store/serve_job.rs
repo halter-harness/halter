@@ -7,7 +7,6 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
@@ -117,8 +116,7 @@ pub async fn serve_job(
             write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Tidy { keep_days } => {
-            let keep = SignedDuration::from_hours(24 * i64::from(keep_days));
-            let answer = tidy(paths, keep, clock).await;
+            let answer = tidy(paths, keep_days, clock).await;
             write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Compare { pairs } => {

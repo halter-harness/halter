@@ -38,10 +38,10 @@ pub struct Tidied {
     pub packed: bool,
 }
 
-/// Drops the snapshots of every session whose last one is older than `keep`, at most once a
-/// day, and packs the store when it needs it: when it has never been packed, when snapshots
-/// were dropped, and when it holds more than 10,000 loose objects. Packing also removes what no
-/// snapshot holds.
+/// Drops the snapshots of every session that took its last one more than `keep_days` ago, at
+/// most once a day, and packs the store when it needs it: when it has never been packed, when
+/// snapshots were dropped, and when it holds more than 10,000 loose objects. Packing also removes
+/// what no snapshot holds.
 ///
 /// Other sessions go on taking snapshots beside it. It holds the store's lock only at its start
 /// and at its end, and not while it packs, which takes minutes for a large store. While another
@@ -49,9 +49,10 @@ pub struct Tidied {
 /// is to stay, and the next one does the rest.
 pub async fn tidy(
     paths: &StorePaths,
-    keep: SignedDuration,
+    keep_days: u32,
     clock: &impl Clock,
 ) -> Result<Tidied, CheckpointFailure> {
+    let keep = SignedDuration::from_hours(24 * i64::from(keep_days));
     let tidying = StoreLock::try_take_tidying(&paths.store);
     let Some(tidying) = tidying.map_err(|error| cannot_pack(&error))? else {
         return Ok(Tidied::default());
@@ -201,13 +202,12 @@ impl PackFiles {
         let names = fs::read_dir(folder)?
             .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
             .collect::<io::Result<Vec<String>>>()?;
-        // Git writes a pack's index last, and does not see a pack without one.
-        let has_index = |name: &str| {
-            let pack = name.split('.').next().unwrap_or(name);
-            names.contains(&format!("{pack}.idx"))
-        };
+        // Git writes a pack's index last, and does not see a pack without one. The names it
+        // gives files until they are whole, `tmp_pack_x` and `.tmp-1-pack-x.pack`, have none
+        // either.
         let left_behind = |name: &&String| {
-            name.starts_with("tmp_") || name.starts_with(".tmp-") || !has_index(name)
+            let pack = name.split('.').next().unwrap_or(name);
+            !names.contains(&format!("{pack}.idx"))
         };
         let (left_behind, whole): (Vec<_>, Vec<_>) = names.iter().partition(left_behind);
         Ok(PackFiles {
