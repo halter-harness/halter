@@ -14,7 +14,7 @@ def told_about(payment: str, asked: dict[str, Any]) -> str | None:
     """
     calls: list[str] = []
     results: dict[str, str] = {}
-    for block in _blocks(asked):
+    for block in blocks(asked):
         match block.get("type"):
             case "tool_use":
                 if _posts(payment, json.dumps(block["input"])):
@@ -29,8 +29,8 @@ def told_about(payment: str, asked: dict[str, Any]) -> str | None:
     return results.get(calls[-1], "") if calls else None
 
 
-def _blocks(asked: dict[str, Any]) -> Iterable[dict[str, Any]]:
-    """The conversation's parts, in order."""
+def blocks(asked: dict[str, Any]) -> Iterable[dict[str, Any]]:
+    """The parts of the conversation in the body of a request, in order."""
     for message in asked.get("messages", []):
         if isinstance(message["content"], list):
             yield from message["content"]

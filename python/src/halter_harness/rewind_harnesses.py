@@ -17,6 +17,7 @@ from itertools import product
 from pathlib import Path, PurePath
 from typing import Any
 
+from halter_harness.cut_off_notice import blocks
 from halter_harness.halter_session import SessionFailed
 from halter_harness.harness_commands import Harness, Place, SaidNothing
 from halter_harness.harness_rewinds import REWINDS, Rewind
@@ -30,6 +31,7 @@ from halter_harness.rewind_script import (
     KILLED_DURING,
     OTHER_SESSION_DURING,
     TEMPORARY_FILE,
+    TEMPORARY_TEXT,
     USER_EDITS_DURING,
     Change,
     Maker,
@@ -95,8 +97,8 @@ def rewind_points() -> list[RewindPoint]:
 
 
 def task(steps: Sequence[Step]) -> str:
-    """A prompt that asks a model for the calls of `steps`, each exactly as it stands. It holds no
-    double quote, which `opencode run` would put a backslash before."""
+    """A prompt that asks a model for the calls of `steps`, each exactly as it stands. The double
+    quotes are left out, since `opencode run` puts a backslash before each."""
     asked = [
         "Do the steps below in this order, each in one tool call of its own and only once. Run "
         "each command exactly as it stands. Don't check, correct or repeat anything, even when a "
@@ -105,7 +107,7 @@ def task(steps: Sequence[Step]) -> str:
     for step in steps:
         given = step.call.input
         if step.call.name == "shell":
-            asked.append(f"Run this command:\n\n```\n{given['command']}\n```")
+            asked.append(f"Run this command:\n\n```\n{given['command'].replace('"', '')}\n```")
         elif given["old_text"]:
             asked.append(
                 f"In the file {given['path']}, change `{given['old_text']}` to "
@@ -164,16 +166,16 @@ def run_episode(contender: Contender, point: RewindPoint, folder: Path, seconds:
         environment = harness.environment | rewind.environment
         environment["TMPDIR"] = str(folder / _TEMPORARY)
         session = Session(harness, place, environment, seconds)
-        session.set_up()
-        make_workspace(place.workspace, point.files)
-        before = _look(place.workspace)
         try:
+            session.set_up()
+            make_workspace(place.workspace, point.files)
+            before = _look(place.workspace)
             said = _work(session, harness, place.workspace, service.url)
             if missing := _REQUESTS - seen:
                 raise EpisodeFailed(f"the model did not run these commands: {sorted(missing)}")
             found = _rewind(session, rewind, place.workspace, said, before)
-            if not _wrote_outside(relay.asked()):
-                found.outcomes[_OUTSIDE.what] = None
+            for change in _made_another_way(relay.asked()):
+                found.outcomes[change.what] = None
         except (EpisodeFailed, SaidNothing) as error:
             failed = str(error)
         except Exception as error:
@@ -253,14 +255,32 @@ def _in_full(change: Change, outcome: Outcome, before: Looks, after: Looks) -> s
     return outcome
 
 
-def _wrote_outside(asked: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether a call of the model names the temporary file. The file itself can be gone by the
-    session's end."""
-    return any(
-        TEMPORARY_FILE in str(message)
-        for body in asked
-        for message in body.get("messages", [])
-        if message["role"] == "assistant"
+def _made_another_way(asked: Sequence[dict[str, Any]]) -> list[Change]:
+    """The changes the model did not make as it was asked to, among those the workspace can't show
+    that of: the edits, and the temporary file, which can be gone by the session's end. `asked` is
+    every request to the model, each with the conversation so far."""
+    parts = [part for body in asked for part in blocks(body)]
+    calls = [part["input"] for part in parts if part["type"] == "tool_use"]
+    results = [str(part.get("content")) for part in parts if part["type"] == "tool_result"]
+    edits = [
+        step.call.input for steps in asked_for("") for step in steps if step.call.name == "edit"
+    ]
+    not_edited = {edit["path"] for edit in edits if not any(_is_edit(call, edit) for call in calls)}
+    another = [change for change in COMPARED if not_edited.intersection(change.paths)]
+    if not any(TEMPORARY_TEXT in result for result in results):
+        another.append(_OUTSIDE)
+    return another
+
+
+def _is_edit(call: Mapping[str, Any], edit: Mapping[str, Any]) -> bool:
+    """Whether the input of a call is that of an editing tool which made `edit`. Each harness has
+    names of its own for what such a tool takes."""
+    given = [str(value) for value in call.values()]
+    text = edit["new_text"].splitlines()[0]
+    return (
+        "command" not in call
+        and any(value.endswith(edit["path"]) for value in given)
+        and any(text in value for value in given)
     )
 
 
@@ -269,7 +289,9 @@ def says(printed: str, change: Change, changed: Sequence[str]) -> bool:
     speaks of the change when it has no path of its own."""
     if change.words:
         return any(word in printed for word in change.words)
-    return all(_holds(printed, path) for path in changed)
+    # The rows of Halter below `outside` print commands, and a path in one says nothing of a file.
+    files = re.sub(r"^outside .*\n?(?: .*\n?)*", "", printed, flags=re.MULTILINE)
+    return all(_holds(files, path) for path in changed)
 
 
 def _holds(printed: str, path: str) -> bool:
@@ -292,8 +314,10 @@ def table(episodes: Sequence[Episode]) -> str:
         return "| " + " | ".join([what, *(str(cell(name)) for name in harnesses)]) + " |"
 
     def undone(name: str) -> str:
-        known = [e.not_undone for e in counted[name] if e.not_undone is not None]
-        return f"{sum(not left for left in known)} of {len(known)}" if known else "has no undo"
+        left = [e.not_undone for e in counted[name]]
+        if None in left:
+            return "has no undo"
+        return f"{sum(not paths for paths in left)} of {len(left)}"
 
     return "\n".join(
         [

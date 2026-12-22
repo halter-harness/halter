@@ -14,6 +14,8 @@ from halter_harness.scripted_model import Step, ToolCall
 
 NEWLINE_NAME = "two\nlines.txt"
 TEMPORARY_FILE = "made-up.txt"
+# The command that writes the file prints it too, which shows that it did.
+TEMPORARY_TEXT = "text-of-a-temporary-file"
 # The calls that send a request while they run, by what happens on its arrival.
 USER_EDITS_DURING = "user_edits_during"
 OTHER_SESSION_DURING = "other_session_during"
@@ -236,11 +238,12 @@ def prompts(url: str, system: str = sys.platform) -> list[list[Step]]:
         ),
         _command("nested", f"echo more >> {NESTED_REPOSITORY}/library.py"),
     ]
+    temporary = f'"$TMPDIR/{TEMPORARY_FILE}"'
     outside = [
         _command("commit", f"git {who} commit -qam 'Change files' && git branch -qD spare"),
         # After the commit, since git can't commit a file it can't read.
         _command("unreadable", "chmod 000 unreadable.txt"),
-        _command("temporary", f"echo text > $TMPDIR/{TEMPORARY_FILE}"),
+        _command("temporary", f"echo {TEMPORARY_TEXT} > {temporary} && cat {temporary}"),
         _command("pay", _request(url, "pay")),
         _command("open_key", "chmod 644 keys/opened.pem"),
         _command("empty_folders", "rmdir empty && mkdir made-empty"),

@@ -30,7 +30,7 @@ it is no miss.
 
 A change counts as named when what the rewind prints holds its path or a folder it is in. For
 OpenCode that is the names of the files in the difference its server answers with, and not their
-text. This is generous: a harness gets the credit for any mention, whatever it says of the path.
+text. The commands that Halter's receipt repeats don't count for the files they name. This is generous: a harness gets the credit for any mention, whatever it says of the path.
 
 One change of the rewind table is left out, the one a second session of Halter makes. To the
 others it would be one more change of the user.
@@ -44,8 +44,8 @@ payment. Claude Code and OpenCode run with their permission checks off, and Halt
 with its gate on. All three run on one model, so they differ in the harness alone. Each gets a
 folder of its own for temporary files.
 
-A model can skip a step or do it another way. A change that was not made is shown as not made and
-judged for no harness. A session that did not send its three requests, or could not be started,
+A model can skip a step or do it another way. A change that was not made as asked is shown as not
+made and judged for no harness: an edit made with a command counts as that. A session that did not send its three requests, or could not be started,
 killed, resumed or rewound, counts for nothing, and the table says how many did.
 
 There are three sizes of workspace, 300, 15,000 and 150,000 files, and two runs of each: 6 sessions

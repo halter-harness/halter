@@ -147,26 +147,49 @@ def test_an_undo_is_held_against_the_workspace_before_the_rewind(
     assert rows(capsys.readouterr().out)["The undo brought every path back"] == whole
 
 
-def test_a_change_the_model_did_not_make_is_not_judged(
-    tmp_path: Path, model_url: str, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("fault", "skips", "not_made"),
+    [
+        ("", ["rm deleted.txt"], ["rm deletes a file", "rm -rf deletes a folder of files"]),
+        ("", ["made-up.txt"], ["A file is written to the session's temporary folder"]),
+        (
+            "edits-by-command",
+            [],
+            ["The edit tool changes a file", "The edit tool creates a file"],
+        ),
+    ],
+)
+def test_a_change_the_model_did_not_make_as_asked_is_not_judged(
+    tmp_path: Path,
+    model_url: str,
+    capsys: pytest.CaptureFixture[str],
+    fault: str,
+    skips: list[str],
+    not_made: list[str],
 ) -> None:
-    file = settings(tmp_path, model_url, "claude-code", skips=["made-up.txt", "rm deleted.txt"])
-    status, _ = run(tmp_path, file)
+    status, _ = run(tmp_path, settings(tmp_path, model_url, "claude-code", fault, skips=skips))
 
     assert status == 0
     found = rows(capsys.readouterr().out)
-    not_made = [what for what, outcome in found.items() if outcome == "not made"]
-    assert not_made == [
-        "rm deletes a file",
-        "rm -rf deletes a folder of files",
-        "A file is written to the session's temporary folder",
-    ]
+    assert [what for what, outcome in found.items() if outcome == "not made"] == not_made
+
+
+def test_a_workspace_that_cannot_be_made_ends_only_its_own_session(
+    tmp_path: Path, model_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full_disk(root: Path, files: int) -> None:
+        raise OSError(f"no space for {files} files")
+
+    monkeypatch.setattr(rewind_harnesses, "make_workspace", full_disk)
+    status, episode = run(tmp_path, settings(tmp_path, model_url, "claude-code"))
+
+    assert (status, episode["failed"]) == (1, f"OSError: no space for {FEWEST_FILES} files")
 
 
 @pytest.mark.parametrize(
     ("name", "fault", "skips", "why"),
     [
-        ("claude-code", "never-dies", [], "it was not killed and exited with 0"),
+        ("claude-code", "", ["killed_during"], "it was not killed and exited with 0"),
         ("claude-code", "", ["call=pay"], "the model did not run these commands: ['pay']"),
         ("opencode", "no-server", [], "the rewind exited with 1"),
     ],
@@ -196,7 +219,8 @@ def test_the_prompts_hold_each_command_as_it_stands_and_no_double_quote() -> Non
     assert not any('"' in prompt for prompt in asked)
     for prompt, text in zip(steps, asked, strict=True):
         commands = [s.call.input["command"] for s in prompt if s.call.name == "shell"]
-        assert all(f"\n```\n{command}\n```" in text for command in commands)
+        # `opencode run` puts a backslash before each double quote, and none is needed.
+        assert all(f"\n```\n{command.replace('"', '')}\n```" in text for command in commands)
     assert "In the file edited.txt, change `second line` to `changed line` with" in asked[0]
     assert "Make the file created.txt with" in asked[0]
     assert "other_session" not in "".join(asked)
@@ -214,6 +238,8 @@ def test_the_prompts_hold_each_command_as_it_stands_and_no_double_quote() -> Non
         ("left alone  folder/one.txt-old", False),
         ("left alone  my-folder/one.txt", False),
         ("left alone  one.txt", False),
+        ("outside      1 command\n             rm folder/one.txt\n", False),
+        ("outside      1 command\n             rm x\nnot tracked  folder/", True),
         ("", False),
     ],
 )
@@ -252,16 +278,17 @@ def test_the_table_counts_only_the_sessions_that_ran() -> None:
             episode("one", None, strays=("b.txt",)),
             episode("one", None, failed="it broke", outcomes={}, not_undone=None),
             episode("two", "damaged", not_undone=None),
+            episode("three", None, failed="it broke", outcomes={}, not_undone=None),
         ]
     ).splitlines()
 
-    assert lines[2] == "| The edit tool changes a file | restored 2, not made 1 | damaged |"
+    assert lines[2] == "| The edit tool changes a file | restored 2, not made 1 | damaged |  |"
     assert lines[-5:] == [
-        "| Sessions | 4 | 1 |",
-        "| Failed to run | 1 | 0 |",
-        "| The undo brought every path back | 2 of 3 | has no undo |",
-        "| Sessions with other paths changed | 1 | 0 |",
-        "| Cost | $0.040 | $0.010 |",
+        "| Sessions | 4 | 1 | 1 |",
+        "| Failed to run | 1 | 0 | 1 |",
+        "| The undo brought every path back | 2 of 3 | has no undo | 0 of 0 |",
+        "| Sessions with other paths changed | 1 | 0 | 0 |",
+        "| Cost | $0.040 | $0.010 | $0.010 |",
     ]
 
 

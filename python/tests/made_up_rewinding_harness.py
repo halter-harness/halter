@@ -4,9 +4,9 @@ It is started, resumed and rewound as Claude Code is, or as OpenCode is when its
 `run` or `serve`. It takes the steps its prompt asks for and tells its model of each. A rewind puts
 back a fixed list of paths from a copy of the workspace, and an undo all of them. `behaviour.json`
 beside it holds that list, what the rewind `says`, a file it `litters` the workspace with, the
-commands it `skips` by a part of their text, and a `fault`: `never-dies` sends no request that
-brings a kill, `loses-modes` leaves every file it puts back with the same mode, `undo-forgets` puts
-back nothing on the undo and `no-server` ends when it is asked to serve.
+commands it `skips` by a part of their text, and a `fault`: `edits-by-command` tells its model
+that a command made its edits, `loses-modes` leaves every file it puts back with the same mode,
+`undo-forgets` puts back nothing on the undo and `no-server` ends when it is asked to serve.
 """
 
 import http.client
@@ -54,11 +54,17 @@ def put_back(kept: Path, name: str) -> None:
             here.chmod(0o640)
 
 
-def tell_model(relay: str, command: str) -> None:
-    """Send the model a conversation in which it asked for `command`."""
+def tell_model(relay: str, asked: dict[str, str], result: str) -> None:
+    """Send the model a conversation in which it asked for one call and got its result."""
     url = urlsplit(relay)
-    call = {"type": "tool_use", "id": "call", "input": {"command": command}}
-    body = json.dumps({"messages": [{"role": "assistant", "content": [call]}]})
+    call = {"type": "tool_use", "id": "call", "input": asked}
+    answer = {"type": "tool_result", "tool_use_id": "call", "content": result}
+    messages = [
+        {"role": "user", "content": "Go on."},
+        {"role": "assistant", "content": [call]},
+        {"role": "user", "content": [answer]},
+    ]
+    body = json.dumps({"messages": messages})
     connection = http.client.HTTPConnection(url.hostname or "", url.port)
     connection.request("POST", "/v1/messages", body)
     connection.getresponse().read()
@@ -66,15 +72,20 @@ def tell_model(relay: str, command: str) -> None:
 
 def take_steps(prompt: str, relay: str) -> None:
     for step in STEP.finditer(prompt):
-        if step["edited"]:
-            path = Path(step["edited"])
-            path.write_text(path.read_text().replace(step["old"], step["new"]))
-        elif step["made"]:
-            Path(step["made"]).write_text(step["text"])
-        elif not any(skipped in step["command"] for skipped in BEHAVIOUR["skips"]):
-            if FAULT != "never-dies" or "killed_during" not in step["command"]:
-                subprocess.run(["sh", "-c", step["command"]], capture_output=True)
-            tell_model(relay, step["command"])
+        if command := step["command"]:
+            asked, result = {"command": command}, "refused"
+            if not any(skipped in command for skipped in BEHAVIOUR["skips"]):
+                done = subprocess.run(["sh", "-c", command], capture_output=True, text=True)
+                result = done.stdout
+        else:
+            path = Path(step["edited"] or step["made"])
+            before = path.read_text() if path.exists() else ""
+            text = before.replace(step["old"], step["new"]) if before else step["text"]
+            path.write_text(text)
+            asked, result = {"file": str(path.resolve()), "text": step["new"] or text}, "done"
+            if FAULT == "edits-by-command":
+                asked = {"command": f"printf '{text}' > {path}"}
+        tell_model(relay, asked, result)
 
 
 def rewind() -> None:
