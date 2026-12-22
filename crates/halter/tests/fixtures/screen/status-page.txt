@@ -14,14 +14,14 @@
 
       ● The cache is warm. No call went cold in this session.
 
+      Checkpoints: on · 1,240 files · 7.0 MB for all sessions · oldest snapshot 2 days ago
+      Not covered: node_modules/
+
 
       The same table for any finished session:
       halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90  ⧉
 
       click ⧉ or ⌃Y to copy it
-
-
-
 
 
 

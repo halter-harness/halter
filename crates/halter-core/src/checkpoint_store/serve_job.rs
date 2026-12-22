@@ -20,6 +20,7 @@ use crate::checkpoint_store::sorting::Coverage;
 use crate::checkpoint_store::store_folder::prepare_store;
 use crate::checkpoint_store::store_git::StoreGit;
 use crate::checkpoint_store::store_lock::{LockError, StoreLock};
+use crate::checkpoint_store::store_summary::summarize;
 use crate::checkpoint_store::tidying::tidy;
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
@@ -74,6 +75,13 @@ pub enum StoreJob {
     Notes {
         /// The ids of the snapshots.
         snapshots: Vec<String>,
+    },
+    /// Looks at the whole store from a snapshot. The answer is a
+    /// [`StoreSummary`](super::store_summary::StoreSummary), or none when the store no longer has
+    /// the snapshot, or a [`CheckpointFailure`].
+    Summary {
+        /// The id of the snapshot.
+        snapshot: String,
     },
     /// Finds the paths in a snapshot that a disk may take for other paths. The answer is a list
     /// of paths for each of those given, or a [`CheckpointFailure`].
@@ -149,6 +157,10 @@ pub async fn serve_job(
                 notes.collect::<Result<Vec<_>, _>>()
             });
             write_line(output, &JobLine::Answer(notes))
+        }
+        StoreJob::Summary { snapshot } => {
+            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            write_line(output, &JobLine::Answer(summarize(&git, &snapshot)))
         }
         StoreJob::NamesAlike {
             snapshot,

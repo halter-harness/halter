@@ -14,13 +14,13 @@
       ⌃G             write in your editor          ⌃T             the conversation in your pager
       /              commands                      ⌃Y             copy the latest reply
       tab            complete a command            drag           select text and copy it
-                                                   ⧉              copy what is beside it
-      While Halter works                           ⌃L             redraw the screen
-                                                   ?              this list
-      return         add a message
-      esc esc        stop the run                  Leaving
-      ⌃C             stop the run at once
-                                                   ⌃D             quit when nothing is typed
+      esc esc        rewind, when nothing is typed ⧉              copy what is beside it
+                                                   ⌃L             redraw the screen
+      While Halter works                           ?              this list
+
+      return         add a message                 Leaving
+      esc esc        stop the run
+      ⌃C             stop the run at once          ⌃D             quit when nothing is typed
                                                    ⌃C ⌃C          quit when nothing runs or is
                                                                   typed
                                                    /quit          quit
