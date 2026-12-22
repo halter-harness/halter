@@ -25,6 +25,7 @@ use crate::rewind_plan::{
 };
 use crate::rewind_targets::rewind_targets;
 use crate::workspace_path::WorkspacePath;
+pub(crate) use masked_names::masked_failure;
 use masked_names::{masked_changes, masked_reason, masked_receipt};
 
 pub(crate) use crate::rewind::restoring::restore;
@@ -221,6 +222,7 @@ impl RewoundSession<'_> {
                 let changed = self.changed_since(to.target, calls, clock).await;
                 let mut changed = masked_changes(changed, self.mask);
                 changed.not_tracked = by_calls(calls, changed.not_tracked);
+                changed.not_covered_unread &= calls > 0;
                 let folders = &receipt.not_tracked.outside_folders;
                 changed.not_tracked.outside_folders.clone_from(folders);
                 message::after_conversation(&changed, receipt, commands)
