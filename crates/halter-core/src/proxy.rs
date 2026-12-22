@@ -193,12 +193,22 @@ where
     }
 
     /// A connection to the first of `addresses` that takes one, or none when none of them does in
-    /// time. A service on this machine often listens on one of the two addresses of `localhost`.
+    /// time. A service on this machine often listens on only one of the addresses of `localhost`.
     async fn connect(&self, addresses: &[SocketAddr]) -> Option<TcpStream> {
-        tokio::select! {
-            connected = TcpStream::connect(addresses) => connected.ok(),
-            () = self.clock.sleep(CONNECT_TIME_LIMIT) => None,
+        let count = u32::try_from(addresses.len()).unwrap_or(u32::MAX);
+        for address in addresses {
+            // Each gets an equal share of the time, so one that never answers does not use up
+            // the time of the others.
+            tokio::select! {
+                connected = TcpStream::connect(address) => {
+                    if let Ok(stream) = connected {
+                        return Some(stream);
+                    }
+                }
+                () = self.clock.sleep(CONNECT_TIME_LIMIT / count) => {}
+            }
         }
+        None
     }
 }
 

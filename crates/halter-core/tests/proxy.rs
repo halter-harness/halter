@@ -10,8 +10,12 @@ use halter_core::clock::ManualClock;
 use halter_core::host_rule::HostRule;
 use halter_core::network_log::NetworkLog;
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
+#[cfg(target_os = "linux")]
+use halter_core::proxy::CONNECT_TIME_LIMIT;
 use halter_core::proxy::{HEAD_TIME_LIMIT, LOOKUP_TIME_LIMIT, Proxy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(target_os = "linux")]
+use tokio::net::TcpSocket;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -165,6 +169,39 @@ async fn a_name_with_two_addresses_is_reached_at_the_one_that_takes_a_connection
             .await
             .unwrap();
         let expected = "HTTP/1.1 200 Connection established\r\n\r\nping";
+        let mut answer = vec![0_u8; expected.len()];
+        client.read_exact(&mut answer).await.unwrap();
+        assert_eq!(String::from_utf8(answer).unwrap(), expected);
+        drop(client);
+        echo.await.unwrap();
+        proxy.stop().await;
+    })
+    .await;
+}
+
+// Only Linux answers on every 127 address without setting it up.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_address_that_never_answers_leaves_time_for_the_next_one() {
+    within_3_seconds(async {
+        let (server, echo) = echo_server().await;
+        let silent = SocketAddr::new([127, 0, 0, 2].into(), server.port());
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(silent).unwrap();
+        // The one place in its queue is taken, so it never answers another client.
+        let _full = socket.listen(0).unwrap();
+        let _waiting = TcpStream::connect(silent).await.unwrap();
+        let host = format!("localhost:{}", server.port());
+        let both = move |_: String, _: u16| std::future::ready(Ok(vec![silent.ip(), server.ip()]));
+        let clock = clock();
+        let proxy = Running::start(std::slice::from_ref(&host), clock.clone(), both, 8).await;
+        let mut client = TcpStream::connect(proxy.address).await.unwrap();
+        client
+            .write_all(format!("CONNECT {host} HTTP/1.1\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        clock.advance_through_sleep(CONNECT_TIME_LIMIT / 2).await;
+        let expected = "HTTP/1.1 200 Connection established\r\n\r\n";
         let mut answer = vec![0_u8; expected.len()];
         client.read_exact(&mut answer).await.unwrap();
         assert_eq!(String::from_utf8(answer).unwrap(), expected);
