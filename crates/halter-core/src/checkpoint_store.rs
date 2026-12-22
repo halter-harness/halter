@@ -10,7 +10,6 @@ mod index_file;
 mod index_update;
 pub mod letter_case;
 mod listing;
-mod names_alike;
 mod object_reader;
 pub mod repository_state;
 pub mod serve_job;

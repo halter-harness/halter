@@ -209,6 +209,6 @@ pub enum DecidedBy {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde passes the field by reference"
 )]
-pub(crate) fn is_zero(count: &u64) -> bool {
+fn is_zero(count: &u64) -> bool {
     *count == 0
 }

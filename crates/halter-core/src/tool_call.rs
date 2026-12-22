@@ -11,7 +11,7 @@ use crate::tool::edit::EditInput;
 const SHELL_DEFAULT_SECONDS: u64 = 120;
 
 /// The longest time limit a call may set for a shell command.
-pub(crate) const SHELL_MOST_SECONDS: u64 = 3_600;
+const SHELL_MOST_SECONDS: u64 = 3_600;
 
 /// One tool call from a reply, with what checking it found.
 #[derive(Debug)]

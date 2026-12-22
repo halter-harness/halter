@@ -11,7 +11,6 @@ use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
 use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
-use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use crate::checkpoint_store::stored_contents::StoredContents;
 use crate::checkpoint_store::tidying::Tidied;
@@ -154,12 +153,6 @@ impl StoreJobs {
                     .await;
             }
         };
-        // It is first polled once the snapshot mode has started and has its job.
-        #[cfg(feature = "crash-points")]
-        let limit = async {
-            crate::crash_point::snapshot_started();
-            limit.await;
-        };
         let mut report = |done| {
             // Only a long snapshot reports, and it does so before it stores anything.
             is_long.store(true, Ordering::Relaxed);
@@ -170,8 +163,6 @@ impl StoreJobs {
             answer = self.run(&job, &mut report) => answer,
             () = limit => Err(JobFailure::TimedOut),
         };
-        #[cfg(feature = "crash-points")]
-        crate::crash_point::snapshot_taken();
         answer.unwrap_or_else(|failure| Err(failure.into()))
     }
 
@@ -208,48 +199,10 @@ impl StoreJobs {
         let job = StoreJob::Compare {
             pairs: pairs.to_vec(),
         };
-        self.read_answer(&job, clock).await
-    }
-
-    /// The note of each of `snapshots`, or none for one the store no longer has. It ends within
-    /// [`READ_LIMIT`].
-    pub async fn notes(
-        &self,
-        snapshots: &[String],
-        clock: &impl Clock,
-    ) -> Result<Vec<Option<SnapshotNote>>, CheckpointFailure> {
-        let job = StoreJob::Notes {
-            snapshots: snapshots.to_vec(),
-        };
-        self.read_answer(&job, clock).await
-    }
-
-    /// For each of `paths`, the paths in `snapshot` that are not among them and that a disk may
-    /// take for it: those that differ from it only in letter case or in how a character is
-    /// written. It can name a few more. It ends within [`READ_LIMIT`].
-    pub async fn names_alike(
-        &self,
-        snapshot: &str,
-        paths: &[WorkspacePath],
-        clock: &impl Clock,
-    ) -> Result<Vec<Vec<WorkspacePath>>, CheckpointFailure> {
-        let job = StoreJob::NamesAlike {
-            snapshot: snapshot.to_owned(),
-            paths: paths.to_vec(),
-        };
-        self.read_answer(&job, clock).await
-    }
-
-    /// The answer to a job that only reads the store.
-    async fn read_answer<A: DeserializeOwned + Send>(
-        &self,
-        job: &StoreJob,
-        clock: &impl Clock,
-    ) -> Result<A, CheckpointFailure> {
         let mut ignore = |_| ();
-        let answer: Result<Result<A, CheckpointFailure>, JobFailure> = tokio::select! {
+        let answer: Result<Result<_, CheckpointFailure>, JobFailure> = tokio::select! {
             biased;
-            answer = self.run(job, &mut ignore) => answer,
+            answer = self.run(&job, &mut ignore) => answer,
             () = clock.sleep(READ_LIMIT) => Err(JobFailure::TimedOut),
         };
         answer.unwrap_or_else(|failure| Err(failure.into()))

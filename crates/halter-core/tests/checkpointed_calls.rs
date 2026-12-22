@@ -28,9 +28,7 @@ use halter_core::model::{
 };
 use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
-use halter_core::receipt::{FilesUntouched, RewindKind};
-use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume, rewind};
-use halter_core::rewind::{RewindRefused, RewindTo};
+use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
@@ -278,10 +276,7 @@ impl Running {
                 match self.handle.events.recv().await.unwrap() {
                     Event::CheckpointProgress(progress) => return progress,
                     Event::Recorded(line) => self.lines.push(line),
-                    Event::MessageDelta { .. }
-                    | Event::ToolOutput { .. }
-                    | Event::RewindPreview { .. }
-                    | Event::RewindRefused { .. } => {}
+                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => {}
                 }
             }
         })
@@ -578,35 +573,6 @@ async fn a_workspace_that_grows_over_the_limit_ends_the_snapshots() {
 }
 
 #[tokio::test]
-async fn a_rewind_of_a_workspace_that_grew_over_the_limit_is_refused_with_that_reason() {
-    let scratch = Scratch::new();
-    let script = vec![vec![shell("call_1", "true")]];
-    let (_, lines) = scratch.start(&clock(), script).await.end().await;
-    let started = lines
-        .iter()
-        .find(|line| matches!(line.entry, Entry::PromptStarted { .. }));
-    let over = CheckpointFailure::OverLimit {
-        files: 400_000,
-        bytes: 1,
-    };
-    let first = u32::try_from(scratch.seen().len()).unwrap() + 1;
-    scratch.fail(first, &over);
-
-    let (stopped, setup) = stopped(&scratch, None).await;
-    let to = RewindTo {
-        target: started.unwrap().parent.unwrap(),
-        kind: RewindKind::FilesAndConversation,
-        include_interrupted: false,
-    };
-    let refused = Box::pin(rewind(stopped, setup, to)).await.unwrap();
-
-    assert_eq!(
-        refused.unwrap_err(),
-        RewindRefused::Files(FilesUntouched::SnapshotFailed { failure: over })
-    );
-}
-
-#[tokio::test]
 async fn a_failed_first_snapshot_is_recorded_though_the_next_one_is_cancelled() {
     let scratch = Scratch::new();
     scratch.fail(1, &CheckpointFailure::DiskFull);
@@ -869,11 +835,13 @@ async fn carry_on(scratch: &Scratch, command: &str) -> Vec<Line> {
     carry_on_with(scratch, None, vec![vec![shell("call_2", command)]]).await
 }
 
-/// The stopped session, and what a process that takes it over brings.
-async fn stopped(
+/// Carries the session on with the answer `decision` to its open question, and returns the new
+/// lines.
+async fn carry_on_with(
     scratch: &Scratch,
     decision: Option<ResumeDecision>,
-) -> (StoppedSession, ResumeSetup<ManualClock>) {
+    script: Vec<Vec<Block>>,
+) -> Vec<Line> {
     let stopped = StoppedSession::open(&scratch.path("sessions"), SESSION).unwrap();
     let setup = ResumeSetup {
         limits: limits(),
@@ -887,17 +855,6 @@ async fn stopped(
         checkpoints: scratch.store(&CheckpointSettings::default()).await,
         decision,
     };
-    (stopped, setup)
-}
-
-/// Carries the session on with the answer `decision` to its open question, and returns the new
-/// lines.
-async fn carry_on_with(
-    scratch: &Scratch,
-    decision: Option<ResumeDecision>,
-    script: Vec<Vec<Block>>,
-) -> Vec<Line> {
-    let (stopped, setup) = stopped(scratch, decision).await;
     let running = Running {
         handle: resume(stopped, setup, None, model(script), None).unwrap(),
         lines: Vec::new(),
@@ -989,6 +946,7 @@ fn loses(words: &[&str]) -> Finding {
 }
 
 const LOSE: &str = "rm -rf state.txt";
+const LOSE_TWICE: &str = "rm -rf build; rm -rf state.txt";
 
 #[tokio::test]
 async fn a_command_that_loses_files_runs_unasked_once_its_snapshot_is_taken() {
@@ -1011,11 +969,17 @@ async fn a_command_that_loses_files_runs_unasked_once_its_snapshot_is_taken() {
 async fn a_command_that_loses_files_is_asked_about_when_its_snapshot_fails() {
     let scratch = Scratch::new();
     scratch.fail(2, &git_failed());
-    let script = vec![vec![shell("call_1", LOSE), shell("call_2", LOSE)]];
+    let script = vec![vec![shell("call_1", LOSE_TWICE), shell("call_2", LOSE)]];
 
     let (_, lines) = scratch.start(&clock(), script).await.end().await;
 
-    assert_eq!(asked(&lines), [[loses(&["rm", "-rf", "state.txt"])]]);
+    assert_eq!(
+        asked(&lines),
+        [[
+            loses(&["rm", "-rf", "build"]),
+            loses(&["rm", "-rf", "state.txt"])
+        ]]
+    );
     assert_eq!(
         said(&lines),
         [
@@ -1160,6 +1124,32 @@ async fn an_answer_a_resume_brings_does_not_cover_a_loss_the_question_did_not_sh
             .collect();
         assert_eq!(ends, [status]);
         assert_eq!(scratch.path("workspace/state.txt").exists(), fails);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_a_resume_brings_covers_only_the_losses_the_question_showed() {
+    for (shown, status) in [(1, ToolStatus::RefusedByBoundary), (2, DONE)] {
+        let scratch = Scratch::new();
+        scratch.fail(2, &git_failed());
+        let script = vec![vec![shell("call_1", LOSE_TWICE)]];
+        scratch.start(&clock(), script).await.end().await;
+        cut_after(&scratch, "approval_requested", |line| {
+            if let Some(findings) = line.pointer_mut("/question/findings") {
+                findings.as_array_mut().unwrap().truncate(shown);
+            }
+        });
+        scratch.fail(2, &git_failed());
+        scratch.fail(3, &git_failed());
+        let decision = ResumeDecision {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        };
+
+        let lines = carry_on_with(&scratch, Some(decision), Vec::new()).await;
+
+        let end = said(&lines).pop();
+        assert_eq!(end, Some(finished("call_1", status, None)));
     }
 }
 

@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
@@ -39,6 +40,25 @@ class Arrival:
     call: str
 
 
+class Moment(StrEnum):
+    """When, in the life of a payment's request, its sender is cut off."""
+
+    ARRIVED = "arrived"
+    WRITTEN = "written"
+    ANSWERED = "answered"
+
+
+@dataclass(frozen=True)
+class CutOff:
+    """Cut off whoever makes `payment` by calling `kill` at `moment`: when its request has arrived
+    and nothing is done, when its line is on disk and nothing is answered, or right after the
+    answer. In the first case the payment is not made, and in the first two no answer is sent."""
+
+    payment: str
+    moment: Moment
+    kill: Callable[[], None]
+
+
 class PaymentService:
     """The service, running from `with` to its end, with its ledger in `ledger`.
 
@@ -46,11 +66,18 @@ class PaymentService:
     the answer is sent. `GET` answers 200 when the ledger holds the payment and 404 when it
     doesn't. `on_arrival` is called with each request before anything is done about it, and may
     read the ledger. Any other thread that reads it waits until that request is dealt with.
+    `cut_off` happens once, on the first `POST` of its payment.
     """
 
-    def __init__(self, ledger: Path, on_arrival: Callable[[Arrival], None]) -> None:
+    def __init__(
+        self,
+        ledger: Path,
+        on_arrival: Callable[[Arrival], None],
+        cut_off: CutOff | None = None,
+    ) -> None:
         self._ledger = ledger
         self._on_arrival = on_arrival
+        self._cut_off = cut_off
         self._arrivals: list[Arrival] = []
         self._lock = threading.RLock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -91,10 +118,21 @@ class PaymentService:
         lines = self._ledger.read_text(encoding="utf-8").splitlines()
         return [LedgerLine(**json.loads(line)) for line in lines]
 
+    def _cuts_off(self, arrival: Arrival, moment: Moment) -> bool:
+        """Whether the sender of `arrival` is to be cut off at `moment`, which is done first. The
+        caller holds the lock."""
+        cut_off = self._cut_off
+        if cut_off is None or arrival.method != "POST":
+            return False
+        if (arrival.payment, moment) != (cut_off.payment, cut_off.moment):
+            return False
+        self._cut_off = None
+        cut_off.kill()
+        return True
+
     def _answer(self, arrival: Arrival) -> int:
-        """Log `arrival`, do what it asks and return the status to answer with. The caller holds
-        the lock."""
-        self._arrivals.append(arrival)
+        """Do what `arrival` asks and return the status to answer with. The caller holds the
+        lock."""
         if arrival.method == "GET":
             made = any(line.payment == arrival.payment for line in self._read_ledger())
             return 200 if made else 404
@@ -125,7 +163,12 @@ class PaymentService:
                 arrival = Arrival(self.command, named[1], calls[0])
                 with service._lock:
                     service._on_arrival(arrival)
+                    service._arrivals.append(arrival)
+                    if service._cuts_off(arrival, Moment.ARRIVED):
+                        return
                     status = service._answer(arrival)
+                    if service._cuts_off(arrival, Moment.WRITTEN):
+                        return
                 self.send_response(status)
                 self.send_header("Content-Length", "0")
                 try:
@@ -133,6 +176,8 @@ class PaymentService:
                 except ConnectionError:
                     # The command that sent the request was stopped before its answer came.
                     return
+                with service._lock:
+                    service._cuts_off(arrival, Moment.ANSWERED)
 
             def log_message(self, format: str, *args: object) -> None:
                 """Print nothing: the arrivals are the log."""

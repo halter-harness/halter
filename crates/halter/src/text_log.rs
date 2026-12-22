@@ -7,7 +7,6 @@ use halter_core::event::{EndReason, Entry, Guard, Line, Totals};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
-use halter_core::rewind::untouched_text;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -103,14 +102,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
 fn rewound(target: u64, receipt: &Receipt) -> String {
     let restored = receipt.restored.len() as u64 + receipt.more_restored;
     let left_alone = receipt.left_alone.len() as u64 + receipt.more_left_alone;
-    let unfinished = receipt.files_unfinished.as_ref().map(|why| {
-        let why = shown(&untouched_text(why));
-        format!("; it was cut off, and some files may not be put back: {why}")
-    });
-    format!(
-        "rewound to line {target}: {restored} paths put back, {left_alone} left alone{}\n",
-        unfinished.unwrap_or_default()
-    )
+    format!("rewound to line {target}: {restored} paths put back, {left_alone} left alone\n")
 }
 
 fn model_call_failed(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
@@ -335,7 +327,6 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
     use halter_core::model::ModelFailure;
-    use halter_core::receipt::FilesUntouched;
     use jiff::Timestamp;
 
     use super::*;
@@ -604,15 +595,6 @@ mod tests {
         assert_eq!(
             render(&rewound).unwrap(),
             "rewound to line 8: 41 paths put back, 9 left alone\n"
-        );
-        let Entry::Rewound { receipt, .. } = &mut rewound.entry else {
-            panic!("line 19 is {:?}", rewound.entry);
-        };
-        receipt.files_unfinished = Some(FilesUntouched::CheckpointsOff);
-        assert_eq!(
-            render(&rewound).unwrap(),
-            "rewound to line 8: 41 paths put back, 9 left alone; it was cut off, and some files \
-             may not be put back: the session takes no checkpoints\n"
         );
         assert_eq!(render(&lines[29]).unwrap(), "no checkpoint: lock_busy\n");
     }

@@ -1,7 +1,7 @@
 //! The checkpoints a session's process takes of its workspace: one when it starts, and one just
 //! before and just after every call that can change a file.
 
-use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::mpsc::Sender;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -85,30 +85,6 @@ impl CheckpointSetup {
         }
     }
 
-    /// Takes one snapshot of `session`'s workspace, in a process that runs nothing of the session.
-    /// Returns its id, or none when the process takes no checkpoints.
-    pub(crate) async fn take_one(
-        &self,
-        session: &str,
-        clock: &impl Clock,
-    ) -> Option<Result<String, CheckpointFailure>> {
-        let store = match self {
-            CheckpointSetup::On(store) => store,
-            CheckpointSetup::Off(_) => return None,
-        };
-        // Nobody hears how far it is.
-        let (events, _) = mpsc::channel(1);
-        Some(store.snapshot(session, clock, &events).await)
-    }
-
-    /// What works on the store, or none when the process takes no checkpoints.
-    pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
-        match self {
-            CheckpointSetup::On(store) => Some(&store.jobs),
-            CheckpointSetup::Off(_) => None,
-        }
-    }
-
     /// Whether the user switched checkpoints off themselves, and so knows that nothing is undone.
     fn is_the_users_choice(&self) -> bool {
         match self {
@@ -130,10 +106,9 @@ impl CheckpointSetup {
 ///
 /// Dropping it stops everything it runs in the background.
 pub(crate) struct SessionCheckpoints {
-    /// None when the process takes no checkpoints from its start.
+    /// None when the process takes no checkpoints, from its start or since the workspace turned
+    /// out to be too large.
     store: Option<CheckpointStore>,
-    /// Why no more snapshots are taken, once the workspace turned out to be too large.
-    ended: Option<CheckpointFailure>,
     /// Whether a person is asked before a command loses files that no checkpoint can bring back.
     pub(crate) asks_before_loss: bool,
     session: String,
@@ -174,7 +149,6 @@ impl SessionCheckpoints {
         });
         SessionCheckpoints {
             store,
-            ended: None,
             asks_before_loss,
             session,
             first,
@@ -197,19 +171,8 @@ impl SessionCheckpoints {
         Some(failure)
     }
 
-    /// Why no more snapshots are taken, or none while they are, or were never to be.
-    pub(crate) fn ended(&self) -> Option<&CheckpointFailure> {
-        self.ended.as_ref()
-    }
-
-    /// What works on the store, or none when the process takes no checkpoints. The snapshots in
-    /// it can still be read once no more are taken.
-    pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
-        self.store.as_ref().map(|store| &store.jobs)
-    }
-
     /// Takes a snapshot of the workspace as it is now and returns its id, or none when the
-    /// process takes none or no more. The first snapshot has ended before this is called. When the
+    /// process takes no checkpoints. The first snapshot has ended before this is called. When the
     /// workspace has grown over the store's limit, no snapshot is taken from then on.
     ///
     /// Dropping the future stops the snapshot.
@@ -217,9 +180,6 @@ impl SessionCheckpoints {
         &mut self,
         clock: &impl Clock,
     ) -> Option<Result<String, CheckpointFailure>> {
-        if self.ended.is_some() {
-            return None;
-        }
         let store = self.store.as_ref()?;
         let taken = store.snapshot(&self.session, clock, &self.events).await;
         if let Err(failure) = &taken {
@@ -230,7 +190,7 @@ impl SessionCheckpoints {
 
     fn end_when_too_large(&mut self, failure: &CheckpointFailure) {
         if matches!(failure, CheckpointFailure::OverLimit { .. }) {
-            self.ended = Some(failure.clone());
+            self.store = None;
         }
     }
 }

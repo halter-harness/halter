@@ -176,19 +176,10 @@ impl Scratch {
 
     /// `halter resume` on this folder's sessions folder, with `extra` arguments after the id.
     pub(crate) fn resume(&self, extra: &[&str]) -> Command {
-        self.on_the_session("resume", extra)
-    }
-
-    /// `halter rewind`, in the same way.
-    pub(crate) fn rewind(&self, extra: &[&str]) -> Command {
-        self.on_the_session("rewind", extra)
-    }
-
-    fn on_the_session(&self, mode: &str, extra: &[&str]) -> Command {
         let id = self.session_id();
         let sessions = self.sessions();
         let mut args = vec![
-            mode,
+            "resume",
             id.as_str(),
             "--session-dir",
             sessions.to_str().unwrap(),

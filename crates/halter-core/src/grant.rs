@@ -225,12 +225,7 @@ impl Mask {
         if self.values.is_empty() {
             return text.to_owned();
         }
-        String::from_utf8_lossy(&self.whole(text.as_bytes())).into_owned()
-    }
-
-    /// `bytes` with every value replaced, for bytes that are whole.
-    pub(crate) fn whole(&self, bytes: &[u8]) -> Vec<u8> {
-        self.replaced(bytes, true).0
+        String::from_utf8_lossy(&self.replaced(text.as_bytes(), true).0).into_owned()
     }
 
     /// `bytes` with every value replaced, up to where the stream must wait for more, and that

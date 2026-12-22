@@ -1,8 +1,5 @@
 //! Runs sessions that stay open: several prompts, messages added mid-run, cancels and the close.
 
-#[path = "open_session/rewinding.rs"]
-mod rewinding;
-
 use std::fs;
 use std::future::Future;
 use std::path::PathBuf;
@@ -264,9 +261,7 @@ impl Opened {
                     }
                     Event::MessageDelta { .. }
                     | Event::ToolOutput { .. }
-                    | Event::CheckpointProgress(_)
-                    | Event::RewindPreview { .. }
-                    | Event::RewindRefused { .. } => {}
+                    | Event::CheckpointProgress(_) => {}
                 }
             }
         })

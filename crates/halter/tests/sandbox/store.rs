@@ -54,7 +54,7 @@ fn sandboxed(rules: &FileRules, entry: &Path) -> StorePlace {
 
 /// The jobs on this project's store with the git at `git`, first in the sandbox and then
 /// outside it, run by the program at `entry`.
-pub(crate) fn both_places(scratch: &Scratch, git: &Path, entry: &Path) -> [StoreJobs; 2] {
+fn both_places(scratch: &Scratch, git: &Path, entry: &Path) -> [StoreJobs; 2] {
     let store = store(scratch);
     let rules = rules(scratch).for_checkpoint_store(&store);
     [
@@ -86,7 +86,7 @@ fn all_written_to(pipe: &Path) -> impl Future<Output = Vec<u8>> {
     }
 }
 
-pub(crate) fn halter() -> &'static Path {
+fn halter() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_halter"))
 }
 

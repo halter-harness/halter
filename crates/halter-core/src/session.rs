@@ -1,8 +1,6 @@
 //! A session: the loop that sends the conversation to the model, runs the tools it asks for and
 //! writes every step to the record, until something ends the prompt.
 
-mod rewinding;
-
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, pending};
 use std::panic::resume_unwind;
@@ -44,7 +42,6 @@ use crate::model::{
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
-use crate::receipt::Receipt;
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
 use crate::resume::{InDoubt, Step, last_prompt_number};
@@ -53,7 +50,6 @@ use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
     reviewer_retired, scripts_for_review,
 };
-use crate::rewind::{RewindRefused, RewindTo};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
@@ -68,7 +64,7 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
 use crate::when_asked::WhenAsked;
-use crate::workspace_loss::{tells_of_loss, workspace_loss};
+use crate::workspace_loss::workspace_losses;
 
 /// How long the snapshot after a call may take when the prompt's time is over or nearly so. A
 /// command that ran out of time is one a user may well want undone.
@@ -160,20 +156,6 @@ pub enum Event {
     /// How far a snapshot with many files to store is, such as a project's first one. A call
     /// waits for it. When the client falls behind, some of these are dropped.
     CheckpointProgress(SnapshotProgress),
-    /// What a rewind would do, as `Command::PreviewRewind` asked.
-    RewindPreview {
-        /// The rewind.
-        to: RewindTo,
-        /// The receipt it leaves when every path goes as planned.
-        receipt: Box<Receipt>,
-    },
-    /// Why a rewind that a command asked for was not done, or can't be.
-    RewindRefused {
-        /// The rewind.
-        to: RewindTo,
-        /// Why not.
-        why: RewindRefused,
-    },
 }
 
 /// What a client may ask of a session.
@@ -210,14 +192,6 @@ pub enum Command {
         /// Run it once, or don't run it.
         decision: Decision,
     },
-    /// Say what a rewind would do, and do none of it. A `RewindPreview` or a `RewindRefused`
-    /// answers it. It is dropped while a prompt runs.
-    PreviewRewind(RewindTo),
-    /// Take the session back to an earlier line. Its `rewind_started` and `rewound` lines answer
-    /// it, or a `RewindRefused`. With a prompt that was cut off waiting, that prompt first ends
-    /// as a `Cancel` ends it, unless the line is not one to go back to. It is dropped while a
-    /// prompt runs.
-    Rewind(RewindTo),
 }
 
 /// Why a session could not start or carry on.
@@ -565,7 +539,6 @@ pub(crate) fn review_setup<M>(
                 SandboxSetting::Os => Some(policy.allowed_hosts.clone()),
                 SandboxSetting::Outside => None,
             },
-            hosts_allowed_since: Vec::new(),
         })),
         (
             WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow,
@@ -642,27 +615,12 @@ pub(crate) struct Parts<C, M> {
     pub(crate) checkpoints: CheckpointSetup,
 }
 
-/// A session's reviewer and what it is told a command can reach.
+/// A session's reviewer and what it is told a command can reach: the sandbox's hosts, or none
+/// in the `outside` setting.
 #[derive(Debug)]
 pub(crate) struct Review<M> {
     pub(crate) reviewer: Reviewer<M>,
-    /// The policy's hosts, or none in the `outside` setting, where nothing holds a command back.
     pub(crate) allowed_hosts: Option<Vec<String>>,
-    /// The hosts the person allowed while the session ran.
-    pub(crate) hosts_allowed_since: Vec<String>,
-}
-
-impl<M> Review<M> {
-    /// Every host a command can reach, or none in the `outside` setting.
-    fn reachable_hosts(&self) -> Option<Vec<String>> {
-        let mut hosts = self.allowed_hosts.clone()?;
-        for host in &self.hosts_allowed_since {
-            if !hosts.contains(host) {
-                hosts.push(host.clone());
-            }
-        }
-        Some(hosts)
-    }
 }
 
 /// Starts a one-prompt session's task, which runs `body` on the session, and returns its handle.
@@ -710,19 +668,6 @@ where
     Fut: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    let (session, events, commands) = session_and_client(parts);
-    let task = tokio::spawn(body(session));
-    (events, commands, task)
-}
-
-/// A session made from its parts, and the two ends a client holds.
-///
-/// # Panics
-///
-/// When called outside a Tokio runtime, since the first snapshot starts in the background.
-pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
-    parts: Parts<C, M>,
-) -> (Session<C, M>, Receiver<Event>, Sender<Command>) {
     let (events, events_receiver) = mpsc::channel(EVENT_BUFFER);
     let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let outputs = OutputFolder::new(parts.record.folder(), OutputLimits::DEFAULT);
@@ -771,7 +716,8 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         started: parts.started,
     };
     session.allow_recorded_hosts();
-    (session, events_receiver, commands_sender)
+    let task = tokio::spawn(body(session));
+    (events_receiver, commands_sender, task)
 }
 
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
@@ -963,14 +909,8 @@ enum AttemptEnd {
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Takes prompts one after another until the session is closed.
     async fn serve(&mut self) -> Result<(), SessionError> {
-        while let Some(asked) = self.inbox.next_while_idle().await {
-            match asked {
-                WhileIdle::Prompt(text) => {
-                    self.run_prompt(self.prompt + 1, text).await?;
-                }
-                WhileIdle::Preview(to) => self.preview_rewind(to).await?,
-                WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
-            }
+        while let Some(text) = self.inbox.next_prompt().await {
+            self.run_prompt(self.prompt + 1, text).await?;
         }
         Ok(())
     }
@@ -989,31 +929,27 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         self.run_turns(1).await
     }
 
-    /// Writes the `session_resumed` line, finishes a rewind that was cut off, then takes the step
-    /// a resume worked out and carries the prompt on from there.
+    /// Writes the `session_resumed` line, then takes the step a resume worked out and carries
+    /// the prompt on from there.
     pub(crate) async fn resume(
         &mut self,
         resumed: Entry,
         step: Step,
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
-        // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
-        self.finish_cut_off_rewind().await?;
         self.carry_on(step).await
     }
 
-    /// Writes the `session_resumed` line, finishes a rewind that was cut off, waits for the
-    /// person to say what happens to a prompt that was cut off, if there is one, and then takes
-    /// prompts until the session is closed.
+    /// Writes the `session_resumed` line, waits for the person to say what happens to a prompt
+    /// that was cut off, if there is one, and then takes prompts until the session is closed.
     pub(crate) async fn reopen(
         &mut self,
         resumed: Entry,
         cut_off: Option<Step>,
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
-        self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
-            let choice = self.next_choice().await?;
+            let choice = self.inbox.next_choice().await;
             self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
             match choice {
                 None => return Ok(()),
@@ -1025,29 +961,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 },
                 Some(Choice::CarryOnWith(text)) => self.carry_on_with(step, text).await?,
                 Some(Choice::Stop) => self.stop_at(step).await?,
-                Some(Choice::Rewind(to)) => {
-                    let ended = self.stop_at(step).await?;
-                    self.rewind_or_tell(to).await?;
-                    ended
-                }
             };
         }
         self.serve().await
-    }
-
-    /// Waits for the person to say what happens to a prompt that was cut off, and answers what
-    /// they ask about a rewind meanwhile. Returns none once the session is to end with nothing
-    /// chosen.
-    async fn next_choice(&mut self) -> Result<Option<Choice>, SessionError> {
-        loop {
-            match self.inbox.next_choice().await {
-                Some(WithCutOff::Preview(to)) => self.preview_rewind(to).await?,
-                // The prompt stays as it is for a rewind that can't be done.
-                Some(WithCutOff::Choice(Choice::Rewind(to))) if !self.is_target(to).await => {}
-                Some(WithCutOff::Choice(choice)) => return Ok(Some(choice)),
-                None => return Ok(None),
-            }
-        }
     }
 
     /// Carries on from `step` with one more message from the person. A prompt with work left
@@ -1487,14 +1403,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 // Whether a command that loses files can be undone is known once the snapshot
                 // before it was tried.
                 let mut before = None;
-                let loss = self.loss_to_ask_about(&command);
-                if let Some(loss) = &loss {
+                let losses = self.losses_to_ask_about(&command);
+                if !losses.is_empty() {
                     before = match self.checkpoint_before(&call.id).await? {
                         Before::Ready(snapshot) => snapshot,
                         Before::Ended(end) => return self.end_before(call.id, end).await,
                     };
                     if before.is_none() {
-                        findings.push(loss.clone());
+                        findings.extend_from_slice(&losses);
                     }
                 }
                 let shown = if findings.is_empty() {
@@ -1515,8 +1431,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         Before::Ended(end) => return self.end_before(call.id, end).await,
                     };
                 }
-                if before.is_none() && loss.is_some() && !shown.as_ref().is_some_and(tells_of_loss)
-                {
+                // An answer covers only what its question named.
+                let was_shown = |loss| {
+                    shown
+                        .as_ref()
+                        .is_some_and(|shown| shown.findings.contains(loss))
+                };
+                if before.is_none() && !losses.iter().all(was_shown) {
                     let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
                     self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
                         .await?;
@@ -1545,14 +1466,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// What a question says about files of the workspace that `command` would lose, or none when
-    /// it loses none or the user chose to go without checkpoints. A checkpoint may still bring
-    /// the files back.
-    fn loss_to_ask_about(&self, command: &str) -> Option<Finding> {
+    /// What a question says about files of the workspace that `command` would lose. Empty when it
+    /// loses none or the user chose to go without checkpoints. A checkpoint may still bring the
+    /// files back.
+    fn losses_to_ask_about(&self, command: &str) -> Vec<Finding> {
         if !self.checkpoints.asks_before_loss {
-            return None;
+            return Vec::new();
         }
-        workspace_loss(command, &self.workspace)
+        workspace_losses(command, &self.workspace)
     }
 
     /// Writes that a call did not run because the prompt ended just before it started.
@@ -1809,12 +1730,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             review.reviewer.send_files,
             &self.grants.mask(),
         );
-        let reachable_hosts = review.reachable_hosts();
         let facts = ReviewFacts {
             command: input["command"].as_str().unwrap_or_default(),
             folder: &folder,
             findings,
-            allowed_hosts: reachable_hosts.as_deref(),
+            allowed_hosts: review.allowed_hosts.as_deref(),
             script_files: &scripts,
         };
         let request = review_request(&review.reviewer.profile, &self.log.lines, &facts);
@@ -2098,8 +2018,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .into_iter()
             .filter(|host| self.shell.allow_host(host).is_ok())
             .collect();
-        if let Some(review) = &mut self.review {
-            review.hosts_allowed_since.extend(allowed.iter().cloned());
+        if let Some(review) = &mut self.review
+            && let Some(reviewer_hosts) = &mut review.allowed_hosts
+        {
+            for host in &allowed {
+                if !reviewer_hosts.contains(host) {
+                    reviewer_hosts.push(host.clone());
+                }
+            }
         }
         allowed
     }
@@ -2730,28 +2656,12 @@ enum Arrival {
     Decide { call_id: String, decision: Decision },
 }
 
-/// What can come in while no prompt runs or waits.
-enum WhileIdle {
-    /// The next prompt's text.
-    Prompt(String),
-    Preview(RewindTo),
-    Rewind(RewindTo),
-}
-
-/// What can come in while a prompt that was cut off waits.
-enum WithCutOff {
-    Choice(Choice),
-    Preview(RewindTo),
-}
-
 /// What the person wants done with a prompt that was cut off.
 enum Choice {
     CarryOn,
     /// Carry on, with a message for the model.
     CarryOnWith(String),
     Stop,
-    /// Stop, and then take the session back.
-    Rewind(RewindTo),
 }
 
 /// A call about to run, and what the record shows it was asked before.
@@ -2919,14 +2829,12 @@ impl Inbox {
         std::mem::take(&mut self.cancel_waiting)
     }
 
-    /// Waits, while no prompt runs, for the next prompt's text or a rewind. Returns none once the
-    /// session is to end: after a close, or once every sender is gone. A cancel is dropped.
-    async fn next_while_idle(&mut self) -> Option<WhileIdle> {
+    /// Waits, while no prompt runs, for the next prompt's text. Returns none once the session
+    /// is to end: after a close, or once every sender is gone. A cancel is dropped.
+    async fn next_prompt(&mut self) -> Option<String> {
         while self.open && !self.closing {
             match self.commands.recv().await {
-                Some(Command::Message(text)) => return Some(WhileIdle::Prompt(text)),
-                Some(Command::PreviewRewind(to)) => return Some(WhileIdle::Preview(to)),
-                Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
+                Some(Command::Message(text)) => return Some(text),
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
             }
@@ -2936,19 +2844,16 @@ impl Inbox {
 
     /// Waits for the person to say what happens to a prompt that was cut off. Returns none once
     /// the session is to end with nothing chosen: after a close, or once every sender is gone.
-    async fn next_choice(&mut self) -> Option<WithCutOff> {
+    async fn next_choice(&mut self) -> Option<Choice> {
         while self.open {
-            let choice = match self.commands.recv().await {
-                Some(Command::CarryOn) => Choice::CarryOn,
-                Some(Command::Message(text)) => Choice::CarryOnWith(text),
-                Some(Command::Cancel) => Choice::Stop,
-                Some(Command::Rewind(to)) => Choice::Rewind(to),
-                Some(Command::PreviewRewind(to)) => return Some(WithCutOff::Preview(to)),
+            match self.commands.recv().await {
+                Some(Command::CarryOn) => return Some(Choice::CarryOn),
+                Some(Command::Message(text)) => return Some(Choice::CarryOnWith(text)),
+                Some(Command::Cancel) => return Some(Choice::Stop),
                 // No question is open before the prompt is carried on.
-                Some(Command::Decide { .. }) => continue,
+                Some(Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
-            };
-            return Some(WithCutOff::Choice(choice));
+            }
         }
         None
     }
@@ -2958,7 +2863,7 @@ impl Inbox {
         match command {
             Command::Message(text) => Some(Arrival::Message(text)),
             Command::Cancel => Some(Arrival::Cancel),
-            Command::CarryOn | Command::PreviewRewind(_) | Command::Rewind(_) => None,
+            Command::CarryOn => None,
             Command::Close => {
                 self.closing = true;
                 Some(Arrival::Cancel)
