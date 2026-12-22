@@ -2,6 +2,7 @@
 //! exit status.
 
 mod adapter;
+mod checkpoint_choice;
 mod credential_warning;
 mod drive;
 mod edit_entry;
@@ -115,6 +116,9 @@ struct OpenArgs {
     /// They can still write the session's temporary folder
     #[arg(long)]
     read_only: bool,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -248,6 +252,9 @@ struct ResumeArgs {
     /// Don't run the command the session waits on. CALL is the id its last line names
     #[arg(long, value_name = "CALL")]
     refuse: Option<String>,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     #[command(flatten)]
     common: CommonArgs,
 }
@@ -284,6 +291,9 @@ struct RunArgs {
     /// They can still write the session's temporary folder
     #[arg(long)]
     read_only: bool,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     #[command(flatten)]
     common: CommonArgs,
 }

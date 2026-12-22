@@ -40,8 +40,8 @@ pub(crate) struct Scratch(PathBuf);
 /// temporary folder.
 ///
 /// Halter syncs every record line and every edit to disk, and a slow shared disk can make those
-/// syncs alone outlast the 3-second limit on a test. A sync to memory returns at once, so the
-/// tests time Halter rather than the disk.
+/// syncs alone take seconds. A sync to memory returns at once, so the tests time Halter rather
+/// than the disk.
 fn make_scratch_folder(name: &str) -> PathBuf {
     let in_memory = Path::new("/dev/shm").join(name);
     if fs::create_dir_all(&in_memory).is_ok() {
@@ -238,19 +238,23 @@ pub(crate) fn output(mut command: Command) -> Output {
     finish(child)
 }
 
-/// Waits for a started command and keeps what it printed. One that has not ended within 3
-/// seconds is killed and fails the test, so a broken build cannot hang the suite.
+/// How long a run of halter may take before the test counts it as hung. Most take a fraction of a
+/// second. On a busy Mac, where every record line is synced to a slow disk, one has taken 3.
+const HUNG_AFTER: Duration = Duration::from_secs(20);
+
+/// Waits for a started command and keeps what it printed. One that hangs is killed and fails
+/// the test, so a broken build cannot hang the suite.
 pub(crate) fn finish(mut child: Child) -> Output {
     drop(child.stdin.take());
     let pid = Pid::from_raw(child.id().cast_signed());
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || sender.send(child.wait_with_output()));
-    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(3)) {
+    if let Ok(output) = receiver.recv_timeout(HUNG_AFTER) {
         return output.unwrap();
     }
     // It may have ended just now, so a failed kill is no surprise.
     let _ = kill(pid, Signal::SIGKILL);
-    panic!("halter did not end within 3 seconds");
+    panic!("halter did not end within {} seconds", HUNG_AFTER.as_secs());
 }
 
 /// How the record's last prompt ended.
