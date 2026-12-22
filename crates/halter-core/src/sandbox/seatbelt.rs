@@ -141,6 +141,12 @@ impl Seatbelt {
         }
     }
 
+    /// The profile for the same halter binary under `rules`, with no network.
+    #[must_use]
+    pub fn under(&self, rules: &FileRules) -> Seatbelt {
+        Seatbelt::new(rules, &self.entry, Network::NONE)
+    }
+
     /// The arguments to `sandbox-exec` before bash's own: the profile, its paths, and the
     /// halter binary's hidden mode, which starts bash and, once bash has ended, ends every
     /// process the command left. A stop gives the processes `grace_ms` between the polite

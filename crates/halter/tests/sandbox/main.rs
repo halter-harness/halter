@@ -13,4 +13,5 @@ mod linux_proxy;
 mod macos;
 mod restore;
 mod scripts;
+mod store;
 mod support;

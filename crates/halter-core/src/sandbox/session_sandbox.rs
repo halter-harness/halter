@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::boundary::{Boundary, SandboxTool};
+use crate::checkpoint_store::store_jobs::StorePlace;
 use crate::clock::Clock;
 use crate::grant::{GrantError, Grants};
 use crate::grant_use::GrantUse;
@@ -252,6 +253,22 @@ impl SessionSandbox {
             .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
     }
 
+    /// Where the git program at `git` may run on the checkpoint store in the folder `store`: in
+    /// a sandbox of its own that reads what a command here may read, writes the store alone and
+    /// has no network.
+    ///
+    /// Fails when either lies inside a folder commands may write. A command could then replace
+    /// the program or change what a rewind puts back.
+    pub fn store_place(&self, git: &Path, store: &Path) -> Result<StorePlace, FileRulesError> {
+        self.rules.outside_writable("the git program", git)?;
+        let store = self.rules.outside_writable("the checkpoint store", store)?;
+        let rules = self.rules.for_checkpoint_store(&store);
+        Ok(match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => StorePlace::Bubblewrap(bubblewrap.under(&rules)),
+            Launcher::Seatbelt(seatbelt) => StorePlace::Seatbelt(seatbelt.under(&rules)),
+        })
+    }
+
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
     /// variables commands get.
     pub(crate) fn describe(&self, boundary: &mut Boundary) {
@@ -367,6 +384,36 @@ mod tests {
         let shown = format!("{sandbox:?}");
         assert!(shown.contains("\"PATH\""), "{shown}");
         assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+
+    #[test]
+    fn the_store_and_its_git_must_lie_where_no_command_can_write() {
+        let paths = paths();
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let sandbox = SessionSandbox::new(
+            program,
+            &paths,
+            &Policy::default(),
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
+        let git = Path::new("/usr/bin/git");
+        let store = paths.halter_home.join("checkpoints/work-1");
+        assert!(sandbox.store_place(git, &store).is_ok());
+        assert!(
+            sandbox
+                .store_place(&paths.workspace.join("git"), &store)
+                .is_err()
+        );
+        assert!(
+            sandbox
+                .store_place(git, &paths.workspace.join("store"))
+                .is_err()
+        );
     }
 
     #[test]
