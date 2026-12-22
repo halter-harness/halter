@@ -563,6 +563,31 @@ mod tests {
     }
 
     #[test]
+    fn a_column_goes_only_once_the_prompt_would_have_too_few() {
+        let picker = picker(0);
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        let columns = |width| Columns::for_sessions(&picker.list.sessions, width, &look, at(NOW));
+        let narrowest = |kept: &dyn Fn(&Columns) -> bool| {
+            (0..200)
+                .map(columns)
+                .find(|columns| kept(columns))
+                .map(|columns| columns.prompt)
+        };
+
+        assert_eq!(
+            narrowest(&|columns| columns.prompts > 0),
+            Some(PROMPT_WIDTH)
+        );
+        assert_eq!(narrowest(&|columns| columns.cost > 0), Some(PROMPT_WIDTH));
+    }
+
+    #[test]
+    fn a_cost_under_a_cent_is_told_from_nothing() {
+        let words = [None, Some(0.0), Some(0.0001), Some(0.01), Some(0.214)].map(cost_words);
+        assert_eq!(words, ["", "$0.00", "<$0.01", "$0.01", "$0.21"]);
+    }
+
+    #[test]
     fn a_session_in_use_does_not_open_and_says_why() {
         let look = look(Glyphs::Unicode, TimeZone::UTC);
         let mut picker = picker(0);
