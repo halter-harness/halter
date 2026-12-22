@@ -2,6 +2,7 @@
 //! git does not keep, and where the user's own repository stood.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,21 @@ pub struct SnapshotNote {
     pub modes: FileModes,
     /// Where the user's repository stood, or none when the workspace lies in none.
     pub repository: Option<RepositoryState>,
+}
+
+impl SnapshotNote {
+    /// Whether the snapshot may leave out a path it does not hold, so that the path being
+    /// missing from it says nothing.
+    pub fn may_leave_out(&self, path: &WorkspacePath) -> bool {
+        let reason = |path: &WorkspacePath| {
+            let found = self.left_out.binary_search_by(|entry| entry.path.cmp(path));
+            found.ok().map(|at| &self.left_out[at].reason)
+        };
+        self.unnamed > 0
+            || reason(path).is_some()
+            || iter::successors(path.folder(), WorkspacePath::folder)
+                .any(|folder| reason(&folder).is_some_and(LeftOutReason::can_be_a_folders))
+    }
 }
 
 /// One path a snapshot does not cover.
@@ -60,6 +76,24 @@ pub enum LeftOutReason {
     GitName,
     /// A file that would take the store past its limit on the whole workspace.
     StoreFull,
+}
+
+impl LeftOutReason {
+    /// Whether it can be the reason for a folder, below which nothing is covered. Nothing is
+    /// below a file.
+    fn can_be_a_folders(&self) -> bool {
+        match self {
+            LeftOutReason::IgnoredFolder
+            | LeftOutReason::Unreadable
+            | LeftOutReason::NestedRepository
+            | LeftOutReason::Hidden => true,
+            LeftOutReason::IgnoredFile
+            | LeftOutReason::TooBig { .. }
+            | LeftOutReason::Special
+            | LeftOutReason::GitName
+            | LeftOutReason::StoreFull => false,
+        }
+    }
 }
 
 /// The permission bits of the files a store holds.
@@ -161,6 +195,34 @@ mod tests {
         modes.keep(&path("key"), 0o600);
         modes.forget(&path("key"));
         assert_eq!(modes, FileModes::new(0o664));
+    }
+
+    #[test]
+    fn only_a_folder_that_is_left_out_leaves_out_what_is_below_it() {
+        let left_out = |path: &str, reason| LeftOut {
+            path: WorkspacePath::new(path).unwrap(),
+            reason,
+        };
+        let big = LeftOutReason::TooBig {
+            bytes: 1,
+            modified: 0,
+        };
+        let note = SnapshotNote {
+            left_out: vec![
+                left_out("build", LeftOutReason::IgnoredFolder),
+                left_out("data", big),
+            ],
+            unnamed: 0,
+            modes: FileModes::new(0o644),
+            repository: None,
+        };
+        let leaves_out = |text: &str| note.may_leave_out(&path(text));
+        assert!(leaves_out("build") && leaves_out("build/deep/x"));
+        assert!(leaves_out("data") && !leaves_out("data/a.txt"));
+        assert!(!leaves_out("other"));
+        // Any path may be one of those that the list has no room for.
+        let unnamed = 1;
+        assert!(SnapshotNote { unnamed, ..note }.may_leave_out(&path("other")));
     }
 
     #[test]

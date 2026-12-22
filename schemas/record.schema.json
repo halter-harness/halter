@@ -1283,7 +1283,7 @@
       ]
     },
     "CheckpointFailure": {
-      "description": "Why a snapshot of the workspace could not be taken.",
+      "description": "Why a snapshot of the workspace could not be taken, or the store not be read.",
       "oneOf": [
         {
           "description": "The disk that holds the store is full.",
@@ -1312,7 +1312,7 @@
           ]
         },
         {
-          "description": "The snapshot ran past its time limit.",
+          "description": "The snapshot, or the reading, ran past its time limit.",
           "type": "object",
           "properties": {
             "kind": {
