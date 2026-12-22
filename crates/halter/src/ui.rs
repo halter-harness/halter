@@ -5,6 +5,7 @@ mod ansi_text;
 mod background;
 mod clipboard;
 mod code_colours;
+mod cut_off_bar;
 mod driver;
 mod edit_diff;
 mod editor;
@@ -851,6 +852,7 @@ fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
 fn session_command(action: Option<Action>) -> Command {
     match action {
         Some(Action::Send(text)) => Command::Message(text),
+        Some(Action::CarryOn) => Command::CarryOn,
         Some(Action::Cancel) => Command::Cancel,
         Some(Action::Decide { call_id, decision }) => Command::Decide { call_id, decision },
         Some(Action::Quit) | None => Command::Close,
@@ -881,6 +883,7 @@ mod tests {
             session_command(Some(Action::Send("more".to_owned()))),
             Command::Message("more".to_owned())
         );
+        assert_eq!(session_command(Some(Action::CarryOn)), Command::CarryOn);
         assert_eq!(session_command(Some(Action::Cancel)), Command::Cancel);
         assert_eq!(session_command(Some(Action::Quit)), Command::Close);
         assert_eq!(session_command(None), Command::Close);
