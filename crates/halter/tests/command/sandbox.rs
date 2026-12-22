@@ -532,6 +532,58 @@ fn a_repeat_of_a_command_cut_off_with_a_credential_asks_until_it_runs_again() {
 }
 
 #[test]
+fn a_resume_without_the_credential_runs_a_script_shown_by_a_hidden_name() {
+    let leave = "echo 'echo ran; exit 3' > \"$CI_TOKEN.sh\" && ln -s \"$CI_TOKEN.sh\" run.sh \
+                 && : > \"big-$CI_TOKEN\" && truncate -s 65M \"big-$CI_TOKEN\" \
+                 && ln -s \"big-$CI_TOKEN\" big.sh";
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": leave, "grants": ["CI_TOKEN"]}),
+        ),
+        tool_call("call_2", "shell", &json!({"command": "sh run.sh"})),
+        tool_call("call_3", "shell", &json!({"command": "sh big.sh"})),
+        text("Done."),
+        text("Done again."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let project = scratch.workspace();
+    let rules = format!(
+        "[rules]\nask = [[\"sh\"]]\n[[project]]\npath = {:?}\ngrant_use = {{ CI_TOKEN = \"free\" }}\n",
+        project.to_str().unwrap()
+    );
+    fs::write(&policy, rules).unwrap();
+    run_granted(&scratch, &["--when-asked", "wait"]);
+
+    let mut resume = scratch.resume(&["--allow", "call_2", "--when-asked", "wait"]);
+    resume.env("CI_TOKEN", TOKEN);
+    let resumed = output(resume);
+
+    assert_eq!(
+        resumed.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&resumed)
+    );
+    let results = outputs(&scratch);
+    assert_eq!(results[1], "exit code 3\nran\n");
+    let unread = "(big-[CI_TOKEN] is larger than 64 MiB)";
+    assert!(results[2].contains(unread), "{}", results[2]);
+    assert!(!scratch.record().contains(TOKEN));
+    let said = String::from_utf8_lossy(&resumed.stderr);
+    assert!(!said.contains("was granted to this session"), "{said}");
+    let again = output(scratch.resume(&["again"]));
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert!(
+        said.contains("warning: CI_TOKEN was granted to this session"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_call_that_lists_a_name_not_granted_is_refused() {
     let server = ModelServer::start(vec![
         tool_call(

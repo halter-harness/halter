@@ -135,7 +135,7 @@ impl LeftOut {
 
 /// The script files `files`, read from `workspace`, as one review is sent them: each whole, in
 /// order, while the bytes sent stay within [`SCRIPT_BYTES_SENT`], with the values `mask` knows
-/// replaced. Nothing is read when `send` is false.
+/// replaced in text and path. Nothing is read when `send` is false.
 ///
 /// A file is read in this process and sent only while it holds the bytes the question showed,
 /// so a file the sandbox could not read is never sent. A file outside `workspace`, or named
@@ -152,7 +152,7 @@ pub(crate) fn scripts_for_review(
         .map(|file| {
             let text = script_sent(workspace, file, send, &mut left);
             ScriptForReview {
-                path: file.path.clone(),
+                path: mask.text(&file.path),
                 sent: text.map(|text| mask.text(&text)),
             }
         })
