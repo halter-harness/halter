@@ -2,8 +2,9 @@
 
 It runs the commands it is asked for with no sandbox, and a rewind puts back a fixed list of paths
 from a copy of the workspace. `behaviour.json` beside it holds that list, the receipt each rewind
-leaves, and a `fault`: `never-dies` lives through a kill's request by not sending it,
+leaves, a file it `litters` the workspace with, and a `fault`: `never-dies` lives through a kill's request by not sending it,
 `second-fails` ends every session but the first at once, `call-fails` ends one command badly,
+`snapshot-fails` says so of one,
 `undo-forgets` puts nothing back the second time and `then-forgets` nothing the third time.
 """
 
@@ -69,6 +70,8 @@ def play(session: Session, base_url: str) -> None:
     while call := asked_next(session, base_url):
         session.add("assistant_message")
         session.add("tool_call_started", **call)
+        if FAULT == "snapshot-fails" and call["call_id"] == "rename":
+            session.add("checkpoint_failed", reason="made up")
         status = do(session, call)
         session.add(
             "tool_call_finished",
@@ -106,6 +109,8 @@ def main() -> int:
         session.add("session_started", schema_version=3, base_url=profile["model"]["base_url"])
         keep_copy(session, 0)
         session.add("prompt_started", text=arguments[0])
+        if BEHAVIOUR["litters"]:
+            Path(BEHAVIOUR["litters"]).write_text("litter")
     else:
         session = Session(sessions / arguments[0])
         if command == "rewind":

@@ -94,6 +94,9 @@ def _write(path: Path, contents: bytes) -> None:
 
 def _commit_all(repository: Path) -> None:
     _git(repository, "init", "--quiet", "--initial-branch=main")
+    # Else git packs a large repository in the background while the table measures.
+    _git(repository, "config", "gc.auto", "0")
+    _git(repository, "config", "maintenance.auto", "false")
     # A nested repository would be added as a link to it, with advice about that.
     _git(repository, "add", "--all", ":!vendor")
     _git(repository, "commit", "--quiet", "--message", "Add the files")

@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from halter_harness.made_up_workspace import NESTED_REPOSITORY, TEXT
@@ -65,7 +65,9 @@ def _repository_is_named(receipt: Mapping[str, Any]) -> bool:
 
 
 def _temporary_folder_is_named(receipt: Mapping[str, Any]) -> bool:
-    return bool(receipt["not_tracked"]["outside_folders"])
+    # A session's own is `temp/<session id>`. The project's cache folder is listed beside it.
+    folders = receipt["not_tracked"]["outside_folders"]
+    return any(PurePath(folder).parent.name == "temp" for folder in folders)
 
 
 def _request_is_named(receipt: Mapping[str, Any]) -> bool:

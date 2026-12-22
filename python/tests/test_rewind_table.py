@@ -73,7 +73,7 @@ def full_receipt(**fields: Any) -> dict[str, Any]:
         "changed_large_files": ["data/first.bin"],
         "unreadable_files": ["unreadable.txt"],
         "nested_repositories": ["vendor/library"],
-        "outside_folders": ["/made-up/temp"],
+        "outside_folders": ["/made-up/cache/project", "/made-up/temp/session"],
         "repository": {
             "before": {"commit": "1"},
             "now": {"commit": "2"},
@@ -94,7 +94,8 @@ def halter(folder: Path, fault: str = "", **behaviour: Any) -> Path:
     program.write_text(f"#!{sys.executable} -EsSB\n{source}", encoding="utf-8")
     program.chmod(0o755)
     (program.parent / "made_up_halter.py").write_bytes((here / "made_up_halter.py").read_bytes())
-    told = {"fault": fault, "restores": RESTORES, "receipt": full_receipt()} | behaviour
+    told = {"fault": fault, "restores": RESTORES, "receipt": full_receipt(), "litters": None}
+    told |= behaviour
     (program.parent / "behaviour.json").write_text(json.dumps(told), encoding="utf-8")
     return program
 
@@ -127,8 +128,9 @@ def test_a_halter_that_rewinds_as_designed_passes(
     assert size["files"] == FEWEST_FILES
     assert len(size["rows"]) == len(CHANGES)
     assert size["strays"] == size["not_undone"] == size["not_rewound_again"] == []
-    # A wait before and after each of the 28 calls, and only the first for the one cut off.
-    assert len(size["snapshot_seconds"]) == 55
+    # A wait before and after each of the 28 calls, but not after the one that was cut off, nor
+    # before the first call of each of the five runs.
+    assert len(size["later_waits"]) == 28 + 28 - 1 - 5
 
 
 def test_what_a_rewind_forgets_or_breaks_is_said(
@@ -138,7 +140,8 @@ def test_what_a_rewind_forgets_or_breaks_is_said(
     program = halter(
         tmp_path,
         "undo-forgets",
-        restores=[*restores, "user-only.txt", "copy.txt"],
+        restores=[*restores, "user-only.txt"],
+        litters="script.sh.bak",
         receipt=full_receipt(nested_repositories=[]),
     )
     arguments = ["--halter", str(program), "--out", str(tmp_path / "out")]
@@ -156,6 +159,7 @@ def test_what_a_rewind_forgets_or_breaks_is_said(
         "| damaged |" in said
     )
     assert f"\n{FEWEST_FILES} files: the undo left different: 'user-only.txt'\n" in said
+    assert f"\n{FEWEST_FILES} files: no change explains: 'script.sh.bak'\n" in said
     assert "the second rewind left different" not in said
     assert said.endswith("\nNot everything went as the design says.\n")
 
@@ -174,6 +178,7 @@ def test_a_second_rewind_that_ends_elsewhere_is_said(tmp_path: Path) -> None:
         ("never-dies", "Halter was not killed: see .*run-4.log"),
         ("second-fails", "the second session failed: see .*other.log"),
         ("call-fails", r"these calls failed: \['rename'\]"),
+        ("snapshot-fails", "a snapshot failed: .*'made up'"),
     ],
 )
 def test_a_session_that_goes_wrong_makes_no_table(
@@ -263,6 +268,19 @@ def test_a_change_of_many_paths_is_named_only_when_each_is() -> None:
     assert outcome(change, before, worked, half_back, receipt()) is Outcome.DAMAGED
 
 
+def test_a_deleted_folder_is_named_by_its_files() -> None:
+    change = Change("a change", Maker.HALTER, ("one",), Outcome.NAMED)
+    folder = Look("folder", 0o755, "")
+    before = {"one": folder, "one/deep": folder, "one/deep/file": ONE}
+
+    def found(before: dict[str, Look], *named: str) -> Outcome:
+        return outcome(change, before, {}, {}, receipt(left_alone=named))
+
+    assert found(before, "one/deep/file") is Outcome.NAMED
+    assert found(before | {"one/file": ONE}, "one/deep/file") is Outcome.MISSED
+    assert found({"one": folder}) is Outcome.MISSED
+
+
 def test_a_change_the_session_did_not_make_is_no_outcome() -> None:
     change = Change("a change", Maker.HALTER, ("one",), Outcome.RESTORED)
     with pytest.raises(SessionFailed, match="the session did not do this: a change"):
@@ -274,6 +292,10 @@ def test_a_change_the_session_did_not_make_is_no_outcome() -> None:
     [
         ("git commit moves the branch", {"repository": None}),
         ("A file is written to the session's temporary folder", {"outside_folders": []}),
+        (
+            "A file is written to the session's temporary folder",
+            {"outside_folders": ["/made-up/cache/project"]},
+        ),
         ("curl reaches a service", {"outside": []}),
         ("curl reaches a service", {"outside": [{"command": "x?call=pay", "hosts": []}]}),
         ("curl reaches a service", {"outside": [{"command": "x", "hosts": ["localhost:1"]}]}),
@@ -342,8 +364,24 @@ def call_lines() -> list[dict[str, Any]]:
 
 
 def test_the_wait_for_a_snapshot_leaves_out_what_the_call_took() -> None:
-    waits = snapshot_waits(call_lines())
-    assert waits == pytest.approx([0.5, 0.25, 0.125, 0.125, 0.75, 0, 0], abs=1e-6)
+    first, later = snapshot_waits(call_lines())
+    assert first == pytest.approx(0.5)
+    assert later == pytest.approx([0.25, 0.125, 0.125, 0.75, 0, 0], abs=1e-6)
+
+
+def test_the_first_wait_after_a_resume_is_for_two_snapshots_and_is_left_out() -> None:
+    lines = call_lines()
+    lines.insert(4, {"ts": "2027-01-01T00:00:01.050Z", "type": "session_resumed"})
+
+    first, later = snapshot_waits(lines)
+
+    assert first == pytest.approx(0.5)
+    assert later == pytest.approx([0.25, 0.125, 0.75, 0, 0], abs=1e-6)
+
+
+def test_a_session_with_no_call_has_no_waits() -> None:
+    with pytest.raises(SessionFailed, match="the session made no call"):
+        snapshot_waits(call_lines()[:1])
 
 
 def test_a_call_that_ended_badly_is_found_and_one_cut_off_is_not() -> None:
@@ -354,7 +392,9 @@ def size(files: int, outcomes: list[Outcome], waits: list[float]) -> SizeResult:
     rows = tuple(
         Row(f"change {number}", found, Outcome.RESTORED) for number, found in enumerate(outcomes)
     )
-    return SizeResult(files, rows, tuple(waits), 3 * 1024 * 1024 // 2, 1.25, (), (), ())
+    return SizeResult(
+        files, rows, waits[0], tuple(waits[1:]), 3 * 1024 * 1024 // 2, 1.25, (), (), ()
+    )
 
 
 def test_the_table_has_a_column_for_each_size_and_counts_each_outcome() -> None:
@@ -374,9 +414,9 @@ def test_the_table_has_a_column_for_each_size_and_counts_each_outcome() -> None:
         "| Named as not restored | 0 | 0 |\n"
         "| Missed in silence | 0 | 0 |\n"
         "| Damaged | 0 | 1 |\n"
-        "| First snapshot | 9.00 s | 30.00 s |\n"
-        "| Later snapshots, median | 0.205 s | 0.200 s |\n"
-        "| Later snapshots, 95th percentile | 0.380 s | 0.300 s |\n"
+        "| First command waited for | 9.00 s | 30.00 s |\n"
+        "| Later snapshot, median | 0.205 s | 0.200 s |\n"
+        "| Later snapshot, 95th percentile | 0.380 s | 0.300 s |\n"
         "| Store | 1.5 MiB | 1.5 MiB |\n"
         "| Rewind | 1.25 s | 1.25 s |"
     )

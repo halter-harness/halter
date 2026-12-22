@@ -51,6 +51,10 @@ def test_a_workspace_holds_what_makes_a_rewind_hard(tmp_path: Path) -> None:
     assert git("vendor/library", "ls-files") == ["library.py"]
     assert git(".", "branch", "--format=%(refname:short)") == ["main", "spare"]
     assert git(".", "rev-list", "--count", "HEAD") == ["1"]
+    # Git must not pack in the background while the workspace is looked at.
+    for repository in (".", "vendor/library"):
+        assert git(repository, "config", "--local", "gc.auto") == ["0"]
+        assert git(repository, "config", "--local", "maintenance.auto") == ["false"]
 
 
 def test_the_settings_of_the_person_who_runs_it_are_not_read(

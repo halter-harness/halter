@@ -55,14 +55,15 @@ class Row:
 
 @dataclass(frozen=True)
 class SizeResult:
-    """What was found at one size of workspace. `snapshot_seconds` holds how long the calls
-    waited for each snapshot, the first one first. The last three name the paths that changed with
-    no change of the session to explain it, and the ones that the undo and the second rewind left
-    different from what they should be."""
+    """What was found at one size of workspace. The first call waited `first_wait` for the
+    first snapshot and the one after it, and the later waits are for one snapshot each. The last
+    three name the paths that changed with no change of the session to explain it, and the ones
+    that the undo and the second rewind left different from what they should be."""
 
     files: int
     rows: tuple[Row, ...]
-    snapshot_seconds: tuple[float, ...]
+    first_wait: float
+    later_waits: tuple[float, ...]
     store_bytes: int
     rewind_seconds: float
     strays: tuple[str, ...]
@@ -91,7 +92,8 @@ def outcome(
     if change.is_named is not None:
         is_named = change.is_named(receipt)
     else:
-        is_named = all(_names(receipt, path) for path in changed)
+        files = [path for path in changed if not _is_told_by_its_files(path, changed)]
+        is_named = all(_names(receipt, path) for path in files)
     match change.maker:
         case Maker.HALTER:
             if changed and not any(_covers(change.paths, path) for path in _differ(before, after)):
@@ -113,6 +115,11 @@ def _differ(one: Looks, other: Looks) -> list[str]:
 
 def _covers(paths: Sequence[str], path: str) -> bool:
     return any(path == covered or path.startswith(f"{covered}/") for covered in paths)
+
+
+def _is_told_by_its_files(path: str, changed: Sequence[str]) -> bool:
+    """Whether `path` is a folder with changed paths below it, which a receipt then names."""
+    return any(other.startswith(f"{path}/") for other in changed)
 
 
 def _names(receipt: Mapping[str, Any], path: str) -> bool:
@@ -171,9 +178,11 @@ class _RewoundSession:
                 raise SessionFailed(f"the models said {model.problems + other_model.problems}")
         if self._second_status != 0:
             raise SessionFailed(f"the second session failed: see {self._folder}/other.log")
-        failed = failed_calls(self.record())
-        if failed:
+        record = self.record()
+        if failed := failed_calls(record):
             raise SessionFailed(f"these calls failed: {failed}")
+        if failed := [line for line in record if line["type"] == "checkpoint_failed"]:
+            raise SessionFailed(f"a snapshot failed: {failed[0]}")
 
     def _on_arrival(self, arrival: Arrival) -> None:
         match arrival.call:
@@ -238,16 +247,19 @@ def measure(halter: Path, folder: Path, files: int) -> SizeResult:
     again = look(session.workspace)
     made = changes()
     known = [path for change in made for path in change.paths]
+    moved = {*_differ(before, worked), *_differ(worked, after)}
+    first_wait, later_waits = snapshot_waits(record)
     return SizeResult(
         files=files,
         rows=tuple(
             Row(change.what, outcome(change, before, worked, after, receipt), change.expected)
             for change in made
         ),
-        snapshot_seconds=tuple(snapshot_waits(record)),
+        first_wait=first_wait,
+        later_waits=tuple(later_waits),
         store_bytes=session.store_bytes(),
         rewind_seconds=seconds,
-        strays=tuple(path for path in _differ(worked, after) if not _covers(known, path)),
+        strays=tuple(sorted(path for path in moved if not _covers(known, path))),
         not_undone=tuple(_differ(worked, undone)),
         not_rewound_again=tuple(_differ(after, again)),
     )
@@ -264,21 +276,33 @@ def failed_calls(record: Sequence[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def snapshot_waits(record: Sequence[Mapping[str, Any]]) -> list[float]:
-    """The seconds each call waited for the snapshot before it and the one after it, in order.
+def snapshot_waits(record: Sequence[Mapping[str, Any]]) -> tuple[float, list[float]]:
+    """The seconds the first call waited for its snapshots, and the later waits for one, in order.
 
-    The first is the time between the call's line and the line before it. The second is the time
-    between the call's two lines, less what the call itself took. Next to nothing else happens in
-    either. A call that was cut off has no second one.
+    A call waits before it starts, which is the time since the line before it, and after it ends,
+    which is the time between its two lines less what the call itself took. Next to nothing else
+    happens in either. The first call of each run of Halter also waits for the snapshot that the
+    run began with: for the session's first call that is the first snapshot of all, and the
+    others are left out. A call that was cut off has no wait after it.
     """
-    waits: list[float] = []
+    first: float | None = None
+    later: list[float] = []
+    is_first_of_run = True
     for previous, line in pairwise(record):
         waited = _at(line) - _at(previous)
-        if line["type"] == "tool_call_started":
-            waits.append(waited)
+        if line["type"] == "session_resumed":
+            is_first_of_run = True
+        elif line["type"] == "tool_call_started":
+            if first is None:
+                first = waited
+            elif not is_first_of_run:
+                later.append(waited)
+            is_first_of_run = False
         elif line["type"] == "tool_call_finished" and line["status"] != "unknown":
-            waits.append(waited - line["duration_ms"] / 1000)
-    return waits
+            later.append(waited - line["duration_ms"] / 1000)
+    if first is None:
+        raise SessionFailed("the session made no call")
+    return first, later
 
 
 def _at(line: Mapping[str, Any]) -> float:
@@ -301,18 +325,18 @@ def table(results: Sequence[SizeResult]) -> str:
         _line([kind.capitalize(), *(_count(result, kind) for result in results)])
         for kind in Outcome
     ]
-    later = [sorted(result.snapshot_seconds[1:]) for result in results]
+    later = [sorted(result.later_waits) for result in results]
     numbers = [
         _line(["", *sizes]),
         _line(["---"] * (len(sizes) + 1)),
         *counts,
-        _line(["First snapshot", *(f"{result.snapshot_seconds[0]:.2f} s" for result in results)]),
+        _line(["First command waited for", *(f"{result.first_wait:.2f} s" for result in results)]),
         _line(
-            ["Later snapshots, median", *(f"{statistics.median(waits):.3f} s" for waits in later)]
+            ["Later snapshot, median", *(f"{statistics.median(waits):.3f} s" for waits in later)]
         ),
         _line(
             [
-                "Later snapshots, 95th percentile",
+                "Later snapshot, 95th percentile",
                 *(f"{_percentile_95(waits):.3f} s" for waits in later),
             ]
         ),
@@ -355,13 +379,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if min(arguments.files) < FEWEST_FILES:
         parser.error(f"a workspace has at least {FEWEST_FILES} files")
     halter, out = arguments.halter.resolve(), arguments.out.resolve()
+    results: list[SizeResult] = []
     try:
-        results = [measure(halter, out / str(files), files) for files in arguments.files]
+        for files in arguments.files:
+            results.append(measure(halter, out / str(files), files))
+            # Each as it comes, so a failure at the largest size doesn't lose the others.
+            with (out / "sizes.jsonl").open("a", encoding="utf-8") as kept:
+                kept.write(json.dumps(asdict(results[-1])) + "\n")
     except SessionFailed as error:
         print(f"halter-rewind-table: {error}", file=sys.stderr)
         return 1
-    lines = "".join(json.dumps(asdict(result)) + "\n" for result in results)
-    (out / "sizes.jsonl").write_text(lines, encoding="utf-8")
     print(table(results))
     for result in results:
         for problem, paths in (
