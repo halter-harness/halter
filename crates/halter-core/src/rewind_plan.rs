@@ -18,7 +18,7 @@ use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::event::Line;
 use crate::receipt::{
-    FilesUntouched, LeftAloneReason, NotTracked, RepositoryChange, RestoreAction,
+    FilesUntouched, LeftAloneReason, NotTracked, RepositoryChange, RestoreAction, RestoredPath,
 };
 use crate::rewind_plan::disk_history::{DiskHistory, Span, Whose};
 use crate::rewind_plan::not_covered::{not_tracked, repository_change};
@@ -72,12 +72,15 @@ pub struct PathToRestore {
 }
 
 impl PathToRestore {
-    /// What putting the path back does to it.
-    pub fn action(&self) -> RestoreAction {
-        match (&self.now, &self.then) {
-            (_, None) => RestoreAction::Removed,
-            (None, Some(_)) => RestoreAction::BroughtBack,
-            (Some(_), Some(_)) => RestoreAction::ContentsPutBack,
+    /// The path's entry in the receipt, once it is put back.
+    pub fn put_back(&self) -> RestoredPath {
+        RestoredPath {
+            path: self.path.to_string(),
+            action: match (&self.now, &self.then) {
+                (_, None) => RestoreAction::Removed,
+                (None, Some(_)) => RestoreAction::BroughtBack,
+                (Some(_), Some(_)) => RestoreAction::ContentsPutBack,
+            },
         }
     }
 }
@@ -674,7 +677,11 @@ mod tests {
                 put_back("old", "nothing", "1"),
             ]
         );
-        let actions: Vec<_> = plan.restore.iter().map(PathToRestore::action).collect();
+        let actions: Vec<_> = plan
+            .restore
+            .iter()
+            .map(|path| path.put_back().action)
+            .collect();
         assert_eq!(
             actions,
             [
