@@ -11,7 +11,6 @@ use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
-use crate::checkpoints::Checkpoints;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
@@ -31,6 +30,7 @@ use crate::session::{
     os_sandbox, review_setup, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
+use crate::session_checkpoints::CheckpointSetup;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, plan_edit, temporary_path};
 use crate::tool_call::{Call, calls};
@@ -67,10 +67,10 @@ pub struct ResumeSetup<C> {
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
-    /// Whether this process takes checkpoints of the workspace, for the `session_resumed` line,
-    /// or none when the record is not to say. The record of a session that an older Halter
-    /// started has no place for it, so there it is left out.
-    pub checkpoints: Option<Checkpoints>,
+    /// Whether this process takes checkpoints of the workspace, which the `session_resumed` line
+    /// records. The record of a session that an older Halter started has no place for them, so
+    /// it says nothing of them there and takes none.
+    pub checkpoints: CheckpointSetup,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -138,7 +138,7 @@ pub fn resume<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<SessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
     let decision = setup.decision.take();
@@ -187,7 +187,7 @@ pub fn reopen<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<OpenSessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
     let cut_off = match next_step(stopped.lines(), None) {
@@ -277,22 +277,24 @@ fn take_over<C: Clock, M, T>(
         ),
         grants: granted_uses(sandbox.as_ref()),
     };
+    let checkpoints =
+        (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then_some(setup.checkpoints);
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
-        checkpoints: setup
-            .checkpoints
-            .filter(|_| manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS),
+        checkpoints: checkpoints.as_ref().map(CheckpointSetup::recorded),
     };
     let started = reopened
         .lines
         .first()
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
+    let checkpoint_store = checkpoints.and_then(CheckpointSetup::into_store);
     let parts = Parts {
         started,
+        checkpoint_store,
         record: reopened.record,
         lines: reopened.lines,
         id: manifest.session_id,

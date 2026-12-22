@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::context::{build_request, request_sha256};
 use halter_core::credential_files::CredentialFiles;
@@ -25,6 +26,7 @@ use halter_core::profile::{ContextSettings, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
+use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::when_asked::WhenAsked;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -124,7 +126,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
-        checkpoints: None,
+        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
     }
 }
 
@@ -261,7 +263,9 @@ impl Running {
                 .iter()
                 .filter_map(|event| match event {
                     Event::Recorded(line) => Some(line.clone()),
-                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => None,
+                    Event::MessageDelta { .. }
+                    | Event::ToolOutput { .. }
+                    | Event::CheckpointProgress(_) => None,
                 })
                 .collect();
             Ended {
@@ -2162,7 +2166,7 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
             Event::Recorded(line) => {
                 finished_seen |= matches!(line.entry, Entry::ToolCallFinished { .. });
             }
-            Event::MessageDelta { .. } => {}
+            Event::MessageDelta { .. } | Event::CheckpointProgress(_) => {}
         }
     }
     assert_eq!(watched, "one\ntwo\n");
@@ -2189,7 +2193,7 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                     !matches!(line.entry, Entry::ToolCallFinished { .. }),
                     "the command ended before its output was passed on"
                 ),
-                Event::MessageDelta { .. } => {}
+                Event::MessageDelta { .. } | Event::CheckpointProgress(_) => {}
             }
         }
     })
