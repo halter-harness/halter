@@ -210,7 +210,6 @@ mod tests {
                 Effect::DatabaseWipe,
                 Effect::RemoteHistoryRewrite,
                 Effect::HttpDelete,
-                Effect::WorkspaceLoss,
             ]
             .map(|effect| Finding::Listed {
                 effect,

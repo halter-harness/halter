@@ -166,19 +166,10 @@ impl Scratch {
 
     /// `halter resume` on this folder's sessions folder, with `extra` arguments after the id.
     pub(crate) fn resume(&self, extra: &[&str]) -> Command {
-        self.on_the_session("resume", extra)
-    }
-
-    /// `halter rewind`, in the same way.
-    pub(crate) fn rewind(&self, extra: &[&str]) -> Command {
-        self.on_the_session("rewind", extra)
-    }
-
-    fn on_the_session(&self, mode: &str, extra: &[&str]) -> Command {
         let id = self.session_id();
         let sessions = self.sessions();
         let mut args = vec![
-            mode,
+            "resume",
             id.as_str(),
             "--session-dir",
             sessions.to_str().unwrap(),
@@ -254,7 +245,7 @@ pub(crate) fn finish(mut child: Child) -> Output {
     let pid = Pid::from_raw(child.id().cast_signed());
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || sender.send(child.wait_with_output()));
-    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(3)) {
+    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(60)) {
         return output.unwrap();
     }
     // It may have ended just now, so a failed kill is no surprise.

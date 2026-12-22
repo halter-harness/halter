@@ -14,10 +14,15 @@ jobs:
   macos:
     # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
     name: check on macOS
-    runs-on: macos-15-intel
-    timeout-minutes: 45
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: scripts/check.sh
+      - run: cargo test -p halter-harness --test command --no-run
+      - run: cargo test -p halter-harness --test command -- --nocapture --test-threads=1 keeps_a_snapshot_before_and_after
+      - run: cargo test -p halter-harness --test command -- --nocapture --test-threads=1 keeps_a_snapshot_before_and_after

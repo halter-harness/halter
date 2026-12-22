@@ -355,13 +355,6 @@ impl Shell {
         }
     }
 
-    /// Takes back every host that `allow_host` let later commands reach.
-    pub(crate) fn forget_allowed_hosts(&self) {
-        if let Some(proxy) = &self.proxy {
-            proxy.forget_allowed_hosts();
-        }
-    }
-
     /// This shell, holding `proxy` open until the shell is dropped, since its commands are
     /// sent to it.
     #[must_use]

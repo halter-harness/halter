@@ -175,7 +175,7 @@ fn resume_decision(allow: Option<String>, refuse: Option<String>) -> Option<Resu
 /// The policy for the session's workspace, and the checked sandbox with the credentials named
 /// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy now says, so a session never
 /// leaves its sandbox part way.
-pub(crate) fn prepare(
+fn prepare(
     manifest: &Manifest,
     sessions_dir: &Path,
     granted: &[String],
@@ -226,7 +226,7 @@ fn check_granted_at_start(manifest: &Manifest, granted: &[String]) -> Result<(),
 /// Reads the policy for the session's workspace and checks its sandbox before the record is
 /// opened, since opening it cuts a torn last line, and a resume refused after that would leave
 /// no line that says so. None when the record cannot be read yet.
-pub(crate) fn prepare_before_opening(
+fn prepare_before_opening(
     sessions_dir: &Path,
     session_id: &str,
     granted: &[String],

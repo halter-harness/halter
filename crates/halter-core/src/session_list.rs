@@ -91,7 +91,7 @@ pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<Ses
 /// Whether the record at `path` says its session worked in `workspace`. Only the first line is
 /// read, whatever its format's version, so a folder full of other workspaces' long records is
 /// quick to go through.
-pub(crate) fn worked_in(path: &Path, workspace: &Path) -> bool {
+fn worked_in(path: &Path, workspace: &Path) -> bool {
     let mut first_line = String::new();
     let read = File::open(path).and_then(|file| BufReader::new(file).read_line(&mut first_line));
     if read.is_err() {

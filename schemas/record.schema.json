@@ -1686,11 +1686,6 @@
           "description": "Send an HTTP DELETE to a host that is not this machine.",
           "type": "string",
           "const": "http_delete"
-        },
-        {
-          "description": "Delete or overwrite files of the workspace, such as `rm -rf src`. Found only when no\ncheckpoint could be taken to undo it.",
-          "type": "string",
-          "const": "workspace_loss"
         }
       ]
     },
@@ -1801,42 +1796,6 @@
           },
           "required": [
             "reason"
-          ]
-        },
-        {
-          "description": "The records of the other sessions could not be listed, so what they changed is not known.",
-          "type": "object",
-          "properties": {
-            "problem": {
-              "description": "What went wrong, in one line.",
-              "type": "string"
-            },
-            "reason": {
-              "type": "string",
-              "const": "records_unread"
-            }
-          },
-          "required": [
-            "reason",
-            "problem"
-          ]
-        },
-        {
-          "description": "The checkpoint store could not be read.",
-          "type": "object",
-          "properties": {
-            "failure": {
-              "description": "Why not.",
-              "$ref": "#/$defs/CheckpointFailure"
-            },
-            "reason": {
-              "type": "string",
-              "const": "store_failed"
-            }
-          },
-          "required": [
-            "reason",
-            "failure"
           ]
         }
       ]

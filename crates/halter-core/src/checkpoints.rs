@@ -1,8 +1,6 @@
 //! Whether a session keeps checkpoints of its workspace, and why one could not be taken, as the
 //! record holds them.
 
-use std::fmt;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -79,20 +77,4 @@ pub enum CheckpointFailure {
         /// How many bytes they hold.
         bytes: u64,
     },
-}
-
-/// Why the snapshot failed, in words that go on after a colon.
-impl fmt::Display for CheckpointFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CheckpointFailure::DiskFull => f.write_str("the disk is full"),
-            CheckpointFailure::LockBusy => f.write_str("another session kept the store busy"),
-            CheckpointFailure::TimedOut => f.write_str("it took too long"),
-            CheckpointFailure::Stopped => f.write_str("it was stopped"),
-            CheckpointFailure::GitFailed { problem } => f.write_str(problem),
-            CheckpointFailure::OverLimit { files, .. } => {
-                write!(f, "the project has {files} files, which is over the limit")
-            }
-        }
-    }
 }

@@ -1,7 +1,7 @@
 //! The checkpoints a session's process takes of its workspace: one when it starts, and one just
 //! before and just after every call that can change a file.
 
-use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::mpsc::Sender;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
@@ -74,40 +74,8 @@ impl CheckpointSetup {
         }
     }
 
-    /// Takes one snapshot of `session`'s workspace, in a process that runs nothing of the session.
-    /// Returns its id, or none when the process takes no checkpoints.
-    pub(crate) async fn take_one(
-        &self,
-        session: &str,
-        clock: &impl Clock,
-    ) -> Option<Result<String, CheckpointFailure>> {
-        let store = match self {
-            CheckpointSetup::On(store) => store,
-            CheckpointSetup::Off(_) => return None,
-        };
-        // Nobody hears how far it is.
-        let (events, _) = mpsc::channel(1);
-        Some(store.snapshot(session, clock, &events).await)
-    }
-
-    /// What works on the store, or none when the process takes no checkpoints.
-    pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
-        match self {
-            CheckpointSetup::On(store) => Some(&store.jobs),
-            CheckpointSetup::Off(_) => None,
-        }
-    }
-
-    /// Whether the user switched checkpoints off themselves, and so knows that nothing is undone.
-    fn is_the_users_choice(&self) -> bool {
-        match self {
-            CheckpointSetup::Off(CheckpointsOff::Flag | CheckpointsOff::Policy) => true,
-            CheckpointSetup::On(_) | CheckpointSetup::Off(_) => false,
-        }
-    }
-
     /// The store, when it takes checkpoints.
-    fn into_store(self) -> Option<CheckpointStore> {
+    pub(crate) fn into_store(self) -> Option<CheckpointStore> {
         match self {
             CheckpointSetup::On(store) => Some(*store),
             CheckpointSetup::Off(_) => None,
@@ -122,8 +90,6 @@ pub(crate) struct SessionCheckpoints {
     /// None when the process takes no checkpoints, from its start or since the workspace turned
     /// out to be too large.
     store: Option<CheckpointStore>,
-    /// Whether a person is asked before a command loses files that no checkpoint can bring back.
-    pub(crate) asks_before_loss: bool,
     session: String,
     /// How the first snapshot ended, until somebody has asked.
     first: Option<oneshot::Receiver<Result<String, CheckpointFailure>>>,
@@ -137,18 +103,13 @@ pub(crate) struct SessionCheckpoints {
 impl SessionCheckpoints {
     /// Starts the first snapshot of `session`'s workspace in the background, and the tidying of
     /// the store after it. The first snapshot of a project stores every file, so it runs while
-    /// the model works on its first reply. A session whose record has no place for checkpoints has
-    /// no `setup`, and takes none.
+    /// the model works on its first reply.
     pub(crate) fn start<C: Clock + Clone + 'static>(
-        setup: Option<CheckpointSetup>,
+        store: Option<CheckpointStore>,
         session: String,
         clock: &C,
         events: Sender<Event>,
     ) -> SessionCheckpoints {
-        let asks_before_loss = setup
-            .as_ref()
-            .is_some_and(|setup| !setup.is_the_users_choice());
-        let store = setup.and_then(CheckpointSetup::into_store);
         let mut background = JoinSet::new();
         let first = store.clone().map(|store| {
             let (ended, first) = oneshot::channel();
@@ -165,7 +126,6 @@ impl SessionCheckpoints {
         });
         SessionCheckpoints {
             store,
-            asks_before_loss,
             session,
             first,
             events,
@@ -187,11 +147,6 @@ impl SessionCheckpoints {
             self.store = None;
         }
         Some(failure)
-    }
-
-    /// What works on the store, or none when the process takes no checkpoints.
-    pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
-        self.store.as_ref().map(|store| &store.jobs)
     }
 
     /// Takes a snapshot of the workspace as it is now and returns its id, or none when the

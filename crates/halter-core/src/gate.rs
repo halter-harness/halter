@@ -297,7 +297,7 @@ fn variable_values(
 }
 
 /// A call's words for the record. A word bash builds at run time shows as `…`.
-pub(crate) fn shown_words(words: &[Word]) -> Vec<String> {
+fn shown_words(words: &[Word]) -> Vec<String> {
     words
         .iter()
         .map(|word| word.clone().unwrap_or_else(|| "…".to_owned()))

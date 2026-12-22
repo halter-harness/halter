@@ -12,11 +12,10 @@ use std::process::Command as Program;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use halter_core::approval::{Effect, Finding, Question};
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
-use halter_core::checkpoints::{CheckpointFailure, Checkpoints, CheckpointsOff};
+use halter_core::checkpoints::{CheckpointFailure, Checkpoints};
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
@@ -124,18 +123,6 @@ impl Scratch {
         script: Vec<Vec<Block>>,
         policy: Policy,
     ) -> Running {
-        let checkpoints = self.store(&policy.checkpoints).await;
-        self.start_asking(clock, script, policy, checkpoints, WhenAsked::Refuse)
-    }
-
-    fn start_asking(
-        &self,
-        clock: &ManualClock,
-        script: Vec<Vec<Block>>,
-        policy: Policy,
-        checkpoints: CheckpointSetup,
-        when_asked: WhenAsked,
-    ) -> Running {
         let setup = SessionSetup {
             profile: Profile::from_toml(PROFILE).unwrap(),
             workspace: self.path("workspace"),
@@ -146,8 +133,8 @@ impl Scratch {
             clock: clock.clone(),
             profile_defaults: None,
             sandbox: SandboxSetting::Outside,
-            when_asked,
-            checkpoints,
+            when_asked: WhenAsked::Refuse,
+            checkpoints: self.store(&policy.checkpoints).await,
             policy,
             environment_names: Vec::new(),
             gate_environment: GateEnvironment::default(),
@@ -276,10 +263,7 @@ impl Running {
                 match self.handle.events.recv().await.unwrap() {
                     Event::CheckpointProgress(progress) => return progress,
                     Event::Recorded(line) => self.lines.push(line),
-                    Event::MessageDelta { .. }
-                    | Event::ToolOutput { .. }
-                    | Event::RewindPreview { .. }
-                    | Event::RewindRefused { .. } => {}
+                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => {}
                 }
             }
         })
@@ -803,148 +787,4 @@ async fn a_session_from_an_older_record_format_takes_no_snapshots_when_it_is_car
         ]
     );
     assert!(!scratch.path("store/seen").exists());
-}
-
-/// What each question of the session said was found.
-fn asked(lines: &[Line]) -> Vec<Vec<Finding>> {
-    lines
-        .iter()
-        .filter_map(|line| match &line.entry {
-            Entry::ApprovalRequested {
-                question: Question::Command { findings, .. },
-                ..
-            } => Some(findings.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The finding that `words` would lose files of the workspace.
-fn loses(words: &[&str]) -> Finding {
-    Finding::Listed {
-        effect: Effect::WorkspaceLoss,
-        words: words.iter().map(|&word| word.to_owned()).collect(),
-    }
-}
-
-const LOSE: &str = "rm -rf state.txt";
-
-#[tokio::test]
-async fn a_command_that_loses_files_runs_unasked_once_its_snapshot_is_taken() {
-    let scratch = Scratch::new();
-    let script = vec![vec![shell("call_1", LOSE)]];
-
-    let (_, lines) = scratch.start(&clock(), script).await.end().await;
-
-    assert_eq!(asked(&lines), Vec::<Vec<Finding>>::new());
-    assert_eq!(
-        said(&lines),
-        [
-            started("call_1", Some(2)),
-            finished("call_1", DONE, Some(2)),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_command_that_loses_files_is_asked_about_when_its_snapshot_fails() {
-    let scratch = Scratch::new();
-    scratch.fail(2, &git_failed());
-    let script = vec![vec![shell("call_1", LOSE), shell("call_2", LOSE)]];
-
-    let (_, lines) = scratch.start(&clock(), script).await.end().await;
-
-    assert_eq!(asked(&lines), [[loses(&["rm", "-rf", "state.txt"])]]);
-    assert_eq!(
-        said(&lines),
-        [
-            no_checkpoint(Some("call_1"), git_failed()),
-            finished("call_1", ToolStatus::RefusedByBoundary, None),
-            started("call_2", Some(3)),
-            finished("call_2", DONE, Some(3)),
-        ],
-        "the second call's own snapshot works, so it runs"
-    );
-}
-
-#[tokio::test]
-async fn an_allowed_command_that_loses_files_gets_one_more_try_at_its_snapshot() {
-    let scratch = Scratch::new();
-    scratch.fail(2, &git_failed());
-    let script = vec![vec![shell("call_1", LOSE)]];
-    let policy = Policy::default();
-    let store = scratch.store(&policy.checkpoints).await;
-
-    let running = scratch.start_asking(&clock(), script, policy, store, WhenAsked::Allow);
-    let (_, lines) = running.end().await;
-
-    assert_eq!(asked(&lines).len(), 1);
-    assert_eq!(
-        said(&lines),
-        [
-            no_checkpoint(Some("call_1"), git_failed()),
-            started("call_1", Some(3)),
-            finished("call_1", DONE, Some(3)),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_question_about_something_else_is_followed_by_a_fresh_snapshot() {
-    let scratch = Scratch::new();
-    let policy = Policy {
-        rules: vec![SourcedRule {
-            rule: PolicyRule::Ask(vec!["rm".to_owned()]),
-            from: "/home/dev/.halter/policy.toml".into(),
-        }],
-        ..Policy::default()
-    };
-    let script = vec![vec![shell("call_1", LOSE)]];
-    let store = scratch.store(&policy.checkpoints).await;
-
-    let running = scratch.start_asking(&clock(), script, policy, store, WhenAsked::Allow);
-    let (_, lines) = running.end().await;
-
-    let rule = Finding::AskRule {
-        words: vec!["rm".to_owned()],
-        from: "/home/dev/.halter/policy.toml".to_owned(),
-    };
-    assert_eq!(asked(&lines), [[rule]]);
-    assert_eq!(said(&lines)[0], started("call_1", Some(3)));
-}
-
-#[tokio::test]
-async fn without_checkpoints_a_loss_is_asked_about_unless_the_user_switched_them_off() {
-    for (reason, asks) in [
-        (CheckpointsOff::GitMissing, true),
-        (CheckpointsOff::Flag, false),
-        (CheckpointsOff::Policy, false),
-    ] {
-        let scratch = Scratch::new();
-        let script = vec![vec![shell("call_1", LOSE), shell("call_2", "true")]];
-
-        let off = CheckpointSetup::Off(reason.clone());
-        let policy = Policy::default();
-        let running = scratch.start_asking(&clock(), script, policy, off, WhenAsked::Refuse);
-        let (_, lines) = running.end().await;
-
-        assert_eq!(asked(&lines).len(), usize::from(asks), "{reason:?}");
-        let status = if asks {
-            ToolStatus::RefusedByBoundary
-        } else {
-            DONE
-        };
-        let ends: Vec<Said> = said(&lines)
-            .into_iter()
-            .filter(|said| matches!(said, Said::Finished(..)))
-            .collect();
-        assert_eq!(
-            ends,
-            [
-                finished("call_1", status, None),
-                finished("call_2", DONE, None)
-            ],
-            "{reason:?}"
-        );
-    }
 }

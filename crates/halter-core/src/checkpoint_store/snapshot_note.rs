@@ -220,6 +220,9 @@ mod tests {
         assert!(leaves_out("build") && leaves_out("build/deep/x"));
         assert!(leaves_out("data") && !leaves_out("data/a.txt"));
         assert!(!leaves_out("other"));
+        // Any path may be one of those that the list has no room for.
+        let unnamed = 1;
+        assert!(SnapshotNote { unnamed, ..note }.may_leave_out(&path("other")));
     }
 
     #[test]

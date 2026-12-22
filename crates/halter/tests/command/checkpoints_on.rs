@@ -101,7 +101,14 @@ fn a_sandboxed_session_keeps_a_snapshot_before_and_after_every_call() {
     let server = ModelServer::start(an_edit_and_a_command());
     let scratch = Scratch::new(&server.base_url);
 
-    run(&scratch, &[]);
+    for round in 0..1 {
+        let began = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let t = std::time::Instant::now();
+        if round == 0 { run(&scratch, &[]); }
+        println!("ROUND {round} began {began} took {:?}", t.elapsed());
+    }
+    for line in scratch.lines() { println!("LINE {}", serde_json::to_string(&line).unwrap().chars().take(150).collect::<String>()); }
+    println!("{}", fs::read_to_string(store(&scratch).join("perf.log")).unwrap());
 
     assert_each_call_has_its_snapshots(&scratch);
 }
@@ -164,32 +171,4 @@ fn a_session_that_can_have_no_store_says_why_and_works_on() {
     assert_eq!(recorded(&scratch), [Some(off(CheckpointsOff::HomeFolder))]);
     assert_eq!(snapshots(&scratch), [(None, None)]);
     assert!(scratch.workspace().join("made.txt").exists());
-}
-
-#[test]
-fn a_command_that_would_lose_files_for_good_stops_for_a_decision() {
-    let server = ModelServer::start(vec![tool_call(
-        "call_1",
-        "shell",
-        &json!({"command": "rm -rf src"}),
-    )]);
-    let scratch = Scratch::new(&server.base_url);
-    let mut in_the_home_folder = scratch.run(
-        "Clean up.",
-        &["--sandbox", "outside", "--when-asked", "wait"],
-    );
-    in_the_home_folder.env("HOME", scratch.workspace());
-
-    let ended = output(in_the_home_folder);
-
-    assert_eq!(ended.status.code(), Some(5), "{}", last_error_line(&ended));
-    assert!(
-        last_error_line(&ended).contains(
-            "would delete or overwrite files in the workspace, and no checkpoint could be taken \
-             to bring them back (`rm -rf src`)"
-        ),
-        "{}",
-        last_error_line(&ended)
-    );
-    assert!(scratch.workspace().join("src/dates.py").exists());
 }
