@@ -186,13 +186,10 @@ def test_the_key_does_not_follow_a_redirect(tmp_path: Path) -> None:
 
 
 def test_a_model_that_is_not_there_is_answered_with_502(tmp_path: Path) -> None:
-    with socket.socket() as taken:
-        # Nothing listens here, and nothing else can take it meanwhile.
-        taken.bind(("127.0.0.1", 0))
-        nowhere = f"http://127.0.0.1:{taken.getsockname()[1]}"
-        with ModelRelay(upstream(nowhere), tmp_path / "asked.jsonl") as relay:
-            status, _, _ = ask(relay, b"not json")
-            asked = relay.asked()
+    # Nothing can listen on port 0, so every system turns a connection down at once.
+    with ModelRelay(upstream("http://127.0.0.1:0"), tmp_path / "asked.jsonl") as relay:
+        status, _, _ = ask(relay, b"not json")
+        asked = relay.asked()
 
     assert status == 502
     assert asked == []
