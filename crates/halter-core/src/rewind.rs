@@ -25,8 +25,8 @@ use crate::rewind_plan::{
 };
 use crate::rewind_targets::rewind_targets;
 use crate::workspace_path::WorkspacePath;
-pub(crate) use masked_names::masked_failure;
 use masked_names::{masked_changes, masked_reason, masked_receipt};
+pub(crate) use masked_names::{masked_failure, masked_summary};
 
 pub(crate) use crate::rewind::restoring::restore;
 

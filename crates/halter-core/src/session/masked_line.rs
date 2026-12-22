@@ -10,8 +10,8 @@ use crate::rewind::masked_failure;
 /// a command printed or put in a file's name.
 ///
 /// What the model or the user wrote stays as it was written. A question's script files are only
-/// ones with no credential in their paths, since others are refused before it is asked. The receipt of a rewind is masked
-/// where it is made, since a preview shows one with no line.
+/// ones with no credential in their paths, since others are refused before it is asked. The
+/// receipt of a rewind is masked where it is made, since a preview shows one with no line.
 pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
     match &mut entry {
         Entry::ToolCallFinished { output, .. } => *output = mask.text(output),

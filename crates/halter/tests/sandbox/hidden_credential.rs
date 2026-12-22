@@ -9,22 +9,25 @@ use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
+use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry};
 use halter_core::model::{Block, StopReason};
 use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
 use halter_core::receipt::RewindKind;
 use halter_core::rewind::RewindTo;
+use halter_core::rewind::differences::FileDifferences;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, open};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
+use tokio::sync::mpsc::Receiver;
 
-use crate::failed_snapshot::TOKEN;
+use crate::failed_snapshot::{TOKEN, failing_store, hidden_failure};
 use crate::host_question::{Scratch, allowing_reviewer, done, prompt_end, reply, send};
 use crate::store::halter;
-use crate::support::within_3_seconds;
+use crate::support::{within_3_seconds, write_program};
 
 #[tokio::test]
 async fn a_credential_an_earlier_command_left_is_hidden_in_the_question_the_review_and_the_result()
@@ -88,8 +91,50 @@ async fn a_credential_an_earlier_command_left_is_hidden_in_the_question_the_revi
     assert_eq!(result, Some("exit code 0\nkey [CI_TOKEN]\n"));
 }
 
+/// The next differences of a rewind that the session tells.
+async fn differences_told(
+    events: &mut Receiver<Event>,
+) -> Result<Box<FileDifferences>, CheckpointFailure> {
+    loop {
+        match events.recv().await {
+            Some(Event::RewindDifferences { differences, .. }) => return differences,
+            Some(Event::RewindRefused { why, .. }) => panic!("the rewind is refused: {why:?}"),
+            Some(_) => {}
+            None => panic!("the session ended"),
+        }
+    }
+}
+
 #[tokio::test]
-async fn a_credential_an_earlier_command_left_is_hidden_in_what_a_rewind_would_change() {
+async fn a_credential_is_hidden_in_what_the_client_hears_of_the_store() {
+    let scratch = Scratch::new();
+    let store = failing_store(&scratch.0, scratch.0.join("work")).await;
+    let mut setup = scratch.setup(Policy::default());
+    let current = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
+    setup.os_sandbox = setup
+        .os_sandbox
+        .map(|sandbox| sandbox.hiding(&["CI_TOKEN".to_owned()], current));
+    setup.checkpoints = CheckpointSetup::On(Box::new(store));
+
+    let told = within_3_seconds(async {
+        let mut session = open(setup, ScriptedModel::new(Vec::new()), None).expect("it opens");
+        let told = loop {
+            match session.events.recv().await {
+                Some(Event::CheckpointStore(told)) => break told,
+                Some(_) => {}
+                None => panic!("the session ended"),
+            }
+        };
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        told
+    });
+
+    assert_eq!(told.await, Err(hidden_failure()));
+}
+
+#[tokio::test]
+async fn a_credential_is_hidden_in_what_a_rewind_would_change_and_in_why_that_cannot_be_read() {
     let scratch = Scratch::new();
     let left = scratch.0.join("work/left.txt");
     fs::write(left, format!("key {TOKEN}\n")).expect("the workspace is writable");
@@ -105,7 +150,17 @@ async fn a_credential_an_earlier_command_left_is_hidden_in_what_a_rewind_would_c
         store,
         workspace: scratch.0.join("work"),
     };
-    let jobs = StoreJobs::new(StorePlace::Outside(halter().to_owned()), paths);
+    // It fails as the store does once there is a file `broken`.
+    let (program, broken) = (scratch.0.join("snapshots"), scratch.0.join("broken"));
+    let halter = halter().display();
+    write_program(
+        &program,
+        &format!(
+            "#!/bin/sh\nif [ -f '{}' ]; then echo 'cannot store {TOKEN}.txt' >&2; exit 1; else exec '{halter}' \"$@\"; fi\n",
+            broken.display()
+        ),
+    );
+    let jobs = StoreJobs::new(StorePlace::Outside(program), paths);
     let settings = CheckpointSettings::default();
     let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &setup.clock).await;
     setup.checkpoints = CheckpointSetup::On(Box::new(store.expect("the store opens")));
@@ -127,14 +182,13 @@ async fn a_credential_an_earlier_command_left_is_hidden_in_what_a_rewind_would_c
         };
         send(&session, Command::PreviewRewind(to)).await;
         send(&session, Command::ReadDifferences(to)).await;
-        let told = loop {
-            match session.events.recv().await {
-                Some(Event::RewindDifferences { differences, .. }) => break differences,
-                Some(Event::RewindRefused { why, .. }) => panic!("the rewind is refused: {why:?}"),
-                Some(_) => {}
-                None => panic!("the session ended"),
-            }
-        };
+        let told = differences_told(&mut session.events).await;
+        fs::write(broken, "").expect("the scratch folder is writable");
+        send(&session, Command::ReadDifferences(to)).await;
+        assert_eq!(
+            differences_told(&mut session.events).await,
+            Err(hidden_failure())
+        );
         send(&session, Command::Close).await;
         session.finish().await.expect("the session ends cleanly");
         told
