@@ -1,6 +1,6 @@
 # What a kill at any point does to a session's payments: notes
 
-Run on 22 Dec 2026 at 6e725d8, on one Linux machine and one Mac. The session was killed at 85 points on each. No rule broke at any of them, and each of the five payments was made exactly once after every kill. Both machines gave the same line for every point, so `points.jsonl` stands for both.
+Run on 22 Dec 2026 at 6e725d8, on one Linux machine and one Mac. The session was killed at 85 points on each: both sides of the 40 record lines after the first, and the five payment requests. No rule broke at any of them, and each of the five payments was made exactly once after every kill. Both machines gave the same line for every point, so `points.jsonl` stands for both.
 
 ## The counts
 
@@ -43,6 +43,6 @@ Both binaries come from the plan's build command. Linux was a cloud container, w
 
 ## What was learned
 
-- On either side of every line that this session writes, a kill left a record that the resume read rightly.
+- On either side of every line of the session but the first, a kill left a record that the resume read rightly.
 - The table found a bug it was not made for. The proxy's tests gave each name one address, and the Linux machine that Halter was built on has one for `localhost`.
-- The kills are at the edges of record lines and in the middle of a request. A kill in the middle of writing a line is not in this table. Halter's own tests cover that one.
+- Three kinds of kill are not in this table. A kill at the first line leaves no session to resume. A kill during the resume itself was not tried. A kill in the middle of writing a line is covered by Halter's own tests.
