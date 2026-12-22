@@ -915,6 +915,19 @@ fn a_snapshot_goes_on_after_a_killed_one() {
 }
 
 #[test]
+fn an_empty_file_a_sandbox_made_in_place_of_halters_folder_is_not_stored() {
+    let project = Project::new();
+    project.write("a.txt", "a");
+    project.write("empty.txt", "");
+    set_mode(project.work.join("empty.txt"), 0o444);
+    let first = project.snapshot();
+    project.write(".halter", "");
+    set_mode(project.work.join(".halter"), 0o444);
+    assert_eq!(project.snapshot(), first);
+    assert_eq!(project.names(&first), ["a.txt", "empty.txt"]);
+}
+
+#[test]
 fn a_session_id_that_could_name_another_place_is_refused() {
     let project = Project::new();
     for session in ["", "../heads/main", "a/b", "a b", "a.lock"] {

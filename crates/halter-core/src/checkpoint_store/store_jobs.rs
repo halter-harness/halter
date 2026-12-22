@@ -21,7 +21,7 @@ use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::shell::entry_process::{NoAnswer, ask};
 use crate::workspace_path::WorkspacePath;
 
-/// How long opening a store may take, its wait for the lock included.
+/// How long opening a store may take.
 pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long a snapshot may take, its wait for the lock included.
