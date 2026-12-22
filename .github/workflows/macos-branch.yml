@@ -13,37 +13,29 @@ jobs:
       - run: rustup toolchain install
       - run: cargo test -p halter-harness --features crash-points --locked --test command --no-run
       - run: |
-          cat > time.py <<'PY'
-          import subprocess, time, shutil, glob, os, threading, sys
-          b='target/debug/halter'
-          print(os.path.getsize(b), flush=True)
-          def start(p, limit=None):
-              t=time.time()
-              try: subprocess.run([p,'--version'],capture_output=True,timeout=limit); e=''
-              except subprocess.TimeoutExpired: e=' killed'
-              return f'{time.time()-t:.2f}{e}'
-          def fresh(n):
-              p=f'fresh-{n}'; d=bytearray(open(b,'rb').read()); d+=b'%d'%n*16
-              open(p,'wb').write(d); os.chmod(p,0o755); return p
-          print('built binary, first and later starts', [start(b) for _ in range(4)])
-          for n in range(4):
-              p=fresh(n); print('copy', [start(p) for _ in range(3)], flush=True)
-          for n in range(10,14):
-              p=fresh(n); out=[]
-              ts=[threading.Thread(target=lambda: out.append(start(p))) for _ in range(4)]
-              [t.start() for t in ts]; [t.join() for t in ts]
-              print('copy, four at once', out, 'then', start(p), flush=True)
-          for n in range(20,23):
-              p=fresh(n); print('copy, killed after 0.2 s', [start(p,0.2) for _ in range(3)], 'then', start(p), flush=True)
-          for n in range(30,34):
-              p=fresh(n)
-              load=[subprocess.Popen(['/bin/sh','-c','while :; do :; done']) for _ in range(6)]
-              print('copy, busy machine', [start(p) for _ in range(3)], flush=True)
-              [l.kill() for l in load]
+          cat > /tmp/disk.py <<'PY'
+          import fcntl, os, time, tempfile, sys, subprocess
+          def syncs(n):
+              fd, name = tempfile.mkstemp(); took=[]
+              for _ in range(n):
+                  os.write(fd, b'x'*300); t=time.time(); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); took.append(time.time()-t)
+              os.close(fd); os.unlink(name)
+              return f'{n} full syncs {sum(took):.2f} s, longest {max(took):.2f} s'
+          if sys.argv[1] == 'start':
+              t=time.time(); subprocess.run(['target/debug/halter','--version'],capture_output=True); print(f'first start {time.time()-t:.2f} s', flush=True)
+          if sys.argv[1] == 'sync':
+              t=time.time(); os.sync(); print(f'os.sync {time.time()-t:.2f} s', flush=True)
+          for _ in range(4): print(syncs(25), flush=True)
           PY
-          python3 time.py
-      - run: |
-          for i in 1 2 3; do
-            touch crates/halter/src/main.rs crates/halter-core/src/lib.rs
-            CARGO_PROFILE_TEST_DEBUG=$i cargo test -p halter-harness --features crash-points --locked --test command crash::a_session_stopped_just_before 2>&1 | tail -4
+          python3 /tmp/disk.py idle
+          for i in 1 2 3 4 5 6 7 8; do
+            echo "== build $i"
+            find crates -name '*.rs' -path '*src*' | xargs touch
+            rm -rf target/debug/build/*/*/out/*reqwest* target/debug/build/*/*/out/*tokio* 
+            cargo test -p halter-harness --features crash-points --locked --test command --no-run 2>&1 | tail -1
+            case $i in
+              1|2|3) python3 /tmp/disk.py start ;;
+              4|5) python3 /tmp/disk.py sync ;;
+              *) target=$(ls -t target/debug/build/halter-harness/*/out/command-* | grep -v '\.' | head -1); (cd crates/halter && "$OLDPWD/$target" crash::a_session_stopped_just 2>&1 | tail -4) ;;
+            esac
           done
