@@ -40,8 +40,8 @@ pub struct Tidied {
 
 /// Drops the snapshots of every session that took its last one more than `keep_days` ago, at
 /// most once a day, and packs the store when it needs it: when it has never been packed, when
-/// snapshots were dropped, and when it holds more than 10,000 loose objects. Packing also removes
-/// what no snapshot holds.
+/// snapshots were dropped, when a snapshot stored many files at once in packs of their own, and
+/// when it holds more than 10,000 loose objects. Packing also removes what no snapshot holds.
 ///
 /// Other sessions go on taking snapshots beside it. It holds the store's lock only at its start
 /// and at its end, and not while it packs, which takes minutes for a large store. While another
@@ -96,7 +96,7 @@ fn sweep(git: &StoreGit, keep: SignedDuration, now: Timestamp) -> Result<usize, 
     if !old.is_empty() {
         // Written first. Once the references are gone, nothing else tells that their files are
         // still there.
-        write_whole(&git.store().join(TO_PACK_FILE), b"").map_err(|error| cannot_pack(&error))?;
+        note_packing(git.store()).map_err(|error| cannot_pack(&error))?;
         delete_references(git, &old)?;
     }
     write_whole(&swept_file, now.as_second().to_string().as_bytes())
@@ -177,16 +177,20 @@ fn delete_references(git: &StoreGit, references: &[String]) -> Result<(), Checkp
 fn start_packing(store: &Path) -> io::Result<bool> {
     let objects = store.join("objects");
     let packs = PackFiles::list(&objects.join("pack"))?;
-    let noted = store.join(TO_PACK_FILE);
     let most = if packs.whole { LOOSE_OBJECTS } else { 0 };
-    if !noted.exists() && loose_objects(&objects)? <= most {
+    if !store.join(TO_PACK_FILE).exists() && loose_objects(&objects)? <= most {
         return Ok(false);
     }
-    write_whole(&noted, b"")?;
+    note_packing(store)?;
     for left in packs.left_behind {
         fs::remove_file(objects.join("pack").join(left))?;
     }
     Ok(true)
+}
+
+/// Has the next tidying pack the store.
+pub(crate) fn note_packing(store: &Path) -> io::Result<()> {
+    write_whole(&store.join(TO_PACK_FILE), b"")
 }
 
 /// The files in the store's folder of packs.
