@@ -306,6 +306,7 @@ impl Running {
                     | Event::ToolOutput { .. }
                     | Event::CheckpointStore(_)
                     | Event::RewindPreview { .. }
+                    | Event::RewindDifferences { .. }
                     | Event::RewindRefused { .. } => {}
                 }
             }
