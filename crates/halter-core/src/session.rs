@@ -839,7 +839,8 @@ pub(crate) struct Session<C, M> {
     /// The credentials granted to the session, which a call gets when it lists them, and
     /// whose values are masked in every result.
     grants: Grants,
-    /// Hides the credentials the session was granted at its start in the names a rewind tells of.
+    /// Hides the credentials the session was granted at its start in the names of files and
+    /// branches that a rewind or the result of a cut-off command tells of.
     names_mask: Mask,
     checkpoints: SessionCheckpoints,
     log: Log,
@@ -2459,8 +2460,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         // The list is a help and no more, so the result goes without one that can't be made.
         Ok(match found {
             Some(Some(Ok(Some(found)))) => {
-                let mask = self.grants.mask();
-                cut_off_text::with_list(&found, started, self.clock.now(), &mask)
+                cut_off_text::with_list(&found, started, self.clock.now(), &self.names_mask)
             }
             Some(Some(Ok(None) | Err(_)) | None) | None => cut_off_text::without_list(),
         })

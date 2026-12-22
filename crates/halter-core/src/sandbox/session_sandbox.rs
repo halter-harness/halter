@@ -214,8 +214,8 @@ impl SessionSandbox {
 
     /// This sandbox for a session that was granted the credentials `names` when it started, with
     /// their values from `current`, Halter's own environment. No command gets one by this. They
-    /// are hidden in the names of files and branches that a rewind tells of, since an earlier
-    /// command can have made one of that name.
+    /// are hidden in the names of files and branches that a rewind or the result of a cut-off
+    /// command tells of, since an earlier command can have made one of that name.
     #[must_use]
     pub fn hiding(
         mut self,
@@ -227,7 +227,8 @@ impl SessionSandbox {
         self
     }
 
-    /// The mask for the names of files and branches that a rewind tells of.
+    /// The mask for the names of files and branches that a rewind or the result of a cut-off
+    /// command tells of.
     pub(crate) fn names_mask(&self) -> &Mask {
         &self.names_mask
     }

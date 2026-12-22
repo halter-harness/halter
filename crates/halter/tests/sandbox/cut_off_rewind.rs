@@ -1,6 +1,5 @@
 //! Rewinds a session that was killed while a command ran, with real snapshots and real files.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -79,10 +78,10 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
         .expect("the scratch folder is writable");
 }
 
-/// A made-up credential that was granted to the session.
+/// A made-up credential that was granted to the session at its start.
 const TOKEN: &str = "made-up-token-0123456789";
 
-/// The session's sandbox, with `TOKEN` granted.
+/// The session's sandbox in a process that was not granted `TOKEN` again.
 fn sandbox(scratch: &Scratch) -> SessionSandbox {
     let halter_home = scratch.path("home/.halter");
     let (temp, cache) = (halter_home.join("temp"), halter_home.join("cache"));
@@ -103,8 +102,7 @@ fn sandbox(scratch: &Scratch) -> SessionSandbox {
     let access = WorkspaceAccess::Writable;
     SessionSandbox::new(program(), &paths, &Policy::default(), &[], [], access)
         .expect("the sandbox sets up")
-        .granting(&["CI_TOKEN".to_owned()], environment, &BTreeMap::new(), &[])
-        .expect("the credential can be granted")
+        .hiding(&["CI_TOKEN".to_owned()], environment)
 }
 
 /// Rewinds the session to before its prompt and returns the receipt.
