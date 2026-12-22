@@ -52,7 +52,7 @@ pub struct Record {
 /// the lock with that copy for a moment, so dropping this unlocks the file first, which frees it
 /// for every copy.
 #[derive(Debug)]
-struct SessionLock(File);
+pub struct SessionLock(File);
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
@@ -286,6 +286,13 @@ impl Record {
             .expect("the record file is always inside its session's folder")
     }
 
+    /// The folder that holds every session's folder.
+    pub(crate) fn sessions_dir(&self) -> &Path {
+        self.folder()
+            .parent()
+            .expect("a session's folder is always inside the sessions folder")
+    }
+
     /// Writes one line and flushes it to disk, then returns it as written.
     ///
     /// The line gets the next `seq`, and `ts` cut to the millisecond. Its `parent` is the
@@ -405,6 +412,12 @@ pub fn in_use(sessions_dir: &Path, session_id: &str) -> Result<bool, RecordError
         Err(RecordError::InUse { .. }) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// Takes a session's lock without opening its record, so no process can carry the session on
+/// while this one looks at it. Fails when another process holds the session or there is none.
+pub fn lock_session(sessions_dir: &Path, session_id: &str) -> Result<SessionLock, RecordError> {
+    take_lock(&session_folder(sessions_dir, session_id)?)
 }
 
 /// The line a rewind goes back to, or none for any other entry.

@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoint_store::object_reader::is_object_id;
 use crate::checkpoint_store::user_repository::{git_folders, repository_top};
-use crate::sha256::{hex, sha256_hex};
+use crate::sha256::sha256_hex;
 
 /// The most of one reference file that is read. Git's own hold one id or one name.
 const REFERENCE_BYTES: u64 = 4_096;
@@ -25,7 +26,7 @@ pub struct RepositoryState {
     /// The commit that is checked out, or none when the branch has none yet or its reference
     /// is kept in a form Halter does not read.
     pub commit: Option<String>,
-    /// Git's own checksum of the index, which changes when something is staged.
+    /// A hash that changes when something is staged.
     pub index: Option<String>,
     /// One hash over every branch, tag and stash with the commit each names. In a repository
     /// that keeps them in git's table form, it is over the list of its table files, which
@@ -62,7 +63,7 @@ pub(crate) fn repository_state(workspace: &Path) -> Option<RepositoryState> {
             let branch = name.strip_prefix("refs/heads/").unwrap_or(name);
             (Some(branch.to_owned()), commit)
         }
-        None => (None, Some(head).filter(|head| is_commit(head))),
+        None => (None, Some(head).filter(|head| is_object_id(head))),
     };
     Some(RepositoryState {
         branch,
@@ -111,7 +112,9 @@ fn references_in(shared: &Path) -> BTreeMap<String, String> {
         }
     }
     for file in files {
-        if let Some(commit) = read_short(&shared.join(&file)).filter(|text| is_commit(text)) {
+        // A link in the reference's place can lead to any file, whose text must not end up in a
+        // snapshot's note.
+        if let Some(commit) = read_short(&shared.join(&file)).filter(|text| is_object_id(text)) {
             references.insert(file.to_string_lossy().into_owned(), commit);
         }
     }
@@ -121,12 +124,6 @@ fn references_in(shared: &Path) -> BTreeMap<String, String> {
 /// Whether a reference is one the user made, and not a copy of another repository's.
 fn is_the_users(name: &str) -> bool {
     name.starts_with("refs/heads/") || name.starts_with("refs/tags/") || name == "refs/stash"
-}
-
-/// Whether `text` is a commit's id. A link in the reference's place can lead to any file, whose
-/// text must not end up in a snapshot's note.
-fn is_commit(text: &str) -> bool {
-    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The first bytes of a short text file, trimmed. None when it is not a file that holds text.
@@ -144,7 +141,8 @@ fn read_short(file: &Path) -> Option<String> {
     Some(text.trim_end().to_owned())
 }
 
-/// The checksum at the end of an index file, in hexadecimal.
+/// A hash of the checksum at the end of an index file. It is hashed again since a link in the
+/// index's place can lead to any file, whose last bytes must not end up in a snapshot's note.
 fn index_checksum(file: &Path) -> Option<String> {
     if !fs::metadata(file).ok()?.is_file() {
         return None;
@@ -153,5 +151,5 @@ fn index_checksum(file: &Path) -> Option<String> {
     index.seek(SeekFrom::End(-CHECKSUM_BYTES)).ok()?;
     let mut checksum = Vec::new();
     index.read_to_end(&mut checksum).ok()?;
-    Some(hex(&checksum))
+    Some(sha256_hex(&checksum))
 }

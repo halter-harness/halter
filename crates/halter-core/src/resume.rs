@@ -1,6 +1,7 @@
 //! Resuming a session: reading its record to find where it stopped, and carrying it on.
 
 use std::fs;
+use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -11,26 +12,28 @@ use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
-use crate::checkpoints::Checkpoints;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
 use crate::gate_environment::GateEnvironment;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
-use crate::model::{ModelClient, ModelFailure, StopReason};
+use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
 use crate::policy::Policy;
+use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
 use crate::reviewer::Reviewer;
+use crate::rewind::{RewindRefused, RewindTo, RewoundSession, check_target, planned_receipt};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, StartingCall,
     boundary_with_sandbox, checks_finish, end_after, gate_environment, granted_uses, hidden_keys,
-    os_sandbox, review_setup, spawn, spawn_open, workspace_folder,
+    os_sandbox, review_setup, session_and_client, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
+use crate::session_checkpoints::CheckpointSetup;
 use crate::sha256::sha256_hex;
 use crate::tool::edit::{EditInput, plan_edit, temporary_path};
 use crate::tool_call::{Call, calls};
@@ -67,10 +70,10 @@ pub struct ResumeSetup<C> {
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
-    /// Whether this process takes checkpoints of the workspace, for the `session_resumed` line,
-    /// or none when the record is not to say. The record of a session that an older Halter
-    /// started has no place for it, so there it is left out.
-    pub checkpoints: Option<Checkpoints>,
+    /// Whether this process takes checkpoints of the workspace, which the `session_resumed` line
+    /// records. The record of a session that an older Halter started has no place for them, so
+    /// it says nothing of them there and takes none.
+    pub checkpoints: CheckpointSetup,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -94,9 +97,7 @@ impl StoppedSession {
         let reopened = Record::open(sessions_dir, session_id)?;
         let Some(Entry::SessionStarted(manifest)) = reopened.lines.first().map(|line| &line.entry)
         else {
-            return Err(SessionError::RecordDoesNotFit {
-                problem: "line 0 is not the run manifest".to_owned(),
-            });
+            return Err(no_manifest());
         };
         let manifest = (**manifest).clone();
         Ok(StoppedSession { reopened, manifest })
@@ -138,7 +139,7 @@ pub fn resume<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<SessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
     let decision = setup.decision.take();
@@ -187,15 +188,10 @@ pub fn reopen<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<OpenSessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
-    let cut_off = match next_step(stopped.lines(), None) {
-        Ok(step) => Ok(Some(step)),
-        Err(SessionError::NoPrompt | SessionError::NothingToResume { .. }) => Ok(None),
-        Err(error) => Err(error),
-    };
-    let cut_off = cut_off.and_then(|mut step| {
+    let cut_off = cut_off_step(stopped.lines()).and_then(|mut step| {
         // Under `ask` the question stays open, and the person answers it in the open session.
         if let Some(step) = &mut step
             && setup.when_asked != WhenAsked::Ask
@@ -211,6 +207,110 @@ where
     Ok(spawn_open(parts, move |mut session| async move {
         session.reopen(resumed, cut_off).await
     }))
+}
+
+/// Takes a stopped session back to an earlier line and leaves it stopped. Returns the `rewound`
+/// line, or why the rewind can't be done.
+///
+/// A caller can rely on this:
+/// - When `to` names no line to go back to, nothing is written but a `session_resumed` that keeps
+///   the count of torn bytes `StoppedSession::open` cut, when it cut any.
+/// - Otherwise the first line written is `session_resumed`. A rewind that was cut off is
+///   finished then, and a prompt that was cut off ends as cancelled, with nothing more of it run.
+///   A rewind refused after that, as when no snapshot can be taken, touches no file.
+/// - A rewind that is itself cut off, as when the future is dropped, is finished by the next
+///   process that carries the session on.
+/// - No model is called. The setup's `decision` is not used.
+///
+/// # Panics
+///
+/// When called outside a Tokio runtime.
+pub async fn rewind<C>(
+    stopped: StoppedSession,
+    setup: ResumeSetup<C>,
+    to: RewindTo,
+) -> Result<Result<Line, RewindRefused>, SessionError>
+where
+    C: Clock + Clone + 'static,
+{
+    let mut stopped = stopped;
+    if let Err(why) = check_target(stopped.lines(), to) {
+        keep_cut_count(&mut stopped.reopened, &setup)?;
+        return Ok(Err(why));
+    }
+    let planned = cut_off_step(stopped.lines()).map(|step| {
+        let in_doubt = step.as_ref().and_then(call_in_doubt);
+        (step, in_doubt)
+    });
+    let (parts, resumed, cut_off) = take_over(stopped, setup, planned, NoModel, None)?;
+    // Nobody listens and nobody asks for anything.
+    let (mut session, _, _) = session_and_client(parts);
+    session.resume_to_rewind(resumed, cut_off, to).await
+}
+
+/// What the rewind `to` would do to the session whose whole record is `lines`: the receipt it
+/// leaves when every path goes as planned, or why it can't be done.
+///
+/// It writes no line and changes no file. It takes one snapshot of the workspace, for which the
+/// caller holds the session's lock.
+pub async fn preview_rewind(
+    lines: &[Line],
+    sessions_dir: &Path,
+    checkpoints: &CheckpointSetup,
+    to: RewindTo,
+    clock: &impl Clock,
+) -> Result<Result<Receipt, RewindRefused>, SessionError> {
+    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
+        return Err(no_manifest());
+    };
+    let workspace = workspace_folder(Path::new(&manifest.workspace))?;
+    let session = RewoundSession {
+        lines,
+        id: &manifest.session_id,
+        sessions_dir,
+        workspace: &workspace,
+        jobs: checkpoints.jobs(),
+    };
+    if let Err(why) = check_target(lines, to) {
+        return Ok(Err(why));
+    }
+    let taken = match to.kind {
+        RewindKind::Conversation => None,
+        RewindKind::FilesAndConversation | RewindKind::Files => {
+            checkpoints.take_one(&manifest.session_id, clock).await
+        }
+    };
+    let files = session.prepare(to, taken.as_ref(), clock).await;
+    Ok(files.map(planned_receipt))
+}
+
+/// The model of a process that only rewinds, which calls none. A call would fail.
+struct NoModel;
+
+impl ModelClient for NoModel {
+    fn call(
+        &self,
+        _: &ModelRequest,
+        _: &DeltaSink,
+    ) -> impl Future<Output = Result<ModelReply, ModelFailure>> + Send {
+        ready(Err(ModelFailure::ConnectionLost))
+    }
+}
+
+/// The step that carries on a prompt that was cut off, or none when no prompt was.
+fn cut_off_step(lines: &[Line]) -> Result<Option<Step>, SessionError> {
+    match next_step(lines, None) {
+        Ok(step) => Ok(Some(step)),
+        Err(SessionError::NoPrompt | SessionError::NothingToResume { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The error for a record that does not begin with the run manifest.
+fn no_manifest() -> SessionError {
+    SessionError::RecordDoesNotFit {
+        problem: "line 0 is not the run manifest".to_owned(),
+    }
 }
 
 /// The id of the call that was running when the harness stopped, if one was.
@@ -277,15 +377,15 @@ fn take_over<C: Clock, M, T>(
         ),
         grants: granted_uses(sandbox.as_ref()),
     };
+    let checkpoints =
+        (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then_some(setup.checkpoints);
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
-        checkpoints: setup
-            .checkpoints
-            .filter(|_| manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS),
+        checkpoints: checkpoints.as_ref().map(CheckpointSetup::recorded),
     };
     let started = reopened
         .lines
@@ -293,6 +393,7 @@ fn take_over<C: Clock, M, T>(
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
     let parts = Parts {
         started,
+        checkpoints,
         record: reopened.record,
         lines: reopened.lines,
         id: manifest.session_id,

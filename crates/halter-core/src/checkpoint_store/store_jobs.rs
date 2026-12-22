@@ -8,9 +8,13 @@ use serde::de::DeserializeOwned;
 use tokio::process::Command;
 
 use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
 use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
 use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
+use crate::checkpoint_store::stored_contents::StoredContents;
+use crate::checkpoint_store::tidying::Tidied;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::sandbox::bubblewrap::Bubblewrap;
@@ -27,6 +31,12 @@ pub const SNAPSHOT_LIMIT: Duration = Duration::from_secs(30);
 /// How long a snapshot may take that says it has many files to store, as a project's first one
 /// does.
 pub const LONG_SNAPSHOT_LIMIT: Duration = Duration::from_mins(10);
+
+/// How long comparing snapshots, or reading back the contents of one file, may take.
+pub const READ_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long tidying may take. Packing a store of 300,000 files takes minutes.
+pub const TIDY_LIMIT: Duration = Duration::from_hours(1);
 
 /// Where the process that runs git on a store is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +73,15 @@ enum JobFailure {
     TimedOut,
     /// The process could not start or ended without an answer.
     NoAnswer { problem: String },
+}
+
+impl From<JobFailure> for CheckpointFailure {
+    fn from(failure: JobFailure) -> CheckpointFailure {
+        match failure {
+            JobFailure::TimedOut => CheckpointFailure::TimedOut,
+            JobFailure::NoAnswer { problem } => CheckpointFailure::GitFailed { problem },
+        }
+    }
 }
 
 impl StoreJobs {
@@ -135,6 +154,12 @@ impl StoreJobs {
                     .await;
             }
         };
+        // It is first polled once the snapshot mode has started and has its job.
+        #[cfg(feature = "crash-points")]
+        let limit = async {
+            crate::crash_point::snapshot_started();
+            limit.await;
+        };
         let mut report = |done| {
             // Only a long snapshot reports, and it does so before it stores anything.
             is_long.store(true, Ordering::Relaxed);
@@ -145,12 +170,103 @@ impl StoreJobs {
             answer = self.run(&job, &mut report) => answer,
             () = limit => Err(JobFailure::TimedOut),
         };
-        answer.unwrap_or_else(|failure| {
-            Err(match failure {
-                JobFailure::TimedOut => CheckpointFailure::TimedOut,
-                JobFailure::NoAnswer { problem } => CheckpointFailure::GitFailed { problem },
-            })
-        })
+        #[cfg(feature = "crash-points")]
+        crate::crash_point::snapshot_taken();
+        answer.unwrap_or_else(|failure| Err(failure.into()))
+    }
+
+    /// Drops the snapshots of every session that took its last one more than `keep_days` ago, at
+    /// most once a day, and packs the store when it needs it. It ends within [`TIDY_LIMIT`].
+    ///
+    /// Other jobs can run beside it: it holds the store's lock only for its first and its last
+    /// part, which are short.
+    pub async fn tidy(
+        &self,
+        keep_days: u32,
+        clock: &impl Clock,
+    ) -> Result<Tidied, CheckpointFailure> {
+        let job = StoreJob::Tidy { keep_days };
+        let mut ignore = |_| ();
+        let answer: Result<Result<Tidied, CheckpointFailure>, JobFailure> = tokio::select! {
+            biased;
+            answer = self.run(&job, &mut ignore) => answer,
+            () = clock.sleep(TIDY_LIMIT) => Err(JobFailure::TimedOut),
+        };
+        answer.unwrap_or_else(|failure| Err(failure.into()))
+    }
+
+    /// The paths that differ in each of `pairs`, sorted by path. None for a pair of which the
+    /// store no longer has both snapshots. It ends within [`READ_LIMIT`].
+    ///
+    /// A change of permission bits alone is not told, unless it decides whether the file can be
+    /// executed, and neither is a change of a path that neither snapshot holds.
+    pub async fn compare(
+        &self,
+        pairs: &[SnapshotPair],
+        clock: &impl Clock,
+    ) -> Result<Vec<Option<Vec<PathChange>>>, CheckpointFailure> {
+        let job = StoreJob::Compare {
+            pairs: pairs.to_vec(),
+        };
+        self.read_answer(&job, clock).await
+    }
+
+    /// The note of each of `snapshots`, or none for one the store no longer has. It ends within
+    /// [`READ_LIMIT`].
+    pub async fn notes(
+        &self,
+        snapshots: &[String],
+        clock: &impl Clock,
+    ) -> Result<Vec<Option<SnapshotNote>>, CheckpointFailure> {
+        let job = StoreJob::Notes {
+            snapshots: snapshots.to_vec(),
+        };
+        self.read_answer(&job, clock).await
+    }
+
+    /// For each of `paths`, the other paths in `snapshot` that a disk may take for it: those
+    /// that differ from it only in letter case or in how an accent is written. It can name a
+    /// few more. It ends within [`READ_LIMIT`].
+    pub async fn names_alike(
+        &self,
+        snapshot: &str,
+        paths: &[WorkspacePath],
+        clock: &impl Clock,
+    ) -> Result<Vec<Vec<WorkspacePath>>, CheckpointFailure> {
+        let job = StoreJob::NamesAlike {
+            snapshot: snapshot.to_owned(),
+            paths: paths.to_vec(),
+        };
+        self.read_answer(&job, clock).await
+    }
+
+    /// The answer to a job that only reads the store.
+    async fn read_answer<A: DeserializeOwned + Send>(
+        &self,
+        job: &StoreJob,
+        clock: &impl Clock,
+    ) -> Result<A, CheckpointFailure> {
+        let mut ignore = |_| ();
+        let answer: Result<Result<A, CheckpointFailure>, JobFailure> = tokio::select! {
+            biased;
+            answer = self.run(job, &mut ignore) => answer,
+            () = clock.sleep(READ_LIMIT) => Err(JobFailure::TimedOut),
+        };
+        answer.unwrap_or_else(|failure| Err(failure.into()))
+    }
+
+    /// Starts reading the stored `contents`, ids that a [`PathChange`] gave. It has started
+    /// within [`READ_LIMIT`].
+    pub async fn read(
+        &self,
+        contents: Vec<String>,
+        clock: &impl Clock,
+    ) -> Result<StoredContents, CheckpointFailure> {
+        tokio::select! {
+            biased;
+            started = StoredContents::ask_for(self.program(), contents) => started,
+            () = clock.sleep(READ_LIMIT) => Err(CheckpointFailure::TimedOut),
+        }
     }
 
     async fn run<A: DeserializeOwned + Send>(

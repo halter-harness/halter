@@ -105,6 +105,9 @@ pub enum Effect {
     RemoteHistoryRewrite,
     /// Send an HTTP DELETE to a host that is not this machine.
     HttpDelete,
+    /// Delete or overwrite files of the workspace, such as `rm -rf src`. Found only when no
+    /// checkpoint could be taken to undo it.
+    WorkspaceLoss,
 }
 
 /// Why the gate could not read a command.

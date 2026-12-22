@@ -1,0 +1,293 @@
+//! Drops the snapshots of sessions that ended long ago, and packs the store.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Stdio;
+
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use crate::checkpoint_store::object_reader::ObjectReader;
+use crate::checkpoint_store::serve_job::{StorePaths, locked_git, take_lock};
+use crate::checkpoint_store::snapshot::{failure, read_commit};
+use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
+use crate::checkpoint_store::store_git::{StoreGit, output_of};
+use crate::checkpoint_store::store_lock::StoreLock;
+use crate::checkpoints::CheckpointFailure;
+use crate::clock::Clock;
+
+/// The store's file with the time of its last sweep, in seconds.
+const SWEPT_FILE: &str = "swept";
+
+/// How long after a sweep the next one is due.
+const BETWEEN_SWEEPS: SignedDuration = SignedDuration::from_hours(24);
+
+/// How many loose objects a packed store may hold before it is packed again.
+const LOOSE_OBJECTS: usize = 10_000;
+
+/// The store's file that is there from the moment it needs packing until that is done.
+const TO_PACK_FILE: &str = "to-pack";
+
+/// What a tidying did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Tidied {
+    /// How many sessions lost their snapshots.
+    pub dropped_sessions: usize,
+    /// Whether the store was packed.
+    pub packed: bool,
+}
+
+/// Drops the snapshots of every session whose last one is older than `keep`, at most once a
+/// day, and packs the store when it needs it: when it has never been packed, when snapshots
+/// were dropped, and when it holds more than 10,000 loose objects. Packing also removes what no
+/// snapshot holds.
+///
+/// Other sessions go on taking snapshots beside it. It holds the store's lock only at its start
+/// and at its end, and not while it packs, which takes minutes for a large store. While another
+/// session tidies the store, this does nothing. Killed part way, it has lost no snapshot that
+/// is to stay, and the next one does the rest.
+pub async fn tidy(
+    paths: &StorePaths,
+    keep: SignedDuration,
+    clock: &impl Clock,
+) -> Result<Tidied, CheckpointFailure> {
+    let tidying = StoreLock::try_take_tidying(&paths.store);
+    let Some(tidying) = tidying.map_err(|error| cannot_pack(&error))? else {
+        return Ok(Tidied::default());
+    };
+    let (dropped_sessions, packed) = {
+        let lock = take_lock(paths, clock).await?;
+        let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
+        let dropped = sweep(&git, keep, clock.now())?;
+        (
+            dropped,
+            start_packing(&paths.store).map_err(|error| cannot_pack(&error))?,
+        )
+    };
+    if packed {
+        // Git gets this lock in place of the store's, and keeps it even when Halter dies.
+        let git = locked_git(paths, &tidying).map_err(|error| failure(&error.to_string()))?;
+        let pack = write_pack(&git)?;
+        let lock = take_lock(paths, clock).await?;
+        let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
+        remove_what_it_replaces(&git, pack.as_deref())?;
+    }
+    Ok(Tidied {
+        dropped_sessions,
+        packed,
+    })
+}
+
+/// Drops the sessions that are too old, unless the last sweep was less than a day before `now`.
+/// Returns how many those were.
+fn sweep(git: &StoreGit, keep: SignedDuration, now: Timestamp) -> Result<usize, CheckpointFailure> {
+    let swept_file = git.store().join(SWEPT_FILE);
+    let last = fs::read_to_string(&swept_file)
+        .ok()
+        .and_then(|text| Timestamp::from_second(text.trim().parse().ok()?).ok());
+    // A time still to come is from a clock that was wrong.
+    if last.is_some_and(|last| last <= now && now.duration_since(last) < BETWEEN_SWEEPS) {
+        return Ok(0);
+    }
+    remove_leftovers(git.store())?;
+    let old = old_references(git, keep, now)?;
+    if !old.is_empty() {
+        // Written first. Once the references are gone, nothing else tells that their files are
+        // still there.
+        write_whole(&git.store().join(TO_PACK_FILE), b"").map_err(|error| cannot_pack(&error))?;
+        delete_references(git, &old)?;
+    }
+    write_whole(&swept_file, now.as_second().to_string().as_bytes())
+        .map_err(|error| failure(&format!("noting the time of the sweep failed: {error}")))?;
+    Ok(old.len())
+}
+
+/// The references of the sessions whose last snapshot is older than `keep`, or is no longer in
+/// the store, since git packs no store with such a reference.
+///
+/// A session whose last snapshot is there and cannot be read stays, and does not stop the
+/// others from being dropped.
+fn old_references(
+    git: &StoreGit,
+    keep: SignedDuration,
+    now: Timestamp,
+) -> Result<Vec<String>, CheckpointFailure> {
+    let listed = output_of(
+        "listing the sessions with snapshots",
+        git.command().map(|mut command| {
+            command
+                .args(["for-each-ref", "--format=%(objectname) %(refname)"])
+                .arg(SESSION_REFERENCES);
+            command
+        }),
+    )?;
+    let mut reader = ObjectReader::start(git)?;
+    let mut is_old = |id: &str| match reader.read(id) {
+        Ok(Some(commit)) => read_commit(id.to_owned(), &String::from_utf8_lossy(&commit))
+            .is_some_and(|last| now.duration_since(last.taken) > keep),
+        Ok(None) => true,
+        Err(_) => false,
+    };
+    let listed = String::from_utf8_lossy(&listed);
+    Ok(listed
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(id, _)| is_old(id))
+        .map(|(_, reference)| reference.to_owned())
+        .collect())
+}
+
+fn delete_references(git: &StoreGit, references: &[String]) -> Result<(), CheckpointFailure> {
+    let job = "dropping old snapshots";
+    let cannot = |error: io::Error| failure(&format!("{job} failed: {error}"));
+    let mut child = git
+        .command()
+        .and_then(|mut command| {
+            command
+                .args(["update-ref", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+        })
+        .map_err(cannot)?;
+    let lines: String = references
+        .iter()
+        .flat_map(|reference| ["delete ", reference, "\n"])
+        .collect();
+    // Git deletes nothing, and so says nothing, before it has read every line.
+    let sent = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut input| input.write_all(lines.as_bytes()));
+    let ended = child.wait_with_output().map_err(cannot)?;
+    if !ended.status.success() {
+        let said = String::from_utf8_lossy(&ended.stderr);
+        return Err(failure(&format!("{job} failed: {}", said.trim())));
+    }
+    sent.map_err(cannot)
+}
+
+/// Whether the store needs packing. When it does, this notes it, so a packing that is killed is
+/// done again, and removes what a killed one left.
+///
+/// The caller holds the store's lock and the one of tidying, so no git is writing a pack.
+fn start_packing(store: &Path) -> io::Result<bool> {
+    let objects = store.join("objects");
+    let packs = PackFiles::list(&objects.join("pack"))?;
+    let noted = store.join(TO_PACK_FILE);
+    let most = if packs.whole { LOOSE_OBJECTS } else { 0 };
+    if !noted.exists() && loose_objects(&objects)? <= most {
+        return Ok(false);
+    }
+    write_whole(&noted, b"")?;
+    for left in packs.left_behind {
+        fs::remove_file(objects.join("pack").join(left))?;
+    }
+    Ok(true)
+}
+
+/// The files in the store's folder of packs.
+struct PackFiles {
+    /// Whether there is a pack that git can use.
+    whole: bool,
+    /// The names of files that a killed git left half done.
+    left_behind: Vec<String>,
+}
+
+impl PackFiles {
+    fn list(folder: &Path) -> io::Result<PackFiles> {
+        let names = fs::read_dir(folder)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<io::Result<Vec<String>>>()?;
+        // Git writes a pack's index last, and does not see a pack without one.
+        let has_index = |name: &str| {
+            let pack = name.split('.').next().unwrap_or(name);
+            names.contains(&format!("{pack}.idx"))
+        };
+        let left_behind = |name: &&String| {
+            name.starts_with("tmp_") || name.starts_with(".tmp-") || !has_index(name)
+        };
+        let (left_behind, whole): (Vec<_>, Vec<_>) = names.iter().partition(left_behind);
+        Ok(PackFiles {
+            whole: !whole.is_empty(),
+            left_behind: left_behind.into_iter().cloned().collect(),
+        })
+    }
+}
+
+fn loose_objects(objects: &Path) -> io::Result<usize> {
+    let mut loose = 0;
+    for folder in fs::read_dir(objects)? {
+        let folder = folder?;
+        // The loose objects lie in folders named by the first two digits of their ids.
+        if folder.file_name().len() == 2 {
+            loose += fs::read_dir(folder.path())?.count();
+        }
+    }
+    Ok(loose)
+}
+
+/// Packs what the snapshots and the index hold now. Everything stays in the store, in this pack
+/// or where it was. Returns the name of the pack, or none when they hold nothing.
+fn write_pack(git: &StoreGit) -> Result<Option<String>, CheckpointFailure> {
+    let written = output_of(
+        PACKING,
+        git.command().map(|mut command| {
+            command
+                .args([
+                    "pack-objects",
+                    "--quiet",
+                    "--non-empty",
+                    "--delta-base-offset",
+                ])
+                // The index too: the next snapshot counts on what it holds.
+                .args(["--all", "--indexed-objects"])
+                .arg(git.store().join("objects/pack/pack"));
+            command
+        }),
+    )?;
+    // The files that are in a pack now go here already. That is slow when they are many, and
+    // others would wait for it under the store's lock.
+    output_of(
+        PACKING,
+        git.command().map(|mut command| {
+            command.args(["prune-packed", "--quiet"]);
+            command
+        }),
+    )?;
+    let id = String::from_utf8_lossy(&written).trim().to_owned();
+    Ok((!id.is_empty()).then(|| format!("pack-{id}.pack")))
+}
+
+/// Removes everything that is in `pack` a second time and everything that nothing holds. What
+/// snapshots stored since `pack` was started goes into a second, small pack.
+///
+/// The caller holds the store's lock. A snapshot that finds its files in the store writes
+/// nothing, so without the lock it could rely on one that is about to be removed.
+fn remove_what_it_replaces(git: &StoreGit, pack: Option<&str>) -> Result<(), CheckpointFailure> {
+    output_of(
+        PACKING,
+        git.command().map(|mut command| {
+            command.args(["repack", "-a", "-d", "--quiet", "--no-write-bitmap-index"]);
+            command.args(pack.map(|pack| format!("--keep-pack={pack}")));
+            command
+        }),
+    )?;
+    output_of(
+        PACKING,
+        git.command().map(|mut command| {
+            command.args(["prune", "--expire=now"]);
+            command
+        }),
+    )?;
+    fs::remove_file(git.store().join(TO_PACK_FILE)).map_err(|error| cannot_pack(&error))
+}
+
+/// What failed, for the user.
+const PACKING: &str = "packing the store";
+
+fn cannot_pack(error: &io::Error) -> CheckpointFailure {
+    failure(&format!("{PACKING} failed: {error}"))
+}

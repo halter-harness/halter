@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
 
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use serde_json::json;
@@ -466,4 +468,160 @@ fn check_checked_end(point: &str, scratch: &Scratch) {
         })
         .collect();
     assert_eq!(ends, [&EndReason::Completed], "{point}");
+}
+
+/// The replies of a session whose second prompt changes a file, makes one and deletes one.
+fn a_rewound_session() -> Vec<Reply> {
+    vec![
+        text("Hello."),
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "echo changed > src/dates.py; echo new > new.txt; rm -r tests"}),
+        ),
+        text("Changed them."),
+        text("Carried on."),
+    ]
+}
+
+/// A session with both of its prompts done, and the line before the second. The server has one
+/// more reply.
+fn ready_to_rewind() -> (ModelServer, Scratch, String) {
+    let server = ModelServer::start(a_rewound_session());
+    let scratch = Scratch::new(&server.base_url);
+    let ended = output(scratch.run("Hello.", &[]));
+    assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+    let ended = output(scratch.resume(&["Change files."]));
+    assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+    let target = scratch
+        .lines()
+        .iter()
+        .rfind(|line| matches!(line.entry, Entry::PromptStarted { .. }))
+        .and_then(|line| line.parent)
+        .unwrap();
+    (server, scratch, target.to_string())
+}
+
+/// Every file of the workspace with its text.
+fn workspace(scratch: &Scratch) -> BTreeMap<PathBuf, String> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![scratch.workspace()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let below = path.strip_prefix(scratch.workspace()).unwrap().to_owned();
+                files.insert(below, fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// The workspace after the second prompt, and after a rewind to before it that nothing stopped.
+struct Rewound {
+    changed: BTreeMap<PathBuf, String>,
+    back: BTreeMap<PathBuf, String>,
+    /// The rewind's lines, by their numbers.
+    lines: RangeInclusive<u64>,
+}
+
+fn not_stopped() -> Rewound {
+    let (_server, scratch, target) = ready_to_rewind();
+    let changed = workspace(&scratch);
+    let first = scratch.lines().last().unwrap().seq + 1;
+    let rewound = output(scratch.rewind(&["--to", &target]));
+    assert_eq!(
+        rewound.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&rewound)
+    );
+    Rewound {
+        changed,
+        back: workspace(&scratch),
+        lines: first..=scratch.lines().last().unwrap().seq,
+    }
+}
+
+#[test]
+fn a_rewind_stopped_at_any_line_ends_as_one_that_was_not_stopped() {
+    let clean = not_stopped();
+    for seq in clean.lines.clone() {
+        for side in ["before", "after"] {
+            stop_a_rewind_and_go_on(&format!("{side}:{seq}"), &clean);
+        }
+    }
+}
+
+#[test]
+fn a_rewind_stopped_after_any_path_ends_as_one_that_was_not_stopped() {
+    let clean = not_stopped();
+    for count in 1..=3 {
+        stop_a_rewind_and_go_on(&format!("restored:{count}"), &clean);
+    }
+}
+
+#[test]
+fn a_rewind_stopped_around_any_snapshot_ends_as_one_that_was_not_stopped() {
+    let clean = not_stopped();
+    // The process's own first one, the one before the rewind and the one after it.
+    for count in 1..=3 {
+        for step in ["started", "taken"] {
+            stop_a_rewind_and_go_on(&format!("snapshot-{step}:{count}"), &clean);
+        }
+    }
+}
+
+/// Stops a rewind at `point` and carries the session on with another prompt. A rewind that had
+/// begun is finished by then. One that had not begun left the files as they were, and is given
+/// again first.
+fn stop_a_rewind_and_go_on(point: &str, clean: &Rewound) {
+    let (server, scratch, target) = ready_to_rewind();
+    let mut rewind = scratch.rewind(&["--to", &target]);
+    rewind.env("HALTER_CRASH_AT", point);
+    assert_eq!(output(rewind).status.code(), None, "{point}: not stopped");
+    let lines = scratch.lines();
+    let has = |wanted: fn(&Entry) -> bool| lines.iter().any(|line| wanted(&line.entry));
+    let begun = has(|entry| matches!(entry, Entry::RewindStarted { .. }));
+    let ended = has(|entry| matches!(entry, Entry::Rewound { .. }));
+    if !begun {
+        assert_eq!(workspace(&scratch), clean.changed, "{point}");
+        let again = output(scratch.rewind(&["--to", &target]));
+        assert_eq!(
+            again.status.code(),
+            Some(0),
+            "{point}: {}",
+            last_error_line(&again)
+        );
+    }
+    let resumed = output(scratch.resume(&["Another way."]));
+    assert_eq!(
+        resumed.status.code(),
+        Some(0),
+        "{point}: {}",
+        last_error_line(&resumed)
+    );
+
+    assert_eq!(workspace(&scratch), clean.back, "{point}");
+    let asked = server.finish().remove(3).body.to_string();
+    assert!(!asked.contains("Change files."), "{point}: {asked}");
+    let closed_late: Vec<bool> = scratch
+        .lines()
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::Rewound {
+                closed_late,
+                receipt,
+                ..
+            } => {
+                assert_eq!(receipt.restored.len(), 3, "{point}: {receipt:?}");
+                Some(*closed_late)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed_late, [begun && !ended], "{point}");
 }

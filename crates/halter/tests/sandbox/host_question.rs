@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::approval::{DecidedBy, Decision, Question};
+use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line};
@@ -21,13 +22,16 @@ use halter_core::model::{
 use halter_core::network_use::HostRefusal;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
+use halter_core::receipt::RewindKind;
 use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
 use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::rewind::RewindTo;
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open};
+use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
@@ -123,7 +127,7 @@ impl Scratch {
             environment_names: vec!["PATH".to_owned()],
             gate_environment: GateEnvironment::default(),
             credential_files: CredentialFiles::default(),
-            checkpoints: None,
+            checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         }
     }
 }
@@ -477,7 +481,7 @@ fn resume_setup(
         when_asked,
         environment_names: vec!["PATH".to_owned()],
         gate_environment: GateEnvironment::default(),
-        checkpoints: None,
+        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision: None,
     }
 }
@@ -652,53 +656,62 @@ async fn a_refuse_rule_added_before_a_resume_wins_over_what_the_person_allowed()
     .await;
 }
 
+/// A call that a rule of [`reviewed`] sends to the reviewer.
+fn gated(id: &str) -> Result<ModelReply, ModelFailure> {
+    reply(
+        StopReason::ToolUse,
+        vec![Block::ToolCall {
+            id: id.to_owned(),
+            name: "shell".to_owned(),
+            input: json!({"command": "echo gated"}),
+        }],
+    )
+}
+
+/// A session at the terminal with a reviewer, which allows a call [`gated`] when it is asked.
+/// Returns what records what the reviewer is asked too.
+fn reviewed(scratch: &Scratch, model: ScriptedModel) -> (OpenSessionHandle, ScriptedModel) {
+    let policy = Policy {
+        rules: vec![SourcedRule {
+            rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
+            from: scratch.0.join("halter/policy.toml"),
+        }],
+        ..Policy::default()
+    };
+    let mut setup = scratch.setup(policy);
+    setup.when_asked = WhenAsked::Review;
+    let reviewer_model = ScriptedModel::new(vec![reply(
+        StopReason::EndTurn,
+        vec![Block::Text {
+            text: "allow\nquote: fetch the page".to_owned(),
+        }],
+    )]);
+    let reviewer = Reviewer {
+        model: reviewer_model.clone(),
+        profile_path: scratch.0.join("halter/reviewer.toml").display().to_string(),
+        profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
+        fallback: Fallback::Person,
+        send_files: true,
+    };
+    let session = open(setup, model, Some(reviewer)).expect("the session opens");
+    (session, reviewer_model)
+}
+
+/// Answers the next question about hosts.
+async fn decide_hosts(session: &mut OpenSessionHandle, decision: Decision) {
+    let (call_id, _) = next_host_question(&mut session.events).await;
+    send(session, Command::Decide { call_id, decision }).await;
+}
+
 #[tokio::test]
 async fn a_reviewer_is_told_a_host_the_person_allowed() {
     within_3_seconds(async {
         let scratch = Scratch::new();
         let port = port();
-        let policy = Policy {
-            rules: vec![SourcedRule {
-                rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
-                from: scratch.0.join("halter/policy.toml"),
-            }],
-            ..Policy::default()
-        };
-        let mut setup = scratch.setup(policy);
-        setup.when_asked = WhenAsked::Review;
-        let gated = reply(
-            StopReason::ToolUse,
-            vec![Block::ToolCall {
-                id: "call_2".to_owned(),
-                name: "shell".to_owned(),
-                input: json!({"command": "echo gated"}),
-            }],
-        );
-        let model = ScriptedModel::new(vec![fetch("call_1", port), gated, done()]);
-        let reviewer_model = ScriptedModel::new(vec![reply(
-            StopReason::EndTurn,
-            vec![Block::Text {
-                text: "allow\nquote: fetch the page".to_owned(),
-            }],
-        )]);
-        let reviewer = Reviewer {
-            model: reviewer_model.clone(),
-            profile_path: scratch.0.join("halter/reviewer.toml").display().to_string(),
-            profile: Profile::from_toml(PROFILE).expect("the test profile is valid"),
-            fallback: Fallback::Person,
-            send_files: true,
-        };
-        let mut session = open(setup, model, Some(reviewer)).expect("the session opens");
+        let model = ScriptedModel::new(vec![fetch("call_1", port), gated("call_2"), done()]);
+        let (mut session, reviewer_model) = reviewed(&scratch, model);
         send(&session, Command::Message("fetch the page".to_owned())).await;
-        let (call_id, _) = next_host_question(&mut session.events).await;
-        send(
-            &session,
-            Command::Decide {
-                call_id,
-                decision: Decision::Allowed,
-            },
-        )
-        .await;
+        decide_hosts(&mut session, Decision::Allowed).await;
 
         assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
         send(&session, Command::Close).await;
@@ -708,6 +721,48 @@ async fn a_reviewer_is_told_a_host_the_person_allowed() {
             asked.contains(&format!(
                 "It runs in a sandbox that reaches localhost:{port}."
             )),
+            "{asked}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_host_allowed_in_what_a_rewind_leaves_is_asked_about_again() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let model = ScriptedModel::new(vec![
+            fetch("call_1", port),
+            done(),
+            fetch("call_2", port),
+            gated("call_3"),
+            done(),
+        ]);
+        let (mut session, reviewer_model) = reviewed(&scratch, model);
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        decide_hosts(&mut session, Decision::Allowed).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+
+        let to = RewindTo {
+            target: 0,
+            kind: RewindKind::Conversation,
+            include_interrupted: false,
+        };
+        send(&session, Command::Rewind(to)).await;
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        decide_hosts(&mut session, Decision::Refused).await;
+
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        assert_eq!(
+            results(&scratch.lines())[1].1,
+            Some(HostRefusal::NotAllowed)
+        );
+        let asked = format!("{:?}", reviewer_model.requests());
+        assert!(
+            asked.contains("It runs in a sandbox that reaches no host."),
             "{asked}"
         );
     })

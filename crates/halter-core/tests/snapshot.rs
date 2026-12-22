@@ -722,7 +722,7 @@ fn a_note_says_where_the_users_repository_stands() {
 
     users(&["add", "."]);
     let staged = state();
-    assert_eq!(staged.index.as_ref().map(String::len), Some(40));
+    assert_eq!(staged.index.as_ref().map(String::len), Some(64));
     assert_eq!(staged.references, empty.references);
     users(&["commit", "--quiet", "--message=one"]);
     let committed = state();
@@ -789,6 +789,22 @@ fn a_link_in_a_references_place_never_puts_its_targets_text_in_a_note() {
         let note = serde_json::to_string(&project.note(&project.snapshot())).unwrap();
         assert!(!note.contains(text), "{note}");
     }
+}
+
+#[test]
+fn a_link_in_the_indexs_place_never_puts_its_targets_last_bytes_in_a_note() {
+    let project = Project::new();
+    project.write("a.txt", "a");
+    project.users_git(&project.work, &["init", "--quiet", "--initial-branch=main"]);
+    let secret = project.root.join("secret");
+    fs::write(&secret, "the made-up key is z".repeat(2)).unwrap();
+    symlink(&secret, project.work.join(".git/index")).unwrap();
+    let note = serde_json::to_string(&project.note(&project.snapshot())).unwrap();
+    // "is z" as text and as hexadecimal.
+    assert!(
+        !note.contains("is z") && !note.contains("6973207a"),
+        "{note}"
+    );
 }
 
 #[test]
