@@ -90,7 +90,7 @@ pub(crate) fn calls(blocks: &[Block]) -> Vec<Call> {
     calls
 }
 
-fn check(name: &str, input: &serde_json::Value) -> Checked {
+pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
     let unfit = |error: serde_json::Error| {
         Checked::Rejected(format!("the input does not fit the {name} tool: {error}"))
     };

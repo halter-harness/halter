@@ -111,7 +111,7 @@ The reviewer sees your prompts, the command and what Halter found, never the age
 
 When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it to `allowed_hosts`.
 
-A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read.
+A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read. A command that was cut off while it held a credential may already have run, so the same command stops for a decision when the model sends it again, whatever that setting says. This is no promise that nothing runs twice: a repeat the model reworded is not recognised.
 
 A command in a sandbox can still write files that Git reads when you run it yourself in the workspace. Halter keeps it out of `.git/hooks` and `.git/config`, and runs no command while the workspace folder looks like a bare Git repository (it holds `HEAD` and `objects`). A command could make a folder inside the workspace look like one too, so set Git to use a bare repository only when you name it:
 

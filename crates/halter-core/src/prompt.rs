@@ -72,6 +72,8 @@ fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+
     use super::*;
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::call_gate::{
@@ -225,6 +227,18 @@ mod tests {
             ]
             .map(|reason| Finding::Unreadable { reason }),
         );
+        let names = || vec!["{name}".to_owned()];
+        findings.extend([
+            Finding::RepeatsCutOff {
+                held: names(),
+                started_at: Timestamp::UNIX_EPOCH,
+            },
+            Finding::SharesCutOffGrant {
+                names: names(),
+                started_at: Timestamp::UNIX_EPOCH,
+                command: "{words}".to_owned(),
+            },
+        ]);
         findings.iter().map(step_text).collect()
     }
 

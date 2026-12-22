@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
+
 use crate::approval::{Effect, Finding, ScriptFile, UnreadableReason};
+use crate::cut_off_commands::CutOffCommand;
 use crate::gate::{Verdict, read_command};
 use crate::gate_environment::GateEnvironment;
 use crate::grant_use::GrantUse;
@@ -60,7 +63,7 @@ pub(crate) const REFUSED_SCRIPTS_UNREAD: &str = "Halter did not run this command
 files it runs could not be read to check them ({problem}).";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 13] = [
+pub(crate) const FINDING_PHRASES: [&str; 15] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -74,7 +77,14 @@ pub(crate) const FINDING_PHRASES: [&str; 13] = [
     "can't be read before it runs, because it is nested too deep",
     "can't be read before it runs, because a word or the text it runs is built only when it runs",
     "can't be read before it runs, because it hands words to a tool by another path",
+    "is word for word a command that held {names}, started at {time} and was cut off, so it may \
+     already have run",
+    "uses {names}, which another command held when it was cut off; that one started at {time} \
+     and may already have run (`{words}`)",
 ];
+
+/// The most characters of a cut-off command that a finding about another command quotes.
+const CUT_OFF_COMMAND_QUOTED: usize = 200;
 
 /// The session's settings and the policy the gate reads a shell command under.
 #[derive(Debug, Clone)]
@@ -100,13 +110,20 @@ pub(crate) enum GateStep {
 }
 
 impl CallGate {
-    /// What happens to `command`, whose call lists the grants in `listed`.
+    /// What happens to `command`, whose call lists the grants in `listed`, in a session where
+    /// the commands in `cut_off` were cut off while they held a credential.
     ///
     /// A name the session was not granted refuses the call before anything else. A granted
     /// name whose use setting is `ask` needs a decision. An unreadable command needs a decision
     /// only in the `outside` setting without the refuse setting: in `os` the sandbox holds it,
-    /// and the refuse setting would cost a benchmark task for a command nobody can judge.
-    pub(crate) fn check(&self, command: &str, listed: &[String]) -> GateStep {
+    /// and the refuse setting would cost a benchmark task for a command nobody can judge. A
+    /// command that repeats one in `cut_off` needs a decision whatever its grants' use settings.
+    pub(crate) fn check(
+        &self,
+        command: &str,
+        listed: &[String],
+        cut_off: &[CutOffCommand],
+    ) -> GateStep {
         if let Some(unknown) = listed.iter().find(|name| !self.grants.contains_key(*name)) {
             return GateStep::Refuse(REFUSED_UNKNOWN_GRANT.replace("{name}", unknown));
         }
@@ -136,12 +153,38 @@ impl CallGate {
                 unreadable_asks || !matches!(finding, Finding::Unreadable { .. })
             }),
         );
+        if let Some(repeated) = cut_off.iter().find(|earlier| earlier.command == command) {
+            asked.push(Finding::RepeatsCutOff {
+                held: repeated.grants.clone(),
+                started_at: repeated.started_at,
+            });
+        } else if !asked.is_empty() {
+            asked.extend(shared_with_cut_off(listed, cut_off));
+        }
         if asked.is_empty() {
             GateStep::Run
         } else {
             GateStep::Ask(asked)
         }
     }
+}
+
+/// The finding that a call listing `listed` asks for a credential one of `cut_off` held. When
+/// several did, it names the last one cut off.
+fn shared_with_cut_off(listed: &[String], cut_off: &[CutOffCommand]) -> Option<Finding> {
+    cut_off.iter().rev().find_map(|earlier| {
+        let held = earlier.grants.iter();
+        let names: Vec<String> = held.filter(|name| listed.contains(name)).cloned().collect();
+        (!names.is_empty()).then(|| Finding::SharesCutOffGrant {
+            names,
+            started_at: earlier.started_at,
+            command: earlier
+                .command
+                .chars()
+                .take(CUT_OFF_COMMAND_QUOTED)
+                .collect(),
+        })
+    })
 }
 
 /// The result of an allowed call whose script files `now` are not those the question showed,
@@ -187,8 +230,24 @@ fn finding_phrase(finding: &Finding) -> String {
         Finding::Unreadable { reason } => {
             return FINDING_PHRASES[unreadable_index(*reason)].to_owned();
         }
+        Finding::RepeatsCutOff { held, started_at } => {
+            return cut_off_phrase(13, held, *started_at);
+        }
+        Finding::SharesCutOffGrant {
+            names,
+            started_at,
+            command,
+        } => return cut_off_phrase(14, names, *started_at).replace("{words}", command),
     };
     FINDING_PHRASES[index].replace("{words}", &words.join(" "))
+}
+
+/// The phrase at `index` with the credentials and the start of a cut-off command filled in.
+fn cut_off_phrase(index: usize, names: &[String], started_at: Timestamp) -> String {
+    let time = started_at.strftime("%Y-%m-%d %H:%M UTC").to_string();
+    FINDING_PHRASES[index]
+        .replace("{names}", &names.join(" and "))
+        .replace("{time}", &time)
 }
 
 /// The step one finding names, as the reviewer is told it: the matched words and what they
@@ -209,6 +268,9 @@ pub fn step_text(finding: &Finding) -> String {
             "the whole command, which {}",
             FINDING_PHRASES[unreadable_index(*reason)]
         ),
+        Finding::RepeatsCutOff { .. } | Finding::SharesCutOffGrant { .. } => {
+            format!("the whole command, which {}", finding_phrase(finding))
+        }
     }
 }
 
@@ -268,19 +330,19 @@ mod tests {
     fn a_call_that_lists_an_ask_grant_needs_a_decision() {
         let gate = granted(&[("CI_TOKEN", GrantUse::Ask)]);
         assert_eq!(
-            gate.check("make release", &listed(&["CI_TOKEN", "CI_TOKEN"])),
+            gate.check("make release", &listed(&["CI_TOKEN", "CI_TOKEN"]), &[]),
             GateStep::Ask(vec![Finding::Grant {
                 name: "CI_TOKEN".to_owned()
             }])
         );
-        assert_eq!(gate.check("make release", &[]), GateStep::Run);
+        assert_eq!(gate.check("make release", &[], &[]), GateStep::Run);
     }
 
     #[test]
     fn a_free_grant_runs_with_no_question() {
         let gate = granted(&[("READ_TOKEN", GrantUse::Free)]);
         assert_eq!(
-            gate.check("make report", &listed(&["READ_TOKEN"])),
+            gate.check("make report", &listed(&["READ_TOKEN"]), &[]),
             GateStep::Run
         );
     }
@@ -289,7 +351,7 @@ mod tests {
     fn a_grant_question_comes_before_the_list_s_finding() {
         let gate = granted(&[("CLOUD_TOKEN", GrantUse::Ask)]);
         assert_eq!(
-            gate.check("terraform destroy", &listed(&["CLOUD_TOKEN"])),
+            gate.check("terraform destroy", &listed(&["CLOUD_TOKEN"]), &[]),
             GateStep::Ask(vec![
                 Finding::Grant {
                     name: "CLOUD_TOKEN".to_owned()
@@ -303,7 +365,7 @@ mod tests {
     fn a_call_that_lists_a_name_not_granted_is_refused() {
         let gate = granted(&[("CI_TOKEN", GrantUse::Free)]);
         assert_eq!(
-            gate.check("ls", &listed(&["CI_TOKEN", "OTHER_TOKEN"])),
+            gate.check("ls", &listed(&["CI_TOKEN", "OTHER_TOKEN"]), &[]),
             GateStep::Refuse(
                 "Halter did not run this command. Its call lists the credential OTHER_TOKEN, \
                  which the user did not grant to this session. Do not try another way to get \
@@ -321,9 +383,120 @@ mod tests {
             from: PathBuf::from("/home/me/.halter/policy.toml"),
         }];
         assert!(matches!(
-            gate.check("make release", &listed(&["CI_TOKEN"])),
+            gate.check("make release", &listed(&["CI_TOKEN"]), &[]),
             GateStep::Refuse(_)
         ));
+    }
+
+    /// `command`, cut off after it started 90 minutes into 1970 while it held `held`.
+    fn cut_off(command: &str, held: &[&str]) -> CutOffCommand {
+        CutOffCommand {
+            command: command.to_owned(),
+            grants: listed(held),
+            started_at: cut_off_start(),
+        }
+    }
+
+    fn cut_off_start() -> Timestamp {
+        Timestamp::from_second(5400).expect("a second in range")
+    }
+
+    fn repeats(held: &[&str]) -> Finding {
+        Finding::RepeatsCutOff {
+            held: listed(held),
+            started_at: cut_off_start(),
+        }
+    }
+
+    fn shares(names: &[&str], command: &str) -> Finding {
+        Finding::SharesCutOffGrant {
+            names: listed(names),
+            started_at: cut_off_start(),
+            command: command.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_repeat_of_a_cut_off_command_asks_though_its_credential_is_free() {
+        let gate = granted(&[("DEPLOY_TOKEN", GrantUse::Free)]);
+        let earlier = [cut_off("./deploy.sh", &["DEPLOY_TOKEN"])];
+        // It asks also when the repeat lists no credential, since the first one held it.
+        for now in [listed(&["DEPLOY_TOKEN"]), Vec::new()] {
+            assert_eq!(
+                gate.check("./deploy.sh", &now, &earlier),
+                GateStep::Ask(vec![repeats(&["DEPLOY_TOKEN"])])
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_differs_from_the_cut_off_one_runs_with_a_free_credential() {
+        let gate = granted(&[("DEPLOY_TOKEN", GrantUse::Free)]);
+        let earlier = [cut_off("./deploy.sh", &["DEPLOY_TOKEN"])];
+        assert_eq!(
+            gate.check("./deploy.sh ", &listed(&["DEPLOY_TOKEN"]), &earlier),
+            GateStep::Run
+        );
+    }
+
+    #[test]
+    fn a_question_about_a_credential_names_the_last_command_cut_off_with_it() {
+        let gate = granted(&[
+            ("CI_TOKEN", GrantUse::Free),
+            ("DEPLOY_TOKEN", GrantUse::Ask),
+            ("OTHER_TOKEN", GrantUse::Ask),
+        ]);
+        let long = format!("./deploy.sh {}", "é".repeat(300));
+        let earlier = [
+            cut_off("./first.sh", &["DEPLOY_TOKEN"]),
+            cut_off(&long, &["CI_TOKEN", "DEPLOY_TOKEN"]),
+            cut_off("./last.sh", &["ELSE_TOKEN"]),
+        ];
+        let grant = |name: &str| Finding::Grant {
+            name: name.to_owned(),
+        };
+        let quoted = format!("./deploy.sh {}", "é".repeat(188));
+        assert_eq!(
+            gate.check("./status.sh", &listed(&["DEPLOY_TOKEN"]), &earlier),
+            GateStep::Ask(vec![
+                grant("DEPLOY_TOKEN"),
+                shares(&["DEPLOY_TOKEN"], &quoted)
+            ])
+        );
+        assert_eq!(
+            gate.check("./status.sh", &listed(&["OTHER_TOKEN"]), &earlier),
+            GateStep::Ask(vec![grant("OTHER_TOKEN")])
+        );
+    }
+
+    #[test]
+    fn a_repeat_that_asks_for_another_reason_says_both_and_no_more() {
+        let gate = granted(&[("CLOUD_TOKEN", GrantUse::Free)]);
+        let earlier = [cut_off("terraform destroy", &["CLOUD_TOKEN"])];
+        assert_eq!(
+            gate.check("terraform destroy", &listed(&["CLOUD_TOKEN"]), &earlier),
+            GateStep::Ask(vec![teardown(), repeats(&["CLOUD_TOKEN"])])
+        );
+    }
+
+    #[test]
+    fn a_question_about_a_cut_off_command_says_what_held_what_and_when() {
+        let repeat = repeats(&["CI_TOKEN", "DEPLOY_TOKEN"]);
+        assert_eq!(
+            findings_text(std::slice::from_ref(&repeat)),
+            "is word for word a command that held CI_TOKEN and DEPLOY_TOKEN, started at \
+             1970-01-01 01:30 UTC and was cut off, so it may already have run"
+        );
+        let shared = shares(&["CI_TOKEN"], "echo {names} {time}");
+        assert_eq!(
+            findings_text(std::slice::from_ref(&shared)),
+            "uses CI_TOKEN, which another command held when it was cut off; that one started at \
+             1970-01-01 01:30 UTC and may already have run (`echo {names} {time}`)"
+        );
+        assert_eq!(
+            step_text(&repeat),
+            format!("the whole command, which {}", findings_text(&[repeat]))
+        );
     }
 
     fn teardown() -> Finding {
@@ -344,7 +517,7 @@ mod tests {
         ] {
             for sandbox in [SandboxSetting::Outside, SandboxSetting::Os] {
                 assert_eq!(
-                    gate(sandbox, when_asked).check("terraform destroy", &[]),
+                    gate(sandbox, when_asked).check("terraform destroy", &[], &[]),
                     GateStep::Ask(vec![teardown()]),
                     "{when_asked:?} {sandbox:?}"
                 );
@@ -358,19 +531,19 @@ mod tests {
             reason: UnreadableReason::RunsBuiltText,
         }]);
         assert_eq!(
-            gate(SandboxSetting::Outside, WhenAsked::Ask).check("eval \"$X\"", &[]),
+            gate(SandboxSetting::Outside, WhenAsked::Ask).check("eval \"$X\"", &[], &[]),
             unreadable
         );
         assert_eq!(
-            gate(SandboxSetting::Outside, WhenAsked::Allow).check("eval \"$X\"", &[]),
+            gate(SandboxSetting::Outside, WhenAsked::Allow).check("eval \"$X\"", &[], &[]),
             unreadable
         );
         assert_eq!(
-            gate(SandboxSetting::Outside, WhenAsked::Refuse).check("eval \"$X\"", &[]),
+            gate(SandboxSetting::Outside, WhenAsked::Refuse).check("eval \"$X\"", &[], &[]),
             GateStep::Run
         );
         assert_eq!(
-            gate(SandboxSetting::Os, WhenAsked::Ask).check("eval \"$X\"", &[]),
+            gate(SandboxSetting::Os, WhenAsked::Ask).check("eval \"$X\"", &[], &[]),
             GateStep::Run
         );
     }
@@ -390,7 +563,7 @@ mod tests {
                 from: PathBuf::from("/home/me/.halter/policy.toml"),
             }];
             assert_eq!(
-                gate.check("make deploy", &[]),
+                gate.check("make deploy", &[], &[]),
                 GateStep::Refuse(
                     "Halter did not run this command. It matches the user's rule to refuse \
                      `make deploy`, from /home/me/.halter/policy.toml. Do not try another way \
@@ -405,13 +578,16 @@ mod tests {
     #[test]
     fn the_environment_points_a_database_client_elsewhere() {
         let mut gate = gate(SandboxSetting::Outside, WhenAsked::Ask);
-        assert_eq!(gate.check("psql -c 'DROP TABLE t'", &[]), GateStep::Run);
+        assert_eq!(
+            gate.check("psql -c 'DROP TABLE t'", &[], &[]),
+            GateStep::Run
+        );
         gate.environment = GateEnvironment::new(BTreeMap::from([(
             "PGHOST".to_owned(),
             "db.example".to_owned(),
         )]));
         assert!(matches!(
-            gate.check("psql -c 'DROP TABLE t'", &[]),
+            gate.check("psql -c 'DROP TABLE t'", &[], &[]),
             GateStep::Ask(_)
         ));
     }
@@ -470,9 +646,17 @@ mod tests {
         ] {
             said.push(finding_phrase(&Finding::Unreadable { reason }));
         }
+        said.push(finding_phrase(&repeats(&["TOKEN"])));
+        said.push(finding_phrase(&shares(&["TOKEN"], "w")));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
-            .map(|phrase| phrase.replace("{name}", "TOKEN").replace("{words}", "w"))
+            .map(|phrase| {
+                phrase
+                    .replace("{name}", "TOKEN")
+                    .replace("{names}", "TOKEN")
+                    .replace("{time}", "1970-01-01 01:30 UTC")
+                    .replace("{words}", "w")
+            })
             .collect();
         assert_eq!(said, expected);
     }
