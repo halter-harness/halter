@@ -23,6 +23,7 @@ mod private_process;
 mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
+mod restore_entry;
 mod resume;
 mod review_verdicts;
 mod reviewer_choice;
@@ -128,6 +129,10 @@ enum Command {
     /// never does.
     #[command(hide = true)]
     EditEntry,
+    /// Put files back inside the session's sandbox, one step at a time. Halter starts this; a
+    /// person never does.
+    #[command(hide = true)]
+    RestoreEntry,
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -326,6 +331,10 @@ fn main() -> ExitCode {
     if let Some(Command::EditEntry) = &cli.command {
         return edit_entry::edit_entry();
     }
+    // So is the restore mode's.
+    if let Some(Command::RestoreEntry) = &cli.command {
+        return restore_entry::restore_entry();
+    }
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
@@ -348,6 +357,9 @@ fn main() -> ExitCode {
             ),
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
+            }
+            Some(Command::RestoreEntry) => {
+                Outcome::Bug("the restore mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
