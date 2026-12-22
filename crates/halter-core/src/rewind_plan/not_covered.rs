@@ -11,7 +11,7 @@ use crate::workspace_path::WorkspacePath;
 /// What the snapshot `then` or the snapshot `now` leaves out. Of the files over the size limit
 /// only those that changed in between, and none that is `told` of elsewhere. Those that found the
 /// store full, and those a note had no room to name, are counted.
-pub(super) fn not_tracked(
+pub(crate) fn not_tracked(
     then: &SnapshotNote,
     now: &SnapshotNote,
     told: &BTreeSet<&WorkspacePath>,

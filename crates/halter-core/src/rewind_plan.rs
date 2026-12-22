@@ -6,7 +6,7 @@
 //! what differs between two calls is someone else's.
 
 mod disk_history;
-mod not_covered;
+pub(crate) mod not_covered;
 pub mod other_calls;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
