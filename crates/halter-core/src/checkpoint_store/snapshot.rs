@@ -17,6 +17,7 @@ use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, sort_paths};
 use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
 use crate::checkpoint_store::store_git::{StoreGit, output_of};
+use crate::checkpoint_store::tidying::{cannot_pack, remove_half_packs};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 
@@ -57,6 +58,7 @@ pub fn take_snapshot(
 ) -> Result<String, CheckpointFailure> {
     let reference = session_reference(session)?;
     remove_leftovers(git.store_git().store())?;
+    remove_half_packs(git.store_git().store()).map_err(|error| cannot_pack(&error))?;
     let note = update_store(git, coverage, progress)?;
     let tree = write_tree(git.store_git())?;
     let message = serde_json::to_string(&note).map_err(|error| failure(&error.to_string()))?;

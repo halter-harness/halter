@@ -7,6 +7,7 @@ use std::thread;
 use crate::checkpoint_store::snapshot::failure;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use crate::checkpoint_store::sorting::ToStore;
+use crate::checkpoint_store::tidying::{cannot_pack, note_packing, remove_half_packs};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::workspace_path::WorkspacePath;
@@ -19,12 +20,36 @@ pub(crate) const FILES_AT_ONCE: usize = 5_000;
 /// this many in a few seconds.
 const BYTES_AT_ONCE: u64 = 128 * 1024 * 1024;
 
+/// From how many files on git stores a batch in one pack, and not each file in a file of its own.
+///
+/// Git waits for the disk once for each file it writes, which takes several milliseconds on a
+/// slow Mac. A small batch stays out of a pack, since a store with many packs is slow to read.
+const FILES_FOR_A_PACK: usize = 1_000;
+
+/// How git stores files, each in a file of its own.
+const STORE: &[&str] = &["update-index", "--add", "--remove", "--replace"];
+
+/// As [`STORE`], with every file larger than a byte written straight to one pack.
+///
+/// The links and the smallest files among them still get files of their own. Git is told to flush
+/// those one by one: when it gathers them for one flush, it loses the pack.
+const STORE_IN_A_PACK: &[&str] = &[
+    "-c",
+    "core.bigFileThreshold=1",
+    "-c",
+    "core.fsyncMethod=fsync",
+    "update-index",
+    "--add",
+    "--remove",
+    "--replace",
+];
+
 /// Takes `paths` out of the index. One that is not in it is no failure.
 pub(crate) fn drop_paths(
     git: &WorkspaceGit,
     paths: &[WorkspacePath],
 ) -> Result<(), CheckpointFailure> {
-    match update(git, &["--force-remove"], paths)? {
+    match update(git, &["update-index", "--force-remove"], paths)? {
         Updated::Done { .. } => Ok(()),
         Updated::Refused(path) => Err(failure(&format!("git cannot forget {path}"))),
     }
@@ -56,16 +81,29 @@ pub(crate) fn store_files(
         let batch = &files[done..done + next_batch(&files[done..])];
         done += batch.len();
         let mut paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
-        // Git stops at the first path it refuses and keeps nothing of the index, so the rest is
-        // sent again. What it has stored by then is found and not stored twice.
+        let store = git.store_git().store();
+        let mut in_a_pack = batch.len() >= FILES_FOR_A_PACK;
+        if in_a_pack {
+            // The packs of a large workspace are many, so the next tidying makes them one.
+            note_packing(store).map_err(|error| cannot_pack(&error))?;
+        }
         let passed_over = loop {
-            match update(git, &["--add", "--remove", "--replace"], &paths)? {
-                Updated::Done { passed_over } => break passed_over,
-                Updated::Refused(path) => {
+            let how = if in_a_pack { STORE_IN_A_PACK } else { STORE };
+            match update(git, how, &paths) {
+                Ok(Updated::Done { passed_over }) => break passed_over,
+                // Git stops at the first path it refuses and keeps nothing of the index, so the
+                // rest is sent again.
+                Ok(Updated::Refused(path)) => {
                     paths.retain(|other| *other != path);
                     refused.push(path);
                 }
+                // With a pack, git does not always say which file it failed at, as when one
+                // shrinks while it is read. Without one it does, and any other failure comes
+                // again.
+                Err(_) if in_a_pack => in_a_pack = false,
+                Err(failure) => return Err(failure),
             }
+            remove_half_packs(store).map_err(|error| cannot_pack(&error))?;
         };
         left_out.extend(passed_over.into_iter().map(|path| LeftOut {
             path,
@@ -106,7 +144,6 @@ fn update(
         .command()
         .and_then(|mut command| {
             command
-                .arg("update-index")
                 .args(how)
                 // The paths never stand on the command line, where they could be too long.
                 .args(["-z", "--stdin"])
@@ -189,6 +226,7 @@ fn is_refused(path: &WorkspacePath, said: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::fs::{self, File, Permissions};
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
@@ -280,6 +318,43 @@ mod tests {
         let index = index.unwrap();
         assert_eq!(index.files(), 2);
         assert_eq!((index.size(b"a"), index.size(b"z")), (Some(1), Some(1)));
+    }
+
+    #[test]
+    fn many_files_still_share_a_pack_when_git_refuses_one_of_them() {
+        let (root, git) = scratch("refused-many");
+        let (work, store) = (root.join("work"), root.join("store"));
+        fs::create_dir(work.join("real")).unwrap();
+        symlink("real", work.join("link")).unwrap();
+        let mut names: Vec<_> = (0..FILES_FOR_A_PACK).map(|n| format!("a{n}")).collect();
+        names.push("link/x".to_owned());
+        for name in &names {
+            fs::write(work.join(name), "alike").unwrap();
+        }
+        let files: Vec<_> = names
+            .iter()
+            .map(|name| ToStore {
+                path: WorkspacePath::new(name.as_str()).unwrap(),
+                mode: None,
+                bytes: 5,
+            })
+            .collect();
+        let left_out = store_files(&git, &files, &mut |_| ());
+        let index = IndexFile::read(&store);
+        let packs: Vec<_> = fs::read_dir(store.join("objects/pack"))
+            .unwrap()
+            .map(|file| file.unwrap().path().extension().map(OsStr::to_owned))
+            .collect();
+        fs::remove_dir_all(&root).unwrap();
+        let refused = LeftOut {
+            path: WorkspacePath::new("link/x").unwrap(),
+            reason: LeftOutReason::Unreadable,
+        };
+        assert_eq!(left_out, Ok(vec![refused]));
+        assert_eq!(index.unwrap().files(), FILES_FOR_A_PACK as u64);
+        // One pack, and nothing that the first try left.
+        let whole = packs.iter().flatten().filter(|end| *end == "pack").count();
+        assert_eq!((whole, packs.contains(&None)), (1, false), "{packs:?}");
     }
 
     #[test]

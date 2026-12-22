@@ -1,6 +1,7 @@
 //! Tests of dropping old sessions' snapshots, of packing the store and of telling what it holds.
 
 use std::fs::{self, File};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -65,9 +66,28 @@ impl Project {
         fs::write(self.root.join("work").join(name), contents).expect("the workspace is writable");
     }
 
+    /// Writes 1,000 files of almost the same contents, as many as share a pack.
+    fn write_many(&self) {
+        // Git stores an empty file and a link apart from the pack, before and after the others.
+        self.write("many-0", "");
+        let lines: Vec<_> = (0..200).map(|line| (line * line).to_string()).collect();
+        let same = lines.join("\n");
+        for number in 1..999 {
+            self.write(&format!("many-{number}"), &format!("{number}\n{same}"));
+        }
+        let link = self.root.join("work/many-link");
+        symlink("first", link).expect("the workspace is writable");
+    }
+
     fn snapshot(&self, session: &str, now: Timestamp) -> String {
-        let git = WorkspaceGit::new(self.store_git(), self.root.join("work"))
-            .expect("the ignore files are read");
+        self.snapshot_with(self.git.clone(), session, now)
+    }
+
+    fn snapshot_with(&self, git: PathBuf, session: &str, now: Timestamp) -> String {
+        let lock = File::create(self.store().join("lock")).expect("the store is writable");
+        let git = StoreGit::new(git, self.store(), lock);
+        let git =
+            WorkspaceGit::new(git, self.root.join("work")).expect("the ignore files are read");
         let coverage = Coverage {
             limits: SnapshotLimits::DEFAULT,
             hidden: Vec::new(),
@@ -165,6 +185,12 @@ impl Project {
             })
             .map(|file| file.expect("the folder can be read").path())
             .collect()
+    }
+
+    /// How many bytes the files in `objects` hold.
+    fn size(&self) -> u64 {
+        let size = |file: &PathBuf| fs::metadata(file).expect("the file is there").len();
+        self.objects().iter().map(size).sum()
     }
 
     fn packs(&self) -> usize {
@@ -326,6 +352,74 @@ fn a_store_is_packed_after_its_first_snapshot_and_then_only_with_many_loose_obje
     assert_eq!(project.packs(), 1);
     project.check(&first);
     project.check(&second);
+}
+
+#[test]
+fn many_files_stored_at_once_share_a_pack_until_the_next_tidying() {
+    let project = Project::new();
+    project.write("first", "1");
+    project.snapshot("s", day(0));
+    assert!(project.packs_now());
+
+    for number in 0..10 {
+        project.write(&format!("few-{number}"), &format!("few {number}"));
+    }
+    project.snapshot("s", day(0));
+    assert_eq!(project.packs(), 1);
+    assert!(!project.packs_now());
+
+    project.write_many();
+    let many = project.snapshot("s", day(0));
+    assert_eq!(project.packs(), 2);
+    project.check(&many);
+    let size = project.size();
+    assert!(project.packs_now());
+    assert_eq!(project.packs(), 1);
+    project.check(&many);
+    // The files differ in a few bytes only, which the tidying makes use of.
+    assert!(project.size() < size / 2, "{size} and {}", project.size());
+}
+
+#[test]
+fn many_files_that_cannot_share_a_pack_are_stored_apart() {
+    let project = Project::new();
+    for number in 0..1_000 {
+        project.write(&format!("many-{number}"), "alike, so git stores one");
+    }
+    // As when a file shrinks while it is read: git stops, and names it in words of its own.
+    let git = project.root.join("git");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *core.bigFileThreshold=1*)\n\
+         echo half > \"$GIT_DIR/objects/pack/tmp_pack_AbCdEf\"\n\
+         echo \"fatal: failed to read 9 bytes from 'many-1'\" >&2; exit 128;; esac\n\
+         exec '{}' \"$@\"\n",
+        project.git.display()
+    );
+    write_program(&git, &script);
+    let id = project.snapshot_with(git, "s", day(0));
+    project.check(&id);
+    assert_eq!(project.packs(), 0);
+    let half = project.store().join("objects/pack/tmp_pack_AbCdEf");
+    assert!(!half.exists());
+    assert_eq!(project.snapshot("s", day(0)), id);
+}
+
+#[test]
+fn a_half_written_pack_goes_with_the_next_snapshot_unless_it_is_being_written() {
+    let project = Project::new();
+    project.write("a", "1");
+    project.snapshot("s", day(0));
+    assert!(project.packs_now());
+    let half = project.store().join("objects/pack/tmp_pack_AbCdEf");
+    fs::write(&half, "half").unwrap();
+    let other = File::create(project.store().join("tidying.lock")).unwrap();
+    other.lock().unwrap();
+    project.check(&project.snapshot("s", day(0)));
+    assert!(half.exists());
+    other.unlock().unwrap();
+    project.check(&project.snapshot("s", day(0)));
+    assert!(!half.exists());
+    assert_eq!(project.packs(), 1);
 }
 
 #[test]
