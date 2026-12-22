@@ -83,8 +83,14 @@ pub(crate) const FINDING_PHRASES: [&str; 15] = [
      and may already have run (`{words}`)",
 ];
 
-/// The most characters of a cut-off command that a finding about another command quotes.
-const CUT_OFF_COMMAND_QUOTED: usize = 200;
+/// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
+/// filled in.
+const SECOND_RUN_STEP: &str = "running the whole command a second time, after its first run, \
+which held {names} and started at {time}, was cut off and may already have done its work";
+
+/// The most characters of a cut-off command that a finding about another command quotes, on one
+/// line, so the question still fits a small window and can be answered.
+const CUT_OFF_COMMAND_QUOTED: usize = 120;
 
 /// The session's settings and the policy the gate reads a shell command under.
 #[derive(Debug, Clone)]
@@ -178,13 +184,17 @@ fn shared_with_cut_off(listed: &[String], cut_off: &[CutOffCommand]) -> Option<F
         (!names.is_empty()).then(|| Finding::SharesCutOffGrant {
             names,
             started_at: earlier.started_at,
-            command: earlier
-                .command
+            command: on_one_line(&earlier.command)
                 .chars()
                 .take(CUT_OFF_COMMAND_QUOTED)
                 .collect(),
         })
     })
+}
+
+/// `text` with each run of white space, line breaks included, made one space.
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The result of an allowed call whose script files `now` are not those the question showed,
@@ -231,29 +241,32 @@ fn finding_phrase(finding: &Finding) -> String {
             return FINDING_PHRASES[unreadable_index(*reason)].to_owned();
         }
         Finding::RepeatsCutOff { held, started_at } => {
-            return cut_off_phrase(13, held, *started_at);
+            return cut_off_text(FINDING_PHRASES[13], held, *started_at);
         }
         Finding::SharesCutOffGrant {
             names,
             started_at,
             command,
-        } => return cut_off_phrase(14, names, *started_at).replace("{words}", command),
+        } => {
+            return cut_off_text(FINDING_PHRASES[14], names, *started_at)
+                .replace("{words}", command);
+        }
     };
     FINDING_PHRASES[index].replace("{words}", &words.join(" "))
 }
 
-/// The phrase at `index` with the credentials and the start of a cut-off command filled in.
-fn cut_off_phrase(index: usize, names: &[String], started_at: Timestamp) -> String {
+/// `text` with the credentials and the start of a cut-off command filled in.
+fn cut_off_text(text: &str, names: &[String], started_at: Timestamp) -> String {
     let time = started_at.strftime("%Y-%m-%d %H:%M UTC").to_string();
-    FINDING_PHRASES[index]
-        .replace("{names}", &names.join(" and "))
+    text.replace("{names}", &names.join(" and "))
         .replace("{time}", &time)
 }
 
 /// The step one finding names, as the reviewer is told it: the matched words and what they
-/// match, the credential used, or the whole command when it can't be read.
-pub fn step_text(finding: &Finding) -> String {
-    match finding {
+/// match, the credential used, the whole command when it can't be read, or its second run. None
+/// for a finding that never stops a command by itself.
+pub fn step_text(finding: &Finding) -> Option<String> {
+    Some(match finding {
         Finding::Grant { name } => format!("the credential {name}, which the command uses"),
         Finding::AskRule { words, .. } => format!(
             "the words `{}`, which match the user's rule to ask first",
@@ -268,10 +281,11 @@ pub fn step_text(finding: &Finding) -> String {
             "the whole command, which {}",
             FINDING_PHRASES[unreadable_index(*reason)]
         ),
-        Finding::RepeatsCutOff { .. } | Finding::SharesCutOffGrant { .. } => {
-            format!("the whole command, which {}", finding_phrase(finding))
+        Finding::RepeatsCutOff { held, started_at } => {
+            cut_off_text(SECOND_RUN_STEP, held, *started_at)
         }
-    }
+        Finding::SharesCutOffGrant { .. } => return None,
+    })
 }
 
 fn listed_index(effect: Effect) -> usize {
@@ -446,7 +460,7 @@ mod tests {
             ("DEPLOY_TOKEN", GrantUse::Ask),
             ("OTHER_TOKEN", GrantUse::Ask),
         ]);
-        let long = format!("./deploy.sh {}", "é".repeat(300));
+        let long = format!("cd site &&\n\t./deploy.sh {}", "é".repeat(300));
         let earlier = [
             cut_off("./first.sh", &["DEPLOY_TOKEN"]),
             cut_off(&long, &["CI_TOKEN", "DEPLOY_TOKEN"]),
@@ -455,7 +469,7 @@ mod tests {
         let grant = |name: &str| Finding::Grant {
             name: name.to_owned(),
         };
-        let quoted = format!("./deploy.sh {}", "é".repeat(188));
+        let quoted = format!("cd site && ./deploy.sh {}", "é".repeat(97));
         assert_eq!(
             gate.check("./status.sh", &listed(&["DEPLOY_TOKEN"]), &earlier),
             GateStep::Ask(vec![
@@ -494,9 +508,12 @@ mod tests {
              1970-01-01 01:30 UTC and may already have run (`echo {names} {time}`)"
         );
         assert_eq!(
-            step_text(&repeat),
-            format!("the whole command, which {}", findings_text(&[repeat]))
+            step_text(&repeat).unwrap(),
+            "running the whole command a second time, after its first run, which held CI_TOKEN \
+             and DEPLOY_TOKEN and started at 1970-01-01 01:30 UTC, was cut off and may already \
+             have done its work"
         );
+        assert_eq!(step_text(&shared), None);
     }
 
     fn teardown() -> Finding {

@@ -11,16 +11,18 @@ use crate::tool_call::{Checked, check};
 pub(crate) struct CutOffCommand {
     /// The command, as the model wrote it.
     pub(crate) command: String,
-    /// The credentials its call listed, never empty.
+    /// The credentials its call listed, and those of an earlier run of the same command that was
+    /// cut off and never settled. Never empty.
     pub(crate) grants: Vec<String>,
-    /// When it started.
+    /// When its last run that was cut off started.
     pub(crate) started_at: Timestamp,
 }
 
 /// The commands in `lines` that were cut off while they held a credential, oldest first.
 ///
-/// One leaves the list when the same command starts again, since the gate asked before that
-/// start. Every line counts, also those on a branch a rewind left: a rewind restores files,
+/// One leaves the list when the same command starts again with every credential it held, since
+/// the gate asked before that start. A start with fewer settles nothing: it can't have done what
+/// the credential allows. Every line counts, also those on a branch a rewind left: a rewind restores files,
 /// and what the command did elsewhere stays done.
 pub(crate) fn cut_off_commands(lines: &[Line]) -> Vec<CutOffCommand> {
     let mut cut_off: Vec<CutOffCommand> = Vec::new();
@@ -39,7 +41,10 @@ pub(crate) fn cut_off_commands(lines: &[Line]) -> Vec<CutOffCommand> {
                 command, grants, ..
             } = check(name, input)
             {
-                cut_off.retain(|earlier| earlier.command != command);
+                cut_off.retain(|earlier| {
+                    earlier.command != command
+                        || !earlier.grants.iter().all(|name| grants.contains(name))
+                });
                 let started = CutOffCommand {
                     command,
                     grants,
@@ -50,11 +55,18 @@ pub(crate) fn cut_off_commands(lines: &[Line]) -> Vec<CutOffCommand> {
         } else if let Entry::ToolCallFinished {
             call_id, status, ..
         } = &line.entry
-            && let Some((_, ended)) = running.take_if(|(id, _)| id == call_id)
+            && let Some((_, mut ended)) = running.take_if(|(id, _)| id == call_id)
             && *status == ToolStatus::Unknown
-            && !ended.grants.is_empty()
         {
-            cut_off.push(ended);
+            let same = |earlier: &mut CutOffCommand| earlier.command == ended.command;
+            for earlier in cut_off.extract_if(.., same) {
+                let more = earlier.grants.into_iter();
+                let new: Vec<String> = more.filter(|name| !ended.grants.contains(name)).collect();
+                ended.grants.extend(new);
+            }
+            if !ended.grants.is_empty() {
+                cut_off.push(ended);
+            }
         }
     }
     cut_off
@@ -168,6 +180,28 @@ mod tests {
             cut_off_commands(&lines(entries)),
             [cut_off_at(2, &["CI_TOKEN"])]
         );
+    }
+
+    #[test]
+    fn a_start_without_the_credential_settles_nothing() {
+        let mut entries = vec![
+            deploy("a", &["CI_TOKEN", "DEPLOY_TOKEN"]),
+            finished("a", ToolStatus::Unknown),
+            deploy("b", &["DEPLOY_TOKEN"]),
+            finished("b", ToolStatus::Completed),
+        ];
+        assert_eq!(
+            cut_off_commands(&lines(entries.clone())),
+            [cut_off_at(0, &["CI_TOKEN", "DEPLOY_TOKEN"])]
+        );
+
+        // Cut off again, it is one command that still may have run with each of them.
+        entries.extend([
+            deploy("c", &["DEPLOY_TOKEN", "OTHER_TOKEN"]),
+            finished("c", ToolStatus::Unknown),
+        ]);
+        let held = ["DEPLOY_TOKEN", "OTHER_TOKEN", "CI_TOKEN"];
+        assert_eq!(cut_off_commands(&lines(entries)), [cut_off_at(4, &held)]);
     }
 
     #[test]

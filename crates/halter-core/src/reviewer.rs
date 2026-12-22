@@ -251,12 +251,16 @@ fn request_from(
             "Why Halter stopped it:".to_owned(),
             quoted(&format!("It {}.", findings_text(facts.findings))),
         ]),
-        RequestForm::StepNamed => rows.extend(facts.findings.iter().map(|finding| {
-            format!(
-                "The step that stopped it: {}",
-                quoted(&format!("{}.", step_text(finding)))
-            )
-        })),
+        RequestForm::StepNamed => {
+            rows.extend(facts.findings.iter().map(|finding| {
+                if let Some(step) = step_text(finding) {
+                    format!("The step that stopped it: {}", quoted(&format!("{step}.")))
+                } else {
+                    let known = findings_text(std::slice::from_ref(finding));
+                    format!("Halter also knows: {}", quoted(&format!("It {known}.")))
+                }
+            }));
+        }
     }
     rows.extend([
         match facts.allowed_hosts {
@@ -451,6 +455,9 @@ pub(crate) fn no_answer(reason: NoAnswerReason) -> ReviewAnswer {
 /// whose quotes are each found in the user's words in `lines`. An allow with no quote, or with
 /// a quote that is not found, is no answer for `quote_not_found`. Anything else, a tool call
 /// included, is no answer.
+///
+/// For a repeat of a cut-off command only what the user wrote once the session went on after the
+/// cut counts: words that asked for the first run don't ask for a second.
 pub(crate) fn quoted_answer(
     reply: &ModelReply,
     lines: &[Line],
@@ -459,11 +466,29 @@ pub(crate) fn quoted_answer(
     match reply_text(reply) {
         Some(text) => taken(check_quotes(
             &quoted_reply(&text),
-            &users_words(lines),
+            &words_after(lines, last_cut(lines, findings)),
             findings,
         )),
         None => (no_answer(NoAnswerReason::NotAnAnswer), Vec::new()),
     }
+}
+
+/// The position in the record of the line after which the user's words can ask for the second run
+/// one of `findings` is about: the first `session_resumed` line since the cut-off run started, or
+/// the record's end when there is none. None when no finding is about a second run.
+fn last_cut(lines: &[Line], findings: &[Finding]) -> Option<u64> {
+    let started = findings.iter().find_map(|finding| match finding {
+        Finding::RepeatsCutOff { started_at, .. } => Some(*started_at),
+        Finding::Grant { .. }
+        | Finding::AskRule { .. }
+        | Finding::Listed { .. }
+        | Finding::Unreadable { .. }
+        | Finding::SharesCutOffGrant { .. } => None,
+    })?;
+    let resumed = lines
+        .iter()
+        .find(|line| line.ts >= started && matches!(line.entry, Entry::SessionResumed { .. }));
+    resumed.or(lines.last()).map(|line| line.seq)
 }
 
 /// The answer a session takes from a checked reply, with the quotes behind an allow.
@@ -507,8 +532,15 @@ pub(crate) fn reviewer_retired(lines: &[Line]) -> bool {
 /// The user's prompts and the messages they sent while a prompt ran, oldest first. What they
 /// asked on a branch they rewound away from is taken back, so it is left out.
 fn users_words(lines: &[Line]) -> Vec<&str> {
+    words_after(lines, None)
+}
+
+/// The user's words in `lines` as [`users_words`] gives them, those after position `after` only
+/// when it is given.
+fn words_after(lines: &[Line], after: Option<u64>) -> Vec<&str> {
     active_path(lines)
         .into_iter()
+        .filter(|line| after.is_none_or(|after| line.seq > after))
         .filter_map(|line| {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
@@ -552,6 +584,8 @@ fn denied_commands(lines: &[Line]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::approval::NoAnswerReason;
+    use crate::limits::Limits;
+    use crate::manifest::BuildInfo;
     use crate::model::{Provider, ProviderContent, StopReason, Usage};
 
     fn line(seq: u64, entry: Entry) -> Line {
@@ -780,6 +814,96 @@ mod tests {
         assert_eq!(
             quoted_answer(&with_a_call, &lines, &findings),
             (NOT_AN_ANSWER, Vec::new())
+        );
+    }
+
+    /// A deploy the user asked for, cut off, and a resume of its session, with `later` said after.
+    fn deploy_cut_off(later: Option<&str>) -> Vec<Line> {
+        let mut entries = vec![
+            said(1, "deploy the site to production"),
+            asked_to_run("call_1", "./deploy.sh"),
+            Entry::UserMessage {
+                prompt: 1,
+                text: "and deploy it once more please".to_owned(),
+            },
+            Entry::SessionResumed {
+                halter: BuildInfo {
+                    version: "0.0.0".to_owned(),
+                    commit: "unknown".to_owned(),
+                    dirty: false,
+                },
+                bytes_cut: 0,
+                calls_in_doubt: vec!["call_1".to_owned()],
+                limits: Limits {
+                    max_turns: 10,
+                    max_seconds: 60,
+                    max_cost_usd: None,
+                },
+                boundary: None,
+                checkpoints: None,
+            },
+        ];
+        entries.extend(later.map(|text| said(2, text)));
+        entries
+            .into_iter()
+            .zip(0..)
+            .map(|(entry, seq)| line(seq, entry))
+            .collect()
+    }
+
+    #[test]
+    fn only_words_written_after_the_cut_ask_for_a_second_run() {
+        let repeats = [Finding::RepeatsCutOff {
+            held: vec!["DEPLOY_TOKEN".to_owned()],
+            started_at: "2027-01-10T09:00:00Z".parse().expect("the time is valid"),
+        }];
+        let answer = |lines: &[Line], findings: &[Finding], quote: &str| {
+            let reply = text_reply(&format!("allow\nquote: {quote}"));
+            quoted_answer(&reply, lines, findings).0
+        };
+        let not_found = no_answer(NoAnswerReason::QuoteNotFound);
+        let first = "deploy the site to production";
+        let during = "deploy it once more";
+        let after = "deploy the site again";
+
+        let lines = deploy_cut_off(Some(after));
+        assert_eq!(answer(&lines, &repeats, first), not_found);
+        assert_eq!(answer(&lines, &repeats, during), not_found);
+        assert_eq!(answer(&lines, &repeats, after), ReviewAnswer::Allow);
+        assert_eq!(answer(&lines, &[], first), ReviewAnswer::Allow);
+
+        let never_resumed = &deploy_cut_off(None)[..3];
+        assert_eq!(answer(never_resumed, &repeats, during), not_found);
+    }
+
+    #[test]
+    fn a_finding_that_stops_nothing_is_told_as_a_fact_and_not_as_a_step() {
+        let started_at = "2027-01-10T09:00:00Z".parse().expect("the time is valid");
+        let findings = [
+            Finding::Grant {
+                name: "DEPLOY_TOKEN".to_owned(),
+            },
+            Finding::SharesCutOffGrant {
+                names: vec!["DEPLOY_TOKEN".to_owned()],
+                started_at,
+                command: "./deploy.sh".to_owned(),
+            },
+        ];
+        let facts = ReviewFacts {
+            command: "./status.sh",
+            folder: "/home/example/site",
+            findings: &findings,
+            allowed_hosts: None,
+            script_files: &[],
+        };
+        let request = review_request(&profile(), &[], &facts);
+        let [Message::User { text }] = request.messages.as_slice() else {
+            panic!("a review is one user message");
+        };
+        assert_eq!(text.matches("The step that stopped it: ").count(), 1);
+        assert!(
+            text.contains("Halter also knows: \"It uses DEPLOY_TOKEN, which another command held"),
+            "{text}"
         );
     }
 

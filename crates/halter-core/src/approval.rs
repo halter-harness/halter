@@ -83,7 +83,7 @@ pub enum Finding {
         #[serde(with = "crate::event::millisecond_time")]
         #[schemars(with = "String", extend("format" = "date-time"))]
         started_at: Timestamp,
-        /// The first 200 characters of the cut-off command.
+        /// The start of the cut-off command on one line, 120 characters at most.
         command: String,
     },
 }

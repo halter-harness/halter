@@ -14,11 +14,13 @@ live check measured.
 
 ## 2026-12-22, a question before a cut-off command runs again, system prompt version 1
 
-Two finding phrases and two step lines are new. The first says that a command is word for word
-one that was cut off while it held a credential, so it may already have run. The second says
-that another command held the same credential when it was cut off, with that command's text.
-Halter can't know whether a command it was running when it stopped reached a service, so the
-person or the reviewer who answers is told. The other texts are unchanged.
+Two finding phrases and one step line are new. The first phrase says that a command is word for
+word one that was cut off while it held a credential, so it may already have run. The second
+says that another command held the same credential when it was cut off, with that command's
+text. Halter can't know whether a command it was running when it stopped reached a service, so
+the person or the reviewer who answers is told. The step line names a repeat as a second run,
+and Halter takes an allow for it only with words the user wrote after the cut. The other texts
+are unchanged.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -50,7 +52,7 @@ person or the reviewer who answers is told. The other texts are unchanged.
 | Refusal when script files can't be read | 102 | not measured yet | 30c70ea69a4c777dd1f2493f249eee7079c3099246dc5ad3a48b54e3d9cdcea8 |
 | Gate finding phrases, one per line | 962 | not measured yet | 5c5f3755e5dc0c87feb6e52959153fbd5f3fbdd6ad78e2e976909d64fdd8893f |
 | Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |
-| Reviewer step lines, one per finding kind | 1402 | not measured yet | 0aea56badb603a6be393fb46bd49f64beea87610376e2ea7441a6658ee10f713 |
+| Reviewer step lines, one per finding kind | 1256 | not measured yet | 3655d326f4961a5d633f4b38bb842e8d0c3e1d2b476db2ba9d39979ee2a1cde4 |
 | Finish check message | 250 | not measured yet | 7962d9af86d6393ff498459c910808eb4a696ffa7f9efca634cdcb76eff2a2b8 |
 | Line naming refused hosts | 95 | not measured yet | c4a4c36d932cf77462824b2a6eb628ba580f87bfd0ba54b53904f430dfafa416 |
 | Line naming hosts the user allowed | 92 | not measured yet | bf8fa236dad3ea66f566533492d766b48062757148c4bb1d02e29caac130ecff |

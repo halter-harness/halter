@@ -2592,6 +2592,21 @@ mod tests {
 
     /// A running prompt whose shell call `command` the gate stopped.
     fn questioned(command: &str) -> State {
+        let findings = json!([
+            {"finding": "listed", "effect": "infrastructure_teardown", "words": ["terraform", "destroy"]},
+            {"finding": "grant", "name": "CLOUD_TOKEN"}
+        ]);
+        let script = json!({"path": "deploy.sh", "size": 412, "sha256": "9".repeat(64), "changed_in_session": true});
+        asked_for(command, &findings, &json!([script]))
+    }
+
+    /// A session waiting on the gate's question about `command`, with these `findings` and
+    /// `script_files`.
+    fn asked_for(
+        command: &str,
+        findings: &serde_json::Value,
+        script_files: &serde_json::Value,
+    ) -> State {
         let mut state = waiting();
         state.take_event(reply_with_calls(
             3,
@@ -2608,11 +2623,8 @@ mod tests {
                 "input_sha256": "a".repeat(64),
                 "question": {
                     "kind": "command",
-                    "findings": [
-                        {"finding": "listed", "effect": "infrastructure_teardown", "words": ["terraform", "destroy"]},
-                        {"finding": "grant", "name": "CLOUD_TOKEN"}
-                    ],
-                    "script_files": [{"path": "deploy.sh", "size": 412, "sha256": "9".repeat(64), "changed_in_session": true}]
+                    "findings": findings,
+                    "script_files": script_files
                 }
             }),
         ));
@@ -2928,6 +2940,23 @@ mod tests {
             "{screen}"
         );
         assert!(screen.contains("It runs deploy.sh"), "{screen}");
+    }
+
+    #[test]
+    fn a_question_that_quotes_a_cut_off_command_can_be_answered_in_a_small_window() {
+        let finding = json!({
+            "finding": "shares_cut_off_grant",
+            "names": ["DEPLOY_TOKEN"],
+            "started_at": "2026-03-04T14:02:00.000Z",
+            "command": "x".repeat(120),
+        });
+        let findings = json!([{"finding": "grant", "name": "DEPLOY_TOKEN"}, finding]);
+        let mut state = asked_for("./status.sh", &findings, &json!([]));
+
+        let screen = text(&drawn(&mut state, 80, 24, "00:30.000"));
+
+        assert!(state.question.as_ref().unwrap().seen_all, "{screen}");
+        assert!(screen.contains("y run it once"), "{screen}");
     }
 
     #[test]

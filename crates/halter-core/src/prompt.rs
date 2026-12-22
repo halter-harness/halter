@@ -227,19 +227,11 @@ mod tests {
             ]
             .map(|reason| Finding::Unreadable { reason }),
         );
-        let names = || vec!["{name}".to_owned()];
-        findings.extend([
-            Finding::RepeatsCutOff {
-                held: names(),
-                started_at: Timestamp::UNIX_EPOCH,
-            },
-            Finding::SharesCutOffGrant {
-                names: names(),
-                started_at: Timestamp::UNIX_EPOCH,
-                command: "{words}".to_owned(),
-            },
-        ]);
-        findings.iter().map(step_text).collect()
+        findings.push(Finding::RepeatsCutOff {
+            held: vec!["{name}".to_owned()],
+            started_at: Timestamp::UNIX_EPOCH,
+        });
+        findings.iter().filter_map(step_text).collect()
     }
 
     /// The results of refused calls, as `fixed_texts` lists them.
