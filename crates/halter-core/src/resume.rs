@@ -25,7 +25,7 @@ use crate::reviewer::Reviewer;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, StartingCall,
+    Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
     boundary_with_sandbox, checks_finish, end_after, gate_environment, granted_uses, hidden_keys,
     os_sandbox, review_setup, spawn, spawn_open, workspace_folder,
 };
@@ -277,24 +277,28 @@ fn take_over<C: Clock, M, T>(
         ),
         grants: granted_uses(sandbox.as_ref()),
     };
-    let checkpoints =
-        (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then_some(setup.checkpoints);
+    let (checkpoints, recorded_checkpoints) =
+        if manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS {
+            let recorded = setup.checkpoints.recorded();
+            (setup.checkpoints, Some(recorded))
+        } else {
+            (setup.checkpoints.for_an_older_record(), None)
+        };
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
-        checkpoints: checkpoints.as_ref().map(CheckpointSetup::recorded),
+        checkpoints: recorded_checkpoints,
     };
     let started = reopened
         .lines
         .first()
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
-    let checkpoint_store = checkpoints.and_then(CheckpointSetup::into_store);
     let parts = Parts {
         started,
-        checkpoint_store,
+        checkpoints,
         record: reopened.record,
         lines: reopened.lines,
         id: manifest.session_id,
@@ -343,7 +347,7 @@ fn answer_open_question(
                 asked,
             )),
             Asked::Nothing
-            | Asked::Allowed { .. }
+            | Asked::Allowed(_)
             | Asked::Refused { .. }
             | Asked::AnsweredOnResume { .. } => None,
         });
@@ -703,9 +707,7 @@ fn pair_calls(
                 before_sha256,
                 after_sha256,
                 ..
-            }) if *call_id == call.id
-                && matches!(asked, Asked::Nothing | Asked::Allowed { .. }) =>
-            {
+            }) if *call_id == call.id && matches!(asked, Asked::Nothing | Asked::Allowed(_)) => {
                 // A question about the hosts the command reached changes nothing about whether
                 // the command ran.
                 let hosts = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
@@ -719,7 +721,7 @@ fn pair_calls(
                             hosts_asked_at: match hosts {
                                 Asked::Open { asked_at, .. } => Some(asked_at),
                                 Asked::Nothing
-                                | Asked::Allowed { .. }
+                                | Asked::Allowed(_)
                                 | Asked::Refused { .. }
                                 | Asked::AnsweredOnResume { .. } => None,
                             },
@@ -791,7 +793,10 @@ fn take_approval<'a>(
             decided_by,
             ..
         }) if ours(call_id) => match decision {
-            Decision::Allowed => Asked::Allowed { script_files },
+            Decision::Allowed => Asked::Allowed(Shown {
+                findings,
+                script_files,
+            }),
             Decision::Refused => Asked::Refused {
                 findings,
                 decided_by: *decided_by,
@@ -1861,9 +1866,10 @@ mod tests {
         assert_eq!(not_started[0].call.id, "call_3");
         assert_eq!(
             not_started[0].asked,
-            Asked::Allowed {
+            Asked::Allowed(Shown {
+                findings: call_3_findings(),
                 script_files: call_3_script_files()
-            }
+            })
         );
 
         let step = next_step(&boundary_record_through(15), None).unwrap();
