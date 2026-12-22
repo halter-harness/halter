@@ -291,10 +291,9 @@ fn take_over<C: Clock, M, T>(
         .lines
         .first()
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
-    let checkpoint_store = checkpoints.and_then(CheckpointSetup::into_store);
     let parts = Parts {
         started,
-        checkpoint_store,
+        checkpoints,
         record: reopened.record,
         lines: reopened.lines,
         id: manifest.session_id,
