@@ -88,9 +88,9 @@ pub(crate) const FINDING_PHRASES: [&str; 15] = [
 const SECOND_RUN_STEP: &str = "running the whole command a second time, after its first run, \
 which held {names} and started at {time}, was cut off and may already have done its work";
 
-/// The most characters of a cut-off command that a finding about another command quotes, on one
-/// line, so the question still fits a small window and can be answered.
-const CUT_OFF_COMMAND_QUOTED: usize = 120;
+/// The most columns of a cut-off command that a finding about another command quotes, so the
+/// question still fits a small window and can be answered.
+const CUT_OFF_COLUMNS_QUOTED: usize = 60;
 
 /// The session's settings and the policy the gate reads a shell command under.
 #[derive(Debug, Clone)]
@@ -189,13 +189,27 @@ fn shared_with_cut_off(listed: &[String], cut_off: &[CutOffCommand]) -> Option<F
     })
 }
 
+/// The most columns `character` takes on a screen: two for a wide one, and as many as its escape
+/// has for one that is shown escaped.
+fn columns_at_most(character: char) -> usize {
+    let wide = if character.is_ascii() { 1 } else { 2 };
+    character.escape_debug().count().max(wide)
+}
+
 /// The start of `command` for a question about another one: on one line, with `…` in place of
 /// what is left out. A backtick becomes an apostrophe, so the command can't end the quotation
 /// and go on in Halter's own voice.
 fn quoted_start(command: &str) -> String {
     let words: Vec<&str> = command.split_whitespace().collect();
     let line = words.join(" ").replace('`', "'");
-    let mut start: String = line.chars().take(CUT_OFF_COMMAND_QUOTED).collect();
+    let mut columns = 0;
+    let mut start: String = line
+        .chars()
+        .take_while(|character| {
+            columns += columns_at_most(*character);
+            columns <= CUT_OFF_COLUMNS_QUOTED
+        })
+        .collect();
     if start.len() < line.len() {
         start.push('…');
     }
@@ -474,7 +488,8 @@ mod tests {
         let grant = |name: &str| Finding::Grant {
             name: name.to_owned(),
         };
-        let quoted = format!("cd 'site' && ./deploy.sh {}…", "é".repeat(95));
+        // Each quotation mark and each letter outside ASCII counts for two columns.
+        let quoted = format!("cd 'site' && ./deploy.sh {}…", "é".repeat(16));
         assert_eq!(
             gate.check("./status.sh", &listed(&["DEPLOY_TOKEN"]), &earlier),
             GateStep::Ask(vec![
@@ -497,6 +512,18 @@ mod tests {
                 shares(&["CI_TOKEN"], "./last.sh")
             ])
         );
+    }
+
+    #[test]
+    fn a_quoted_command_is_cut_by_the_columns_it_takes_on_a_screen() {
+        for (command, quoted) in [
+            ("x".repeat(60), "x".repeat(60)),
+            ("x".repeat(61), format!("{}…", "x".repeat(60))),
+            ("字".repeat(31), format!("{}…", "字".repeat(30))),
+            ("\u{1b}".repeat(11), format!("{}…", "\u{1b}".repeat(10))),
+        ] {
+            assert_eq!(quoted_start(&command), quoted);
+        }
     }
 
     #[test]

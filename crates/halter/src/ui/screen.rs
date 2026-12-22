@@ -2977,19 +2977,27 @@ mod tests {
 
     #[test]
     fn a_question_that_quotes_a_cut_off_command_can_be_answered_in_a_small_window() {
-        let finding = json!({
-            "finding": "shares_cut_off_grant",
-            "names": ["DEPLOY_TOKEN"],
-            "started_at": "2026-03-04T14:02:00.000Z",
-            "command": "x".repeat(120),
-        });
-        let findings = json!([{"finding": "grant", "name": "DEPLOY_TOKEN"}, finding]);
-        let mut state = asked_for("./status.sh", &findings, &json!([]));
+        // The most the gate quotes: 60 columns, plain, wide or escaped.
+        for command in ["x".repeat(60), "字".repeat(30), "\u{1b}".repeat(10)] {
+            let finding = json!({
+                "finding": "shares_cut_off_grant",
+                "names": ["DEPLOY_TOKEN"],
+                "started_at": "2026-03-04T14:02:00.000Z",
+                "command": format!("{command}…"),
+            });
+            let findings = json!([{"finding": "grant", "name": "DEPLOY_TOKEN"}, finding]);
+            let mut state = asked_for("./status.sh", &findings, &json!([]));
+            state.question.as_mut().unwrap().reach = "In the sandbox it can write \
+                /home/dev/code/site, /tmp/halter-3f9c2a and /home/dev/.cache/halter/site and \
+                reach registry.npmjs.org, api.example.com, uploads.example.com and this \
+                machine's own ports."
+                .to_owned();
 
-        let screen = text(&drawn(&mut state, 80, 24, "00:30.000"));
+            let screen = text(&drawn(&mut state, 80, 24, "00:30.000"));
 
-        assert!(state.question.as_ref().unwrap().seen_all, "{screen}");
-        assert!(screen.contains("y run it once"), "{screen}");
+            assert!(state.question.as_ref().unwrap().seen_all, "{screen}");
+            assert!(screen.contains("y run it once"), "{screen}");
+        }
     }
 
     #[test]
