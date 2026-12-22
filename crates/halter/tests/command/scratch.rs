@@ -244,21 +244,9 @@ pub(crate) fn finish(mut child: Child) -> Output {
     drop(child.stdin.take());
     let pid = Pid::from_raw(child.id().cast_signed());
     let (sender, receiver) = mpsc::channel();
-    let start = std::time::Instant::now();
     thread::spawn(move || sender.send(child.wait_with_output()));
     if let Ok(output) = receiver.recv_timeout(Duration::from_secs(3)) {
-        let line = format!("TIME {:.3}\n", start.elapsed().as_secs_f32());
-        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
         return output.unwrap();
-    }
-    let said = Command::new("sh")
-        .args(["-c", "ps -axo pid,ppid,pgid,stat,etime,time,command | grep -v 'System/' | tail -60; sample $0 1 2>&1 | head -150"])
-        .arg(pid.to_string())
-        .output()
-        .unwrap();
-    println!("{}", String::from_utf8_lossy(&said.stdout));
-    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(20)) {
-        println!("ended after {:?}: {:?}", start.elapsed(), output);
     }
     // It may have ended just now, so a failed kill is no surprise.
     let _ = kill(pid, Signal::SIGKILL);

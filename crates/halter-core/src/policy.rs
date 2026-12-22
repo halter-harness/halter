@@ -56,6 +56,8 @@ pub struct Policy {
     pub when_asked: Option<WhenAsked>,
     /// The reviewer the user's file names, if any.
     pub review: Option<ReviewSettings>,
+    /// What the user's file says about checkpoints of the workspace.
+    pub checkpoints: CheckpointSettings,
     /// The hosts commands may reach, as written: the file's own and those of each project table
     /// that applies.
     pub allowed_hosts: Vec<String>,
@@ -86,6 +88,31 @@ pub struct ReviewSettings {
     pub profile: PathBuf,
     /// Whether the files a questioned command runs are sent to the reviewer with it.
     pub send_files: bool,
+}
+
+/// Whether Halter takes checkpoints of the workspace, and what it keeps of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointSettings {
+    /// Whether checkpoints are taken at all.
+    pub enabled: bool,
+    /// The largest file a checkpoint holds, in mebibytes.
+    pub max_file_mb: u32,
+    /// How many days a session's checkpoints are kept after its last one.
+    pub keep_days: u32,
+    /// Whether a checkpoint holds the small files that the workspace's ignore rules name, such
+    /// as `.env`.
+    pub ignored_files: bool,
+}
+
+impl Default for CheckpointSettings {
+    fn default() -> CheckpointSettings {
+        CheckpointSettings {
+            enabled: true,
+            max_file_mb: 10,
+            keep_days: 30,
+            ignored_files: true,
+        }
+    }
 }
 
 /// A policy file that was read, and the SHA-256 of its bytes in lowercase hex.
@@ -168,6 +195,8 @@ struct UserFile {
     when_asked: Option<WhenAsked>,
     review: Option<ReviewTable>,
     #[serde(default)]
+    checkpoints: CheckpointsTable,
+    #[serde(default)]
     network: NetworkTable,
     #[serde(default)]
     environment: EnvironmentTable,
@@ -190,6 +219,15 @@ struct ReviewTable {
 /// Script files go to the reviewer unless the user's file says not to.
 fn sends_files() -> bool {
     true
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointsTable {
+    enabled: Option<bool>,
+    max_file_mb: Option<u32>,
+    keep_days: Option<u32>,
+    ignored_files: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -412,6 +450,8 @@ fn apply_user_file(
         ));
     }
     policy.when_asked = file.when_asked;
+    policy.checkpoints =
+        checkpoint_settings(&file.checkpoints).map_err(|(key, problem)| bad(key, problem))?;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")
         .map_err(|(key, problem)| bad(&key, problem))?;
     policy.allowed_hosts = file.network.allowed_hosts;
@@ -481,6 +521,27 @@ fn apply_user_file(
         });
     }
     add_rules(file.rules, path, &mut policy.rules)
+}
+
+/// The settings a `[checkpoints]` table gives, with Halter's own for each key it leaves out. Fails
+/// with the key and what is wrong with its value.
+fn checkpoint_settings(
+    table: &CheckpointsTable,
+) -> Result<CheckpointSettings, (&'static str, String)> {
+    let at_least_1 = "it must be at least 1; to take no checkpoints, set enabled = false";
+    if table.max_file_mb == Some(0) {
+        return Err(("checkpoints.max_file_mb", at_least_1.to_owned()));
+    }
+    if table.keep_days == Some(0) {
+        return Err(("checkpoints.keep_days", at_least_1.to_owned()));
+    }
+    let own = CheckpointSettings::default();
+    Ok(CheckpointSettings {
+        enabled: table.enabled.unwrap_or(own.enabled),
+        max_file_mb: table.max_file_mb.unwrap_or(own.max_file_mb),
+        keep_days: table.keep_days.unwrap_or(own.keep_days),
+        ignored_files: table.ignored_files.unwrap_or(own.ignored_files),
+    })
 }
 
 /// Whether `profile` lies outside the workspace and each of `writable`, once links are followed

@@ -7,8 +7,10 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Child, Output, Stdio};
 use std::thread;
 
+use crate::checkpoints_off::{off, recorded};
 use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish, output};
+use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -1008,6 +1010,36 @@ fn a_session_picked_from_the_list_opens_as_it_was_and_takes_its_next_prompt() {
             .body
             .to_string()
             .contains("fix the dates")
+    );
+}
+
+#[test]
+fn a_session_opened_and_opened_again_with_checkpoints_switched_off_says_so() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with(
+        &scratch,
+        &["--profile", profile.to_str().unwrap(), "--no-checkpoints"],
+    );
+    halter.written.wait_for("Say what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id, "--no-checkpoints"]);
+    halter.written.wait_for("The dates are fixed.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(
+        recorded(&scratch),
+        [
+            Some(off(CheckpointsOff::Flag)),
+            Some(off(CheckpointsOff::Flag))
+        ]
     );
 }
 

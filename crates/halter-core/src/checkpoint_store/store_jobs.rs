@@ -1,20 +1,32 @@
 //! Starts the process that works on a checkpoint store, and reads its answer.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use tokio::process::Command;
 
 use crate::checkpoint_store::StoreError;
-use crate::checkpoint_store::serve_job::{SNAPSHOT_MODE, StoreJob, StorePaths};
+use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
+use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
+use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
-use crate::tool::shell::entry_process::{NoAnswer, ask_once};
+use crate::tool::shell::entry_process::{NoAnswer, ask};
+use crate::workspace_path::WorkspacePath;
 
 /// How long opening a store may take, its wait for the lock included.
 pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a snapshot may take, its wait for the lock included.
+pub const SNAPSHOT_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a snapshot may take that says it has many files to store, as a project's first one
+/// does.
+pub const LONG_SNAPSHOT_LIMIT: Duration = Duration::from_mins(10);
 
 /// Where the process that runs git on a store is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +52,8 @@ pub enum StorePlace {
 pub struct StoreJobs {
     place: StorePlace,
     paths: StorePaths,
+    /// What the session's rules hide in the workspace.
+    hidden: Vec<WorkspacePath>,
 }
 
 /// Why a job has no answer.
@@ -54,14 +68,30 @@ enum JobFailure {
 impl StoreJobs {
     /// The jobs on the store in `paths`, run in `place`.
     pub fn new(place: StorePlace, paths: StorePaths) -> StoreJobs {
-        StoreJobs { place, paths }
+        StoreJobs {
+            place,
+            paths,
+            hidden: Vec::new(),
+        }
+    }
+
+    /// These jobs, with the `hidden` paths of the workspace left out of every snapshot.
+    #[must_use]
+    pub fn hiding(mut self, hidden: Vec<WorkspacePath>) -> StoreJobs {
+        self.hidden = hidden;
+        self
     }
 
     /// Makes the store in its folder, which exists, or opens the one that is there. Returns
     /// the version of the git that keeps it.
     pub async fn open(&self, clock: &impl Clock) -> Result<String, StoreError> {
-        let answer = self.run::<Result<String, StoreError>>(&StoreJob::Open, OPEN_LIMIT, clock);
-        answer.await.unwrap_or_else(|failure| {
+        let mut ignore = |_| ();
+        let answer: Result<Result<String, StoreError>, JobFailure> = tokio::select! {
+            biased;
+            answer = self.run(&StoreJob::Open, &mut ignore) => answer,
+            () = clock.sleep(OPEN_LIMIT) => Err(JobFailure::TimedOut),
+        };
+        answer.unwrap_or_else(|failure| {
             Err(StoreError::Failed {
                 problem: match failure {
                     JobFailure::TimedOut => format!(
@@ -76,20 +106,71 @@ impl StoreJobs {
         })
     }
 
-    async fn run<A: DeserializeOwned>(
+    /// Takes a snapshot of the workspace for `session` and returns its id, or the last one's
+    /// when nothing changed since. The store has been opened before.
+    ///
+    /// It ends within [`SNAPSHOT_LIMIT`]. A project's first snapshot, and one with
+    /// thousands of files to store, has [`LONG_SNAPSHOT_LIMIT`], and `progress` hears how far it
+    /// is.
+    pub async fn snapshot(
+        &self,
+        session: &str,
+        limits: &SnapshotLimits,
+        clock: &impl Clock,
+        progress: &mut (impl FnMut(SnapshotProgress) + Send),
+    ) -> Result<String, CheckpointFailure> {
+        let job = StoreJob::Snapshot {
+            session: session.to_owned(),
+            coverage: Coverage {
+                limits: *limits,
+                hidden: self.hidden.clone(),
+            },
+        };
+        let is_long = AtomicBool::new(false);
+        let limit = async {
+            clock.sleep(SNAPSHOT_LIMIT).await;
+            if is_long.load(Ordering::Relaxed) {
+                clock
+                    .sleep(LONG_SNAPSHOT_LIMIT.saturating_sub(SNAPSHOT_LIMIT))
+                    .await;
+            }
+        };
+        let mut report = |done| {
+            // Only a long snapshot reports, and it does so before it stores anything.
+            is_long.store(true, Ordering::Relaxed);
+            progress(done);
+        };
+        let answer: Result<Result<String, CheckpointFailure>, JobFailure> = tokio::select! {
+            biased;
+            answer = self.run(&job, &mut report) => answer,
+            () = limit => Err(JobFailure::TimedOut),
+        };
+        answer.unwrap_or_else(|failure| {
+            Err(match failure {
+                JobFailure::TimedOut => CheckpointFailure::TimedOut,
+                JobFailure::NoAnswer { problem } => CheckpointFailure::GitFailed { problem },
+            })
+        })
+    }
+
+    async fn run<A: DeserializeOwned + Send>(
         &self,
         job: &StoreJob,
-        limit: Duration,
-        clock: &impl Clock,
+        progress: &mut (impl FnMut(SnapshotProgress) + Send),
     ) -> Result<A, JobFailure> {
-        tokio::select! {
-            biased;
-            answer = ask_once(self.program(), job) => answer.map_err(|failure| {
+        let mut read_line = |line: JobLine<A>| match line {
+            JobLine::Progress(done) => {
+                progress(done);
+                None
+            }
+            JobLine::Answer(answer) => Some(answer),
+        };
+        ask(self.program(), job, &mut read_line)
+            .await
+            .map_err(|failure| {
                 let (NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) = failure;
                 JobFailure::NoAnswer { problem }
-            }),
-            () = clock.sleep(limit) => Err(JobFailure::TimedOut),
-        }
+            })
     }
 
     /// The command that starts the snapshot mode in its place.
