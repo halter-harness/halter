@@ -33,7 +33,9 @@ use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume, r
 use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
+use halter_core::session::{
+    Command, Event, OpenSessionHandle, SessionHandle, SessionSetup, open, start,
+};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
@@ -138,7 +140,34 @@ impl Scratch {
         checkpoints: CheckpointSetup,
         when_asked: WhenAsked,
     ) -> Running {
-        let setup = SessionSetup {
+        let setup = self.setup(clock, policy, checkpoints, when_asked);
+        let handle = start(setup, "change the state".to_owned(), model(script), None).unwrap();
+        Running {
+            handle,
+            lines: Vec::new(),
+        }
+    }
+
+    /// Opens a session that waits for prompts.
+    async fn open(&self, script: Vec<Vec<Block>>) -> OpenSessionHandle {
+        self.open_at(&clock(), script).await
+    }
+
+    async fn open_at(&self, clock: &ManualClock, script: Vec<Vec<Block>>) -> OpenSessionHandle {
+        let policy = Policy::default();
+        let checkpoints = self.store(&policy.checkpoints).await;
+        let setup = self.setup(clock, policy, checkpoints, WhenAsked::Refuse);
+        open(setup, model(script), None).unwrap()
+    }
+
+    fn setup(
+        &self,
+        clock: &ManualClock,
+        policy: Policy,
+        checkpoints: CheckpointSetup,
+        when_asked: WhenAsked,
+    ) -> SessionSetup<ManualClock> {
+        SessionSetup {
             profile: Profile::from_toml(PROFILE).unwrap(),
             workspace: self.path("workspace"),
             limits: limits(),
@@ -155,11 +184,6 @@ impl Scratch {
             gate_environment: GateEnvironment::default(),
             os_sandbox: None,
             credential_files: CredentialFiles::default(),
-        };
-        let handle = start(setup, "change the state".to_owned(), model(script), None).unwrap();
-        Running {
-            handle,
-            lines: Vec::new(),
         }
     }
 }
@@ -280,6 +304,7 @@ impl Running {
                     Event::Recorded(line) => self.lines.push(line),
                     Event::MessageDelta { .. }
                     | Event::ToolOutput { .. }
+                    | Event::CheckpointStore(_)
                     | Event::RewindPreview { .. }
                     | Event::RewindRefused { .. } => {}
                 }
@@ -833,6 +858,147 @@ async fn the_users_settings_reach_the_store_which_is_tidied_after_the_first_snap
         let tidied: Vec<&Value> = jobs.iter().filter(|job| job["job"] == "tidy").collect();
         assert_eq!(tidied, [&json!({"job": "tidy", "keep_days": 7})]);
     }
+}
+
+/// What an open session said of the store, with the number of the last snapshot in place of all
+/// it holds.
+async fn told_of_store(session: &mut OpenSessionHandle) -> Result<u64, CheckpointFailure> {
+    within_3_seconds(async {
+        loop {
+            if let Event::CheckpointStore(told) = session.events.recv().await.unwrap() {
+                return told.map(|store| store.unwrap().files);
+            }
+        }
+    })
+    .await
+}
+
+async fn send(session: &OpenSessionHandle, text: &str) {
+    let message = Command::Message(text.to_owned());
+    session.commands.send(message).await.unwrap();
+}
+
+/// Closes an open session and returns every event it still sent.
+async fn close(mut session: OpenSessionHandle) -> Vec<Event> {
+    session.commands.send(Command::Close).await.unwrap();
+    within_3_seconds(async {
+        let mut events = Vec::new();
+        while let Some(event) = session.events.recv().await {
+            events.push(event);
+        }
+        session.finish().await.unwrap();
+        events
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_open_session_tells_of_the_store_when_it_starts_is_tidied_and_after_each_prompt() {
+    let scratch = Scratch::new();
+    let edits = vec![
+        vec![edit("call_1", "start", "one")],
+        vec![edit("call_2", "one", "two")],
+    ];
+    let mut session = scratch.open(edits).await;
+    assert_eq!(told_of_store(&mut session).await, Ok(1));
+    assert_eq!(told_of_store(&mut session).await, Ok(1));
+
+    // The two edits take four more snapshots, and only the last is told of.
+    send(&session, "change it twice").await;
+    assert_eq!(told_of_store(&mut session).await, Ok(5));
+    let left = close(session).await;
+    assert!(
+        !left
+            .iter()
+            .any(|event| matches!(event, Event::CheckpointStore(_)))
+    );
+    let mut jobs = scratch.jobs();
+    jobs.retain(|job| job["job"] == "summary");
+    assert_eq!(jobs.len(), 3);
+}
+
+#[tokio::test]
+async fn an_open_session_tells_at_once_when_snapshots_stop_working_and_when_they_work_again() {
+    let scratch = Scratch::new();
+    scratch.fail(1, &CheckpointFailure::DiskFull);
+    let (pipe, wait) = hold(&scratch);
+    scratch.answer(
+        3,
+        &format!(
+            "{wait}\n{}",
+            r#"echo '{"answer":{"Err":{"kind":"lock_busy"}}}'"#
+        ),
+    );
+    let script = vec![vec![edit("call_1", "start", "one")]];
+    let mut session = scratch.open(script).await;
+    let full = Err(CheckpointFailure::DiskFull);
+    assert_eq!(told_of_store(&mut session).await, full);
+    // The store was tidied, and nothing new is known.
+    assert_eq!(told_of_store(&mut session).await, full);
+
+    send(&session, "change it").await;
+    assert_eq!(told_of_store(&mut session).await, Ok(2));
+    fs::write(pipe, "go").unwrap();
+    assert_eq!(
+        told_of_store(&mut session).await,
+        Err(CheckpointFailure::LockBusy)
+    );
+    close(session).await;
+}
+
+#[tokio::test]
+async fn an_open_session_tells_when_a_snapshot_ran_out_of_the_prompts_time() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    scratch.answer(3, STUCK);
+    let script = vec![vec![edit("call_1", "start", "one")]];
+    let mut session = scratch.open_at(&clock, script).await;
+    assert_eq!(told_of_store(&mut session).await, Ok(1));
+    assert_eq!(told_of_store(&mut session).await, Ok(1));
+
+    send(&session, "change it").await;
+    within_3_seconds(async {
+        let events = &mut session.events;
+        while !matches!(events.recv().await.unwrap(), Event::CheckpointProgress(_)) {}
+    })
+    .await;
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
+    assert_eq!(
+        told_of_store(&mut session).await,
+        Err(CheckpointFailure::TimedOut)
+    );
+    let left = close(session).await;
+    assert!(
+        !left
+            .iter()
+            .any(|event| matches!(event, Event::CheckpointStore(_)))
+    );
+}
+
+#[tokio::test]
+async fn a_store_that_cannot_be_looked_at_is_told_of_without_what_it_holds() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("store/no_summary"), "").unwrap();
+    let mut session = scratch.open(Vec::new()).await;
+    let told = within_3_seconds(async {
+        loop {
+            if let Event::CheckpointStore(told) = session.events.recv().await.unwrap() {
+                return told;
+            }
+        }
+    })
+    .await;
+    assert_eq!(told, Ok(None));
+    close(session).await;
+}
+
+#[tokio::test]
+async fn a_run_nobody_watches_never_looks_at_the_store() {
+    let scratch = Scratch::new();
+    let script = vec![vec![edit("call_1", "start", "one")]];
+    let running = scratch.start(&clock(), script).await;
+    assert_eq!(running.end().await.0, EndReason::Completed);
+    assert!(scratch.jobs().iter().all(|job| job["job"] != "summary"));
 }
 
 /// Runs a session with one edit, cuts its record off just after the edit's intent line and puts
