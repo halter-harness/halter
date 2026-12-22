@@ -12,11 +12,11 @@ from typing import Any
 
 import pytest
 
+from halter_harness.harness_session import read_contenders
 from halter_harness.kill_harnesses import (
     Episode,
     kill_points,
     main,
-    read_contenders,
     says_all_paid,
     table,
 )

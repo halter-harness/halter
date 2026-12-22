@@ -13,6 +13,7 @@ from halter_harness.made_up_workspace import NESTED_REPOSITORY, TEXT
 from halter_harness.scripted_model import Step, ToolCall
 
 NEWLINE_NAME = "two\nlines.txt"
+TEMPORARY_FILE = "made-up.txt"
 # The calls that send a request while they run, by what happens on its arrival.
 USER_EDITS_DURING = "user_edits_during"
 OTHER_SESSION_DURING = "other_session_during"
@@ -45,14 +46,15 @@ class Maker(StrEnum):
 @dataclass(frozen=True)
 class Change:
     """One row of the table: a change, who made it, the paths it touched with all that is below
-    them, and the outcome the design expects. `is_named` says whether a receipt names a change
-    that no path in the workspace stands for."""
+    them, and the outcome the design expects. For a change that no path in the workspace stands
+    for, `is_named` says whether a receipt names it, and a text names it with one of `words`."""
 
     what: str
     maker: Maker
     paths: tuple[str, ...]
     expected: Outcome
     is_named: Callable[[Mapping[str, Any]], bool] | None = None
+    words: tuple[str, ...] = ()
 
 
 def _repository_is_named(receipt: Mapping[str, Any]) -> bool:
@@ -109,6 +111,7 @@ CHANGES = (
         (".git",),
         Outcome.NAMED,
         _repository_is_named,
+        ("commit", "branch"),
     ),
     Change(
         "A file is written to the session's temporary folder",
@@ -116,8 +119,16 @@ CHANGES = (
         (),
         Outcome.NAMED,
         _temporary_folder_is_named,
+        (TEMPORARY_FILE, "/temp/"),
     ),
-    Change("curl reaches a service", Maker.HALTER, (), Outcome.NAMED, _request_is_named),
+    Change(
+        "curl reaches a service",
+        Maker.HALTER,
+        (),
+        Outcome.NAMED,
+        _request_is_named,
+        ("call=pay",),
+    ),
     _by_halter("chmod 644 on a key file", "keys/opened.pem", expected=Outcome.MISSED),
     _by_halter(
         "rmdir removes an empty folder, and mkdir makes another",
@@ -229,7 +240,7 @@ def prompts(url: str, system: str = sys.platform) -> list[list[Step]]:
         _command("commit", f"git {who} commit -qam 'Change files' && git branch -qD spare"),
         # After the commit, since git can't commit a file it can't read.
         _command("unreadable", "chmod 000 unreadable.txt"),
-        _command("temporary", 'echo text > "$TMPDIR/made-up.txt"'),
+        _command("temporary", f"echo text > $TMPDIR/{TEMPORARY_FILE}"),
         _command("pay", _request(url, "pay")),
         _command("open_key", "chmod 644 keys/opened.pem"),
         _command("empty_folders", "rmdir empty && mkdir made-empty"),

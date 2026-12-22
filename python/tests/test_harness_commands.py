@@ -109,7 +109,9 @@ def test_opencode_goes_on_with_the_session_it_printed(tmp_path: Path) -> None:
         harness.resume("Continue.", "")
 
 
-def test_halter_goes_on_with_its_one_session_and_no_new_prompt(tmp_path: Path) -> None:
+def test_halter_goes_on_with_its_one_session_and_takes_a_prompt_once_the_last_has_ended(
+    tmp_path: Path,
+) -> None:
     here = place(tmp_path)
     harness = Halter(here)
     harness.set_up()
@@ -117,7 +119,8 @@ def test_halter_goes_on_with_its_one_session_and_no_new_prompt(tmp_path: Path) -
         harness.resume("Continue.", "")
     session = here.home / ".halter/sessions/s1"
     session.mkdir(parents=True)
-    (session / "record.jsonl").write_text("not a line\n{}\n")
+    record = session / "record.jsonl"
+    record.write_text('{"type": "prompt_started"}\n')
 
     start = harness.start("pay")
     profile = tomllib.loads(Path(start[-1]).read_text())
@@ -127,6 +130,9 @@ def test_halter_goes_on_with_its_one_session_and_no_new_prompt(tmp_path: Path) -
     assert profile["model"]["api_key_env"] in harness.environment
     assert policy["network"]["allowed_hosts"] == ["localhost:8"]
     assert harness.resume("Continue.", "") == ["/bin/it", "resume", "s1"]
+    record.write_text('{"type": "prompt_started"}\n{"type": "prompt_ended"}\n')
+    assert harness.resume("More.", "") == ["/bin/it", "resume", "s1", "More."]
+    record.write_text("not a line\n{}\n")
     with pytest.raises(SaidNothing, match="cannot be read"):
         harness.last_message("")
 
