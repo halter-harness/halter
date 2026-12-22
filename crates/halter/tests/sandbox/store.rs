@@ -14,8 +14,9 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{
-    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, READ_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace,
+    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, READ_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace, TIDY_LIMIT,
 };
+use halter_core::checkpoint_store::tidying::Tidied;
 use halter_core::checkpoints::CheckpointFailure;
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
@@ -665,4 +666,49 @@ async fn a_store_that_cannot_be_read_says_why() {
         matches!(read, Err(CheckpointFailure::GitFailed { .. })),
         "{read:?}"
     );
+}
+
+#[tokio::test]
+async fn a_store_is_tidied_the_same_from_either_place() {
+    for place in [0, 1] {
+        let scratch = Scratch::new();
+        fs::write(scratch.path("work/a.txt"), "a").unwrap();
+        let jobs = &both_places(&scratch, &find_git().unwrap(), halter())[place];
+        within_3_seconds(jobs.open(&clock())).await.unwrap();
+        let id = snapshot(jobs).await;
+        // The mode that runs here has the system's clock, so nothing is 30 days old.
+        let tidied = within_3_seconds(jobs.tidy(30, &clock())).await;
+        let expected = Tidied {
+            dropped_sessions: 0,
+            packed: true,
+        };
+        assert_eq!(tidied, Ok(expected));
+        assert!(store(&scratch).join("swept").exists());
+        assert_eq!(changes(jobs, &id, &id).await, []);
+        let again = within_3_seconds(jobs.tidy(30, &clock())).await;
+        assert_eq!(again, Ok(Tidied::default()));
+    }
+}
+
+#[tokio::test]
+async fn snapshots_go_on_while_the_store_is_packed() {
+    let scratch = Scratch::new();
+    let ready = store(&scratch).join("ready");
+    let git = scratch.path("outside/git");
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(jobs.open(&clock())).await.unwrap();
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    snapshot(&jobs).await;
+    hanging_git(&git, &ready, "pack-objects");
+    let [packing, _] = both_places(&scratch, &git, halter());
+    let clock_of_packing = clock();
+    let beside = Box::pin(async {
+        all_written_to(&ready).await;
+        fs::write(scratch.path("work/a.txt"), "b").unwrap();
+        snapshot(&jobs).await;
+        clock_of_packing.advance_through_sleep(TIDY_LIMIT).await;
+    });
+    let tidying = Box::pin(packing.tidy(30, &clock_of_packing));
+    let (tidied, ()) = within_3_seconds(async { tokio::join!(tidying, beside) }).await;
+    assert_eq!(tidied, Err(CheckpointFailure::TimedOut));
 }
