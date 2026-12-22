@@ -373,14 +373,18 @@ mod tests {
         let current = [
             ("CI_TOKEN", "made\\up\ntoken"),
             ("PIN", "1234567"),
+            ("CODE", "abcdefgh"),
             ("OTHER", "another-value"),
         ];
         let current = current.map(|(name, value)| (OsString::from(name), OsString::from(value)));
-        let names = ["CI_TOKEN", "PIN", "GONE"].map(str::to_owned);
+        let names = ["CI_TOKEN", "PIN", "CODE", "GONE"].map(str::to_owned);
         let mask = mask_for_names(&names, &current);
         assert_eq!(mask.text("a/made\\up\ntoken.txt"), "a/[CI_TOKEN].txt");
         assert_eq!(mask.text("a/made\\x5cup\\x0atoken.txt"), "a/[CI_TOKEN].txt");
-        assert_eq!(mask.text("1234567/another-value"), "1234567/another-value");
+        assert_eq!(
+            mask.text("1234567/abcdefgh/another-value"),
+            "1234567/[CODE]/another-value"
+        );
     }
 
     #[test]
