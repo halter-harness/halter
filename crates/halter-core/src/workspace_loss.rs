@@ -334,6 +334,7 @@ mod tests {
             "git clean -n",
             "git clean -nfd",
             "git checkout main",
+            "git checkout --",
             "git checkout -b fix origin/main",
             "git switch main",
             "git restore --staged src/dates.py",

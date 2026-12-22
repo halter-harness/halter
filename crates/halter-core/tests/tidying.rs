@@ -415,6 +415,8 @@ fn a_snapshot_taken_while_the_store_is_packed_keeps_its_files() {
         snapshot
     });
     project.check(&snapshot);
+    // The large pack was kept as it was, so only what came after it was written under the lock.
+    assert_eq!(project.packs(), 2);
 }
 
 #[test]
