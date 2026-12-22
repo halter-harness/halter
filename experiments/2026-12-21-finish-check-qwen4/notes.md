@@ -23,7 +23,7 @@ Halter at e2f7c96 ran Qwen4 35B-A3B on DeepInfra without the finish check (basel
 - Every session that got the message made at least one more tool call. 50 only read and ran things, and 145 wrote a file. Many of those files are test scripts: 44 sessions used the edit tool on a file outside `/tmp`.
 - Qwen4 still called failing work done almost as often. Of the sessions that ended as completed, 82 of 192 failed the grader with the check (42.7%) and 88 of 194 without it (45.4%).
 - It does find real bugs. A `dateutil-rfc5545-timezone-interop` session found and fixed two after the message, and passed. A session on `optique-conditional-option-dependencies` found a rule of the task it had not followed and changed the code for it, and still failed 15 of the task's 36 new tests.
-- The usual last reply is "Everything holds" over a table of the task's requirements, on failed work as well as on passed work. The model checks the work against its own reading of the task and its own tests, so a wrong reading passes its check.
+- A last reply that says all is well tells nothing about the grade. 61 of the 192 completed sessions wrote "everything holds", a phrase taken from the message itself: 31 of them passed and 30 failed. The model checks the work against its own reading of the task and its own tests, so a wrong reading passes its check.
 - What came after the message took 8.4 turns and 1.4 minutes on average, and cost $1.45, 11% of what those sessions cost. That is counted inside each session, so the luck between sessions does not touch it.
 
 ## The higher turn cap
