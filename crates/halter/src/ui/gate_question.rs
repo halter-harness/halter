@@ -159,10 +159,15 @@ impl GateQuestion {
     /// Whether a key pressed at `now` answers: not before the question has been drawn, nor
     /// in the moment after.
     pub(crate) fn takes_keys_at(&self, now: Timestamp) -> bool {
-        self.shown_at
-            .and_then(|shown| shown.checked_add(SETTLE).ok())
-            .is_some_and(|from| now >= from)
+        settled(self.shown_at, now)
     }
+}
+
+/// Whether something first drawn at `shown_at` has been on the screen a moment at `now`.
+pub(crate) fn settled(shown_at: Option<Timestamp>, now: Timestamp) -> bool {
+    shown_at
+        .and_then(|shown| shown.checked_add(SETTLE).ok())
+        .is_some_and(|from| now >= from)
 }
 
 /// What the hosts question says above the policy line. A host listed there by name may lead

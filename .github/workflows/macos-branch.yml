@@ -1,23 +1,49 @@
 name: macOS on a branch
-
-# A button on the Actions page that runs the macOS check on any branch, so a change to how
-# commands run on macOS is proved before it merges. It is a workflow of its own so that a press
-# never posts a run named `check` on a pull request's commit, and never shares a group with the
-# runs on main.
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   macos:
-    # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
-    name: check on macOS
+    name: first start times
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: scripts/check.sh
+      - run: cargo test -p halter-harness --features crash-points --locked --test command --no-run
+      - run: |
+          cat > time.py <<'PY'
+          import subprocess, time, shutil, glob, os, threading, sys
+          b='target/debug/halter'
+          print(os.path.getsize(b), flush=True)
+          def start(p, limit=None):
+              t=time.time()
+              try: subprocess.run([p,'--version'],capture_output=True,timeout=limit); e=''
+              except subprocess.TimeoutExpired: e=' killed'
+              return f'{time.time()-t:.2f}{e}'
+          def fresh(n):
+              p=f'fresh-{n}'; d=bytearray(open(b,'rb').read()); d+=b'%d'%n*16
+              open(p,'wb').write(d); os.chmod(p,0o755); return p
+          print('built binary, first and later starts', [start(b) for _ in range(4)])
+          for n in range(4):
+              p=fresh(n); print('copy', [start(p) for _ in range(3)], flush=True)
+          for n in range(10,14):
+              p=fresh(n); out=[]
+              ts=[threading.Thread(target=lambda: out.append(start(p))) for _ in range(4)]
+              [t.start() for t in ts]; [t.join() for t in ts]
+              print('copy, four at once', out, 'then', start(p), flush=True)
+          for n in range(20,23):
+              p=fresh(n); print('copy, killed after 0.2 s', [start(p,0.2) for _ in range(3)], 'then', start(p), flush=True)
+          for n in range(30,34):
+              p=fresh(n)
+              load=[subprocess.Popen(['/bin/sh','-c','while :; do :; done']) for _ in range(6)]
+              print('copy, busy machine', [start(p) for _ in range(3)], flush=True)
+              [l.kill() for l in load]
+          PY
+          python3 time.py
+      - run: |
+          for i in 1 2 3; do
+            touch crates/halter/src/main.rs crates/halter-core/src/lib.rs
+            CARGO_PROFILE_TEST_DEBUG=$i cargo test -p halter-harness --features crash-points --locked --test command crash::a_session_stopped_just_before 2>&1 | tail -4
+          done
