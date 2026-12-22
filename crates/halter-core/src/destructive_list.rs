@@ -388,7 +388,8 @@ fn gh_delete(arguments: &[Word]) -> bool {
     })
 }
 
-const GIT: ValueOptions = ValueOptions {
+/// The options of `git` itself, before its verb.
+pub(crate) const GIT: ValueOptions = ValueOptions {
     short: "Cc",
     long: &[
         "git-dir",

@@ -15,7 +15,7 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::reviewer::Reviewer;
 
 use crate::adapter::Adapter;
-use crate::checkpoint_choice::switched_off;
+use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
@@ -23,7 +23,8 @@ use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::os_sandbox::{
-    SandboxPlaces, checked_sandbox, make_session_temp, remove_session_temp, workspace_access,
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, make_session_temp, remove_session_temp,
+    workspace_access,
 };
 use crate::policy_file::check_policy;
 use crate::price_list;
@@ -49,6 +50,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         mut setup,
         model,
         reviewer,
+        no_checkpoints,
     } = get_ready(
         &sessions_dir,
         &args.session_id,
@@ -61,6 +63,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     if let Some(sandbox) = &setup.os_sandbox {
         warn_of_grants(sandbox.grants());
     }
+    warn_of_no_checkpoints(no_checkpoints);
     warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
     setup.decision = resume_decision(args.allow, args.refuse);
     let earlier = stopped.lines().to_vec();
@@ -84,6 +87,8 @@ pub(crate) struct ReadyToResume {
     pub(crate) model: Adapter,
     /// The reviewer, when one answers in this process.
     pub(crate) reviewer: Option<Reviewer<Adapter>>,
+    /// The warning for the user when no checkpoints are taken and that is not their choice.
+    pub(crate) no_checkpoints: Option<String>,
 }
 
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
@@ -140,7 +145,12 @@ pub(crate) fn get_ready(
     warn_of_allow(when_asked, sandbox);
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
-    let checkpoints = switched_off(no_checkpoints, &policy);
+    let (checkpoints, no_checkpoints) = checkpoint_setup(
+        no_checkpoints,
+        &policy,
+        Path::new(&stopped.manifest().workspace),
+        os_sandbox.as_ref(),
+    );
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -158,6 +168,7 @@ pub(crate) fn get_ready(
         setup,
         model,
         reviewer,
+        no_checkpoints,
     })
 }
 
@@ -172,13 +183,15 @@ fn resume_decision(allow: Option<String>, refuse: Option<String>) -> Option<Resu
 /// The policy for the session's workspace, and the checked sandbox with the credentials named
 /// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy now says, so a session never
 /// leaves its sandbox part way.
-fn prepare(
+pub(crate) fn prepare(
     manifest: &Manifest,
     sessions_dir: &Path,
     granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
     check_granted_at_start(manifest, granted)?;
-    let policy = check_policy(Path::new(&manifest.workspace))?;
+    let workspace = Path::new(&manifest.workspace);
+    clear_left_stand_ins(workspace);
+    let policy = check_policy(workspace)?;
     let setting = manifest
         .boundary
         .as_ref()
@@ -198,9 +211,37 @@ fn prepare(
                 .is_some_and(|boundary| boundary.read_only),
         ),
     };
+    if setting == SandboxSetting::Os {
+        check_workspace_is_in_its_place(places.workspace)?;
+    }
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
+    let at_start = manifest
+        .boundary
+        .as_ref()
+        .map_or(&[][..], |boundary| &boundary.environment.granted);
+    let sandbox = sandbox.map(|sandbox| sandbox.hiding(at_start, std::env::vars_os()));
     Ok((policy, sandbox))
+}
+
+/// Refuses a workspace that now leads to another folder. Line 0 names it with no link in its
+/// path, so a command of a session in a folder above can have put one there, and this session's
+/// commands could then write whatever it points at.
+fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Outcome> {
+    let problem = match workspace.canonicalize() {
+        Ok(real) if real == workspace => return Ok(()),
+        // A missing workspace is reported when the session is opened.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(real) => format!(
+            "now leads to {}: put the folder back to carry on",
+            real.display()
+        ),
+        Err(error) => format!("cannot be looked at: {error}"),
+    };
+    Err(Outcome::CannotRun(format!(
+        "the session's workspace {} {problem}",
+        workspace.display()
+    )))
 }
 
 /// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names
@@ -223,7 +264,7 @@ fn check_granted_at_start(manifest: &Manifest, granted: &[String]) -> Result<(),
 /// Reads the policy for the session's workspace and checks its sandbox before the record is
 /// opened, since opening it cuts a torn last line, and a resume refused after that would leave
 /// no line that says so. None when the record cannot be read yet.
-fn prepare_before_opening(
+pub(crate) fn prepare_before_opening(
     sessions_dir: &Path,
     session_id: &str,
     granted: &[String],

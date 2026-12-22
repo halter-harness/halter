@@ -21,6 +21,7 @@ mod layout;
 mod outline_lines;
 mod pager;
 mod reply_text;
+mod rewind_receipt;
 #[cfg(test)]
 mod sample;
 mod screen;
@@ -61,12 +62,14 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
-use crate::checkpoint_choice::switched_off;
+use crate::checkpoint_setup::checkpoint_setup;
 use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::resume::{ReadyToResume, get_ready};
@@ -300,6 +303,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         setup,
         model,
         reviewer,
+        no_checkpoints,
     } = get_ready(
         &sessions_folder,
         session_id,
@@ -314,6 +318,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
     if let Some(sandbox) = &setup.os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }
+    start_notices.extend(no_checkpoints);
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),
@@ -370,6 +375,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let workspace = absolute_workspace(&args.workspace);
+    clear_left_stand_ins(&workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
@@ -411,7 +417,13 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         &session_id,
         session_dir.as_deref(),
     );
-    let checkpoints = switched_off(args.no_checkpoints, &policy);
+    let (checkpoints, no_checkpoints) = checkpoint_setup(
+        args.no_checkpoints,
+        &policy,
+        &workspace,
+        os_sandbox.as_ref(),
+    );
+    start_notices.extend(no_checkpoints);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -501,7 +513,7 @@ fn left_cut_off(sessions_dir: &Path, session_id: &str) -> bool {
 /// Prints the conversation into the normal terminal, with the session's totals and the command
 /// that carries it on, once the screen has closed.
 fn print_conversation(state: &State, session_id: &str, resume_command: &str) {
-    if !state.has_prompts() {
+    if !state.has_conversation() {
         return;
     }
     let width = ratatui::crossterm::terminal::size()
@@ -691,7 +703,7 @@ fn mouse(no_mouse: bool) -> Mouse {
 /// Halter's outcome, from what the screen showed last or the failure that ended it.
 fn outcome_of(closed: &Result<State, Outcome>) -> Outcome {
     match closed {
-        Ok(state) if state.has_prompts() => Outcome::Shown("session closed".to_owned()),
+        Ok(state) if state.has_conversation() => Outcome::Shown("session closed".to_owned()),
         Ok(_) => Outcome::Shown("session closed with no prompt".to_owned()),
         Err(outcome) => outcome.clone(),
     }

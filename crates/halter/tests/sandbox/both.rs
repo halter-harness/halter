@@ -2,12 +2,13 @@
 //! sandbox and sees it succeed, so a sandbox that did nothing would fail the test.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use halter_core::sandbox::startup_check::StartupCheckError;
 use halter_core::tool::shell::Ending;
 
-use crate::support::{SECRET, Scratch, check, exit_code, run, without_and_with};
+use crate::support::{SECRET, Scratch, check, exit_code, run, swap_for_a_link, without_and_with};
 
 #[tokio::test]
 async fn output_and_exit_code_come_back() {
@@ -84,6 +85,36 @@ async fn renaming_git_aside_fails() {
 }
 
 #[tokio::test]
+async fn a_writable_folder_cannot_become_a_link_to_another_folder() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("cache")).unwrap();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("cache")];
+    let mut shell = scratch.sandboxed_with(&rules);
+    // The next session follows links to find its writable folders.
+    for name in ["temp", "cache"] {
+        let folder = scratch.path(name);
+        let run = run(&mut shell, &swap_for_a_link(&scratch, name)).await;
+        assert!(run.output.contains("swap ended"), "{}", run.output);
+        assert!(!folder.is_symlink(), "{name}: {}", run.output);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_above_a_writable_one_cannot_become_a_link() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("work/build/out")).unwrap();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("work/build/out")];
+    let mut shell = scratch.sandboxed_with(&rules);
+    let swap = run(&mut shell, &swap_for_a_link(&scratch, "work/build")).await;
+    assert!(swap.output.contains("swap ended"), "{}", swap.output);
+    assert!(!scratch.path("work/build").is_symlink(), "{}", swap.output);
+    let write = run(&mut shell, "touch build/new build/out/new").await;
+    assert_eq!(exit_code(&write), 0, "{}", write.output);
+}
+
+#[tokio::test]
 async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
     let scratch = Scratch::new();
     fs::create_dir(scratch.path("work/config")).unwrap();
@@ -91,12 +122,71 @@ async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
     let mut rules = scratch.rules();
     rules.hidden.push(scratch.path("work/config/secret.txt"));
     let mut shell = scratch.sandboxed_with(&rules);
-    let run = run(
-        &mut shell,
+    // The second command gets mounts of its own.
+    for command in [
         "mv config moved; cat moved/secret.txt config/secret.txt",
-    )
-    .await;
+        "cat moved/secret.txt",
+    ] {
+        let run = run(&mut shell, command).await;
+        assert!(!run.output.contains(SECRET), "{command}: {}", run.output);
+    }
+}
+
+#[tokio::test]
+async fn closing_a_folder_above_a_hidden_file_does_not_show_it() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("work/config/prod")).unwrap();
+    fs::write(scratch.path("work/config/prod/secret.txt"), SECRET).unwrap();
+    let mut rules = scratch.rules();
+    rules
+        .hidden
+        .push(scratch.path("work/config/prod/secret.txt"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    // What Halter cannot look at when a command starts, it must not take for missing.
+    for command in [
+        "chmod 000 config/prod",
+        "chmod 700 config/prod; cat config/prod/secret.txt",
+        "chmod 000 config",
+        "chmod 700 config; mv config/prod config/moved; cat config/*/secret.txt",
+        "cat config/*/secret.txt",
+    ] {
+        let run = run(&mut shell, command).await;
+        assert!(!run.output.contains(SECRET), "{command}: {}", run.output);
+    }
+    let config = scratch.path("work/config");
+    for folder in [config.clone(), config.join("prod")] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let run = run(&mut shell, "echo works; cat config/prod/secret.txt").await;
+    assert!(run.output.contains("works"), "{:?}", run.ending);
     assert!(!run.output.contains(SECRET), "{}", run.output);
+}
+
+#[tokio::test]
+async fn a_path_that_another_rule_opens_or_protects_stays_hidden() {
+    let scratch = Scratch::new();
+    for folder in ["work/keys/prod", "work/notes"] {
+        fs::create_dir_all(scratch.path(folder)).unwrap();
+    }
+    let secrets = ["work/keys/prod/key", "work/notes/key", "work/key"];
+    for secret in secrets {
+        fs::write(scratch.path(secret), SECRET).unwrap();
+    }
+    let mut rules = scratch.rules();
+    for hidden in ["work/keys", "work/notes", "work/key"] {
+        rules.hidden.push(scratch.path(hidden));
+    }
+    rules.writable.push(scratch.path("work/notes"));
+    for protected in ["work/keys/prod/key", "work/notes/key", "work/key"] {
+        rules.protected.push(scratch.path(protected));
+    }
+    let command = "cat keys/prod/key; cat notes/key; cat key";
+    let shown = run(&mut scratch.unsandboxed(), command).await;
+    assert_eq!(shown.output.matches(SECRET).count(), 3, "{}", shown.output);
+
+    let hidden = run(&mut scratch.sandboxed_with(&rules), command).await;
+
+    assert!(!hidden.output.contains(SECRET), "{}", hidden.output);
 }
 
 #[tokio::test]

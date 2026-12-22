@@ -355,6 +355,13 @@ impl Shell {
         }
     }
 
+    /// Takes back every host that `allow_host` let later commands reach.
+    pub(crate) fn forget_allowed_hosts(&self) {
+        if let Some(proxy) = &self.proxy {
+            proxy.forget_allowed_hosts();
+        }
+    }
+
     /// This shell, holding `proxy` open until the shell is dropped, since its commands are
     /// sent to it.
     #[must_use]
@@ -597,7 +604,7 @@ impl Shell {
                 Restoration::in_sandbox(program, None)
             }
             Launch::Bubblewrap { bubblewrap, .. } => {
-                let start = bubblewrap.start_mode(RESTORE_MODE);
+                let start = bubblewrap.start_mode(RESTORE_MODE)?;
                 let mut program = Command::new(bubblewrap.program());
                 program.args(start.arguments());
                 Restoration::in_sandbox(program, Some(start))

@@ -7,11 +7,14 @@ use std::path::PathBuf;
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::boundary::Boundary;
+use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
+use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::ProjectInstructions;
+use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::session::Event;
 use halter_core::totals::session_totals;
@@ -29,6 +32,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::rewind_receipt;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
@@ -95,6 +99,15 @@ pub(crate) enum Item {
     Notice {
         /// What it says.
         text: String,
+    },
+    /// A rewind, where the conversation goes on after it.
+    Rewound {
+        /// Where it went back to, as a user would say it.
+        place: String,
+        /// What it took back.
+        kind: RewindKind,
+        /// What it did and what it could not do.
+        receipt: Box<Receipt>,
     },
     /// A message the user added while the prompt ran, placed where Halter read it.
     Message {
@@ -269,6 +282,8 @@ pub(crate) struct State {
     /// A short note on what the last key did, for the status line, until the next key or the
     /// next step.
     pub(crate) note: Option<String>,
+    /// How far a snapshot that is still storing files got, until it is done or the next step.
+    pub(crate) storing: Option<SnapshotProgress>,
     /// The first line of the conversation shown, when the user has scrolled up, or none while
     /// the screen follows the newest line.
     pub(crate) scrolled_to: Option<usize>,
@@ -327,6 +342,8 @@ pub(crate) struct State {
     streaming: bool,
     // Every recorded line, which the meter is worked out from.
     lines: Vec<Line>,
+    // The notices from before the session started, which no line of the record holds.
+    opening_notices: Vec<String>,
     // When the running prompt began, for its time at the end.
     prompt_started: Option<Timestamp>,
     // The folder the session works in, which an edit's path is relative to.
@@ -399,6 +416,7 @@ impl State {
             waiting: Vec::new(),
             screen_action: None,
             note: None,
+            storing: None,
             scrolled_to: None,
             last_view: ConversationView::default(),
             view: View::default(),
@@ -425,6 +443,7 @@ impl State {
             instructions: None,
             streaming: false,
             lines: Vec::new(),
+            opening_notices: Vec::new(),
             prompt_started: None,
             workspace: PathBuf::new(),
             calls: Vec::new(),
@@ -444,6 +463,7 @@ impl State {
             )
         {
             self.note = None;
+            self.storing = None;
         }
         match event {
             Event::Recorded(line) => self.take_line(line),
@@ -460,6 +480,11 @@ impl State {
                 text,
                 bytes_skipped,
             } => self.take_output(call_seq, &text, bytes_skipped),
+            Event::CheckpointProgress(done) => {
+                self.storing = (done.stored < done.files).then_some(done);
+            }
+            // They answer commands that the screen does not send.
+            Event::RewindPreview { .. } | Event::RewindRefused { .. } => {}
         }
     }
 
@@ -469,19 +494,26 @@ impl State {
     /// and the session's totals take in every line, since those of a branch that a rewind left
     /// were paid for too. A prompt with no end is cut off, and waits for the user.
     pub(crate) fn show_earlier(&mut self, lines: &[Line]) {
-        let mut before = None;
-        let path = active_path(lines);
-        for line in &path {
-            let line: &Line = line;
-            self.show_line(before, line);
+        self.show_path(lines);
+        for line in active_path(lines) {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
                 self.sent.push(text.clone());
             }
-            before = Some(line);
         }
         self.lines = lines.to_vec();
         self.meter = meter_rows(&self.lines).pop();
+    }
+
+    /// Shows the conversation that the session `lines` is on, in a state that shows none of it
+    /// yet.
+    fn show_path(&mut self, lines: &[Line]) {
+        let mut before = None;
+        let path = active_path(lines);
+        for &line in &path {
+            self.show_line(lines, before, line);
+            before = Some(line);
+        }
         if !lines.is_empty() {
             self.session_totals = Some(session_totals(lines));
         }
@@ -509,9 +541,12 @@ impl State {
             _ => None,
         })?;
         // A process that opened the session and left the prompt as it was adds only its own line.
-        let last_line = path
-            .iter()
-            .rfind(|line| !matches!(line.entry, Entry::SessionResumed { .. }))?;
+        let last_line = path.iter().rfind(|line| {
+            !matches!(
+                line.entry,
+                Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+            )
+        })?;
         // Only the prompt's own last line is missing after a call that is not tried again.
         let gave_up = matches!(
             last_line.entry,
@@ -520,7 +555,11 @@ impl State {
                 ..
             }
         );
-        let doing = match (question, self.items.last(), self.activity) {
+        let last_item = self
+            .items
+            .iter()
+            .rfind(|item| !matches!(item, Item::Rewound { .. }));
+        let doing = match (question, last_item, self.activity) {
             (Some(question), _, _) => Some(Doing::Question(question.command.clone())),
             (
                 None,
@@ -556,18 +595,50 @@ impl State {
         })
     }
 
-    /// How long the prompt that was cut off had run, or 0 when none was.
-    pub(crate) fn cut_off_seconds(&self) -> u64 {
-        match (self.activity, self.prompt_started, self.lines.last()) {
-            (Activity::CutOff, Some(started), Some(last)) => seconds_between(started, last.ts),
-            _ => 0,
+    /// How many seconds the session's prompts ran, those of the branches it left too. A prompt
+    /// that was cut off ran up to its last line.
+    pub(crate) fn seconds_run(&self) -> u64 {
+        let mut seconds = 0;
+        let mut started: Option<Timestamp> = None;
+        let mut before: Option<&Line> = None;
+        for line in &self.lines {
+            if let (Some(before), Some(start)) = (before, started) {
+                started = start.checked_add(time_away(before, line)).ok();
+            }
+            if let Entry::PromptStarted { .. } = line.entry {
+                // The prompt before it was cut off, and a rewind left it that way.
+                if let (Some(before), Some(start)) = (before, started) {
+                    seconds += seconds_between(start, before.ts);
+                }
+                started = Some(line.ts);
+            }
+            if let (Entry::PromptEnded { .. }, Some(start)) = (&line.entry, started) {
+                seconds += seconds_between(start, line.ts);
+                started = None;
+            }
+            before = Some(line);
+        }
+        match (before, started) {
+            (Some(last), Some(start)) => seconds + seconds_between(start, last.ts),
+            _ => seconds,
         }
     }
 
     fn take_line(&mut self, line: Line) {
         // Taken out so that the state can change while the line before is read.
         let mut lines = std::mem::take(&mut self.lines);
-        self.show_line(lines.last(), &line);
+        if let Entry::Rewound {
+            target,
+            kind: RewindKind::FilesAndConversation | RewindKind::Conversation,
+            ..
+        } = line.entry
+        {
+            lines.push(line);
+            self.go_back_to(target, &lines);
+            self.lines = lines;
+            return;
+        }
+        self.show_line(&lines, lines.last(), &line);
         if let (Entry::SessionResumed { .. }, Some(cut_off)) = (&line.entry, &mut self.cut_off) {
             cut_off.open = true;
         }
@@ -584,18 +655,51 @@ impl State {
         }
     }
 
-    /// Shows what `line` says happened, where `before` is the line before it.
-    fn show_line(&mut self, before: Option<&Line>, line: &Line) {
+    /// Shows the conversation as a rewind to the line `target` left it, which the last of the
+    /// session's `lines` says is done. The prompt that was taken back is ready to be changed and
+    /// sent again, unless something else is being written.
+    fn go_back_to(&mut self, target: u64, lines: &[Line]) {
+        self.items.clear();
+        let notices = std::mem::take(&mut self.opening_notices);
+        self.add_notices(notices);
+        self.activity = Activity::Idle;
+        self.cut_off = None;
+        self.prompt_started = None;
+        self.hosts_allowed.clear();
+        // The record holds these, so the ones on the path come back with it.
+        self.waiting.retain(|message| !message.recorded);
+        // Other text is about to stand where the user selected some.
+        self.selection = None;
+        self.dragging = false;
+        self.follow_the_newest();
+        // The process that runs now keeps its boundary, whichever branch names it.
+        let boundary = self.boundary.take();
+        self.show_path(lines);
+        self.boundary = boundary;
+        // A prompt that ended long ago has nothing to ring for.
+        self.screen_action = None;
+        if let Some(cut_off) = &mut self.cut_off {
+            cut_off.open = true;
+        }
+        let taken_back = lines.iter().find_map(|line| match &line.entry {
+            Entry::PromptStarted { text, .. } if line.parent == Some(target) => Some(text),
+            _ => None,
+        });
+        if let Some(text) = taken_back
+            && self.writing.is_empty()
+        {
+            self.set_text(text);
+        }
+    }
+
+    /// Shows what `line` of the session `record` says happened, where `before` is the line before
+    /// it in the conversation.
+    fn show_line(&mut self, record: &[Line], before: Option<&Line>, line: &Line) {
         if let (Some(before), Some(started)) = (before, self.prompt_started) {
             self.prompt_started = started.checked_add(time_away(before, line)).ok();
         }
         match &line.entry {
-            Entry::SessionStarted(manifest) => {
-                self.workspace = PathBuf::from(&manifest.workspace);
-                self.instructions.clone_from(&manifest.project_instructions);
-                self.first_boundary.clone_from(&manifest.boundary);
-                self.boundary.clone_from(&manifest.boundary);
-            }
+            Entry::SessionStarted(manifest) => self.session_started(manifest),
             Entry::PromptStarted { text, .. } => {
                 self.message_became_a_prompt(text);
                 self.prompt_started = Some(line.ts);
@@ -679,10 +783,26 @@ impl State {
                 }
             }
             Entry::SessionResumed { boundary, .. } => self.taken_over(boundary.as_deref()),
-            Entry::ApprovalReviewed { .. }
-            | Entry::RewindStarted { .. }
-            | Entry::Rewound { .. } => {}
+            Entry::Rewound {
+                target,
+                kind,
+                receipt,
+                ..
+            } => self.items.push(Item::Rewound {
+                place: rewind_receipt::place(record, *target),
+                kind: *kind,
+                receipt: receipt.clone(),
+            }),
+            Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
         }
+    }
+
+    /// Takes in what line 0 says about the session.
+    fn session_started(&mut self, manifest: &Manifest) {
+        self.workspace = PathBuf::from(&manifest.workspace);
+        self.instructions.clone_from(&manifest.project_instructions);
+        self.first_boundary.clone_from(&manifest.boundary);
+        self.boundary.clone_from(&manifest.boundary);
     }
 
     /// Takes in the boundary of a process that took the session over, which its line names only
@@ -1699,8 +1819,10 @@ impl State {
 
     /// Shows each of `notices`, such as a warning found before the session started.
     pub(crate) fn add_notices(&mut self, notices: Vec<String>) {
-        self.items
-            .extend(notices.into_iter().map(|text| Item::Notice { text }));
+        for text in &notices {
+            self.notice(text.clone());
+        }
+        self.opening_notices.extend(notices);
     }
 
     /// The meter's row for every model call so far.
@@ -1721,16 +1843,18 @@ impl State {
         self.colour_support.colours(self.theme, self.background)
     }
 
-    /// Whether the session has started a prompt yet.
-    pub(crate) fn has_prompts(&self) -> bool {
-        self.prompt_count() > 0
-    }
-
-    /// How many prompts the session has started.
-    pub(crate) fn prompt_count(&self) -> usize {
+    /// Whether there is a conversation to show: a prompt, or what a rewind to the first one did.
+    pub(crate) fn has_conversation(&self) -> bool {
         self.items
             .iter()
-            .filter(|item| matches!(item, Item::Prompt { .. }))
+            .any(|item| matches!(item, Item::Prompt { .. } | Item::Rewound { .. }))
+    }
+
+    /// How many prompts the session has started, those of the branches it left too.
+    pub(crate) fn prompt_count(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|line| matches!(line.entry, Entry::PromptStarted { .. }))
             .count()
     }
 }
@@ -1785,17 +1909,15 @@ fn guard_words(guard: Guard) -> String {
 
 /// What a snapshot that could not be taken says: why, and what is missing without it.
 fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
-    let why = match failure {
-        CheckpointFailure::DiskFull => "the disk is full".to_owned(),
-        CheckpointFailure::LockBusy => "another session kept the store busy".to_owned(),
-        CheckpointFailure::TimedOut => "it took too long".to_owned(),
-        CheckpointFailure::Stopped => "it was stopped".to_owned(),
-        CheckpointFailure::GitFailed { problem } => crate::text_log::shown(problem),
-        CheckpointFailure::OverLimit { files, .. } => {
-            format!("the project has {files} files, which is over the limit")
-        }
-    };
-    format!("No checkpoint was taken: {why}.")
+    format!(
+        "No checkpoint was taken: {}.",
+        checkpoint_failure_words(failure)
+    )
+}
+
+/// Why a snapshot failed, in a few words.
+pub(crate) fn checkpoint_failure_words(failure: &CheckpointFailure) -> String {
+    crate::text_log::shown(&failure.to_string())
 }
 
 /// What a clear of old results says.
@@ -1849,11 +1971,16 @@ fn failure_words(failure: &ModelFailure) -> String {
 }
 
 /// How much of the time between `before` and `line`, which follows it, was no time of the
-/// prompt they are in: all of it around the line a new process writes, since nothing ran before
-/// it came and the user then said when to go on.
+/// prompt they are in: all of it around the line a new process writes and the lines of a rewind,
+/// since nothing ran before they came and the user then said when to go on.
 fn time_away(before: &Line, line: &Line) -> SignedDuration {
-    let resumed = |line: &Line| matches!(line.entry, Entry::SessionResumed { .. });
-    if resumed(before) || resumed(line) {
+    let waits = |line: &Line| {
+        matches!(
+            line.entry,
+            Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+        )
+    };
+    if waits(before) || waits(line) {
         line.ts.duration_since(before.ts).max(SignedDuration::ZERO)
     } else {
         SignedDuration::ZERO
@@ -3829,7 +3956,11 @@ mod tests {
             .into_iter()
             .map(|event| match event {
                 Event::Recorded(line) => line,
-                Event::MessageDelta { .. } | Event::ToolOutput { .. } => {
+                Event::MessageDelta { .. }
+                | Event::ToolOutput { .. }
+                | Event::CheckpointProgress(_)
+                | Event::RewindPreview { .. }
+                | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }
             })
@@ -3977,6 +4108,247 @@ mod tests {
 
         assert_eq!(state.session_totals, Some(session_totals));
         assert_eq!(state.activity, Activity::Idle);
+    }
+
+    /// The first `count` lines of a made-up session of three prompts, where line 19 is a rewind
+    /// to before prompt 2.
+    fn rewound_lines(count: usize) -> Vec<Line> {
+        include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+            .lines()
+            .take(count)
+            .map(|line| serde_json::from_str(line).expect("the fixture's lines are record lines"))
+            .collect()
+    }
+
+    /// A session that ran up to its line 18, the start of the rewind, with `notices` from before
+    /// it started.
+    fn before_the_rewind(notices: &[&str]) -> State {
+        let mut state = State::new();
+        state.add_notices(notices.iter().map(|&text| text.to_owned()).collect());
+        for line in rewound_lines(19) {
+            state.take_event(Event::Recorded(line));
+        }
+        state
+    }
+
+    fn rewound_line() -> Line {
+        rewound_lines(20).remove(19)
+    }
+
+    #[test]
+    fn a_rewind_shows_the_conversation_up_to_its_target_and_gives_the_prompt_back() {
+        let mut state = before_the_rewind(&[]);
+        let seconds = state.seconds_run();
+        state.scrolled_to = Some(2);
+        state.focus = Focus::Out;
+        state.screen_action = None;
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        let mut opened = State::new();
+        opened.show_earlier(&rewound_lines(20));
+        assert_eq!(state.items, opened.items);
+        let Some(Item::Rewound { place, kind, .. }) = state.items.last() else {
+            panic!("the rewind is not shown last: {:?}", state.items.last());
+        };
+        assert_eq!(place, "before prompt 2");
+        assert_eq!(*kind, RewindKind::FilesAndConversation);
+        assert_eq!(written(&state), "also handle leap years");
+        assert_eq!(state.scrolled_to, None);
+        assert_eq!(state.activity, Activity::Idle);
+        assert_eq!(state.session_totals, opened.session_totals);
+        assert_eq!(state.meter_rows(), opened.meter_rows());
+        assert_eq!(state.screen_action, None);
+        assert_eq!(state.lines.len(), 20);
+        // The prompt that was taken back ran and was paid for all the same.
+        assert_eq!(state.prompt_count(), 2);
+        assert_eq!(state.seconds_run(), seconds);
+    }
+
+    #[test]
+    fn a_rewind_drops_what_the_branch_it_left_was_waiting_for_and_the_selection() {
+        let mut state = before_the_rewind(&[]);
+        let waits = |text: &str, recorded| Waiting {
+            text: text.to_owned(),
+            recorded,
+        };
+        state.waiting = vec![waits("use pytest", true), waits("and then", false)];
+        let spot = Spot { row: 9, column: 9 };
+        state.selection = Some(Selection {
+            anchor: spot,
+            head: spot,
+        });
+        state.dragging = true;
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(state.waiting, [waits("and then", false)]);
+        assert!(
+            !state
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Message { .. }))
+        );
+        assert_eq!(state.selection, None);
+        assert!(!state.dragging);
+    }
+
+    #[test]
+    fn a_rewind_of_the_files_leaves_a_cut_off_prompt_as_it_was() {
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        lines.drain(running + 1..18);
+        for (seq, line) in (13..).zip(&mut lines[running + 1..]) {
+            line.seq = seq;
+            line.parent = Some(seq - 1);
+        }
+        let Some(Entry::Rewound { kind, .. }) = lines.last_mut().map(|line| &mut line.entry) else {
+            panic!("the last line is a rewind");
+        };
+        *kind = RewindKind::Files;
+        let mut state = State::new();
+
+        state.show_earlier(&lines);
+
+        let cut_off = state.cut_off.as_ref().expect("the bar is there");
+        assert_eq!(cut_off.last_line, lines[running].ts);
+        assert!(matches!(cut_off.doing, Some(Doing::Command(_))));
+        // 11 seconds of the first prompt, and 5 of this one up to its last line.
+        assert_eq!(state.seconds_run(), 16);
+    }
+
+    #[test]
+    fn a_prompt_that_was_cut_off_and_rewound_counts_with_the_one_after_it() {
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        // Halter died while the command ran, and the prompt was rewound without being ended.
+        lines.drain(running + 1..18);
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let before = state.seconds_run();
+        let mut next = lines
+            .iter()
+            .find(|line| matches!(line.entry, Entry::PromptStarted { .. }))
+            .expect("the session has a prompt")
+            .clone();
+        next.ts = lines.last().expect("the rewind is there").ts;
+        lines.push(next);
+
+        let mut opened = State::new();
+        opened.show_earlier(&lines);
+
+        assert!(before > 11, "both prompts ran: {before}");
+        assert_eq!(opened.seconds_run(), before);
+    }
+
+    #[test]
+    fn a_rewind_keeps_what_is_being_written_and_the_notices_from_the_start() {
+        let mut state = before_the_rewind(&["The sandbox is off."]);
+        typed(&mut state, "and now");
+
+        state.take_event(Event::Recorded(rewound_line()));
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(written(&state), "and now");
+        let notices = state
+            .items
+            .iter()
+            .filter(|item| matches!(item, Item::Notice { text } if text == "The sandbox is off."));
+        assert_eq!(notices.count(), 1);
+    }
+
+    #[test]
+    fn a_rewind_of_the_files_alone_keeps_the_conversation() {
+        let mut state = before_the_rewind(&[]);
+        let shown = state.items.clone();
+        let mut line = rewound_line();
+        line.parent = Some(18);
+        let Entry::Rewound { kind, .. } = &mut line.entry else {
+            panic!("line 19 is a rewind");
+        };
+        *kind = RewindKind::Files;
+
+        state.take_event(Event::Recorded(line));
+
+        assert_eq!(state.items[..shown.len()], shown);
+        assert!(matches!(state.items[shown.len()..], [Item::Rewound { .. }]));
+        assert_eq!(written(&state), "");
+    }
+
+    #[test]
+    fn a_rewind_keeps_the_boundary_and_forgets_the_hosts_allowed_since() {
+        let mut state = before_the_rewind(&[]);
+        state.boundary = Some(os_boundary());
+        state.hosts_allowed = vec!["pypi.org".to_owned()];
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(state.boundary, Some(os_boundary()));
+        assert_eq!(state.hosts_allowed, [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_rewind_back_to_a_cut_off_prompt_asks_what_to_do_with_it() {
+        // The branch that the first rewind left ends while its command runs.
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        assert!(matches!(
+            lines[running].entry,
+            Entry::ToolCallStarted { .. }
+        ));
+        lines.drain(running + 1..19);
+        lines[running + 1].seq = 13;
+        let mut back = lines[running + 1].clone();
+        back.seq = 14;
+        back.parent = Some(12);
+        let Entry::Rewound { target, .. } = &mut back.entry else {
+            panic!("the last line is a rewind");
+        };
+        *target = 12;
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        assert_eq!(state.activity, Activity::Idle);
+
+        state.take_event(Event::Recorded(back));
+
+        assert_eq!(state.activity, Activity::CutOff);
+        let cut_off = state.cut_off.as_ref().expect("the bar is there");
+        assert!(cut_off.open);
+        assert_eq!(cut_off.last_line, lines[running].ts);
+        assert!(matches!(cut_off.doing, Some(Doing::Command(_))));
+        assert_eq!(written(&state), "");
+        // 11 seconds of the first prompt, and 5 of this one up to its last line.
+        assert_eq!(state.seconds_run(), 16);
+        let mut ended = rewound_lines(18).remove(17);
+        ended.seq = 15;
+        ended.parent = Some(14);
+        ended.ts = "2027-01-12T10:00:00Z".parse().expect("a made-up time");
+        state.take_event(Event::Recorded(ended));
+        let Some(Item::End { seconds, .. }) = state.items.last() else {
+            panic!("the prompt ended: {:?}", state.items.last());
+        };
+        assert_eq!(*seconds, 5);
+    }
+
+    #[test]
+    fn a_rewind_to_before_the_first_prompt_still_shows_what_it_did() {
+        let mut state = before_the_rewind(&[]);
+        let first = rewound_lines(20)
+            .iter()
+            .find(|line| matches!(line.entry, Entry::PromptStarted { .. }))
+            .and_then(|line| line.parent);
+        let mut line = rewound_line();
+        line.parent = first;
+        let Entry::Rewound { target, .. } = &mut line.entry else {
+            panic!("line 19 is a rewind");
+        };
+        *target = first.expect("the first prompt has a line before it");
+
+        state.take_event(Event::Recorded(line));
+
+        assert!(matches!(state.items[..], [Item::Rewound { .. }]));
+        assert!(state.has_conversation());
+        assert!(!State::new().has_conversation());
     }
 
     #[test]
@@ -4372,7 +4744,10 @@ mod tests {
     #[test]
     fn a_cut_off_prompt_counts_in_the_sessions_totals_and_time() {
         let ended = opened_again(a_prompt_with_a_command());
-        assert_eq!(ended.cut_off_seconds(), 0);
+        let Some(Item::End { seconds, .. }) = ended.items.last() else {
+            panic!("the prompt ended");
+        };
+        assert_eq!(ended.seconds_run(), *seconds);
         assert_eq!(State::new().session_totals, None);
 
         let mut state = cut_after(6);
@@ -4380,10 +4755,10 @@ mod tests {
         let totals = state.session_totals.expect("the session used something");
         assert_eq!(totals.turns, 1);
         assert!(totals.usage.input_tokens > 0);
-        assert_eq!(state.cut_off_seconds(), 2);
+        assert_eq!(state.seconds_run(), 2);
         // The time no process had the session open is not the prompt's.
         state.take_event(session_resumed(6, "50:00.000", &serde_json::json!({})));
-        assert_eq!(state.cut_off_seconds(), 2);
+        assert_eq!(state.seconds_run(), 2);
     }
 
     #[test]

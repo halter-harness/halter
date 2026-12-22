@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::policy::{Policy, PolicyRule};
+use crate::sandbox::changeable_link::{follow_fixed_links, follow_links_outside};
 use crate::sandbox::hidden_paths::built_in_hidden;
+use crate::sandbox::stand_in::is_left_stand_in;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
 /// by a command would run outside the sandbox the next time the user runs Git, and `.halter`
@@ -104,15 +106,38 @@ pub enum FileRulesError {
         /// The writable folder it lies in.
         writable: PathBuf,
     },
-    /// A folder on the way to a protected path, or the path itself, is a link. The sandbox
-    /// would protect what the link points at, and a command could swap the link.
+    /// A folder on the way to a protected path, or to a hidden one, or the path
+    /// itself, is a link that lies in the workspace or another writable folder. The sandbox would close what the link points at, and a command could
+    /// swap the link.
     #[error(
-        "{path} is a link, and a protected path cannot go through one; replace the link with \
+        "{path} is a link, and a protected or hidden path cannot go through one; replace the link with \
          what it points at, or run with --sandbox outside"
     )]
     LinkInProtectedPath {
         /// The link.
         path: PathBuf,
+    },
+    /// A hidden path lies in a folder that nobody may look into, which a command may have closed.
+    #[error(
+        "the hidden path {path} cannot be looked at; a command may have closed a folder above it, \
+         so give yourself access to that folder again"
+    )]
+    HiddenPathInClosedFolder {
+        /// The path.
+        path: PathBuf,
+    },
+    /// A writable folder of the policy is reached through a link in a folder the user can write.
+    /// Such a folder can be the workspace of another session, whose commands could swap the
+    /// link, and this session's commands could then write whatever the new link points at.
+    #[error(
+        "the writable folder {path} goes through {link}, which is a link a command can change or \
+         can't be looked at; name the real folder in the policy"
+    )]
+    LinkInWritablePath {
+        /// The folder, as the policy names it.
+        path: PathBuf,
+        /// The link.
+        link: PathBuf,
     },
 }
 
@@ -155,15 +180,17 @@ impl FileRules {
     /// the policy's writable folders inside it stay read-only. The cache stays writable.
     ///
     /// Fails when Halter's home folder, the sessions folder or the profile lies inside a
-    /// writable folder, since a command could then write a record line or a policy, and when a
-    /// protected path goes through a link.
+    /// writable folder, since a command could then write a record line or a policy, when a
+    /// protected path goes through a link, when a hidden one goes through a link in a writable
+    /// folder or can't be looked at there, and when a writable folder of the policy goes through a link that a
+    /// command can change.
     pub fn for_session(
         given: &SessionPaths,
         policy: &PolicyPaths,
         workspace_access: WorkspaceAccess,
     ) -> Result<FileRules, FileRulesError> {
         let paths = &resolved_paths(given);
-        let mut extras: Vec<PathBuf> = policy.writable.iter().map(|path| resolved(path)).collect();
+        let mut extras = extra_writable(policy)?;
         let protected = match workspace_access {
             WorkspaceAccess::Writable => protected_paths(&paths.workspace, &policy.frozen),
             WorkspaceAccess::ReadOnly => {
@@ -175,11 +202,40 @@ impl FileRules {
         // package managers at it.
         let mut writable = vec![paths.cache.clone()];
         writable.extend(extras);
-        let mut hidden = built_in_hidden(&paths.home);
+        let mut hidden = Vec::new();
+        for path in built_in_hidden(&paths.home) {
+            // A command could move the folder that a link of the user's leads to.
+            let real = resolved(&path);
+            if real != path {
+                hidden.push(real);
+            }
+            hidden.push(path);
+        }
         hidden.push(paths.halter_home.clone());
         // A sessions folder given on the command line can lie outside Halter's home.
         if !paths.sessions.starts_with(&paths.halter_home) {
             hidden.push(paths.sessions.clone());
+        }
+        // A session without --read-only can change the workspace of this one.
+        let in_commands_reach = |folder: &Path| {
+            // A Mac takes `Work` for `work`, and the rules have the name on disk.
+            let folder = resolved(folder);
+            [&paths.workspace, &paths.temp]
+                .into_iter()
+                .chain(&writable)
+                .any(|writable| folder.starts_with(writable))
+        };
+        for path in hidden.iter().chain(&policy.hidden) {
+            // A command could swap the link, and the next session would hide another file.
+            if let Err(place) = follow_links_outside(path, in_commands_reach)
+                && place.parent().is_some_and(in_commands_reach)
+            {
+                return Err(if place.is_symlink() {
+                    FileRulesError::LinkInProtectedPath { path: place }
+                } else {
+                    FileRulesError::HiddenPathInClosedFolder { path: path.clone() }
+                });
+            }
         }
         hidden.extend(policy.hidden.iter().map(|path| resolved(path)));
         let rules = FileRules {
@@ -286,6 +342,26 @@ impl FileRules {
     }
 }
 
+/// The policy's writable folders, with links followed. Fails when one goes through a link that a
+/// command can change.
+fn extra_writable(policy: &PolicyPaths) -> Result<Vec<PathBuf>, FileRulesError> {
+    let mut folders = Vec::new();
+    for path in &policy.writable {
+        let through = |link| FileRulesError::LinkInWritablePath {
+            path: path.clone(),
+            link,
+        };
+        let followed = follow_fixed_links(path).map_err(through)?;
+        // A Mac takes `Work` for `work`, and every other path is compared by its name on disk.
+        folders.push(if cfg!(target_os = "macos") {
+            resolved(&followed)
+        } else {
+            followed
+        });
+    }
+    Ok(folders)
+}
+
 /// `given` with every path resolved.
 fn resolved_paths(given: &SessionPaths) -> SessionPaths {
     SessionPaths {
@@ -329,10 +405,10 @@ fn resolved(path: &Path) -> PathBuf {
 ///
 /// When `.git` is a file, as in a worktree, it names the Git folder elsewhere, which lies
 /// outside the writable folders; the file itself is protected so it cannot be pointed at
-/// another folder.
+/// another folder. A `.git` file bubblewrap left counts as missing.
 fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
     let git = workspace.join(".git");
-    let mut protected = if git.is_file() {
+    let mut protected = if git.is_file() && !is_left_stand_in(workspace, &git) {
         vec![git, workspace.join(".halter")]
     } else {
         ALWAYS_PROTECTED
@@ -348,6 +424,7 @@ fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     fn rules() -> FileRules {
         FileRules {
@@ -457,7 +534,37 @@ mod tests {
     }
 
     #[test]
-    fn a_protected_path_through_a_link_is_refused() {
+    fn a_writable_folder_through_a_link_a_command_can_change_is_refused() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-writable-link-{}", std::process::id()));
+        std::fs::create_dir_all(scratch.join("private/out")).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        let link = scratch.join("build");
+        std::os::unix::fs::symlink(scratch.join("private"), &link).unwrap();
+        let rules_with = |writable: PathBuf| {
+            let policy = PolicyPaths {
+                writable: vec![PathBuf::from("/data"), writable],
+                ..PolicyPaths::default()
+            };
+            FileRules::for_session(&session_paths(), &policy, WorkspaceAccess::Writable)
+        };
+
+        let through_a_link = rules_with(link.join("out"));
+        let by_its_name = rules_with(scratch.join("private/out"));
+
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            through_a_link,
+            Err(FileRulesError::LinkInWritablePath {
+                path: link.join("out"),
+                link,
+            })
+        );
+        assert!(by_its_name.is_ok(), "{by_its_name:?}");
+    }
+
+    #[test]
+    fn a_protected_or_hidden_path_through_a_link_is_refused() {
         let scratch =
             std::env::temp_dir().join(format!("halter-rules-link-{}", std::process::id()));
         let elsewhere = scratch.join("elsewhere");
@@ -469,19 +576,164 @@ mod tests {
             workspace: workspace.clone(),
             ..session_paths()
         };
-        let policy = PolicyPaths {
+        let frozen = PolicyPaths {
             frozen: vec![PathBuf::from("vendor/lock.json")],
             ..PolicyPaths::default()
         };
-        let result = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable);
+        let hidden = PolicyPaths {
+            hidden: vec![workspace.canonicalize().unwrap().join("vendor/key")],
+            ..PolicyPaths::default()
+        };
+        let results = [frozen, hidden]
+            .map(|policy| FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable));
         std::fs::remove_dir_all(&scratch).unwrap();
-        let workspace = workspace.canonicalize().unwrap_or(workspace);
-        match result {
-            Err(FileRulesError::LinkInProtectedPath { path }) => {
-                assert!(path.ends_with("work/vendor"), "{}", path.display());
+        for result in results {
+            match result {
+                Err(FileRulesError::LinkInProtectedPath { path }) => {
+                    assert!(path.ends_with("work/vendor"), "{}", path.display());
+                }
+                other => panic!("{other:?} for {}", workspace.display()),
             }
-            other => panic!("{other:?} for {}", workspace.display()),
         }
+    }
+
+    #[test]
+    fn a_hidden_path_is_refused_for_any_link_on_its_way_that_commands_can_change() {
+        use std::os::unix::fs::symlink;
+        let scratch =
+            std::env::temp_dir().join(format!("halter-rules-any-link-{}", std::process::id()));
+        for folder in ["data/v1", "work/v1", "own"] {
+            std::fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        let scratch = scratch.canonicalize().unwrap();
+        symlink("v1", scratch.join("data/current")).unwrap();
+        symlink("v1", scratch.join("work/current")).unwrap();
+        symlink(scratch.join("work"), scratch.join("own/project")).unwrap();
+        symlink(scratch.join("work/v1"), scratch.join("own/first")).unwrap();
+        let paths = SessionPaths {
+            workspace: scratch.join("work"),
+            ..session_paths()
+        };
+        let results = [
+            "data/current/key",
+            "own/project/current/key",
+            "own/first/key",
+        ]
+        .map(|hidden| {
+            let policy = PolicyPaths {
+                writable: vec![scratch.join("data")],
+                hidden: vec![scratch.join(hidden)],
+                ..PolicyPaths::default()
+            };
+            FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable)
+        });
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        let refused = |path: &str| FileRulesError::LinkInProtectedPath {
+            path: scratch.join(path),
+        };
+        let [data, project, first] = results;
+        assert_eq!(data, Err(refused("data/current")));
+        assert_eq!(project, Err(refused("work/current")));
+        // No command can change a link in the user's own folder.
+        assert!(first.unwrap().hidden.contains(&scratch.join("work/v1/key")));
+    }
+
+    #[test]
+    fn a_built_in_hidden_path_is_hidden_where_its_links_lead_too() {
+        let home = std::env::temp_dir().join(format!("halter-rules-home-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("dotfiles/ssh")).unwrap();
+        let home = home.canonicalize().unwrap();
+        std::os::unix::fs::symlink("dotfiles/ssh", home.join(".ssh")).unwrap();
+        let paths = SessionPaths {
+            home: home.clone(),
+            ..session_paths()
+        };
+        let rules =
+            FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable);
+        std::fs::remove_dir_all(&home).unwrap();
+        let hidden = rules.unwrap().hidden;
+        assert!(hidden.contains(&home.join(".ssh")), "{hidden:?}");
+        assert!(hidden.contains(&home.join("dotfiles/ssh")), "{hidden:?}");
+    }
+
+    #[test]
+    fn a_built_in_hidden_path_is_refused_for_a_link_that_commands_can_change() {
+        let home = std::env::temp_dir().join(format!("halter-rules-dots-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("dotfiles/ssh")).unwrap();
+        let home = home.canonicalize().unwrap();
+        std::os::unix::fs::symlink("dotfiles/dot-ssh", home.join(".ssh")).unwrap();
+        std::os::unix::fs::symlink("ssh", home.join("dotfiles/dot-ssh")).unwrap();
+        let paths = SessionPaths {
+            home: home.clone(),
+            workspace: home.join("dotfiles"),
+            ..session_paths()
+        };
+        let rules =
+            FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable);
+        std::fs::remove_dir_all(&home).unwrap();
+        let link = home.join("dotfiles/dot-ssh");
+        assert_eq!(
+            rules,
+            Err(FileRulesError::LinkInProtectedPath { path: link })
+        );
+    }
+
+    #[test]
+    fn a_hidden_path_below_a_file_is_fine_and_one_that_cannot_be_looked_at_is_refused() {
+        let workspace =
+            std::env::temp_dir().join(format!("halter-rules-look-{}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("file"), "").unwrap();
+        let workspace = workspace.canonicalize().unwrap();
+        let paths = SessionPaths {
+            workspace: workspace.clone(),
+            ..session_paths()
+        };
+        // The system looks at no name this long, for root neither.
+        let out_of_sight = workspace.join("n".repeat(300)).join("key");
+        let [below_file, refused] =
+            [workspace.join("file/key"), out_of_sight.clone()].map(|path| {
+                let policy = PolicyPaths {
+                    hidden: vec![path],
+                    ..PolicyPaths::default()
+                };
+                FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable)
+            });
+        std::fs::remove_dir_all(&workspace).unwrap();
+        assert!(below_file.is_ok(), "{below_file:?}");
+        assert_eq!(
+            refused,
+            Err(FileRulesError::HiddenPathInClosedFolder { path: out_of_sight })
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_above_a_hidden_path_is_found_when_a_folder_is_spelled_in_another_case() {
+        let workspace =
+            std::env::temp_dir().join(format!("halter-rules-case-{}", std::process::id()));
+        std::fs::create_dir_all(workspace.join("v1")).unwrap();
+        let workspace = workspace.canonicalize().unwrap();
+        std::os::unix::fs::symlink("v1", workspace.join("current")).unwrap();
+        let paths = SessionPaths {
+            workspace: workspace.clone(),
+            ..session_paths()
+        };
+        let other_case =
+            workspace.with_file_name(format!("HALTER-rules-case-{}", std::process::id()));
+        let policy = PolicyPaths {
+            hidden: vec![other_case.join("current/key")],
+            ..PolicyPaths::default()
+        };
+        let rules = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable);
+        std::fs::remove_dir_all(&workspace).unwrap();
+        assert_eq!(
+            rules,
+            Err(FileRulesError::LinkInProtectedPath {
+                path: other_case.join("current")
+            })
+        );
     }
 
     #[test]
@@ -561,6 +813,24 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_git_file_is_protected_whole_unless_a_sandbox_put_it_there() {
+        let workspace =
+            std::env::temp_dir().join(format!("halter-file-rules-{}", std::process::id()));
+        fs::create_dir_all(&workspace).unwrap();
+        let git = workspace.join(".git");
+        fs::write(&git, "gitdir: ../elsewhere\n").unwrap();
+        let of_a_worktree = protected_paths(&workspace, &[]);
+        fs::write(&git, "").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
+        let of_a_stand_in = protected_paths(&workspace, &[]);
+        fs::remove_dir_all(&workspace).unwrap();
+
+        assert_eq!(of_a_worktree, [git.clone(), workspace.join(".halter")]);
+        assert!(!of_a_stand_in.contains(&git));
+        assert!(of_a_stand_in.contains(&git.join("hooks")));
     }
 
     #[test]
