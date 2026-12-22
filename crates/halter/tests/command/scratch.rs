@@ -245,7 +245,7 @@ pub(crate) fn finish(mut child: Child) -> Output {
     let pid = Pid::from_raw(child.id().cast_signed());
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || sender.send(child.wait_with_output()));
-    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(60)) {
+    if let Ok(output) = receiver.recv_timeout(Duration::from_secs(3)) {
         return output.unwrap();
     }
     // It may have ended just now, so a failed kill is no surprise.

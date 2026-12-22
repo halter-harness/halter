@@ -14,7 +14,6 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
-use crate::meter_line::grouped;
 use crate::text_log::shown;
 use crate::ui::gate_question::{Asking, GateQuestion, READ_KEY};
 use crate::ui::item_lines::{
@@ -883,12 +882,6 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             state.view.name(),
             keys.view
         )
-    } else if let Some(progress) = state.storing {
-        format!(
-            "checkpoint: {} of {} files stored",
-            grouped(progress.stored as u64),
-            grouped(progress.files as u64)
-        )
     } else {
         match state.activity {
             Activity::CutOff => format!("{} scroll · ? keys", keys.page),
@@ -1057,8 +1050,6 @@ mod tests {
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::state::ScreenAction;
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
-    use halter_core::checkpoint_store::snapshot::SnapshotProgress;
-    use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
     use serde_json::json;
 
@@ -1314,23 +1305,6 @@ mod tests {
             Some("Make the window bigger to use Halter.")
         );
         assert_eq!(screen.trim_end().lines().count(), 1);
-    }
-
-    #[test]
-    fn a_snapshot_that_still_stores_files_shows_how_far_it_is_until_it_is_done() {
-        let mut state = waiting();
-        let mut status = |stored| {
-            let files = 15_000;
-            state.take_event(Event::CheckpointProgress(SnapshotProgress {
-                stored,
-                files,
-            }));
-            let screen = text(&drawn(&mut state, 100, 38, "00:01.000"));
-            screen.lines().last().unwrap_or_default().to_owned()
-        };
-
-        assert!(status(5_000).starts_with("   checkpoint: 5,000 of 15,000 files stored"));
-        assert!(status(15_000).starts_with("   esc esc stop"));
     }
 
     #[test]

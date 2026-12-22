@@ -7,7 +7,6 @@
 )]
 
 mod checkpoints_off;
-mod checkpoints_on;
 #[cfg(feature = "crash-points")]
 mod crash;
 mod gate_verdicts;

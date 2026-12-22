@@ -57,7 +57,6 @@ mod script_file;
 pub mod scripted_model;
 pub mod session;
 mod session_boundary;
-pub mod session_checkpoints;
 pub mod session_list;
 pub mod sha256;
 mod shell_invocation;

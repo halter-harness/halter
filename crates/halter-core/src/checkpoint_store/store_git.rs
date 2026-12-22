@@ -107,8 +107,6 @@ impl StoreGit {
             .env("GIT_DEFAULT_HASH", "sha1")
             // Git's messages are read for the reason a command failed.
             .env("LC_ALL", "C")
-            .env("GIT_TRACE2_PERF", self.store.join("perf.log"))
-            .env("GIT_TRACE2_PERF_BRIEF", "0")
             .current_dir(&self.store);
         let fixed = SETTINGS.map(|(name, value)| (name, OsStr::new(value)));
         let settings = fixed.iter().chain(more);

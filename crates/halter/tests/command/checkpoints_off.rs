@@ -34,12 +34,12 @@ fn switch_off_in_the_policy(scratch: &Scratch) {
     fs::write(&policy, "[checkpoints]\nenabled = false\n").expect("the policy is written");
 }
 
-pub(crate) fn run(scratch: &Scratch, flags: &[&str]) {
+fn run(scratch: &Scratch, flags: &[&str]) {
     let ended = output(scratch.run(TASK, flags));
     assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
 }
 
-pub(crate) fn resume(scratch: &Scratch, arguments: &[&str]) {
+fn resume(scratch: &Scratch, arguments: &[&str]) {
     let ended = output(scratch.resume(arguments));
     assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
 }
@@ -98,5 +98,5 @@ fn a_session_from_an_older_record_format_resumes_without_a_word_on_checkpoints()
 
     resume(&scratch, &["Again.", "--no-checkpoints"]);
 
-    assert_eq!(recorded(&scratch).last(), Some(&None));
+    assert_eq!(recorded(&scratch), [None, None]);
 }

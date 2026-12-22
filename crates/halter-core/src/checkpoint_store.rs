@@ -25,7 +25,6 @@ pub mod tidying;
 pub mod user_repository;
 pub mod workspace_git;
 
-use crate::checkpoints::CheckpointsOff;
 use serde::{Deserialize, Serialize};
 
 /// Why a store cannot be used.
@@ -64,18 +63,4 @@ pub enum StoreError {
         /// What went wrong.
         problem: String,
     },
-}
-
-impl From<StoreError> for CheckpointsOff {
-    fn from(error: StoreError) -> CheckpointsOff {
-        match error {
-            StoreError::GitMissing { .. } => CheckpointsOff::GitMissing,
-            StoreError::DeveloperToolsMissing => CheckpointsOff::DeveloperToolsMissing,
-            StoreError::GitTooOld { found, .. } => CheckpointsOff::GitTooOld { found },
-            StoreError::HomeFolder => CheckpointsOff::HomeFolder,
-            StoreError::DiskRoot => CheckpointsOff::DiskRoot,
-            StoreError::StoreInWorkspace => CheckpointsOff::StoreInWorkspace,
-            StoreError::Failed { problem } => CheckpointsOff::StoreFailed { problem },
-        }
-    }
 }

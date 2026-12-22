@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::approval::{DecidedBy, Decision};
-use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::context::build_request;
 use halter_core::credential_files::CredentialFiles;
@@ -28,7 +27,6 @@ use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{
     Command, Event, OpenSessionHandle, SessionError, SessionSetup, open, start,
 };
-use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -138,7 +136,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
-        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        checkpoints: None,
     }
 }
 
@@ -259,9 +257,7 @@ impl Opened {
                             return line.entry;
                         }
                     }
-                    Event::MessageDelta { .. }
-                    | Event::ToolOutput { .. }
-                    | Event::CheckpointProgress(_) => {}
+                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => {}
                 }
             }
         })
@@ -1028,7 +1024,7 @@ fn resume_setup(when_asked: WhenAsked) -> ResumeSetup<ManualClock> {
         environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
-        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        checkpoints: None,
         decision: None,
     }
 }

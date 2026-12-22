@@ -107,16 +107,13 @@ pub async fn serve_job(
 ) -> Result<(), String> {
     let job: StoreJob = serde_json::from_reader(input)
         .map_err(|error| format!("the job cannot be read: {error}"))?;
-    mark(paths, &format!("job {job:?}"));
     match job {
         StoreJob::Open => {
             let answer = open(paths, clock).await;
-            mark(paths, "open done");
             write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Snapshot { session, coverage } => {
             let answer = snapshot(paths, clock, &session, &coverage, output).await;
-            mark(paths, "snapshot done");
             write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Tidy { keep_days } => {
@@ -159,12 +156,6 @@ fn write_contents(
         }
     }
     Ok(())
-}
-
-fn mark(paths: &StorePaths, what: &str) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(paths.store.join("perf.log")).unwrap();
-    writeln!(file, "MARK {} {}", now.as_millis(), what.chars().take(60).collect::<String>()).unwrap();
 }
 
 fn write_line(output: &mut impl Write, line: &impl Serialize) -> Result<(), String> {

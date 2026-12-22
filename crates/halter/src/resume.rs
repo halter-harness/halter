@@ -15,14 +15,16 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::reviewer::Reviewer;
 
 use crate::adapter::Adapter;
-use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
+use crate::checkpoint_choice::switched_off;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, make_session_temp, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -47,7 +49,6 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         mut setup,
         model,
         reviewer,
-        no_checkpoints,
     } = get_ready(
         &sessions_dir,
         &args.session_id,
@@ -60,7 +61,6 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     if let Some(sandbox) = &setup.os_sandbox {
         warn_of_grants(sandbox.grants());
     }
-    warn_of_no_checkpoints(no_checkpoints);
     warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
     setup.decision = resume_decision(args.allow, args.refuse);
     let earlier = stopped.lines().to_vec();
@@ -70,7 +70,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         args.common.output,
         earlier,
     );
-    remove_session_temp(&session_id);
+    remove_session_temp(&sessions_dir, &session_id);
     Ok(outcome)
 }
 
@@ -84,8 +84,6 @@ pub(crate) struct ReadyToResume {
     pub(crate) model: Adapter,
     /// The reviewer, when one answers in this process.
     pub(crate) reviewer: Option<Reviewer<Adapter>>,
-    /// The warning for the user when no checkpoints are taken and that is not their choice.
-    pub(crate) no_checkpoints: Option<String>,
 }
 
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
@@ -125,6 +123,11 @@ pub(crate) fn get_ready(
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), sessions_dir, granted)?,
     };
+    // A Halter that was closing the session can have removed the folder after the sandbox was
+    // checked and before the record was locked.
+    if os_sandbox.is_some() {
+        make_session_temp(session_id)?;
+    }
     let (when_asked, reviewer) = match who {
         Some(who) => who,
         None => who_answers(&policy)?,
@@ -137,12 +140,7 @@ pub(crate) fn get_ready(
     warn_of_allow(when_asked, sandbox);
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
-    let (checkpoints, no_checkpoints) = checkpoint_setup(
-        no_checkpoints,
-        &policy,
-        Path::new(&stopped.manifest().workspace),
-        os_sandbox.as_ref(),
-    );
+    let checkpoints = switched_off(no_checkpoints, &policy);
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -160,7 +158,6 @@ pub(crate) fn get_ready(
         setup,
         model,
         reviewer,
-        no_checkpoints,
     })
 }
 

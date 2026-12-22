@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
-use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
+use crate::checkpoint_choice::switched_off;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
@@ -79,13 +79,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     if let Some(sandbox) = &os_sandbox {
         warn_of_grants(sandbox.grants());
     }
-    let (checkpoints, no_checkpoints) = checkpoint_setup(
-        args.no_checkpoints,
-        &policy,
-        &workspace,
-        os_sandbox.as_ref(),
-    );
-    warn_of_no_checkpoints(no_checkpoints);
+    let checkpoints = switched_off(args.no_checkpoints, &policy);
     let setup = SessionSetup {
         limits: args.common.caps.limits(&profile.model),
         profile,
@@ -104,12 +98,13 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         credential_files,
         checkpoints,
     };
+    let folder = setup.sessions_dir.clone();
     let outcome = run_session(
         || start(setup, prompt, model, reviewer),
         args.common.output,
         Vec::new(),
     );
-    remove_session_temp(&session_id);
+    remove_session_temp(&folder, &session_id);
     Ok(outcome)
 }
 
