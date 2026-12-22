@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::grant_use::GrantUse;
-use halter_core::policy::{Policy, PolicyError, PolicyRule, ReviewSettings, read_policy};
+use halter_core::policy::{
+    CheckpointSettings, Policy, PolicyError, PolicyRule, ReviewSettings, read_policy,
+};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
 use halter_core::when_asked::WhenAsked;
@@ -238,6 +240,7 @@ fn a_project_file_with_a_key_that_allows_something_stops() {
     for key in [
         "sandbox = \"outside\"\n",
         "[network]\nallowed_hosts = [\"evil.example\"]\n",
+        "[checkpoints]\nenabled = false\n",
     ] {
         scratch.write_project(key);
         let error = scratch.read().unwrap_err();
@@ -364,6 +367,11 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
             "[[project]]\npath = \"~/code/x\"\ngrant_use = { CI_TOKEN = \"ask\", ci_token = \"free\" }\n",
             "project[0].grant_use, entry 1",
         ),
+        (
+            "[checkpoints]\nmax_file_mb = 0\n",
+            "checkpoints.max_file_mb",
+        ),
+        ("[checkpoints]\nkeep_days = 0\n", "checkpoints.keep_days"),
     ] {
         scratch.write_user(text);
         let error = scratch.read().unwrap_err();
@@ -682,5 +690,38 @@ fn the_project_file_may_not_say_who_answers() {
             ),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn the_users_file_sets_what_checkpoints_keep_and_leaves_the_rest_at_halters_own() {
+    let scratch = Scratch::new();
+    let own = CheckpointSettings {
+        enabled: true,
+        max_file_mb: 10,
+        keep_days: 30,
+        ignored_files: true,
+    };
+    for (text, expected) in [
+        ("when_asked = \"ask\"\n", own),
+        (
+            "[checkpoints]\nenabled = false\n",
+            CheckpointSettings {
+                enabled: false,
+                ..own
+            },
+        ),
+        (
+            "[checkpoints]\nmax_file_mb = 50\nkeep_days = 7\nignored_files = false\n",
+            CheckpointSettings {
+                enabled: true,
+                max_file_mb: 50,
+                keep_days: 7,
+                ignored_files: false,
+            },
+        ),
+    ] {
+        scratch.write_user(text);
+        assert_eq!(scratch.read().unwrap().checkpoints, expected, "{text}");
     }
 }

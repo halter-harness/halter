@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use crate::event::{Entry, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION};
+use crate::event::{
+    Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION,
+};
 use crate::manifest::Manifest;
 use crate::receipt::RewindKind;
 use crate::unknown_key::first_unknown_key;
@@ -430,7 +432,7 @@ fn named_parent(entry: &Entry) -> Option<u64> {
 
 /// The oldest record format that has a place for everything `entry` holds.
 fn oldest_version_with(entry: &Entry) -> u32 {
-    let needs_version_3 = match entry {
+    let holds_checkpoints = match entry {
         Entry::SessionStarted(manifest) => manifest.checkpoints.is_some(),
         Entry::ToolCallStarted {
             workspace_before, ..
@@ -457,7 +459,11 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ContextCleared { .. }
         | Entry::PromptEnded { .. } => false,
     };
-    if needs_version_3 { 3 } else { 2 }
+    if holds_checkpoints {
+        FIRST_VERSION_WITH_CHECKPOINTS
+    } else {
+        OLDEST_SCHEMA_VERSION
+    }
 }
 
 /// Turns a line into its bytes, newline included, once it is known to read back the same.

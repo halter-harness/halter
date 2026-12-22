@@ -60,6 +60,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
+use crate::checkpoint_choice::switched_off;
 use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
@@ -306,6 +307,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         &args.grant,
         args.when_asked,
         Answering::AtTheTerminal,
+        args.no_checkpoints,
         &args.caps,
     )?;
     let manifest = stopped.manifest();
@@ -411,6 +413,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         &session_id,
         session_dir.as_deref(),
     );
+    let checkpoints = switched_off(args.no_checkpoints, &policy);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -427,6 +430,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         gate_environment: gate_environment(),
         os_sandbox,
         credential_files,
+        checkpoints,
     };
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
