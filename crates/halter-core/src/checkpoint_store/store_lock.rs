@@ -64,15 +64,16 @@ impl StoreLock {
         }
     }
 
+    /// Takes the lock of the store in the folder `store`, or returns none while another process
+    /// holds it.
+    pub(crate) fn try_take(store: &Path) -> io::Result<Option<StoreLock>> {
+        try_lock(&store.join(LOCK_FILE))
+    }
+
     /// Takes the lock under which one session at a time tidies the store in the folder `store`,
     /// or returns none while another session has it. It keeps nobody from taking snapshots.
     pub(crate) fn try_take_tidying(store: &Path) -> io::Result<Option<StoreLock>> {
-        let file = lock_file(&store.join(TIDYING_LOCK_FILE))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(StoreLock { file })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
-        }
+        try_lock(&store.join(TIDYING_LOCK_FILE))
     }
 
     /// The file whose copies keep the store locked, for passing to a child process.
@@ -86,6 +87,15 @@ impl Drop for StoreLock {
         // Closing the file is not enough. A process that another thread is just starting has a
         // copy of every open file until its program runs. When this fails, closing still counts.
         let _ = self.file.unlock();
+    }
+}
+
+fn try_lock(path: &Path) -> io::Result<Option<StoreLock>> {
+    let file = lock_file(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(StoreLock { file })),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 
