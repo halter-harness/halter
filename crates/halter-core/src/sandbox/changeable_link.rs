@@ -131,4 +131,30 @@ mod tests {
             assert_eq!(followed.unwrap(), real.unwrap());
         }
     }
+
+    #[test]
+    fn links_are_followed_to_the_end_but_no_more_than_the_system_follows() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-many-links-{}", std::process::id()));
+        fs::create_dir_all(scratch.join("work/real")).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        let link = |number: usize| scratch.join(format!("work/{number}"));
+        // Link 1 leads to the folder and each other one to the link before it, by turns with its
+        // whole path and with its name alone.
+        symlink(scratch.join("work/real"), link(1)).unwrap();
+        for number in 2..=MOST_LINKS + 1 {
+            let before = if number % 2 == 0 {
+                link(number - 1)
+            } else {
+                PathBuf::from((number - 1).to_string())
+            };
+            symlink(before, link(number)).unwrap();
+        }
+
+        let follow = |number| follow_links_outside(&link(number).join("new"), |_| false);
+        let answers = [follow(MOST_LINKS), follow(MOST_LINKS + 1)];
+
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(answers, [Ok(scratch.join("work/real/new")), Err(link(1))]);
+    }
 }
