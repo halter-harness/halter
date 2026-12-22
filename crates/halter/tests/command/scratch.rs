@@ -53,8 +53,18 @@ fn make_scratch_folder(name: &str) -> PathBuf {
 }
 
 impl Scratch {
-    /// Makes the folder, with a profile that points at `base_url`.
+    /// As [`Scratch::with_checkpoints`], but the user's policy switches checkpoints off. A run
+    /// that takes them needs several times as long, so only tests about them have them.
     pub(crate) fn new(base_url: &str) -> Scratch {
+        let scratch = Scratch::with_checkpoints(base_url);
+        let policy = scratch.path().join("home/.halter/policy.toml");
+        fs::create_dir_all(scratch.path().join("home/.halter")).unwrap();
+        fs::write(policy, "[checkpoints]\nenabled = false\n").unwrap();
+        scratch
+    }
+
+    /// Makes the folder, with a profile that points at `base_url`.
+    pub(crate) fn with_checkpoints(base_url: &str) -> Scratch {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "halter-command-test-{}-{}",

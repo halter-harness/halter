@@ -443,7 +443,7 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
 #[test]
 fn a_run_with_no_policy_file_or_flag_records_the_os_sandbox_and_no_rules() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
-    let scratch = Scratch::new(&server.base_url);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
 
     let output = output(scratch.run(TASK, &[]));
 

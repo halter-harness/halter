@@ -14,6 +14,7 @@ use crate::checkpoint_store::listing::Listing;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use crate::checkpoints::CheckpointFailure;
 use crate::restore_files::is_temporary_name;
+use crate::sandbox::stand_in::is_left_stand_in;
 use crate::workspace_path::WorkspacePath;
 
 /// How much of a workspace a store takes.
@@ -165,6 +166,12 @@ impl Sorting<'_> {
     fn sort_changed(&mut self, path: WorkspacePath, limit: u64) {
         // A restore that was killed left it, and it belongs to nobody.
         if is_temporary_name(path.name().as_encoded_bytes()) || self.is_closed(&path) {
+            return;
+        }
+        // So does an empty file that keeps a protected path from being made while a command runs.
+        // It is gone when the command ends.
+        if is_left_stand_in(self.workspace, &self.workspace.join(path.as_path())) {
+            self.drop_stored(path);
             return;
         }
         match self.look_at(&path) {

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::boundary::Boundary;
+use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
 use halter_core::manifest::Manifest;
@@ -281,6 +282,8 @@ pub(crate) struct State {
     /// A short note on what the last key did, for the status line, until the next key or the
     /// next step.
     pub(crate) note: Option<String>,
+    /// How far a snapshot that is still storing files got, until it is done or the next step.
+    pub(crate) storing: Option<SnapshotProgress>,
     /// The first line of the conversation shown, when the user has scrolled up, or none while
     /// the screen follows the newest line.
     pub(crate) scrolled_to: Option<usize>,
@@ -413,6 +416,7 @@ impl State {
             waiting: Vec::new(),
             screen_action: None,
             note: None,
+            storing: None,
             scrolled_to: None,
             last_view: ConversationView::default(),
             view: View::default(),
@@ -459,6 +463,7 @@ impl State {
             )
         {
             self.note = None;
+            self.storing = None;
         }
         match event {
             Event::Recorded(line) => self.take_line(line),
@@ -475,6 +480,9 @@ impl State {
                 text,
                 bytes_skipped,
             } => self.take_output(call_seq, &text, bytes_skipped),
+            Event::CheckpointProgress(done) => {
+                self.storing = (done.stored < done.files).then_some(done);
+            }
         }
     }
 
@@ -3955,7 +3963,9 @@ mod tests {
             .into_iter()
             .map(|event| match event {
                 Event::Recorded(line) => line,
-                Event::MessageDelta { .. } | Event::ToolOutput { .. } => {
+                Event::MessageDelta { .. }
+                | Event::ToolOutput { .. }
+                | Event::CheckpointProgress(_) => {
                     unreachable!("the made-up events are recorded lines")
                 }
             })
