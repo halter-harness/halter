@@ -217,6 +217,11 @@ pub(crate) fn prepare(
     }
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
+    let at_start = manifest
+        .boundary
+        .as_ref()
+        .map_or(&[][..], |boundary| &boundary.environment.granted);
+    let sandbox = sandbox.map(|sandbox| sandbox.hiding(at_start, std::env::vars_os()));
     Ok((policy, sandbox))
 }
 
