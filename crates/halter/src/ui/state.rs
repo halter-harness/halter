@@ -544,6 +544,7 @@ impl State {
             question: asked,
             open: false,
             shown_at: None,
+            stop_armed: false,
         })
     }
 
@@ -890,8 +891,11 @@ impl State {
         let quit_armed = std::mem::take(&mut self.quit_armed);
         let stop_armed = std::mem::take(&mut self.stop_armed);
         self.note = None;
-        if self.cut_off.is_some() && !passes_the_cut_off_bar(key.code, control) {
-            return self.key_in_cut_off_bar(key.code, control);
+        if let Some(cut_off) = &mut self.cut_off {
+            let ends_armed = std::mem::take(&mut cut_off.stop_armed);
+            if !passes_the_cut_off_bar(key.code, control) {
+                return self.key_in_cut_off_bar(key.code, control, ends_armed);
+            }
         }
         self.key_in_writing(key, quit_armed, stop_armed)
     }
@@ -1028,18 +1032,16 @@ impl State {
     /// every key is dropped, so a key meant for the text being written can't answer it. The keys
     /// that settle a cut-off prompt wait the same way.
     pub(crate) fn take_key_at(&mut self, key: KeyEvent, now: Timestamp) -> Option<Action> {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        match (&self.question, &self.cut_off) {
-            (Some(question), _) if !question.takes_keys_at(now) => None,
-            (None, Some(cut_off))
-                if self.page.is_none()
+        let early = match (&self.question, &self.cut_off) {
+            (Some(question), _) => !question.takes_keys_at(now),
+            (None, Some(cut_off)) => {
+                self.page.is_none()
+                    && matches!(key.code, KeyCode::Enter | KeyCode::Char('s' | 'S'))
                     && !cut_off.takes_keys_at(now)
-                    && !passes_the_cut_off_bar(key.code, control) =>
-            {
-                None
             }
-            (Some(_) | None, _) => self.take_key(key),
-        }
+            (None, None) => false,
+        };
+        if early { None } else { self.take_key(key) }
     }
 
     /// Shows the newest lines, wherever the user had scrolled to.
@@ -1049,13 +1051,27 @@ impl State {
     }
 
     /// Takes a key while a cut-off prompt waits: the send key carries it on, up to the question
-    /// it was waiting on, and `s` ends it. Other keys do nothing, since nothing can be written
-    /// before the choice.
-    fn key_in_cut_off_bar(&mut self, code: KeyCode, control: bool) -> Option<Action> {
+    /// it was waiting on, and `s` twice in a row ends it, which `ends_armed` says is due. Nothing
+    /// can be written before the choice, so any other key is most likely text meant for the
+    /// writing area: it does nothing, and the bar's own keys have to settle again after it.
+    fn key_in_cut_off_bar(
+        &mut self,
+        code: KeyCode,
+        control: bool,
+        ends_armed: bool,
+    ) -> Option<Action> {
+        let cut_off = self.cut_off.as_mut()?;
         let action = match code {
             KeyCode::Enter => Action::CarryOn,
-            KeyCode::Char('s' | 'S') if !control => Action::Cancel,
-            _ => return None,
+            KeyCode::Char('s' | 'S') if !control && ends_armed => Action::Cancel,
+            KeyCode::Char('s' | 'S') if !control => {
+                cut_off.stop_armed = true;
+                return None;
+            }
+            _ => {
+                cut_off.shown_at = None;
+                return None;
+            }
         };
         let cut_off = self.cut_off.take()?;
         self.follow_the_newest();
@@ -3953,7 +3969,7 @@ mod tests {
     }
 
     #[test]
-    fn the_send_key_carries_a_cut_off_prompt_on_and_s_ends_it() {
+    fn the_send_key_carries_a_cut_off_prompt_on_and_s_twice_ends_it() {
         for (key, action) in [
             (KeyCode::Enter, Action::CarryOn),
             (KeyCode::Char('s'), Action::Cancel),
@@ -3961,6 +3977,9 @@ mod tests {
         ] {
             let mut state = cut_after(5);
             state.scrolled_to = Some(3);
+            if action == Action::Cancel {
+                assert_eq!(state.take_key(press(KeyCode::Char('s'))), None);
+            }
 
             assert_eq!(state.take_key(press(key)), Some(action));
 
@@ -4022,6 +4041,43 @@ mod tests {
         assert_eq!(state.take_key_at(enter(), at("50:01.400")), None);
         let carried_on = state.take_key_at(enter(), at("50:01.500"));
         assert_eq!(carried_on, Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn text_typed_at_the_bar_chooses_nothing() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let seen_at = |state: &mut State, time: &str| {
+            state
+                .cut_off
+                .as_mut()
+                .expect("it still waits")
+                .drawn_at(at(time));
+        };
+        seen_at(&mut state, "50:00.000");
+
+        // The first `s` of a word arms the stop, and the letter after it disarms it.
+        for letter in "sort the class".chars() {
+            let key = press(KeyCode::Char(letter));
+            assert_eq!(state.take_key_at(key, at("50:10.000")), None, "{letter}");
+            seen_at(&mut state, "50:10.000");
+        }
+
+        // Enter right after the text is the text's, and one after a pause is a choice.
+        let enter = || press(KeyCode::Enter);
+        assert_eq!(state.take_key_at(enter(), at("50:10.100")), None);
+        let chosen = state.take_key_at(enter(), at("50:11.000"));
+        assert_eq!(chosen, Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn a_key_between_two_stop_keys_keeps_the_cut_off_prompt() {
+        for between in [press(KeyCode::Esc), control('o'), press(KeyCode::PageUp)] {
+            let mut state = cut_after(5);
+            state.take_key(press(KeyCode::Char('s')));
+            state.take_key(between);
+            assert_eq!(state.take_key(press(KeyCode::Char('s'))), None);
+        }
     }
 
     #[test]
@@ -4189,11 +4245,10 @@ mod tests {
         let mut state = State::new();
         state.show_earlier(&live.lines);
 
-        assert_eq!(
-            state.take_key(press(KeyCode::Char('s'))),
-            Some(Action::Cancel)
-        );
+        state.take_key(press(KeyCode::Char('s')));
+        let ended = state.take_key(press(KeyCode::Char('s')));
 
+        assert_eq!(ended, Some(Action::Cancel));
         assert_eq!(state.question, None);
     }
 

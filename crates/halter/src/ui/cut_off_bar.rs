@@ -24,8 +24,10 @@ pub(crate) struct CutOffPrompt {
     pub(crate) question: Option<(String, Question)>,
     /// Whether the session is open and takes the user's choice.
     pub(crate) open: bool,
-    /// When the bar was first drawn with the session open.
+    /// Since when the bar has been in sight with the session open and no text typed at it.
     pub(crate) shown_at: Option<Timestamp>,
+    /// Whether the last key was the one that ends the prompt, which ends it when pressed again.
+    pub(crate) stop_armed: bool,
 }
 
 /// What a prompt was in the middle of when it was cut off.
@@ -76,9 +78,14 @@ impl CutOffPrompt {
                 )
             }
         };
+        let stop = if self.stop_armed {
+            "s again to stop it here"
+        } else {
+            "s stop it here"
+        };
         [
             cut(&said, width),
-            format!("{} carry on     s stop it here", keys.send),
+            format!("{} carry on     {stop}", keys.send),
         ]
     }
 }
@@ -123,7 +130,16 @@ mod tests {
             question: None,
             open: true,
             shown_at: None,
+            stop_armed: false,
         }
+    }
+
+    #[test]
+    fn the_bar_asks_for_the_stop_key_a_second_time() {
+        let mut bar = cut_off(None);
+        bar.stop_armed = true;
+        let [_, keys] = bar.lines(at("2026-12-22T14:14:00Z"), 60, &MAC);
+        assert_eq!(keys, "return carry on     s again to stop it here");
     }
 
     #[test]

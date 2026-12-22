@@ -123,6 +123,11 @@ fn draw_everything(
     let theme = &look.theme;
     let buffer = frame.buffer_mut();
     buffer.set_style(area, Style::new().bg(theme.background).fg(theme.text));
+    // Kept only when the bar is drawn below, so its keys settle again after a page hid it.
+    let bar_seen_since = state
+        .cut_off
+        .as_mut()
+        .and_then(|cut_off| cut_off.shown_at.take());
     if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
         let line = Line::styled(
             "Make the window bigger to use Halter.",
@@ -208,6 +213,7 @@ fn draw_everything(
         question.shown_at.get_or_insert(now);
     }
     if let Some(cut_off) = &mut state.cut_off {
+        cut_off.shown_at = bar_seen_since;
         cut_off.drawn_at(now);
     }
     draw_writing(frame, state, writing_top, writing_rows, pad, now, look);
@@ -2965,6 +2971,35 @@ mod tests {
         let question = state.question.as_ref().unwrap();
         assert_eq!(question.shown_at, Some(at("00:30.000")));
     }
+
+    #[test]
+    fn the_cut_off_bars_keys_settle_again_after_something_hid_it() {
+        let mut state = State::new();
+        let recorded = |event| match event {
+            halter_core::session::Event::Recorded(line) => line,
+            other => unreachable!("only recorded lines are made here, not {other:?}"),
+        };
+        state.show_earlier(&[
+            recorded(session_started()),
+            recorded(prompt_started(1, "00:00.000", "build the site")),
+        ]);
+        let seen_since = |state: &State| state.cut_off.as_ref().and_then(|bar| bar.shown_at);
+        state.cut_off.as_mut().unwrap().open = true;
+        drawn(&mut state, 100, 38, "00:01.000");
+        drawn(&mut state, 100, 38, "00:02.000");
+        assert_eq!(seen_since(&state), Some(at("00:01.000")));
+
+        state.page = Some(Page::Keys);
+        drawn(&mut state, 100, 38, "00:03.000");
+        assert_eq!(seen_since(&state), None);
+        state.page = None;
+        drawn(&mut state, 100, 38, "00:04.000");
+        assert_eq!(seen_since(&state), Some(at("00:04.000")));
+
+        drawn(&mut state, SMALLEST.0 - 1, 38, "00:05.000");
+        assert_eq!(seen_since(&state), None);
+    }
+
     #[test]
     fn a_session_opened_on_a_cut_off_command_says_so_beside_a_red_bar() {
         let command = json!({"command": "npm run build"});
