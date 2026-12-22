@@ -157,7 +157,6 @@ where
 /// - When the last prompt was cut off, nothing more happens until the client says what to do
 ///   with it. `CarryOn` does what `resume` with no prompt does, and a `Message` does the same
 ///   with one more message for the model. When only the prompt's last line was missing, that
-<<<<<<< HEAD
 ///   line is written and a message starts the next prompt. `Cancel` ends the prompt as
 ///   cancelled and runs nothing more of it. `Close`, or every sender of commands going away,
 ///   leaves it cut off.
@@ -166,14 +165,6 @@ where
 ///   `decision` is not used, since the person is there to give one. A question about
 ///   hosts is closed without an answer along with its command, and asked again when a later
 ///   command reaches those hosts.
-=======
-///   line is written and the message starts the next prompt. `Cancel` ends the prompt as cancelled and runs nothing
-///   more of it. `Close`, or every sender of commands going away, leaves it cut off.
-/// - A question about a command that was open when the session stopped is answered, under
-///   `ask`, with a `Decide` once the prompt is carried on. The setup's `decision` is not used,
-///   since the person is there to give one. A question about hosts is closed without an answer
-///   along with its command, and asked again when a later command reaches those hosts.
->>>>>>> origin/main
 /// - From then on the session is one that `session::open` started: the prompts keep counting
 ///   from the record's last, and the hosts the person allowed, the reviewer's denials and the
 ///   totals are the record's.
