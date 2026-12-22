@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 251f682f05af012504f82efd74d1b54f68af1076
+          ref: 5162ae8fcc532b8440623a515b9399a5d2755ce6
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
       - run: git status --short && cargo build --locked -p halter-harness --features crash-points
