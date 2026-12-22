@@ -47,7 +47,7 @@ const SETTINGS: [(&str, &str); 21] = [
 pub struct StoreGit {
     program: PathBuf,
     store: PathBuf,
-    lock: File,
+    lock: Option<File>,
 }
 
 impl StoreGit {
@@ -59,7 +59,17 @@ impl StoreGit {
         StoreGit {
             program,
             store,
-            lock,
+            lock: Some(lock),
+        }
+    }
+
+    /// A git that only reads the store, which needs no lock: what is in the store never changes,
+    /// and a reader that finds a snapshot gone says so.
+    pub(crate) fn reading(program: PathBuf, store: PathBuf) -> StoreGit {
+        StoreGit {
+            program,
+            store,
+            lock: None,
         }
     }
 
@@ -80,8 +90,10 @@ impl StoreGit {
     /// As [`StoreGit::command`], with `more` settings beside the fixed ones.
     pub(crate) fn command_with_settings(&self, more: &[(&str, &OsStr)]) -> io::Result<Command> {
         let mut command = Command::new(&self.program);
+        if let Some(lock) = &self.lock {
+            command.preserved_fds(vec![lock.try_clone()?.into()]);
+        }
         command
-            .preserved_fds(vec![self.lock.try_clone()?.into()])
             .env_clear()
             .env("GIT_DIR", &self.store)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
