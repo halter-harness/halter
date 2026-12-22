@@ -101,7 +101,7 @@ impl HostRule {
         self.allowed_in_session.clear();
     }
 
-    /// The address to connect to for `target`, or why the proxy refuses it.
+    /// The addresses to connect to for `target`, at least one, or why the proxy refuses it.
     ///
     /// A refused host is checked first, then the allowed ones. A name must be on an allowed
     /// port: the target's usual one, unless an allowed host names another. An address is
@@ -111,9 +111,13 @@ impl HostRule {
     /// loopback, private or metadata address. The exception is a name the policy's allowed hosts
     /// name exactly: it may also lead to this machine or a private network, though never to a
     /// link-local or metadata address. The machine's own public addresses are not
-    /// known here and are not refused. The address returned is one of the checked ones, which the proxy connects to
-    /// without a second lookup.
-    pub async fn check<F, Fut>(&self, target: &Target, lookup: F) -> Result<SocketAddr, HostRefusal>
+    /// known here and are not refused. All the addresses returned are checked, and are in the
+    /// order of the lookup. The proxy connects to the first that answers, without a second lookup.
+    pub async fn check<F, Fut>(
+        &self,
+        target: &Target,
+        lookup: F,
+    ) -> Result<Vec<SocketAddr>, HostRefusal>
     where
         F: FnOnce(String, u16) -> Fut,
         Fut: Future<Output = io::Result<Vec<IpAddr>>>,
@@ -130,7 +134,7 @@ impl HostRule {
         let name = match &target.host {
             TargetHost::Address(address) => {
                 return if named.iter().any(|entry| entry.allows_port(target)) {
-                    Ok(SocketAddr::new(*address, target.port))
+                    Ok(vec![SocketAddr::new(*address, target.port)])
                 } else {
                     Err(HostRefusal::BadForm)
                 };
@@ -146,9 +150,9 @@ impl HostRule {
         let addresses = lookup(name.clone(), target.port)
             .await
             .map_err(|_| HostRefusal::LookupFailed)?;
-        let Some(&first) = addresses.first() else {
+        if addresses.is_empty() {
             return Err(HostRefusal::LookupFailed);
-        };
+        }
         let reaches_private_networks = named
             .iter()
             .any(|entry| entry.allows_port(target) && entry.reach == Reach::PrivateNetwork);
@@ -170,7 +174,8 @@ impl HostRule {
         if addresses.iter().any(refused_address) {
             return Err(HostRefusal::Rule);
         }
-        Ok(SocketAddr::new(first, target.port))
+        let with_port = |address| SocketAddr::new(address, target.port);
+        Ok(addresses.into_iter().map(with_port).collect())
     }
 }
 

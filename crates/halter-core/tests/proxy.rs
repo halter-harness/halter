@@ -2,7 +2,7 @@
 //! it refuses and how it answers.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -142,6 +142,32 @@ async fn a_tunnel_to_an_allowed_address_carries_bytes_both_ways() {
                 ..NetworkUse::default()
             }
         );
+        drop(client);
+        echo.await.unwrap();
+        proxy.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_name_with_two_addresses_is_reached_at_the_one_that_takes_a_connection() {
+    within_3_seconds(async {
+        let (server, echo) = echo_server().await;
+        let host = format!("localhost:{}", server.port());
+        let both = |_: String, _: u16| {
+            let addresses = vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()];
+            std::future::ready(Ok(addresses))
+        };
+        let proxy = Running::start(std::slice::from_ref(&host), clock(), both, 8).await;
+        let mut client = TcpStream::connect(proxy.address).await.unwrap();
+        client
+            .write_all(format!("CONNECT {host} HTTP/1.1\r\n\r\nping").as_bytes())
+            .await
+            .unwrap();
+        let expected = "HTTP/1.1 200 Connection established\r\n\r\nping";
+        let mut answer = vec![0_u8; expected.len()];
+        client.read_exact(&mut answer).await.unwrap();
+        assert_eq!(String::from_utf8(answer).unwrap(), expected);
         drop(client);
         echo.await.unwrap();
         proxy.stop().await;
