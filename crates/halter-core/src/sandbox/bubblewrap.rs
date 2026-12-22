@@ -635,7 +635,7 @@ mod tests {
         fs::create_dir_all(&config).unwrap();
         let mut rules = rules(&notes.join("site"));
         rules.hidden = vec![notes.clone(), config.join("secret.env")];
-        assert_eq!(pinned(&rules), [config.clone()]);
+        assert_eq!(pinned(&rules), std::slice::from_ref(&config));
 
         rules.workspace_access = WorkspaceAccess::ReadOnly;
         assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
