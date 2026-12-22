@@ -10,7 +10,7 @@ use tokio::process::Command;
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
 use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
-use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use crate::checkpoint_store::stored_contents::StoredContents;
 use crate::checkpoints::CheckpointFailure;
@@ -191,9 +191,10 @@ impl StoreJobs {
         contents: Vec<String>,
         clock: &impl Clock,
     ) -> Result<StoredContents, CheckpointFailure> {
+        let program = self.program().map_err(|problem| failure(&problem))?;
         tokio::select! {
             biased;
-            started = StoredContents::ask_for(self.program(), contents) => started,
+            started = StoredContents::ask_for(program, contents) => started,
             () = clock.sleep(READ_LIMIT) => Err(CheckpointFailure::TimedOut),
         }
     }
@@ -203,6 +204,9 @@ impl StoreJobs {
         job: &StoreJob,
         progress: &mut (impl FnMut(SnapshotProgress) + Send),
     ) -> Result<A, JobFailure> {
+        let program = self
+            .program()
+            .map_err(|problem| JobFailure::NoAnswer { problem })?;
         let mut read_line = |line: JobLine<A>| match line {
             JobLine::Progress(done) => {
                 progress(done);
@@ -210,20 +214,18 @@ impl StoreJobs {
             }
             JobLine::Answer(answer) => Some(answer),
         };
-        ask(self.program(), job, &mut read_line)
-            .await
-            .map_err(|failure| {
-                let (NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) = failure;
-                JobFailure::NoAnswer { problem }
-            })
+        ask(program, job, &mut read_line).await.map_err(|failure| {
+            let (NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) = failure;
+            JobFailure::NoAnswer { problem }
+        })
     }
 
-    /// The command that starts the snapshot mode in its place.
-    fn program(&self) -> Command {
+    /// The command that starts the snapshot mode in its place, or why there is none.
+    fn program(&self) -> Result<Command, String> {
         let mut program = match &self.place {
             StorePlace::Bubblewrap(bubblewrap) => {
                 let mut program = Command::new(bubblewrap.program());
-                program.args(bubblewrap.start_mode(SNAPSHOT_MODE).arguments());
+                program.args(bubblewrap.start_mode(SNAPSHOT_MODE)?.arguments());
                 program
             }
             StorePlace::Seatbelt(seatbelt) => {
@@ -245,6 +247,6 @@ impl StoreJobs {
             .arg("--workspace")
             .arg(&self.paths.workspace)
             .current_dir(&self.paths.store);
-        program
+        Ok(program)
     }
 }

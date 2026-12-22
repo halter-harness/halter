@@ -23,7 +23,8 @@ use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::os_sandbox::{
-    SandboxPlaces, checked_sandbox, make_session_temp, remove_session_temp, workspace_access,
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, make_session_temp, remove_session_temp,
+    workspace_access,
 };
 use crate::policy_file::check_policy;
 use crate::price_list;
@@ -178,7 +179,9 @@ fn prepare(
     granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
     check_granted_at_start(manifest, granted)?;
-    let policy = check_policy(Path::new(&manifest.workspace))?;
+    let workspace = Path::new(&manifest.workspace);
+    clear_left_stand_ins(workspace);
+    let policy = check_policy(workspace)?;
     let setting = manifest
         .boundary
         .as_ref()
@@ -198,9 +201,32 @@ fn prepare(
                 .is_some_and(|boundary| boundary.read_only),
         ),
     };
+    if setting == SandboxSetting::Os {
+        check_workspace_is_in_its_place(places.workspace)?;
+    }
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
     Ok((policy, sandbox))
+}
+
+/// Refuses a workspace that now leads to another folder. Line 0 names it with no link in its
+/// path, so a command of a session in a folder above can have put one there, and this session's
+/// commands could then write whatever it points at.
+fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Outcome> {
+    let problem = match workspace.canonicalize() {
+        Ok(real) if real == workspace => return Ok(()),
+        // A missing workspace is reported when the session is opened.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(real) => format!(
+            "now leads to {}: put the folder back to carry on",
+            real.display()
+        ),
+        Err(error) => format!("cannot be looked at: {error}"),
+    };
+    Err(Outcome::CannotRun(format!(
+        "the session's workspace {} {problem}",
+        workspace.display()
+    )))
 }
 
 /// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names

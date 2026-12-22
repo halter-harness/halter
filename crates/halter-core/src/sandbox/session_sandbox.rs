@@ -25,6 +25,7 @@ use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess,
 };
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
+use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
@@ -142,7 +143,9 @@ impl SessionSandbox {
                     .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(BRIDGE_PORT);
                 proxy = Arc::new(running);
-                let bubblewrap = Bubblewrap::new(program, entry, &rules).through_proxy(socket);
+                let bubblewrap = Bubblewrap::new(program, entry, &rules)
+                    .through_proxy(socket)
+                    .sharing_the_workspace(StandInLock::new(&paths.halter_home, &paths.workspace));
                 (
                     Launcher::Bubblewrap(bubblewrap),
                     SandboxTool {
