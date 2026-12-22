@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
+use crate::active_path::active_path;
 use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
@@ -383,17 +384,20 @@ pub(crate) struct InDoubt {
 /// Works out the next step from a record's lines and the prompt given, if any.
 ///
 /// The record must hold line 0. A prompt is taken only once the last prompt has ended, and a
-/// resume with no prompt needs an unfinished prompt to carry on.
+/// resume with no prompt needs an unfinished prompt to carry on. The last prompt is the last on
+/// the active path, and a new one gets a number no prompt of the record has had.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
     let message_unseen = message_unseen(lines);
     let can_clear = can_clear_after_too_long(lines);
+    let new_number = last_prompt_number(lines) + 1;
     // A process that took over and stopped again leaves only its `session_resumed` line, which
     // changes nothing about where the session is. A user's message can sit anywhere in a
     // prompt, even between a call and its result, and moves the loop on only where a prompt
     // would end, so it is set aside here. So is a clear: it changes what the next request
-    // holds, not which step comes next.
-    let lines: Vec<Line> = lines
-        .iter()
+    // holds, not which step comes next. A failed snapshot leaves the step it was taken for as
+    // it is, and a rewind sits between two prompts.
+    let lines: Vec<Line> = active_path(lines)
+        .into_iter()
         .filter(|line| {
             !matches!(
                 line.entry,
@@ -401,6 +405,9 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::UserMessage { .. }
                     | Entry::GuardMessage { .. }
                     | Entry::ContextCleared { .. }
+                    | Entry::CheckpointFailed { .. }
+                    | Entry::RewindStarted { .. }
+                    | Entry::Rewound { .. }
             )
         })
         .cloned()
@@ -414,14 +421,17 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     });
     let Some((start, number)) = last_prompt else {
         return match prompt {
-            Some(text) => Ok(Step::NewPrompt { number: 1, text }),
+            Some(text) => Ok(Step::NewPrompt {
+                number: new_number,
+                text,
+            }),
             None => Err(SessionError::NoPrompt),
         };
     };
     if let Some(Entry::PromptEnded { end, .. }) = lines.last().map(|line| &line.entry) {
         return match prompt {
             Some(text) => Ok(Step::NewPrompt {
-                number: number + 1,
+                number: new_number,
                 text,
             }),
             None => Err(SessionError::NothingToResume { end: end.clone() }),
@@ -433,8 +443,24 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     step_in_prompt(number, &lines[start..], message_unseen, can_clear)
 }
 
+/// The highest number a prompt of the record has, on any branch, or 0 before the first prompt.
+/// A number is never used twice, so a prompt's number names it in the whole record.
+fn last_prompt_number(lines: &[Line]) -> u32 {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let Entry::PromptStarted { prompt, .. } = line.entry else {
+                return None;
+            };
+            Some(prompt)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Whether a user's or a guard's message was written after the last model call started, so the
-/// model has not seen it.
+/// model has not seen it. It counts only inside a prompt that has not ended, whose lines are
+/// the record's last ones.
 fn message_unseen(lines: &[Line]) -> bool {
     lines
         .iter()
@@ -754,15 +780,16 @@ mod tests {
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
 
-    /// A record's lines after line 0, numbered from 1. Without line 0 the session clears
-    /// nothing, and `next_step` reads line 0 for nothing else.
+    /// The lines of `entries` numbered from 0, each the child of the one before it. A record that
+    /// does not start with a `session_started` line clears nothing, and `next_step` reads line 0
+    /// for nothing else.
     fn lines(entries: Vec<Entry>) -> Vec<Line> {
         entries
             .into_iter()
-            .zip(1..)
-            .map(|(entry, seq)| Line {
+            .zip(0..)
+            .map(|(entry, seq): (Entry, u64)| Line {
                 seq,
-                parent: Some(seq - 1),
+                parent: seq.checked_sub(1),
                 ts: Timestamp::UNIX_EPOCH,
                 entry,
             })
@@ -900,6 +927,83 @@ mod tests {
         )
     }
 
+    /// The checked-in record with two conversation rewinds, cut after `kept` lines: rewound to
+    /// before prompt 2 on line 19, and back to after it on line 25.
+    fn rewound_record_through(kept: usize) -> Vec<Line> {
+        include_str!("../tests/fixtures/rewound_record.jsonl")
+            .lines()
+            .take(kept)
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_new_prompt_after_a_rewind_gets_a_number_no_branch_has_used() {
+        // Rewound to before prompt 2, so the path ends with prompt 1, and prompts 1 and 2 are
+        // used. Then the end of prompt 3, and the rewind back to after prompt 2.
+        for (kept, expected) in [(20, 3), (24, 4), (26, 4), (35, 5)] {
+            let record = rewound_record_through(kept);
+            let step = next_step(&record, Some("go on".to_owned())).unwrap();
+            assert!(
+                matches!(step, Step::NewPrompt { number, .. } if number == expected),
+                "after {kept} lines: {step:?}"
+            );
+            assert!(
+                matches!(
+                    next_step(&record, None),
+                    Err(SessionError::NothingToResume {
+                        end: EndReason::Completed
+                    })
+                ),
+                "after {kept} lines"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_rewound_to_before_its_first_prompt_waits_for_one() {
+        let mut record = rewound_record_through(20);
+        record[19].parent = Some(0);
+        assert!(matches!(
+            next_step(&record, None),
+            Err(SessionError::NoPrompt)
+        ));
+        assert!(matches!(
+            next_step(&record, Some("start again".to_owned())),
+            Ok(Step::NewPrompt { number: 3, .. })
+        ));
+    }
+
+    #[test]
+    fn a_failed_snapshot_leaves_the_step_of_its_call_as_it_is() {
+        // The reply on line 28 asks for `call_1`, whose snapshot failed on line 29, and which
+        // started on line 30 and finished on line 31.
+        let step = next_step(&rewound_record_through(30), None).unwrap();
+        assert_eq!(open_calls(step), (None, vec!["call_1".to_owned()]));
+        let step = next_step(&rewound_record_through(31), None).unwrap();
+        assert_eq!(open_calls(step), (Some("call_1".to_owned()), Vec::new()));
+
+        // The snapshot after the call failed too.
+        let failed = rewound_record_through(30).pop().unwrap().entry;
+        let after = |mut entries: Vec<Entry>| {
+            entries.push(failed.clone());
+            next_step(&lines(entries), None).unwrap()
+        };
+        let started = vec![
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["call_1"]),
+            intent("call_1"),
+        ];
+        assert_eq!(
+            open_calls(after(started.clone())),
+            (Some("call_1".to_owned()), Vec::new())
+        );
+        let mut finished = started;
+        finished.push(result("call_1"));
+        assert_eq!(open_calls(after(finished)), (None, Vec::new()));
+    }
+
     #[test]
     fn a_record_with_no_prompt_takes_a_prompt_as_the_first() {
         assert!(matches!(
@@ -1018,9 +1122,7 @@ mod tests {
             keep_results: 1,
             clear_at_least_tokens: 10_000,
         });
-        let mut record = vec![line_0];
-        record.extend(lines(entries));
-        record
+        lines(std::iter::once(line_0.entry).chain(entries).collect())
     }
 
     // The loop gives up on such a refusal only when a cap stops it, and a resume checks the
@@ -1661,6 +1763,7 @@ mod tests {
     fn a_question_followed_by_another_calls_line_does_not_fit() {
         let mut record = boundary_record_through(15);
         record.remove(14);
+        let record = lines(record.into_iter().map(|line| line.entry).collect());
         let refused = next_step(&record, None);
         assert!(
             matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),

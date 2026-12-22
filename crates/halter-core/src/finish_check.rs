@@ -46,6 +46,9 @@ fn is_whole(stop: StopReason) -> bool {
 }
 
 /// The lines of the prompt with this number, from its `prompt_started` line on.
+///
+/// The prompt is the one that is running. No two prompts of a record share a number, and a
+/// rewind runs only between prompts, so these lines are all on the active path.
 fn prompt_lines(lines: &[Line], prompt: u32) -> &[Line] {
     let start = lines.iter().rposition(|line| {
         matches!(line.entry, Entry::PromptStarted { prompt: number, .. } if number == prompt)

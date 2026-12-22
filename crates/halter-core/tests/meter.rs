@@ -6,6 +6,7 @@ use std::time::Duration;
 use halter_core::event::{Entry, Line};
 use halter_core::meter::{CallOutcome, ColdCache, MeterRow, meter_rows};
 use halter_core::model::{ModelFailure, Provider, ProviderContent, StopReason, Usage};
+use halter_core::receipt::RewindKind;
 use jiff::Timestamp;
 use serde_json::json;
 
@@ -92,6 +93,17 @@ impl Record {
             retry_in_ms: Some(retry_in_ms),
             usage,
             cost_usd: cost,
+        });
+    }
+
+    fn rewound(&mut self, kind: RewindKind) {
+        self.push(Entry::Rewound {
+            target: 1,
+            kind,
+            receipt: Box::default(),
+            message: None,
+            workspace_after: None,
+            closed_late: false,
         });
     }
 
@@ -256,6 +268,31 @@ fn a_cold_call_after_a_clear_is_named_for_it_and_the_call_after_is_not() {
         })
     );
     assert_eq!(rows[2].cold.map(|cold| cold.after_clear), Some(false));
+}
+
+#[test]
+fn a_shorter_conversation_after_a_rewind_is_no_cold_call() {
+    for (rewound, is_cold) in [
+        (RewindKind::Conversation, false),
+        (RewindKind::FilesAndConversation, false),
+        // The next request still starts with the last one, so its cache must hold.
+        (RewindKind::Files, true),
+    ] {
+        let mut record = Record::new(None);
+        record.turn(1);
+        record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
+        record.rewound(rewound);
+        record.wait(4 * SECOND);
+        record.turn(1);
+        record.reply(1, Some(usage(4_900, 100, 0, 50)), None);
+        record.turn(2);
+        record.reply(2, Some(usage(5_100, 0, 0, 50)), None);
+
+        let rows = record.rows();
+        assert_eq!(rows[1].cold.is_some(), is_cold, "{rewound:?}");
+        // The call after that is measured against this one again.
+        assert!(rows[2].cold.is_some(), "{rewound:?}");
+    }
 }
 
 #[test]

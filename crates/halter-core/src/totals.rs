@@ -23,6 +23,8 @@ pub(crate) fn cost_usd(usage: &Usage, prices: Option<&Prices>) -> Option<f64> {
 /// What the latest prompt and the whole session have used, from every reply, every failed or
 /// stopped attempt and every review in `lines`. A review adds tokens and cost but no turn.
 ///
+/// `lines` are the whole record: a branch that a rewind left was paid for too.
+///
 /// With prices, a prompt with no reply cost 0, and a reply whose tokens were not reported makes
 /// the cost unknown from then on. An attempt that failed or was stopped with no tokens reported
 /// adds nothing: it may have cost nothing, such as a refused request. Without prices, every cost
@@ -140,6 +142,26 @@ mod tests {
             panic!("the record ends with its prompt");
         };
         *prompt_totals
+    }
+
+    #[test]
+    fn a_session_pays_for_a_branch_that_a_rewind_left() {
+        let lines: Vec<Line> = include_str!("../tests/fixtures/rewound_record.jsonl")
+            .lines()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect();
+        // Two replies each for prompts 1 and 2, one for prompt 3 on the branch that was left,
+        // and two for prompt 4.
+        let (prompt, session) = prompt_and_session_totals(&lines, None);
+        assert_eq!((prompt.turns, session.turns), (2, 7));
+        let input_of_every_reply: u64 = lines
+            .iter()
+            .filter_map(|line| match &line.entry {
+                Entry::AssistantMessage { usage, .. } => usage.map(|usage| usage.input_tokens),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(session.usage.input_tokens, input_of_every_reply);
     }
 
     #[test]
