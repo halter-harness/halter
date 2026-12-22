@@ -30,7 +30,8 @@ def copy_of(session: Session, line: int) -> Path:
 
 
 def keep_copy(session: Session, line: int) -> None:
-    left_out = shutil.ignore_patterns(".git", "data")
+    # Nobody may read the last one once the session has changed it, and no rewind puts it back.
+    left_out = shutil.ignore_patterns(".git", "data", "unreadable.txt")
     shutil.copytree(WORKSPACE, copy_of(session, line), symlinks=True, ignore=left_out)
 
 

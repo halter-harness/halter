@@ -235,7 +235,7 @@ fn outside_facts(action: &OutsideAction) -> String {
     }
     if action.requests_unnamed > 0 {
         let requests = counted(action.requests_unnamed, "request");
-        facts.push(format!("sent {requests} to hosts not named here"));
+        facts.push(format!("sent up to {requests} to hosts not named here"));
     }
     if !action.credentials.is_empty() {
         let names: Vec<String> = action.credentials.iter().map(|name| shown(name)).collect();
@@ -434,7 +434,7 @@ repository   main moved from 3f2a91c to 9c1d0e4, other branches, tags or stashes
 outside      2 commands reached the network: pypi.org
              pip install python-dateutil
              pip install python-dateutil
-             1 command sent 2 requests to hosts not named here; held DEPLOY_TOKEN; allowed when asked; cut off, so what it reached is not known
+             1 command sent up to 2 requests to hosts not named here; held DEPLOY_TOKEN; allowed when asked; cut off, so what it reached is not known
              ./deploy.sh <<END ...
 checkpoints  1 call ran without one, so anything changed then stays
 "

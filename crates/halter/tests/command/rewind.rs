@@ -572,7 +572,9 @@ fn a_prompt_that_waits_for_a_decision_ends_before_the_session_goes_back() {
 
 #[test]
 fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
-    const TOKEN: &str = "made-up-ci-token-0123456789";
+    // A path is shown with the backslash escaped, so the name is not the value's own text.
+    const TOKEN: &str = "made-up\\ci-token-0123456789";
+    const END: &str = "ci-token-0123456789";
     let input = json!({"command": "echo new > \"$CI_TOKEN.txt\"", "grants": ["CI_TOKEN"]});
     let server = ModelServer::start(vec![tool_call("call_1", "shell", &input), text("Done.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
@@ -607,6 +609,79 @@ fn a_granted_credential_in_a_file_name_is_hidden_in_what_a_rewind_says() {
     assert!(told.contains(hidden), "{told}");
     assert!(done.contains(hidden), "{done}");
     for said in [&previewed, &kept, &done, &scratch.record()] {
-        assert!(!said.contains(TOKEN), "{said}");
+        assert!(!said.contains(END), "{said}");
     }
+}
+
+#[test]
+fn a_credential_that_could_not_be_granted_now_stops_no_rewind() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let with_token = |mut command: Command, value: &str| {
+        command.env("CI_TOKEN", value);
+        let ended = output(command);
+        assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+    };
+    let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
+    with_token(scratch.run("First prompt.", &flags), "made-up-token-1");
+    let to = before_prompt(&scratch, 1);
+    for value in [None, Some("short-1"), Some("not-short")] {
+        let mut preview = scratch.rewind(&["--to", &to, "--preview"]);
+        preview.envs(value.map(|value| ("CI_TOKEN", value)));
+        let said = String::from_utf8(output(preview).stderr).expect("the output is text");
+        let warned = said.contains("warning: CI_TOKEN was granted to this session");
+        assert_eq!(warned, value != Some("not-short"), "{said}");
+    }
+    for flags in [&["--preview"][..], &[]] {
+        let rewind = scratch.rewind(&[&["--to", &to], flags].concat());
+        with_token(rewind, "two\nlines-of-it");
+    }
+}
+
+#[test]
+fn what_the_store_can_no_longer_tell_is_told_as_not_known() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "true"})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &[]);
+    fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints"))
+        .expect("the store is removed");
+
+    rewound(
+        &scratch,
+        &["--to", &before_prompt(&scratch, 1), "--conversation"],
+    );
+
+    let message = last_message(&scratch);
+    assert!(message.contains("files in ignored folders"), "{message}");
+    // The one call had a checkpoint on both sides, and the two are the same.
+    assert!(!message.contains("without a checkpoint"), "{message}");
+}
+
+#[test]
+fn what_the_store_can_no_longer_tell_is_not_told_when_no_call_ran() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "true"})),
+        text("Done."),
+        text("Hello."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+    // Its snapshots are the only ones after the second prompt.
+    let to = before_prompt(&scratch, 1);
+    let second = before_prompt(&scratch, 2);
+    rewound(&scratch, &["--to", &to, "--files"]);
+    fs::remove_dir_all(scratch.path().join("home/.halter/checkpoints"))
+        .expect("the store is removed");
+
+    rewound(&scratch, &["--to", &second, "--conversation"]);
+
+    let last = scratch.lines().pop().expect("the record has lines");
+    assert!(
+        matches!(last.entry, Entry::Rewound { message: None, .. }),
+        "{last:?}"
+    );
 }

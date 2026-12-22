@@ -23,6 +23,10 @@ const NAMES_IN_A_MESSAGE: usize = 50;
 /// How many characters of a command a message holds.
 const COMMAND_CHARACTERS: usize = 200;
 
+/// What stands for the names that no snapshot could tell.
+const NOT_COVERED_UNREAD: &str = "files in ignored folders, large files, other repositories and \
+    the git repository itself, none of which can be listed now";
+
 /// What a message can name, by its name in the prompt files.
 type Named = Vec<(&'static str, Option<String>)>;
 
@@ -50,9 +54,12 @@ pub(super) fn after_conversation(
     commands: u32,
 ) -> Option<String> {
     let paths = changed.paths.iter().map(quoted);
+    let unread = changed.not_covered_unread;
+    let unread = unread.then(|| NOT_COVERED_UNREAD.to_owned());
+    let not_covered = not_tracked(&changed.not_tracked).into_iter().chain(unread);
     let mut named = vec![
         ("changed", list(paths, 0)),
-        ("not_tracked", not_tracked(&changed.not_tracked)),
+        ("not_tracked", list(not_covered, 0)),
         ("repository", changed.repository.as_ref().map(moved)),
         (
             "calls_without_checkpoint",
@@ -125,7 +132,7 @@ fn list(names: impl Iterator<Item = String>, more: u64) -> Option<String> {
 
 /// A name as a JSON string. Someone else may have chosen it, so a line break or a quote in it
 /// must not pass for Halter's own text.
-fn quoted(name: impl Display) -> String {
+pub(crate) fn quoted(name: impl Display) -> String {
     serde_json::Value::from(name.to_string()).to_string()
 }
 
@@ -186,7 +193,9 @@ fn action(action: &OutsideAction) -> String {
         facts.push(format!("reached {hosts}"));
     }
     if let Some(requests) = count(action.requests_unnamed, "request") {
-        facts.push(format!("sent {requests} to hosts that aren't named here"));
+        facts.push(format!(
+            "sent up to {requests} to hosts that aren't named here"
+        ));
     }
     if action.cut_off {
         facts.push("was cut off, so the hosts it reached aren't known".to_owned());
@@ -296,7 +305,7 @@ The git repository was not taken back: it was on branch "main" at 1111 and is on
 
 2 calls ran after this point without a checkpoint, so anything changed then is still there.
 
-These commands ran after this point, and what they did outside the workspace is still done: "pip install x" (reached pypi.org, files.example, sent 4 requests to hosts that aren't named here), "./deploy" (was cut off, so the hosts it reached aren't known), "npm publish"
+These commands ran after this point, and what they did outside the workspace is still done: "pip install x" (reached pypi.org, files.example, sent up to 4 requests to hosts that aren't named here), "./deploy" (was cut off, so the hosts it reached aren't known), "npm publish"
 
 1 command ran after this point with no sandbox, so what was done outside the workspace isn't known.
 
@@ -318,6 +327,7 @@ Look at a file again before you rely on what this conversation says about it."#
                 now: place(Some("main"), Some("2222")),
                 other_references_changed: false,
             }),
+            not_covered_unread: false,
         };
         assert_eq!(
             after_conversation(&changed, &quiet(), 1).unwrap(),
@@ -327,12 +337,27 @@ Halter changed these files after this point, and they still hold those changes: 
 
 No checkpoint holds these, so they may have changed: "build"
 
-The git repository stays as it is now: it was on branch "main" at 1111 and is on branch "main" at 2222
+The git repository was not taken back. This is how it had moved when the last call ended: it was on branch "main" at 1111 and is on branch "main" at 2222
 
 1 call ran after this point without a checkpoint, so anything changed then is still there and isn't named here.
 
 Look at a file again before you rely on what this conversation says about it."#
         );
+    }
+
+    #[test]
+    fn what_the_snapshots_could_not_tell_is_told_as_not_known() {
+        let changed = ChangedBySession {
+            not_tracked: NotTracked {
+                outside_folders: vec!["/srv/data".to_owned()],
+                ..NotTracked::default()
+            },
+            not_covered_unread: true,
+            ..ChangedBySession::default()
+        };
+        let message = after_conversation(&changed, &quiet(), 1).unwrap();
+        let told = format!("may have changed: \"/srv/data\", {NOT_COVERED_UNREAD}\n");
+        assert!(message.contains(&told), "{message}");
     }
 
     #[test]

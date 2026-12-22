@@ -838,10 +838,15 @@ async fn the_users_settings_reach_the_store_which_is_tidied_after_the_first_snap
 /// Runs a session with one edit, cuts its record off just after the edit's intent line and puts
 /// the file back, as when Halter was killed there. `keep` changes each line that is left.
 async fn cut_off_before_the_edit(scratch: &Scratch, keep: impl Fn(&mut Value)) {
-    let script = vec![vec![edit("call_1", "start", "changed")]];
-    let (end, _) = scratch.start(&clock(), script).await.end().await;
-    assert_eq!(end, EndReason::Completed);
+    cut_off_during(scratch, edit("call_1", "start", "changed"), keep).await;
     fs::write(scratch.path("workspace/state.txt"), "start\n").unwrap();
+}
+
+/// Runs a session with this one call and cuts its record off just after the call's intent line,
+/// as when Halter was killed there. `keep` changes each line that is left.
+async fn cut_off_during(scratch: &Scratch, call: Block, keep: impl Fn(&mut Value)) {
+    let (end, _) = scratch.start(&clock(), vec![vec![call]]).await.end().await;
+    assert_eq!(end, EndReason::Completed);
     cut_after(scratch, "tool_call_started", keep);
 }
 
@@ -849,6 +854,7 @@ async fn cut_off_before_the_edit(scratch: &Scratch, keep: impl Fn(&mut Value)) {
 /// line as `keep` left it. The stand-in for the store counts from the start again.
 fn cut_after(scratch: &Scratch, last: &str, keep: impl Fn(&mut Value)) {
     fs::remove_file(scratch.path("store/seen")).unwrap();
+    fs::remove_file(scratch.path("store/jobs")).unwrap();
     let record = scratch.path(&format!("sessions/{SESSION}/record.jsonl"));
     let mut left = String::new();
     for line in fs::read_to_string(&record).unwrap().lines() {
@@ -907,6 +913,59 @@ async fn carry_on_with(
     lines
 }
 
+/// How long a resume waits before it takes a cut-off call's second snapshot.
+const UNTIL_GONE: Duration = Duration::from_secs(3);
+
+/// Takes the session over two hours after it was cut off, with a model that then runs one
+/// command.
+async fn take_over(scratch: &Scratch) -> (ManualClock, Running) {
+    let checkpoints = scratch.store(&CheckpointSettings::default()).await;
+    take_over_with(scratch, checkpoints, limits()).await
+}
+
+async fn take_over_with(
+    scratch: &Scratch,
+    checkpoints: CheckpointSetup,
+    limits: Limits,
+) -> (ManualClock, Running) {
+    let (stopped, setup) = stopped(scratch, None).await;
+    let clock = ManualClock::new("2027-01-10T11:00:00Z".parse().unwrap());
+    let setup = ResumeSetup {
+        limits,
+        clock: clock.clone(),
+        checkpoints,
+        ..setup
+    };
+    let script = vec![vec![shell("call_2", "true")]];
+    let running = Running {
+        handle: resume(stopped, setup, None, model(script), None).unwrap(),
+        lines: Vec::new(),
+    };
+    (clock, running)
+}
+
+/// Waits out the time a left command may still have, and returns the lines of the resume.
+async fn end_after_the_wait((clock, running): (ManualClock, Running)) -> Vec<Line> {
+    within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+    let (end, lines) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    lines
+}
+
+/// The result of the call `wanted`, and whether its line was closed late.
+fn result_of(lines: &[Line], wanted: &str) -> (String, bool) {
+    let found = lines.iter().find_map(|line| match &line.entry {
+        Entry::ToolCallFinished {
+            call_id,
+            output,
+            closed_late,
+            ..
+        } if call_id == wanted => Some((output.clone(), *closed_late)),
+        _ => None,
+    });
+    found.unwrap()
+}
+
 fn checkpoints_of_the_resume(lines: &[Line]) -> Option<&Checkpoints> {
     let Entry::SessionResumed { checkpoints, .. } = &lines[0].entry else {
         panic!("the first line of a resume says so: {:?}", lines[0].entry);
@@ -915,11 +974,23 @@ fn checkpoints_of_the_resume(lines: &[Line]) -> Option<&Checkpoints> {
 }
 
 #[tokio::test]
-async fn a_resume_takes_snapshots_but_none_after_an_edit_that_began_before_it() {
+async fn a_cut_off_command_gets_its_second_snapshot_and_a_list_of_what_changed() {
     let scratch = Scratch::new();
-    cut_off_before_the_edit(&scratch, |_| ()).await;
+    let command = shell("call_1", "echo half > state.txt");
+    cut_off_during(&scratch, command, |_| ()).await;
+    let file = |contents: &str| json!({"at": "file", "contents": contents, "mode": 420});
+    let changes = json!([[
+        {"path": "dist/app.js", "before": file("a"), "after": {"at": "nothing"}},
+        {"path": "state.txt", "before": file("a"), "after": file("b")},
+    ]]);
+    let answer = json!({"answer": {"Ok": changes}});
+    fs::write(
+        scratch.path("store/answers/compare"),
+        format!("echo '{answer}'"),
+    )
+    .unwrap();
 
-    let lines = carry_on(&scratch, "true").await;
+    let lines = end_after_the_wait(take_over(&scratch).await).await;
 
     assert!(matches!(
         checkpoints_of_the_resume(&lines),
@@ -928,13 +999,276 @@ async fn a_resume_takes_snapshots_but_none_after_an_edit_that_began_before_it() 
     assert_eq!(
         said(&lines),
         [
-            finished("call_1", DONE, None),
-            started("call_2", Some(2)),
-            finished("call_2", DONE, Some(3)),
+            finished("call_1", ToolStatus::Unknown, Some(2)),
+            started("call_2", Some(3)),
+            finished("call_2", DONE, Some(4)),
         ]
     );
-    let state = fs::read_to_string(scratch.path("workspace/state.txt")).unwrap();
-    assert_eq!(state, "changed\n");
+    let compared: Vec<Value> = scratch.jobs();
+    let compared = compared.iter().find(|job| job["job"] == "compare").unwrap();
+    assert_eq!(
+        compared["pairs"],
+        json!([{"before": "snapshot 2", "after": "snapshot 2"}])
+    );
+    let (text, closed_late) = result_of(&lines, "call_1");
+    assert!(closed_late);
+    assert_eq!(
+        text,
+        "The harness stopped while this command was running, so it may have run in part or in \
+         full.\n\
+         Changed on disk between its start and now: \"dist/app.js\" (deleted), \"state.txt\" \
+         (changed).\n\
+         It started 2 hours ago, so some of these changes may be someone else's.\n\
+         This list shows files only. It can't show whether a request to another machine went \
+         through.\n\
+         Check what happened before you run it again."
+    );
+    let (_, closed_late) = result_of(&lines, "call_2");
+    assert!(!closed_late);
+}
+
+#[tokio::test]
+async fn a_cut_off_command_is_given_time_to_end_before_its_second_snapshot() {
+    let scratch = Scratch::new();
+    cut_off_during(&scratch, shell("call_1", "true"), |_| ()).await;
+    let (clock, mut running) = take_over(&scratch).await;
+    running
+        .until(|entry| matches!(entry, Entry::SessionResumed { .. }))
+        .await;
+    within_3_seconds(async {
+        // A command that Halter left behind writes once more.
+        fs::write(scratch.path("workspace/state.txt"), "its last words\n").unwrap();
+        clock.advance_through_sleep(UNTIL_GONE).await;
+    })
+    .await;
+    running.end().await;
+    assert_eq!(scratch.seen()[1], "its last words");
+}
+
+#[tokio::test]
+async fn a_result_without_a_list_says_so() {
+    let no_list = "Halter has no list of what changed on disk since it started.";
+    let gone = "echo '{\"answer\":{\"Ok\":[null]}}'";
+    let failed = json!({"answer": {"Err": git_failed()}});
+    for answer in [gone.to_owned(), format!("echo '{failed}'")] {
+        let scratch = Scratch::new();
+        cut_off_during(&scratch, shell("call_1", "true"), |_| ()).await;
+        fs::write(scratch.path("store/answers/compare"), &answer).unwrap();
+        let lines = end_after_the_wait(take_over(&scratch).await).await;
+        let (text, closed_late) = result_of(&lines, "call_1");
+        assert!(text.contains(no_list), "{answer}: {text}");
+        assert!(closed_late, "{answer}");
+    }
+
+    // With the second snapshot failed there is nothing to compare.
+    let scratch = Scratch::new();
+    cut_off_during(&scratch, shell("call_1", "true"), |_| ()).await;
+    scratch.fail(2, &git_failed());
+    let lines = end_after_the_wait(take_over(&scratch).await).await;
+    assert_eq!(
+        said(&lines)[..2],
+        [
+            no_checkpoint(Some("call_1"), git_failed()),
+            finished("call_1", ToolStatus::Unknown, None),
+        ]
+    );
+    let (text, closed_late) = result_of(&lines, "call_1");
+    assert!(text.contains(no_list), "{text}");
+    assert!(!closed_late);
+}
+
+#[tokio::test]
+async fn a_cut_off_call_with_no_second_snapshot_to_take_is_closed_at_once() {
+    // One time the resume takes no checkpoints, and one time the call had no first snapshot.
+    for has_before in [true, false] {
+        let scratch = Scratch::new();
+        cut_off_during(&scratch, shell("call_1", "true"), |line| {
+            if !has_before {
+                line.as_object_mut().unwrap().remove("workspace_before");
+            }
+        })
+        .await;
+        let checkpoints = if has_before {
+            CheckpointSetup::Off(CheckpointsOff::Flag)
+        } else {
+            scratch.store(&CheckpointSettings::default()).await
+        };
+        let (_, running) = take_over_with(&scratch, checkpoints, limits()).await;
+
+        let (_, lines) = running.end().await;
+
+        assert_eq!(
+            said(&lines)[0],
+            finished("call_1", ToolStatus::Unknown, None)
+        );
+        let (text, closed_late) = result_of(&lines, "call_1");
+        assert!(text.contains("Halter has no list"), "{text}");
+        assert!(!closed_late);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_first_snapshot_of_a_resume_is_said_before_the_second_of_the_cut_off_call() {
+    let scratch = Scratch::new();
+    cut_off_during(&scratch, shell("call_1", "true"), |_| ()).await;
+    scratch.fail(1, &git_failed());
+    let lines = end_after_the_wait(take_over(&scratch).await).await;
+    assert_eq!(
+        said(&lines)[..2],
+        [
+            no_checkpoint(None, git_failed()),
+            finished("call_1", ToolStatus::Unknown, Some(2)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_while_a_cut_off_call_is_closed_ends_the_prompt_with_its_result_written() {
+    // While a left command may still run, during the second snapshot, and during the comparison.
+    for held in ["wait", "snapshot", "compare"] {
+        let scratch = Scratch::new();
+        cut_off_during(&scratch, shell("call_1", "true"), |_| ()).await;
+        let (pipe, wait) = hold(&scratch);
+        match held {
+            "snapshot" => scratch.answer(2, &wait),
+            "compare" => fs::write(scratch.path("store/answers/compare"), &wait).unwrap(),
+            _ => {}
+        }
+        let (clock, mut running) = take_over(&scratch).await;
+        running
+            .until(|entry| matches!(entry, Entry::SessionResumed { .. }))
+            .await;
+        // The store waits for as long as the pipe is open.
+        let mut open_pipe = None;
+        if held != "wait" {
+            within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+            // The pipe opens once the store reads it.
+            let opened = tokio::task::spawn_blocking(move || {
+                fs::OpenOptions::new().write(true).open(pipe).unwrap()
+            });
+            open_pipe = Some(within_3_seconds(opened).await.unwrap());
+        }
+        running.cancel().await;
+
+        let (end, lines) = running.end().await;
+
+        drop(open_pipe);
+        assert_eq!(end, EndReason::Cancelled, "{held}");
+        let stopped = no_checkpoint(Some("call_1"), CheckpointFailure::Stopped);
+        let expected = if held == "compare" {
+            vec![finished("call_1", ToolStatus::Unknown, Some(2))]
+        } else {
+            vec![stopped, finished("call_1", ToolStatus::Unknown, None)]
+        };
+        assert_eq!(said(&lines), expected, "{held}");
+        assert_eq!(result_of(&lines, "call_1").1, held == "compare", "{held}");
+    }
+}
+
+#[tokio::test]
+async fn closing_a_cut_off_call_has_ten_seconds_when_the_prompts_time_is_over() {
+    // While the snapshot the resume begins with takes too long, and while the comparison does.
+    for stuck in ["first", "compare"] {
+        let scratch = Scratch::new();
+        cut_off_during(&scratch, shell("call_1", "true"), |_| ()).await;
+        let (pipe, wait) = hold(&scratch);
+        match stuck {
+            "first" => scratch.answer(1, &wait),
+            _ => fs::write(scratch.path("store/answers/compare"), &wait).unwrap(),
+        }
+        let checkpoints = scratch.store(&CheckpointSettings::default()).await;
+        let short = Limits {
+            max_seconds: UNTIL_GONE.as_secs(),
+            ..limits()
+        };
+        let (clock, running) = take_over_with(&scratch, checkpoints, short).await;
+        within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+        // The pipe opens once the store reads it.
+        let opened = tokio::task::spawn_blocking(move || {
+            fs::OpenOptions::new().write(true).open(pipe).unwrap()
+        });
+        let open_pipe = within_3_seconds(opened).await.unwrap();
+        // The ten seconds for the first snapshot began with the wait for the command's end.
+        let left = if stuck == "first" { 7 } else { 10 };
+        within_3_seconds(clock.advance_through_sleep(Duration::from_secs(left))).await;
+
+        let (end, lines) = running.end().await;
+
+        drop(open_pipe);
+        assert_eq!(end, EndReason::TimeCap, "{stuck}");
+        let (text, _) = result_of(&lines, "call_1");
+        assert!(text.contains("Halter has no list"), "{stuck}: {text}");
+        let late = no_checkpoint(Some("call_1"), CheckpointFailure::TimedOut);
+        let expected = if stuck == "first" {
+            vec![late, finished("call_1", ToolStatus::Unknown, None)]
+        } else {
+            vec![finished("call_1", ToolStatus::Unknown, Some(2))]
+        };
+        assert_eq!(said(&lines), expected, "{stuck}");
+    }
+}
+
+#[tokio::test]
+async fn a_rewind_takes_no_second_snapshot_of_an_edit_that_was_never_made() {
+    let scratch = Scratch::new();
+    cut_off_before_the_edit(&scratch, |_| ()).await;
+    let (stopped, setup) = stopped(&scratch, None).await;
+    let to = RewindTo {
+        target: 0,
+        kind: RewindKind::Conversation,
+        include_interrupted: false,
+    };
+
+    // The clock stands still, so a wait for the call's command to end would never be over.
+    let rewound = within_3_seconds(Box::pin(rewind(stopped, setup, to))).await;
+
+    assert!(matches!(
+        rewound.unwrap().unwrap().entry,
+        Entry::Rewound { .. }
+    ));
+    let lines = halter_core::record::read_lines(&scratch.path("sessions"), SESSION).unwrap();
+    assert_eq!(
+        said(&lines).last(),
+        Some(&finished("call_1", ToolStatus::Cancelled, None))
+    );
+    assert!(!result_of(&lines, "call_1").1);
+}
+
+#[tokio::test]
+async fn a_cut_off_edit_that_is_made_on_resume_has_its_second_snapshot_closed_late() {
+    let scratch = Scratch::new();
+    cut_off_before_the_edit(&scratch, |_| ()).await;
+
+    let lines = end_after_the_wait(take_over(&scratch).await).await;
+
+    assert_eq!(
+        said(&lines),
+        [
+            finished("call_1", DONE, Some(2)),
+            started("call_2", Some(3)),
+            finished("call_2", DONE, Some(4)),
+        ]
+    );
+    assert!(result_of(&lines, "call_1").1);
+    // The second snapshot saw the edit.
+    assert_eq!(scratch.seen()[1], "changed");
+}
+
+#[tokio::test]
+async fn a_cut_off_edit_that_had_landed_has_its_second_snapshot_closed_late() {
+    let scratch = Scratch::new();
+    let landed = edit("call_1", "start", "changed");
+    cut_off_during(&scratch, landed, |_| ()).await;
+
+    let lines = end_after_the_wait(take_over(&scratch).await).await;
+
+    assert_eq!(said(&lines)[0], finished("call_1", DONE, Some(2)));
+    let (text, closed_late) = result_of(&lines, "call_1");
+    assert!(
+        text.contains("the harness stopped before it could say so"),
+        "{text}"
+    );
+    assert!(closed_late);
 }
 
 /// Turns a line into what a Halter without checkpoints wrote.
