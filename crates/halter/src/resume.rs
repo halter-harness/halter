@@ -201,9 +201,32 @@ fn prepare(
                 .is_some_and(|boundary| boundary.read_only),
         ),
     };
+    if setting == SandboxSetting::Os {
+        check_workspace_is_in_its_place(places.workspace)?;
+    }
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
     Ok((policy, sandbox))
+}
+
+/// Refuses a workspace that now leads to another folder. Line 0 names it with no link in its
+/// path, so a command of a session in a folder above can have put one there, and this session's
+/// commands could then write whatever it points at.
+fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Outcome> {
+    let problem = match workspace.canonicalize() {
+        Ok(real) if real == workspace => return Ok(()),
+        // A missing workspace is reported when the session is opened.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(real) => format!(
+            "now leads to {}: put the folder back to carry on",
+            real.display()
+        ),
+        Err(error) => format!("cannot be looked at: {error}"),
+    };
+    Err(Outcome::CannotRun(format!(
+        "the session's workspace {} {problem}",
+        workspace.display()
+    )))
 }
 
 /// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names
