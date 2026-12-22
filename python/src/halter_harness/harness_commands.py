@@ -94,7 +94,7 @@ class ClaudeCode:
         return [*self._command, "--resume", self._session, prompt]
 
     def last_message(self, said: str) -> str:
-        for event in _events(said):
+        for event in events(said):
             if event.get("type") == "result" and isinstance(event.get("result"), str):
                 return event["result"]
         raise SaidNothing("Claude Code printed no result")
@@ -130,14 +130,14 @@ class CodexCli:
         return [self._program, "exec", *self._options, prompt]
 
     def resume(self, prompt: str, said: str) -> list[str]:
-        for event in _events(said):
+        for event in events(said):
             if event.get("type") == "thread.started":
                 session = event["thread_id"]
                 return [self._program, "exec", "resume", *self._options, session, prompt]
         raise SaidNothing("Codex CLI printed no session")
 
     def last_message(self, said: str) -> str:
-        items = [event["item"] for event in _events(said) if event.get("type") == "item.completed"]
+        items = [event["item"] for event in events(said) if event.get("type") == "item.completed"]
         messages = [item["text"] for item in items if item["type"] == "agent_message"]
         return _last(messages, "Codex CLI")
 
@@ -166,13 +166,13 @@ class OpenCode:
         return [*self._command, prompt]
 
     def resume(self, prompt: str, said: str) -> list[str]:
-        for event in _events(said):
+        for event in events(said):
             if "sessionID" in event:
                 return [*self._command, "--session", event["sessionID"], prompt]
         raise SaidNothing("OpenCode printed no session")
 
     def last_message(self, said: str) -> str:
-        parts = [event["part"] for event in _events(said) if event.get("type") == "text"]
+        parts = [event["part"] for event in events(said) if event.get("type") == "text"]
         return _last([part["text"] for part in parts], "OpenCode")
 
 
@@ -181,7 +181,6 @@ class Halter:
 
     def __init__(self, place: Place) -> None:
         self._place = place
-        self._sessions = place.home / ".halter" / "sessions"
         self.environment = {"EXAMPLE_API_KEY": _KEY}
 
     def set_up(self) -> None:
@@ -203,13 +202,12 @@ class Halter:
 
     def resume(self, prompt: str, said: str) -> list[str]:
         # Halter goes on with a prompt that was cut off, and takes no new one until it has ended.
-        return [self._place.program, "resume", self._record().parent.name]
+        session, record = read_session(self._place.home)
+        new = [prompt] if record and record[-1]["type"] == "prompt_ended" else []
+        return [self._place.program, "resume", session, *new]
 
     def last_message(self, said: str) -> str:
-        try:
-            record = read_record(self._record())
-        except RecordNotTraceable as error:
-            raise SaidNothing(f"Halter's record cannot be read: {error}") from error
+        _, record = read_session(self._place.home)
         messages = [
             "\n".join(block["text"] for block in line["blocks"] if block["type"] == "text")
             for line in record
@@ -217,14 +215,20 @@ class Halter:
         ]
         return _last(messages, "Halter")
 
-    def _record(self) -> Path:
-        records = list(self._sessions.glob("*/record.jsonl"))
-        if len(records) != 1:
-            raise SaidNothing(f"Halter left {len(records)} records and not one")
-        return records[0]
+
+def read_session(home: Path) -> tuple[str, list[dict[str, Any]]]:
+    """The id and the record of the one session of Halter in the home folder `home`. Raises
+    SaidNothing when there is not one, or it can't be read."""
+    records = list((home / ".halter" / "sessions").glob("*/record.jsonl"))
+    if len(records) != 1:
+        raise SaidNothing(f"Halter left {len(records)} records and not one")
+    try:
+        return records[0].parent.name, read_record(records[0])
+    except RecordNotTraceable as error:
+        raise SaidNothing(f"Halter's record cannot be read: {error}") from error
 
 
-def _events(said: str) -> Iterable[dict[str, Any]]:
+def events(said: str) -> Iterable[dict[str, Any]]:
     """The JSON objects among the lines of `said`. A line cut short by a kill is left out."""
     # A line separator inside a JSON string is not the end of a line.
     for line in said.split("\n"):
