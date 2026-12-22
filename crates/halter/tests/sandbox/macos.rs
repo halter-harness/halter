@@ -366,19 +366,36 @@ async fn the_temporary_folder_cannot_be_swapped_for_a_link() {
 }
 
 #[tokio::test]
-async fn a_writable_folder_a_command_made_cannot_be_swapped_for_a_link() {
+async fn what_a_command_made_at_a_writable_path_cannot_be_swapped_for_a_link() {
+    for make in ["mkdir", "touch"] {
+        let scratch = Scratch::new();
+        let mut rules = scratch.rules();
+        rules.writable = vec![scratch.path("missing")];
+        let command = format!(
+            "{make} '{}' && {}",
+            scratch.path("missing").display(),
+            exchange_with_a_link(&scratch, "missing")
+        );
+        let run = run(&mut scratch.sandboxed_with(&rules), &command).await;
+        assert_ne!(exit_code(&run), 0, "{make}: {}", run.output);
+        let made = scratch.path("missing");
+        assert!(
+            made.exists() && !made.is_symlink(),
+            "{make}: {}",
+            run.output
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_missing_folder_above_a_writable_one_cannot_be_made_as_a_link() {
     let scratch = Scratch::new();
     let mut rules = scratch.rules();
-    rules.writable = vec![scratch.path("missing")];
-    let command = format!(
-        "mkdir '{}' && {}",
-        scratch.path("missing").display(),
-        exchange_with_a_link(&scratch, "missing")
-    );
+    rules.writable = vec![scratch.path("work/build/out")];
+    let command = swap_for_a_link(&scratch, "work/build");
     let run = run(&mut scratch.sandboxed_with(&rules), &command).await;
-    assert_ne!(exit_code(&run), 0, "{}", run.output);
-    assert!(scratch.path("missing").is_dir(), "{}", run.output);
-    assert!(!scratch.path("missing").is_symlink(), "{}", run.output);
+    assert!(run.output.contains("swap ended"), "{}", run.output);
+    assert!(!scratch.path("work/build").is_symlink(), "{}", run.output);
 }
 
 /// Binds every address, then a client on the loopback address talks to it, in one command.

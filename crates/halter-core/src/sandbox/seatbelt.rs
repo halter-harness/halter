@@ -350,20 +350,30 @@ impl Profile {
         }
     }
 
-    /// A writable folder stays where it is, and no link can take its place. The next session
-    /// follows links to find its writable folders, so its commands could then write whatever
-    /// the link points at.
+    /// What stands at a writable folder's path stays there, and no link can take its place. The
+    /// next session follows links to find its writable folders, so its commands could then
+    /// write whatever the link points at. The same holds for a folder above it that is still
+    /// missing and that a command may make.
     ///
-    /// Both rules are needed. A folder that is missing has nothing to keep in place, so only
-    /// the second stops a link there. When a folder and a link swap places, macOS 15 checks
-    /// what is made by the kind of what arrives and macOS 26 by the kind of what leaves, so
-    /// only the first stops that on both.
+    /// Both rules are needed. A path with nothing at it has nothing to keep, so only the second
+    /// stops a link there. When a folder and a link swap places, macOS 15 checks what is made
+    /// by the kind of what arrives and macOS 26 by the kind of what leaves, so only the first
+    /// stops that on both.
     fn keep_writable_folders(&mut self, rules: &FileRules) {
-        for folder in rules.all_writable() {
+        let mut folders: Vec<&Path> = rules.all_writable().collect();
+        folders.extend(
+            rules
+                .all_writable()
+                .flat_map(|path| path.ancestors().skip(1))
+                .filter(|folder| !folder.is_dir()),
+        );
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
             for name in names_of(folder) {
                 let parameter = format!("KEPT_{}", self.parameters.len());
                 self.add(&format!(
-                    "(deny file-write-unlink (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))\n\
+                    "(deny file-write-unlink (literal (param \"{parameter}\")))\n\
                      (deny file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type SYMLINK)))"
                 ));
                 self.parameters.push((parameter, name));
@@ -856,9 +866,7 @@ mod tests {
                 ))
                 .expect("the writes are opened");
             for rule in [
-                format!(
-                    "(deny file-write-unlink (require-all (literal (param \"{kept}\")) (vnode-type DIRECTORY)))"
-                ),
+                format!("(deny file-write-unlink (literal (param \"{kept}\")))"),
                 format!(
                     "(deny file-write-create (require-all (literal (param \"{kept}\")) (vnode-type SYMLINK)))"
                 ),
@@ -866,5 +874,21 @@ mod tests {
                 assert!(position(seatbelt.profile(), &rule) > opened_at, "{rule}");
             }
         }
+    }
+
+    #[test]
+    fn a_missing_folder_above_a_writable_one_is_kept_and_one_that_exists_is_pinned() {
+        let above = std::env::temp_dir();
+        let mut open = rules();
+        open.writable = vec![above.join("halter-no-such-folder/cache")];
+        let seatbelt = Seatbelt::new(&open, Path::new(ENTRY), Network::NONE);
+        let kept = |path: &Path| {
+            parameter_for(&seatbelt, &path.to_string_lossy())
+                .iter()
+                .any(|name| name.starts_with("KEPT"))
+        };
+        assert!(kept(&above.join("halter-no-such-folder")));
+        assert!(!kept(&above));
+        assert!(pinned(&seatbelt, &above.to_string_lossy()));
     }
 }
