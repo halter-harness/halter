@@ -36,7 +36,7 @@ pub const HEAD_TIME_LIMIT: Duration = Duration::from_secs(10);
 /// How long the proxy waits for a name to be looked up.
 pub const LOOKUP_TIME_LIMIT: Duration = Duration::from_secs(15);
 
-/// How long the proxy waits for a host to take a connection.
+/// How long the proxy waits for a host to take a connection, at all its addresses together.
 pub const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long the proxy waits before it takes connections again after taking one failed, such
@@ -99,7 +99,7 @@ where
     /// still open.
     ///
     /// Each connection carries one request. A `CONNECT` to an allowed host becomes a tunnel to
-    /// the address the rule checked; a plain HTTP request to one is passed on to that address
+    /// an address the rule checked; a plain HTTP request to one is passed on to such an address
     /// with a request to close after the answer. Anything else gets an error answer with one
     /// line that says why, and is closed.
     pub async fn serve<Li: ProxyListener>(self, listener: Li, stop: impl Future<Output = ()>) {
@@ -172,15 +172,15 @@ where
                 return;
             }
         };
-        let address = match checked {
-            Ok(address) => address,
+        let addresses = match checked {
+            Ok(addresses) => addresses,
             Err(refusal) => {
                 self.log.refused(command, logged_host(&target), refusal);
                 reply(&mut client, Reply::Refused { host, refusal }).await;
                 return;
             }
         };
-        let Some(mut server) = self.connect(address).await else {
+        let Some(mut server) = self.connect(&addresses).await else {
             reply(&mut client, Reply::Unreachable(host)).await;
             return;
         };
@@ -192,10 +192,14 @@ where
         let _ = copy_bidirectional(&mut client, &mut server).await;
     }
 
-    /// A connection to `address`, or none when it cannot be made in time.
-    async fn connect(&self, address: SocketAddr) -> Option<TcpStream> {
+    /// A connection to one of `addresses`, or none when it cannot be made in time. They are tried
+    /// in order: one that refuses leads to the next, and one that never answers uses up the time.
+    ///
+    /// A server may listen at only one address of its name: on a Mac `localhost` leads to `::1`
+    /// first, and many servers listen on `127.0.0.1` alone.
+    async fn connect(&self, addresses: &[SocketAddr]) -> Option<TcpStream> {
         tokio::select! {
-            connected = TcpStream::connect(address) => connected.ok(),
+            connected = TcpStream::connect(addresses) => connected.ok(),
             () = self.clock.sleep(CONNECT_TIME_LIMIT) => None,
         }
     }

@@ -2,7 +2,7 @@
 //! it refuses and how it answers.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,11 +20,11 @@ fn clock() -> ManualClock {
     ManualClock::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
 }
 
-/// A lookup that gives every name the one address.
-fn resolving_to(
-    address: IpAddr,
+/// A lookup that gives every name these addresses.
+fn resolving_to<const N: usize>(
+    addresses: [IpAddr; N],
 ) -> impl Fn(String, u16) -> std::future::Ready<io::Result<Vec<IpAddr>>> + Clone {
-    move |_, _| std::future::ready(Ok(vec![address]))
+    move |_, _| std::future::ready(Ok(addresses.to_vec()))
 }
 
 /// A lookup that never finds a name.
@@ -231,7 +231,7 @@ async fn a_name_under_an_allowed_domain_that_leads_to_this_machine_is_refused_an
         let proxy = Running::start(
             &[format!("*.example:{port}")],
             clock(),
-            resolving_to(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            resolving_to([IpAddr::V4(Ipv4Addr::LOCALHOST)]),
             8,
         )
         .await;
@@ -328,6 +328,30 @@ async fn an_allowed_address_with_nothing_listening_gets_a_502() {
         );
         // A host the proxy could not connect to was not reached.
         assert_eq!(proxy.log.take(), NetworkUse::default());
+        proxy.stop().await;
+    })
+    .await;
+}
+
+/// As `localhost` on a Mac, which leads to `::1` before `127.0.0.1`.
+#[tokio::test]
+async fn a_name_is_reached_at_its_next_address_when_nothing_listens_at_the_first() {
+    within_3_seconds(async {
+        let (server, echo) = echo_server().await;
+        let allowed = format!("localhost:{}", server.port());
+        let lookup = resolving_to([Ipv6Addr::LOCALHOST.into(), server.ip()]);
+        let proxy = Running::start(std::slice::from_ref(&allowed), clock(), lookup, 8).await;
+
+        let request = format!("GET http://{allowed}/ HTTP/1.1\r\nHost: {allowed}\r\n\r\n");
+        let mut client = TcpStream::connect(proxy.address).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+
+        // The server sends back what it was sent.
+        assert!(answer.starts_with("GET / HTTP/1.1\r\n"), "{answer}");
+        echo.await.unwrap();
         proxy.stop().await;
     })
     .await;
