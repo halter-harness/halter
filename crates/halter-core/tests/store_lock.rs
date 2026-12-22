@@ -81,14 +81,16 @@ async fn a_waiting_session_gets_the_lock_once_it_is_free() {
 }
 
 #[tokio::test]
-async fn a_dropped_lock_is_free_at_once_even_when_a_copy_of_its_file_is_open() {
+async fn the_store_stays_locked_while_a_copy_of_the_locks_file_is_open() {
     let store = Store::new();
     let held = StoreLock::take(&store.0, &clock()).await.unwrap();
-    // A process that another thread is just starting has such a copy.
-    let _copy = held.file().try_clone().unwrap();
+    // A child process that is given the file has such a copy.
+    let copy = held.file().try_clone().unwrap();
     drop(held);
 
     let again = fs::File::open(store.0.join("halter.lock")).unwrap();
+    assert!(again.try_lock().is_err());
+    drop(copy);
     assert!(again.try_lock().is_ok());
 }
 

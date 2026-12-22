@@ -66,7 +66,9 @@ use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::resume::{ReadyToResume, get_ready};
@@ -370,6 +372,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let workspace = absolute_workspace(&args.workspace);
+    clear_left_stand_ins(&workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);

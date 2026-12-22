@@ -155,6 +155,17 @@ impl Drop for Scratch {
     }
 }
 
+/// A command that tries to put a link to another folder in the place of `name`: made there, and
+/// made in the workspace and moved.
+pub(crate) fn swap_for_a_link(scratch: &Scratch, name: &str) -> String {
+    format!(
+        "mv '{folder}' aside; ln -s '{outside}' '{folder}'; \
+         ln -s '{outside}' made; mv made '{folder}'; echo swap ended",
+        folder = scratch.path(name).display(),
+        outside = scratch.path("outside").display(),
+    )
+}
+
 /// The short environment the tests give a sandbox.
 pub(crate) fn environment() -> Vec<(OsString, OsString)> {
     ["PATH", "HOME"]

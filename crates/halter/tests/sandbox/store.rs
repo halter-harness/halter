@@ -14,9 +14,8 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{
-    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, READ_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace, TIDY_LIMIT,
+    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, READ_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace,
 };
-use halter_core::checkpoint_store::tidying::Tidied;
 use halter_core::checkpoints::CheckpointFailure;
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
@@ -571,6 +570,60 @@ async fn a_request_that_is_never_read_ends_at_its_time_limit() {
 }
 
 #[tokio::test]
+async fn a_read_past_its_time_limit_leaves_no_process_behind() {
+    let scratch = Scratch::new();
+    let [ready, held] = ["ready", "held"].map(|name| store(&scratch).join(name));
+    let made = std::process::Command::new("mkfifo")
+        .args([&ready, &held])
+        .status();
+    assert!(made.unwrap().success());
+    // It has one named pipe open for as long as it runs.
+    let program = scratch.path("outside/holds");
+    let script = format!(
+        "#!/bin/sh\nexec 3>'{}'\necho x > '{}'\nexec sleep 60\n",
+        held.display(),
+        ready.display()
+    );
+    write_program(&program, &script);
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), &program);
+    let clock = clock();
+    let gone = all_written_to(&held);
+    let mut stored = jobs.read(vec!["1".repeat(40)], &clock).await.unwrap();
+    let reading = stored.next(&clock);
+    let pass_time = async {
+        all_written_to(&ready).await;
+        clock.advance_through_sleep(READ_LIMIT).await;
+    };
+    let (read, ()) = within_3_seconds(async { tokio::join!(reading, pass_time) }).await;
+    assert_eq!(read, Err(CheckpointFailure::TimedOut));
+    within_3_seconds(gone).await;
+    let again = within_3_seconds(stored.next(&clock)).await;
+    assert!(again.is_err(), "{again:?}");
+}
+
+#[tokio::test]
+async fn contents_in_a_folder_that_cannot_be_searched_are_not_called_gone() {
+    let id = "1".repeat(40);
+    for kept_out_of in ["11", "pack"] {
+        let scratch = Scratch::new();
+        let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+        within_3_seconds(jobs.open(&clock())).await.unwrap();
+        let folder = store(&scratch).join("objects").join(kept_out_of);
+        if folder.exists() {
+            fs::remove_dir(&folder).unwrap();
+        }
+        // A closed folder would not keep the superuser out. A file in its place does.
+        fs::write(&folder, "").unwrap();
+        let mut stored = jobs.read(vec![id.clone()], &clock()).await.unwrap();
+        let read = within_3_seconds(stored.next(&clock())).await;
+        assert!(
+            matches!(read, Err(CheckpointFailure::GitFailed { .. })),
+            "{kept_out_of}: {read:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn contents_that_are_damaged_are_not_called_gone() {
     let scratch = Scratch::new();
     fs::write(scratch.path("work/a.txt"), "a").unwrap();
@@ -612,49 +665,4 @@ async fn a_store_that_cannot_be_read_says_why() {
         matches!(read, Err(CheckpointFailure::GitFailed { .. })),
         "{read:?}"
     );
-}
-
-#[tokio::test]
-async fn a_store_is_tidied_the_same_from_either_place() {
-    for place in [0, 1] {
-        let scratch = Scratch::new();
-        fs::write(scratch.path("work/a.txt"), "a").unwrap();
-        let jobs = &both_places(&scratch, &find_git().unwrap(), halter())[place];
-        within_3_seconds(jobs.open(&clock())).await.unwrap();
-        let id = snapshot(jobs).await;
-        // The mode that runs here has the system's clock, so nothing is 30 days old.
-        let tidied = within_3_seconds(jobs.tidy(30, &clock())).await;
-        let expected = Tidied {
-            dropped_sessions: 0,
-            packed: true,
-        };
-        assert_eq!(tidied, Ok(expected));
-        assert!(store(&scratch).join("swept").exists());
-        assert_eq!(changes(jobs, &id, &id).await, []);
-        let again = within_3_seconds(jobs.tidy(30, &clock())).await;
-        assert_eq!(again, Ok(Tidied::default()));
-    }
-}
-
-#[tokio::test]
-async fn snapshots_go_on_while_the_store_is_packed() {
-    let scratch = Scratch::new();
-    let ready = store(&scratch).join("ready");
-    let git = scratch.path("outside/git");
-    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
-    within_3_seconds(jobs.open(&clock())).await.unwrap();
-    fs::write(scratch.path("work/a.txt"), "a").unwrap();
-    snapshot(&jobs).await;
-    hanging_git(&git, &ready, "pack-objects");
-    let [packing, _] = both_places(&scratch, &git, halter());
-    let clock_of_packing = clock();
-    let beside = Box::pin(async {
-        all_written_to(&ready).await;
-        fs::write(scratch.path("work/a.txt"), "b").unwrap();
-        snapshot(&jobs).await;
-        clock_of_packing.advance_through_sleep(TIDY_LIMIT).await;
-    });
-    let tidying = Box::pin(packing.tidy(30, &clock_of_packing));
-    let (tidied, ()) = within_3_seconds(async { tokio::join!(tidying, beside) }).await;
-    assert_eq!(tidied, Err(CheckpointFailure::TimedOut));
 }

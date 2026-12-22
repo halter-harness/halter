@@ -10,10 +10,9 @@ use tokio::process::Command;
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
 use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
-use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use crate::checkpoint_store::stored_contents::StoredContents;
-use crate::checkpoint_store::tidying::Tidied;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::sandbox::bubblewrap::Bubblewrap;
@@ -33,9 +32,6 @@ pub const LONG_SNAPSHOT_LIMIT: Duration = Duration::from_mins(10);
 
 /// How long comparing snapshots, or reading back the contents of one file, may take.
 pub const READ_LIMIT: Duration = Duration::from_secs(30);
-
-/// How long tidying may take. Packing a store of 300,000 files takes minutes.
-pub const TIDY_LIMIT: Duration = Duration::from_hours(1);
 
 /// Where the process that runs git on a store is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,26 +162,6 @@ impl StoreJobs {
         answer.unwrap_or_else(|failure| Err(failure.into()))
     }
 
-    /// Drops the snapshots of every session that took its last one more than `keep_days` ago, at
-    /// most once a day, and packs the store when it needs it. It ends within [`TIDY_LIMIT`].
-    ///
-    /// Other jobs can run beside it: it holds the store's lock only for its first and its last
-    /// part, which are short.
-    pub async fn tidy(
-        &self,
-        keep_days: u32,
-        clock: &impl Clock,
-    ) -> Result<Tidied, CheckpointFailure> {
-        let job = StoreJob::Tidy { keep_days };
-        let mut ignore = |_| ();
-        let answer: Result<Result<Tidied, CheckpointFailure>, JobFailure> = tokio::select! {
-            biased;
-            answer = self.run(&job, &mut ignore) => answer,
-            () = clock.sleep(TIDY_LIMIT) => Err(JobFailure::TimedOut),
-        };
-        answer.unwrap_or_else(|failure| Err(failure.into()))
-    }
-
     /// The paths that differ in each of `pairs`, sorted by path. None for a pair of which the
     /// store no longer has both snapshots. It ends within [`READ_LIMIT`].
     ///
@@ -215,9 +191,10 @@ impl StoreJobs {
         contents: Vec<String>,
         clock: &impl Clock,
     ) -> Result<StoredContents, CheckpointFailure> {
+        let program = self.program().map_err(|problem| failure(&problem))?;
         tokio::select! {
             biased;
-            started = StoredContents::ask_for(self.program(), contents) => started,
+            started = StoredContents::ask_for(program, contents) => started,
             () = clock.sleep(READ_LIMIT) => Err(CheckpointFailure::TimedOut),
         }
     }
@@ -227,6 +204,9 @@ impl StoreJobs {
         job: &StoreJob,
         progress: &mut (impl FnMut(SnapshotProgress) + Send),
     ) -> Result<A, JobFailure> {
+        let program = self
+            .program()
+            .map_err(|problem| JobFailure::NoAnswer { problem })?;
         let mut read_line = |line: JobLine<A>| match line {
             JobLine::Progress(done) => {
                 progress(done);
@@ -234,20 +214,18 @@ impl StoreJobs {
             }
             JobLine::Answer(answer) => Some(answer),
         };
-        ask(self.program(), job, &mut read_line)
-            .await
-            .map_err(|failure| {
-                let (NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) = failure;
-                JobFailure::NoAnswer { problem }
-            })
+        ask(program, job, &mut read_line).await.map_err(|failure| {
+            let (NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) = failure;
+            JobFailure::NoAnswer { problem }
+        })
     }
 
-    /// The command that starts the snapshot mode in its place.
-    fn program(&self) -> Command {
+    /// The command that starts the snapshot mode in its place, or why there is none.
+    fn program(&self) -> Result<Command, String> {
         let mut program = match &self.place {
             StorePlace::Bubblewrap(bubblewrap) => {
                 let mut program = Command::new(bubblewrap.program());
-                program.args(bubblewrap.start_mode(SNAPSHOT_MODE).arguments());
+                program.args(bubblewrap.start_mode(SNAPSHOT_MODE)?.arguments());
                 program
             }
             StorePlace::Seatbelt(seatbelt) => {
@@ -269,6 +247,6 @@ impl StoreJobs {
             .arg("--workspace")
             .arg(&self.paths.workspace)
             .current_dir(&self.paths.store);
-        program
+        Ok(program)
     }
 }

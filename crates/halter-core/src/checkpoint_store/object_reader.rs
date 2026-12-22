@@ -1,6 +1,7 @@
 //! Reads snapshots and stored contents back out of the store, by their ids.
 
-use std::io::{BufRead, BufReader, Error, Read, Write};
+use std::fs;
+use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use crate::checkpoint_store::snapshot::failure;
@@ -71,13 +72,31 @@ impl ObjectReader<'_> {
     }
 
     /// What to answer when git calls the object `id` missing, which it also does with one that is
-    /// damaged.
+    /// damaged and with one it may not look for.
     fn missing(&self, id: &str) -> Result<Option<Vec<u8>>, Error> {
         let mut command = self.store.command()?;
         // It ends with 0 when the object is there, whatever it holds.
         let there = command.args(["cat-file", "-e", id]).output()?;
         if there.status.success() {
             return Err(Error::other(format!("the object {id} is damaged")));
+        }
+        if there.status.code() != Some(1) {
+            let said = String::from_utf8_lossy(&there.stderr);
+            return Err(Error::other(format!(
+                "git ended with {}: {said}",
+                there.status
+            )));
+        }
+        // It ends with 1 too when it is kept out of a folder where the object can be.
+        let objects = self.store.store().join("objects");
+        let (folder, name) = id.split_at(2);
+        let looked_for = fs::metadata(objects.join(folder).join(name)).map(drop);
+        let packs = fs::read_dir(objects.join("pack")).map(drop);
+        for looked in [looked_for, packs] {
+            match looked {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
         Ok(None)
     }

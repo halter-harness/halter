@@ -63,8 +63,8 @@ impl StoreGit {
         }
     }
 
-    /// A git that only reads the store, which needs no lock: what is in it never changes, and
-    /// the tidying keeps what a session's snapshots hold.
+    /// A git that only reads the store, which needs no lock: what is in the store never changes,
+    /// and a reader that finds a snapshot gone says so.
     pub(crate) fn reading(program: PathBuf, store: PathBuf) -> StoreGit {
         StoreGit {
             program,
