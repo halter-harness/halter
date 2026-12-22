@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 5162ae8fcc532b8440623a515b9399a5d2755ce6
+          ref: 6e725d86368ec477d03575ad2260f17fdfef5fb3
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
       - run: git status --short && cargo build --locked -p halter-harness --features crash-points
@@ -31,7 +31,5 @@ jobs:
       - run: cd python && uv run halter-crash-table --halter ../target/debug/halter --out ../../crash-out
       - if: always()
         run: |
-          find ../crash-out -maxdepth 3 | head -50
-          find ../crash-out -name '*.log' -exec sh -c 'echo "== $1"; cat "$1"' _ {} ';'
-          find ../crash-out -name record.jsonl -exec sh -c 'echo "== $1"; cut -c1-1500 "$1"' _ {} ';'
-          dscacheutil -q host -a name localhost; cat /etc/hosts; which curl git; env | grep -i proxy || true
+          find ../crash-out -maxdepth 1 -type f
+          echo POINTS-BEGIN; gzip -9c ../crash-out/points.jsonl | base64; echo POINTS-END
