@@ -182,13 +182,15 @@ async fn a_rewind_puts_back_what_a_cut_off_command_changed_when_it_is_asked_to()
         [
             ("kept.txt", RestoreAction::ContentsPutBack),
             ("made.txt", RestoreAction::Removed),
-            (&format!("token {TOKEN}"), RestoreAction::Removed),
+            ("token [CI_TOKEN]", RestoreAction::Removed),
         ]
     );
     assert_eq!(receipt.left_alone, []);
     let kept = fs::read_to_string(scratch.path("work/kept.txt")).expect("the file is there");
     assert_eq!(kept, "one");
     assert!(!scratch.path("work/made.txt").exists());
+    let named = scratch.path("work").join(format!("token {TOKEN}"));
+    assert!(!named.exists());
     let lines = read_lines(&sessions(&scratch), ID).expect("the record reads");
     let closed = lines.iter().find_map(|line| match &line.entry {
         Entry::ToolCallFinished {
