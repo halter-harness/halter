@@ -102,7 +102,10 @@ impl RewindPage {
 
     /// Notes that the page is drawn at `now`.
     pub(crate) fn drawn_at(&mut self, now: Timestamp) {
-        if let Some(preview) = &mut self.preview {
+        // A key pressed while the files are read is meant for the pager they open in.
+        if let Some(preview) = &mut self.preview
+            && preview.differences != Differences::Reading
+        {
             match preview.known {
                 Known::Would(_) | Known::Cannot(_) => {
                     preview.shown_at.get_or_insert(now);
@@ -187,6 +190,7 @@ impl RewindPage {
                     && preview.differences != Differences::Reading =>
             {
                 preview.differences = Differences::Reading;
+                preview.shown_at = None;
                 Asked::Differences(preview.to)
             }
             Some(_) | None => Asked::Nothing,
@@ -210,8 +214,6 @@ impl RewindPage {
             return None;
         }
         preview.differences = Differences::NotAsked;
-        // A key meant for the pager must not start the rewind once the pager has closed.
-        preview.shown_at = None;
         Some(self.menu.chosen().name.clone())
     }
 
@@ -524,6 +526,8 @@ mod tests {
         let after = |seconds| Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds);
         page.drawn_at(after(0));
         page.take_key(D);
+        page.drawn_at(after(1));
+        assert!(!page.takes_key_at(KeyCode::Enter, after(30)));
         page.differences_read(to, None);
         assert!(!page.takes_key_at(KeyCode::Enter, after(60)));
         page.drawn_at(after(60));

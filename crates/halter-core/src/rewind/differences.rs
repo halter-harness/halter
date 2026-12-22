@@ -50,8 +50,8 @@ pub enum HeldFile {
     },
     /// A symbolic link.
     Link {
-        /// Where it leads.
-        target: String,
+        /// Where it leads, or none when the store no longer has that.
+        target: Option<String>,
     },
 }
 
@@ -137,7 +137,7 @@ async fn held(
             contents: bytes.map_or(FileContents::Gone, |bytes| readable(bytes, mask)),
         },
         Stored::Link { .. } => HeldFile::Link {
-            target: mask.text(&String::from_utf8_lossy(&bytes.unwrap_or_default())),
+            target: bytes.map(|bytes| mask.text(&String::from_utf8_lossy(&bytes))),
         },
     }))
 }
@@ -172,7 +172,7 @@ fn read_bytes(held: &HeldFile) -> usize {
             FileContents::NotText { bytes } | FileContents::TooLong { bytes } => *bytes,
             FileContents::Gone => 0,
         },
-        HeldFile::Link { target } => target.len(),
+        HeldFile::Link { target } => target.as_ref().map_or(0, String::len),
     }
 }
 
@@ -305,7 +305,7 @@ mod tests {
                 "c",
                 None,
                 Some(HeldFile::Link {
-                    target: "a/b".to_owned(),
+                    target: Some("a/b".to_owned()),
                 }),
             ),
         ]

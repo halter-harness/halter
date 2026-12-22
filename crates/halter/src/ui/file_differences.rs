@@ -72,6 +72,9 @@ fn file_lines(file: &FileDifference, width: usize, theme: &Theme) -> Vec<Line<'s
         (Some(now), Some(then)) if now == then => {
             if now.is_empty() {
                 lines.extend(said("an empty file", width, quiet));
+            } else if lines.is_empty() {
+                let hidden = "only a credential that is hidden here changes";
+                lines.extend(said(hidden, width, quiet));
             }
         }
         (Some(now), Some(then)) => {
@@ -107,7 +110,11 @@ fn text_of(held: Option<&HeldFile>) -> Option<&str> {
 /// What `held` is, in a few words.
 fn about(held: &HeldFile) -> String {
     let contents = match held {
-        HeldFile::Link { target } => return format!("a link to {}", target.replace('\n', "\\n")),
+        HeldFile::Link { target } => {
+            return target.as_ref().map_or(GONE.to_owned(), |target| {
+                format!("a link to {}", target.replace('\n', "\\n"))
+            });
+        }
         HeldFile::File { contents, .. } => contents,
     };
     let count = |bytes: usize| grouped(bytes as u64);
@@ -115,9 +122,11 @@ fn about(held: &HeldFile) -> String {
         FileContents::Text(text) => format!("{} bytes of text", count(text.len())),
         FileContents::NotText { bytes } => format!("{} bytes that are not text", count(*bytes)),
         FileContents::TooLong { bytes } => format!("{} bytes, too long to show", count(*bytes)),
-        FileContents::Gone => "the checkpoint store no longer has it".to_owned(),
+        FileContents::Gone => GONE.to_owned(),
     }
 }
+
+const GONE: &str = "the checkpoint store no longer has it";
 
 /// `text` in rows below the start of the conversation's text.
 fn said(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
@@ -200,9 +209,17 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_the_mask_hides_is_told() {
+        assert_eq!(
+            shown("key", text("[hidden]\n"), text("[hidden]\n")),
+            ["~ key", "only a credential that is hidden here changes"]
+        );
+    }
+
+    #[test]
     fn what_is_no_text_is_described_on_both_sides() {
         let link = HeldFile::Link {
-            target: "../a\nb".to_owned(),
+            target: Some("../a\nb".to_owned()),
         };
         assert_eq!(
             shown("a", text("1234"), link),
@@ -223,6 +240,10 @@ mod tests {
                 "now: nothing",
                 "then: the checkpoint store no longer has it"
             ]
+        );
+        assert_eq!(
+            shown("d", None, HeldFile::Link { target: None })[2],
+            "then: the checkpoint store no longer has it"
         );
     }
 
