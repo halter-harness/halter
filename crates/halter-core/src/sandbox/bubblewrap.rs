@@ -308,8 +308,8 @@ impl BubblewrapStart {
     ///
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
     /// file a person made at that path since is kept. It also stays while another session's
-    /// sandbox in the workspace needs it, and that session removes it. Something the command made that cannot
-    /// be removed stays, and the next start refuses to run while it is there.
+    /// sandbox in the workspace needs it, and that session removes it. Something the command
+    /// made that cannot be removed stays, and the next start refuses to run while it is there.
     ///
     /// Returns whether the command had made anything where nothing may be made.
     pub fn restore_protected(&self) -> bool {
