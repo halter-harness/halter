@@ -1365,6 +1365,26 @@ async fn a_message_after_a_prompt_that_failed_ends_it_and_starts_the_next() {
     assert_eq!(model.requests()[0].messages.last(), Some(&user(MESSAGE)));
 }
 
+#[tokio::test]
+async fn a_stop_right_after_that_message_ends_the_prompt_it_started() {
+    for stop in [Command::Cancel, Command::Close] {
+        let scratch = Scratch::new();
+        let record = one_prompt(&scratch, ScriptedModel::new(vec![done("done")])).await;
+        let lines = record.lines().count();
+        let cut: String = record.split_inclusive('\n').take(lines - 1).collect();
+        fs::write(scratch.record_path(), cut).unwrap();
+
+        let model = ScriptedModel::new(Vec::new());
+        let mut session = reopened(&scratch, model.clone());
+        session.send(Command::Message(MESSAGE.to_owned())).await;
+        session.send(stop).await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        assert_eq!(session.prompt_end().await, EndReason::Cancelled);
+        within_patience(session.handle.finish()).await.unwrap();
+        assert_eq!(model.requests().len(), 0);
+    }
+}
+
 /// A headless session that ran a command and was asked to check its work, stopped before its
 /// prompt ended: right after the check, or after the reply to it that `last` gives.
 async fn stopped_at_the_finish_check(last: Option<Result<ModelReply, ModelFailure>>) -> Scratch {

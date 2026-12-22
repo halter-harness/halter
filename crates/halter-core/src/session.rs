@@ -935,8 +935,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// ended, and the message starts the next prompt, so no message goes unanswered.
     async fn carry_on_with(&mut self, step: Step, text: String) -> Result<EndReason, SessionError> {
         match step {
-            Step::EndPrompt { .. } => {
-                self.carry_on(step).await?;
+            Step::EndPrompt { prompt, end } => {
+                self.prompt = prompt;
+                // What the client sent after the message is for the next prompt, so it stays in
+                // the inbox.
+                self.write_prompt_ended(self.end_or_checked(end)).await?;
                 self.run_prompt(self.prompt + 1, text).await
             }
             Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
@@ -1135,10 +1138,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(true)
     }
 
-    /// Ends the prompt for `reason`, or as completed while it waits on the answer to the finish
-    /// check: the work stood finished before the check, so a failed call, a cap or a reply cut
-    /// short must not turn it into a lost try. A cancel still ends it as cancelled.
+    /// Ends the prompt for `reason`, or as completed where `end_or_checked` says so.
     async fn end_unless_checked(&mut self, reason: EndReason) -> Result<EndReason, SessionError> {
+        self.end_prompt(self.end_or_checked(reason)).await
+    }
+
+    /// The end of a prompt that `reason` ends: `reason`, or completed while the prompt waits on
+    /// the answer to the finish check. The work stood finished before the check, so a failed
+    /// call, a cap or a reply cut short must not turn it into a lost try. A cancel still ends it
+    /// as cancelled.
+    fn end_or_checked(&self, reason: EndReason) -> EndReason {
         let stands = match &reason {
             EndReason::Cancelled => true,
             EndReason::Completed
@@ -1153,8 +1162,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 !finish_check::awaiting_answer(&self.log.lines, self.prompt)
             }
         };
-        self.end_prompt(if stands { reason } else { EndReason::Completed })
-            .await
+        if stands { reason } else { EndReason::Completed }
     }
 
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
@@ -2182,6 +2190,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// is not written yet is written first, so the next prompt reads it.
     async fn end_prompt(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
         self.write_messages().await?;
+        self.write_prompt_ended(end).await
+    }
+
+    /// Writes the prompt's last line, with what it and the session have used.
+    async fn write_prompt_ended(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
         let (prompt_totals, session_totals) =
             prompt_and_session_totals(&self.log.lines, self.prices.as_ref());
         self.write(Entry::PromptEnded {
