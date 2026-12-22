@@ -373,6 +373,71 @@ fn a_call_that_lists_a_grant_needs_a_decision() {
 }
 
 #[test]
+fn a_repeat_of_a_command_cut_off_with_a_credential_asks_until_it_runs_again() {
+    let deploy = json!({"command": "echo ran >> ran.txt", "grants": ["CI_TOKEN"]});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &deploy),
+        text("Deployed."),
+        tool_call("call_2", "shell", &deploy),
+        text("Refused."),
+        tool_call("call_3", "shell", &deploy),
+        tool_call("call_4", "shell", &deploy),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let project = scratch.workspace();
+    let free = format!(
+        "[[project]]\npath = {:?}\ngrant_use = {{ CI_TOKEN = \"free\" }}\n",
+        project.to_str().unwrap()
+    );
+    fs::write(&policy, free).unwrap();
+    let first = run_granted(&scratch, &["--when-asked", "refuse"]);
+    assert_eq!(first.status.code(), Some(0), "{}", last_error_line(&first));
+    // The record as a kill leaves it while the command runs.
+    let record = scratch.record();
+    let cut = record.find("\"tool_call_finished\"").unwrap();
+    let cut = record[..cut].rfind('\n').unwrap() + 1;
+    let sessions = scratch.sessions().join(scratch.session_id());
+    fs::write(sessions.join("record.jsonl"), &record[..cut]).unwrap();
+    let resume = |args: &[&str]| {
+        let mut resume = scratch.resume(&[args, &["--grant", "CI_TOKEN"]].concat());
+        resume.env("CI_TOKEN", TOKEN);
+        let resumed = output(resume);
+        assert_eq!(
+            resumed.status.code(),
+            Some(0),
+            "{}",
+            last_error_line(&resumed)
+        );
+    };
+
+    resume(&["--when-asked", "refuse"]);
+
+    let refused = outputs(&scratch).pop().unwrap();
+    assert!(
+        refused.contains("is word for word a command that held CI_TOKEN, started at "),
+        "{refused}"
+    );
+    let ran = scratch.workspace().join("ran.txt");
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "ran\n");
+
+    resume(&["again", "--when-asked", "allow"]);
+
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "ran\nran\nran\n");
+    let asked: Vec<String> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::ApprovalRequested { call_id, .. } => Some(call_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, ["call_2", "call_3"]);
+}
+
+#[test]
 fn a_call_that_lists_a_name_not_granted_is_refused() {
     let server = ModelServer::start(vec![
         tool_call(

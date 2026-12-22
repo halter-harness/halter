@@ -7,35 +7,24 @@ jobs:
   macos:
     name: first start times
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - run: cargo test -p halter-harness --features crash-points --locked --test command --no-run
       - run: |
-          cat > /tmp/disk.py <<'PY'
-          import fcntl, os, time, tempfile, sys, subprocess
-          def syncs(n):
-              fd, name = tempfile.mkstemp(); took=[]
-              for _ in range(n):
-                  os.write(fd, b'x'*300); t=time.time(); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); took.append(time.time()-t)
-              os.close(fd); os.unlink(name)
-              return f'{n} full syncs {sum(took):.2f} s, longest {max(took):.2f} s'
-          if sys.argv[1] == 'start':
-              t=time.time(); subprocess.run(['target/debug/halter','--version'],capture_output=True); print(f'first start {time.time()-t:.2f} s', flush=True)
-          if sys.argv[1] == 'sync':
-              t=time.time(); os.sync(); print(f'os.sync {time.time()-t:.2f} s', flush=True)
-          for _ in range(4): print(syncs(25), flush=True)
-          PY
-          python3 /tmp/disk.py idle
-          for i in 1 2 3 4 5 6 7 8; do
-            echo "== build $i"
+          for i in $(seq 1 14); do
+            echo "== round $i"
+            if [ $((i % 2)) = 1 ]; then find crates -name '*.rs' -path '*src*' | xargs touch; fi
+            cargo test -p halter-harness --features crash-points --locked --test command crash:: > /tmp/out-$i 2>&1 || { echo FAILED; grep -v "^TIME" /tmp/out-$i | head -400; }
+            grep -a "^TIME" /tmp/out-$i | sort -t' ' -k2 -n -r | head -4
+            grep "test result" /tmp/out-$i
+          done
+          for i in 1 2 3; do
+            echo "== whole check, round $i"
+            CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo test --workspace --locked > /tmp/all-$i 2>&1 || grep -aE "FAILED|panicked|did not" /tmp/all-$i
             find crates -name '*.rs' -path '*src*' | xargs touch
-            rm -rf target/debug/build/*/*/out/*reqwest* target/debug/build/*/*/out/*tokio* 
-            cargo test -p halter-harness --features crash-points --locked --test command --no-run 2>&1 | tail -1
-            case $i in
-              1|2|3) python3 /tmp/disk.py start ;;
-              4|5) python3 /tmp/disk.py sync ;;
-              *) target=$(ls -t target/debug/build/halter-harness/*/out/command-* | grep -v '\.' | head -1); (cd crates/halter && "$OLDPWD/$target" crash::a_session_stopped_just 2>&1 | tail -4) ;;
-            esac
+            cargo test -p halter-harness --features crash-points --locked --test command crash:: > /tmp/out-$i 2>&1 || { echo FAILED; grep -v "^TIME" /tmp/out-$i | head -400; }
+            grep -a "^TIME" /tmp/out-$i | sort -t' ' -k2 -n -r | head -4
+            grep "test result" /tmp/out-$i
           done

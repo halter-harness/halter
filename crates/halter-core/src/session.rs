@@ -25,6 +25,7 @@ use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
+use crate::cut_off_commands::cut_off_commands;
 use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -1403,7 +1404,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 limit,
                 grants,
             } => {
-                let shown = match self.gate.check(&command, &grants) {
+                let cut_off = cut_off_commands(&self.log.lines);
+                let shown = match self.gate.check(&command, &grants, &cut_off) {
                     GateStep::Run => None,
                     GateStep::Refuse(text) => {
                         self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
@@ -2628,7 +2630,7 @@ fn started(
 }
 
 /// The result line of a call that never ran a tool.
-fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
+pub(crate) fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
     Entry::ToolCallFinished {
         call_id,
         status,

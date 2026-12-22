@@ -65,6 +65,19 @@ fn both_places(scratch: &Scratch, git: &Path, entry: &Path) -> [StoreJobs; 2] {
     })
 }
 
+/// What was written to `pipe`, a named pipe, once every program that had it open is gone.
+fn all_written_to(pipe: &Path) -> impl Future<Output = Vec<u8>> {
+    let pipe = pipe.to_owned();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    // A thread of its own, since the test's end would wait for one of the runtime's. When
+    // nothing ever opens the pipe, the test fails instead of hanging.
+    std::thread::spawn(move || sender.send(fs::read(pipe)));
+    async {
+        let read = receiver.await.expect("the thread sends what it read");
+        read.expect("the named pipe can be read")
+    }
+}
+
 fn halter() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_halter"))
 }
@@ -175,12 +188,8 @@ async fn a_job_past_its_time_limit_is_stopped() {
     for jobs in both_places(&scratch, &git, halter()) {
         let clock = clock();
         let opening = jobs.open(&clock);
-        let started = ready.clone();
         let pass_time = async {
-            tokio::task::spawn_blocking(move || fs::read(started))
-                .await
-                .expect("the reading does not panic")
-                .expect("the named pipe can be read");
+            all_written_to(&ready).await;
             clock.advance_through_sleep(OPEN_LIMIT).await;
         };
         let (opened, ()) = within_3_seconds(async { tokio::join!(opening, pass_time) }).await;
@@ -203,12 +212,11 @@ async fn what_a_job_that_died_had_started_is_stopped_too() {
         &format!("#!/bin/sh\nsleep 60 </dev/null >'{held_name}' 2>/dev/null &\nkill -KILL $$\n"),
     );
     for jobs in both_places(&scratch, &find_git().unwrap(), &program) {
-        let held = held.clone();
-        let last_one_gone = tokio::task::spawn_blocking(move || fs::read(held));
+        let last_one_gone = all_written_to(&held);
         let opening = async { jobs.open(&clock()).await };
         let (opened, gone) = within_3_seconds(async { tokio::join!(opening, last_one_gone) }).await;
         assert!(opened.is_err());
-        assert_eq!(gone.unwrap().unwrap(), b"");
+        assert_eq!(gone, b"");
     }
 }
 

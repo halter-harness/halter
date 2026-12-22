@@ -72,6 +72,8 @@ fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+
     use super::*;
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::call_gate::{
@@ -225,7 +227,11 @@ mod tests {
             ]
             .map(|reason| Finding::Unreadable { reason }),
         );
-        findings.iter().map(step_text).collect()
+        findings.push(Finding::RepeatsCutOff {
+            held: vec!["{name}".to_owned()],
+            started_at: Timestamp::UNIX_EPOCH,
+        });
+        findings.iter().filter_map(step_text).collect()
     }
 
     /// The results of refused calls, as `fixed_texts` lists them.
