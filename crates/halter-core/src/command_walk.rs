@@ -265,9 +265,17 @@ impl Walk {
             .first()
             .and_then(|name| name.as_deref())
             .map(program_name);
-        // `eval` runs text it builds, and `source` and `.` run a file's text.
+        // `eval` runs text it builds, and `source` and `.` run a file's text. What `eval` is
+        // given in plain words is walked too, and still counts as built, since bash reads it at
+        // run time.
         if matches!(program, Some("eval" | "source" | ".")) {
             self.mark(UnreadableReason::RunsBuiltText);
+        }
+        if program == Some("eval") {
+            let written: Option<Vec<&str>> = words[1..].iter().map(Option::as_deref).collect();
+            if let Some(written) = written {
+                self.walk_text(&written.join(" "), level + 1);
+            }
         }
         if program == Some("trap") {
             self.walk_trap(&words, level);
@@ -567,6 +575,20 @@ mod tests {
 
     fn reasons(command: &str) -> Vec<UnreadableReason> {
         walk_command(command).unreadable
+    }
+
+    #[test]
+    fn plain_words_given_to_eval_are_walked_and_still_count_as_built() {
+        for command in ["eval \"terraform destroy\"", "eval terraform destroy"] {
+            let walk = walk_command(command);
+            let destroy: Vec<Word> = ["terraform", "destroy"]
+                .map(|word| Some(word.to_owned()))
+                .to_vec();
+            assert!(walk.calls.iter().any(|call| call.words == destroy));
+            assert_eq!(walk.unreadable, [UnreadableReason::RunsBuiltText]);
+        }
+        let deep = "eval ".repeat(DEEPEST_LEVEL + 1) + "ls";
+        assert!(reasons(&deep).contains(&UnreadableReason::TooDeep));
     }
 
     #[test]

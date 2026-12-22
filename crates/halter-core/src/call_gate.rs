@@ -62,8 +62,15 @@ thing; tell the user what changed.";
 pub(crate) const REFUSED_SCRIPTS_UNREAD: &str = "Halter did not run this command: the script \
 files it runs could not be read to check them ({problem}).";
 
+/// The result of an allowed call that would lose files of the workspace, when the question about
+/// it did not say so because a checkpoint could still be taken then.
+pub(crate) const REFUSED_LOSS_NOT_SHOWN: &str = "Halter did not run this command. It would \
+delete or overwrite files in the workspace, and no checkpoint could be taken just before it \
+to bring them back. The question about it did not say so, and the answer does not cover it. Send \
+the same command again if it is still needed: the user is then asked about that too.";
+
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 15] = [
+pub(crate) const FINDING_PHRASES: [&str; 16] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -81,6 +88,8 @@ pub(crate) const FINDING_PHRASES: [&str; 15] = [
      already have run",
     "uses {names}, which another command held when it was cut off; that one started at {time} \
      and may already have run (`{words}`)",
+    "would delete or overwrite files in the workspace, and no checkpoint could be taken to bring \
+     them back (`{words}`)",
 ];
 
 /// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
@@ -315,6 +324,7 @@ fn listed_index(effect: Effect) -> usize {
         Effect::DatabaseWipe => 5,
         Effect::RemoteHistoryRewrite => 6,
         Effect::HttpDelete => 7,
+        Effect::WorkspaceLoss => 15,
     }
 }
 
@@ -708,6 +718,10 @@ mod tests {
         }
         said.push(finding_phrase(&repeats(&["TOKEN"])));
         said.push(finding_phrase(&shares(&["TOKEN"], "w")));
+        said.push(finding_phrase(&Finding::Listed {
+            effect: Effect::WorkspaceLoss,
+            words,
+        }));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()
             .map(|phrase| {
