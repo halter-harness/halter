@@ -1,6 +1,7 @@
 //! Tests of dropping old sessions' snapshots, of packing the store and of telling what it holds.
 
 use std::fs::{self, File};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -326,6 +327,34 @@ fn a_store_is_packed_after_its_first_snapshot_and_then_only_with_many_loose_obje
     assert_eq!(project.packs(), 1);
     project.check(&first);
     project.check(&second);
+}
+
+#[test]
+fn many_files_stored_at_once_share_a_pack_until_the_next_tidying() {
+    let project = Project::new();
+    project.write("first", "1");
+    project.snapshot("s", day(0));
+    assert!(project.packs_now());
+
+    for number in 0..10 {
+        project.write(&format!("few-{number}"), &format!("few {number}"));
+    }
+    project.snapshot("s", day(0));
+    assert_eq!(project.packs(), 1);
+    assert!(!project.packs_now());
+
+    // Git stores an empty file and a link apart from the pack, before and after the others.
+    project.write("many-0", "");
+    for number in 1..999 {
+        project.write(&format!("many-{number}"), &format!("many {number}"));
+    }
+    symlink("first", project.root.join("work/many-link")).unwrap();
+    let many = project.snapshot("s", day(0));
+    assert_eq!(project.packs(), 2);
+    project.check(&many);
+    assert!(project.packs_now());
+    assert_eq!(project.packs(), 1);
+    project.check(&many);
 }
 
 #[test]

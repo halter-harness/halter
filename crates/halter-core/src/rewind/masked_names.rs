@@ -1,5 +1,6 @@
-//! Hides granted credentials in the names that a rewind records and tells the model.
+//! Hides granted credentials in the names that a rewind and the checkpoint store tell of.
 
+use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
 use crate::grant::Mask;
 use crate::receipt::{FilesUntouched, LeftAloneReason, NotTracked, Receipt, RepositoryChange};
@@ -65,13 +66,25 @@ pub(crate) fn masked_failure(failure: CheckpointFailure, mask: &Mask) -> Checkpo
 /// The same for what a session changed.
 pub(super) fn masked_changes(mut changed: ChangedBySession, mask: &Mask) -> ChangedBySession {
     for path in &mut changed.paths {
-        if let Some(masked) = WorkspacePath::new(mask.whole(path.as_bytes())) {
-            *path = masked;
-        }
+        mask_path(path, mask);
     }
     mask_not_tracked(&mut changed.not_tracked, mask);
     mask_repository(changed.repository.as_mut(), mask);
     changed
+}
+
+/// The same for what the checkpoint store does not cover.
+pub(crate) fn masked_summary(mut store: StoreSummary, mask: &Mask) -> StoreSummary {
+    for left in &mut store.left_out {
+        mask_path(&mut left.path, mask);
+    }
+    store
+}
+
+fn mask_path(path: &mut WorkspacePath, mask: &Mask) {
+    if let Some(masked) = WorkspacePath::new(mask.whole(path.as_bytes())) {
+        *path = masked;
+    }
 }
 
 fn mask_not_tracked(not_tracked: &mut NotTracked, mask: &Mask) {
@@ -110,14 +123,15 @@ fn mask_repository(repository: Option<&mut RepositoryChange>, mask: &Mask) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grant::mask_for_names;
+    use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
+    use crate::grant::mask_for;
     use crate::receipt::{LeftAlonePath, RepositoryPlace, RestoreAction, RestoredPath};
 
     const TOKEN: &str = "made-up-token-0123456789";
 
     fn mask() -> Mask {
         let names = ["CI_TOKEN".to_owned()];
-        mask_for_names(&names, &[("CI_TOKEN".into(), TOKEN.into())])
+        mask_for(&names, &[("CI_TOKEN".into(), TOKEN.into())])
     }
 
     /// A list of one name for each of its kinds, and both places of a repository.
@@ -185,6 +199,21 @@ mod tests {
     fn a_credential_is_hidden_in_every_name_of_a_receipt() {
         let masked = masked_receipt(receipt(TOKEN), &mask());
         assert_eq!(masked, receipt("[CI_TOKEN]"));
+    }
+
+    #[test]
+    fn a_credential_is_hidden_in_what_the_store_does_not_cover() {
+        let store = |name: &str| StoreSummary {
+            files: 2,
+            left_out: vec![LeftOut {
+                path: WorkspacePath::new(format!("{name}/big.bin").into_bytes()).unwrap(),
+                reason: LeftOutReason::IgnoredFolder,
+            }],
+            unnamed: 1,
+            bytes: 5,
+            oldest_second: None,
+        };
+        assert_eq!(masked_summary(store(TOKEN), &mask()), store("[CI_TOKEN]"));
     }
 
     #[test]

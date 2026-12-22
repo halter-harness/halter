@@ -1481,15 +1481,8 @@ mod tests {
 
     /// The mask for a made-up `CI_TOKEN` granted to the session.
     fn token_mask(token: &str) -> Mask {
-        crate::grant::Grants::new(
-            &["CI_TOKEN".to_owned()],
-            [(OsString::from("CI_TOKEN"), OsString::from(token))],
-            &std::collections::BTreeMap::new(),
-            &[],
-            &[],
-        )
-        .unwrap()
-        .mask()
+        let current = [(OsString::from("CI_TOKEN"), OsString::from(token))];
+        crate::grant::mask_for(&["CI_TOKEN".to_owned()], &current)
     }
 
     #[test]

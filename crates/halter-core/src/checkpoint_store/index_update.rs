@@ -7,6 +7,7 @@ use std::thread;
 use crate::checkpoint_store::snapshot::failure;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use crate::checkpoint_store::sorting::ToStore;
+use crate::checkpoint_store::tidying::note_packing;
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::workspace_path::WorkspacePath;
@@ -19,12 +20,36 @@ pub(crate) const FILES_AT_ONCE: usize = 5_000;
 /// this many in a few seconds.
 const BYTES_AT_ONCE: u64 = 128 * 1024 * 1024;
 
+/// From how many files on git stores a batch in one pack, and not each file in a file of its own.
+///
+/// Git waits for the disk once for each file it writes, which takes several milliseconds on a
+/// slow Mac. A small batch stays out of a pack, since a store with many packs is slow to read.
+const FILES_FOR_A_PACK: usize = 1_000;
+
+/// How git stores files, each in a file of its own.
+const STORE: &[&str] = &["update-index", "--add", "--remove", "--replace"];
+
+/// As [`STORE`], with every file larger than a byte written straight to one pack.
+///
+/// The links and the smallest files among them still get files of their own. Git is told to flush
+/// those one by one: when it gathers them for one flush, it loses the pack.
+const STORE_IN_A_PACK: &[&str] = &[
+    "-c",
+    "core.bigFileThreshold=1",
+    "-c",
+    "core.fsyncMethod=fsync",
+    "update-index",
+    "--add",
+    "--remove",
+    "--replace",
+];
+
 /// Takes `paths` out of the index. One that is not in it is no failure.
 pub(crate) fn drop_paths(
     git: &WorkspaceGit,
     paths: &[WorkspacePath],
 ) -> Result<(), CheckpointFailure> {
-    match update(git, &["--force-remove"], paths)? {
+    match update(git, &["update-index", "--force-remove"], paths)? {
         Updated::Done { .. } => Ok(()),
         Updated::Refused(path) => Err(failure(&format!("git cannot forget {path}"))),
     }
@@ -56,10 +81,21 @@ pub(crate) fn store_files(
         let batch = &files[done..done + next_batch(&files[done..])];
         done += batch.len();
         let mut paths: Vec<_> = batch.iter().map(|file| file.path.clone()).collect();
+        let how = if batch.len() < FILES_FOR_A_PACK {
+            STORE
+        } else {
+            // The packs of a large workspace are many, so the next tidying makes them one.
+            note_packing(git.store_git().store()).map_err(|error| {
+                failure(&format!(
+                    "noting that the store needs packing failed: {error}"
+                ))
+            })?;
+            STORE_IN_A_PACK
+        };
         // Git stops at the first path it refuses and keeps nothing of the index, so the rest is
-        // sent again. What it has stored by then is found and not stored twice.
+        // sent again.
         let passed_over = loop {
-            match update(git, &["--add", "--remove", "--replace"], &paths)? {
+            match update(git, how, &paths)? {
                 Updated::Done { passed_over } => break passed_over,
                 Updated::Refused(path) => {
                     paths.retain(|other| *other != path);
@@ -106,7 +142,6 @@ fn update(
         .command()
         .and_then(|mut command| {
             command
-                .arg("update-index")
                 .args(how)
                 // The paths never stand on the command line, where they could be too long.
                 .args(["-z", "--stdin"])

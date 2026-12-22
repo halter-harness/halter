@@ -114,7 +114,7 @@ impl HostRule {
     /// known here and are not refused.
     ///
     /// There is at least one address, in the lookup's order, and each was checked. The proxy
-    /// connects to the first that answers, without a second lookup.
+    /// connects to one of them without a second lookup.
     pub async fn check<F, Fut>(
         &self,
         target: &Target,

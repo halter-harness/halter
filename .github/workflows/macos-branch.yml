@@ -1,19 +1,41 @@
 name: macOS on a branch
+
+# A button on the Actions page that runs the macOS check on any branch, so a change to how
+# commands run on macOS is proved before it merges. It is a workflow of its own so that a press
+# never posts a run named `check` on a pull request's commit, and never shares a group with the
+# runs on main.
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  flush:
-    name: flush (${{ matrix.os }})
+  macos:
+    name: check on macOS
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: rustup toolchain install
+      - run: scripts/check.sh
+  table:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: git --version; which git
-      - run: python3 flush.py 15000 batch,none,none+volume,pack,each ~/small
-      - run: python3 flush.py 150000 pack ~/large
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: rustup toolchain install
+      - run: cargo build -q --release --bin halter
+      - run: sysctl -n machdep.cpu.brand_string hw.ncpu && sw_vers && git --version
+      - run: cd python && uv run halter-rewind-table --halter ../target/release/halter --out ~/rewind-table
+      - if: always()
+        run: |
+          cd ~/rewind-table
+          cat sizes.jsonl || true
+          for d in */; do echo "== $d"; tail -n 8 $d/*.log; grep -h '"tool_call_finished"' $d/sessions/*/record.jsonl | cut -c1-400; grep -h '"rewound"' $d/sessions/*/record.jsonl | cut -c1-6000; done

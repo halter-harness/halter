@@ -9,8 +9,8 @@ use crate::receipt::{FilesUntouched, Receipt, RewindKind};
 use crate::resume::Step;
 use crate::rewind::differences::differences;
 use crate::rewind::{
-    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, receipt, restore,
-    unfinished_receipt, untouched_receipt,
+    FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, masked_failure, receipt,
+    restore, unfinished_receipt, untouched_receipt,
 };
 use crate::rewind_targets::unfinished_rewind;
 
@@ -43,8 +43,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if let Some((previewed, files)) = &self.previewed
             && *previewed == to
         {
-            let told = differences(files, &self.grants.mask(), &self.clock).await;
-            let differences = told.map(Box::new);
+            let told = differences(files, &self.mask, &self.clock).await;
+            let differences = told
+                .map(Box::new)
+                .map_err(|failure| masked_failure(failure, &self.mask));
             let event = Event::RewindDifferences { to, differences };
             send(&self.log.events, event).await;
         }
@@ -237,7 +239,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             None => Ok(None),
             Some(Ok(snapshot)) => Ok(Some(snapshot)),
             Some(Err(failure)) => {
-                self.write_failed_checkpoint(None, failure).await?;
+                self.write(Entry::CheckpointFailed {
+                    call_id: None,
+                    failure,
+                })
+                .await?;
                 Ok(None)
             }
         }
@@ -260,7 +266,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             sessions_dir: self.log.record.sessions_dir(),
             workspace: &self.workspace,
             jobs: self.checkpoints.jobs(),
-            mask: &self.names_mask,
+            mask: &self.mask,
         }
     }
 }

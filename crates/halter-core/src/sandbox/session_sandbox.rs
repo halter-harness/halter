@@ -13,7 +13,7 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::grant::{GrantError, Grants, Mask, mask_for_names};
+use crate::grant::{GrantError, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
@@ -72,7 +72,7 @@ pub struct SessionSandbox {
     loopback: LoopbackPorts,
     proxy: Arc<RunningProxy>,
     grants: Grants,
-    names_mask: Mask,
+    mask: Mask,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -186,7 +186,7 @@ impl SessionSandbox {
             loopback,
             proxy,
             grants: Grants::default(),
-            names_mask: Mask::default(),
+            mask: Mask::default(),
         })
     }
 
@@ -204,7 +204,7 @@ impl SessionSandbox {
         hidden_env: &[String],
     ) -> Result<SessionSandbox, GrantError> {
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
-        self.names_mask = mask_for_names(names, &current);
+        self.mask = mask_for(names, &current);
         self.grants = Grants::new(names, current, uses, hidden_env, &self.environment.passed)?;
         self.environment
             .held_back
@@ -214,8 +214,8 @@ impl SessionSandbox {
 
     /// This sandbox for a session that was granted the credentials `names` when it started, with
     /// their values from `current`, Halter's own environment. No command gets one by this. They
-    /// are hidden in the names of files and branches that a rewind or the result of a cut-off
-    /// command tells of, since an earlier command can have made one of that name.
+    /// are hidden all the same wherever this process tells of what commands print or leave, since
+    /// an earlier command can have written one to a file or made a file of that name.
     #[must_use]
     pub fn hiding(
         mut self,
@@ -223,14 +223,13 @@ impl SessionSandbox {
         current: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> SessionSandbox {
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
-        self.names_mask = mask_for_names(names, &current);
+        self.mask = mask_for(names, &current);
         self
     }
 
-    /// The mask for the names of files and branches that a rewind or the result of a cut-off
-    /// command tells of.
-    pub(crate) fn names_mask(&self) -> &Mask {
-        &self.names_mask
+    /// The mask for the credentials the session was granted at its start.
+    pub(crate) fn mask(&self) -> &Mask {
+        &self.mask
     }
 
     /// The credentials granted to the session.
@@ -280,7 +279,7 @@ impl SessionSandbox {
         };
         shell
             .keeping_open(Arc::clone(&self.proxy))
-            .masking(self.grants.mask())
+            .masking(self.mask.clone())
             .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
     }
 
