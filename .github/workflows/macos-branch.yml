@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -26,6 +26,9 @@ jobs:
       - run: rustup toolchain install
       - run: cargo build -q --release --bin halter
       - run: sysctl -n machdep.cpu.brand_string hw.ncpu && sw_vers && git --version
-      - run: cd python && uv run halter-rewind-table --halter ../target/release/halter --out ~/rewind-table
+      - run: cd python && uv run halter-rewind-table --halter ../target/release/halter --out ~/rewind-table --files 300
       - if: always()
-        run: cat ~/rewind-table/sizes.jsonl; tail -n 20 ~/rewind-table/*/*.log
+        run: |
+          cd ~/rewind-table/300
+          tail -n 30 *.log
+          for r in sessions/*/record.jsonl; do echo "== $r"; python3 -c 'import sys;[print(l[:900]) for l in open(sys.argv[1])]' $r; done
