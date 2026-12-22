@@ -209,12 +209,15 @@ async fn what_a_job_that_died_had_started_is_stopped_too() {
     let held = store(&scratch).join("held");
     let made = std::process::Command::new("mkfifo").arg(&held).status();
     assert!(made.unwrap().success());
-    // It leaves a child behind that has the named pipe open for as long as it runs.
+    // It leaves a child behind that has the named pipe open for as long as it runs. The pipe is
+    // open before the child starts, so a child that is stopped at once has had it open too.
     let program = scratch.path("outside/dies");
     let held_name = held.display();
     write_program(
         &program,
-        &format!("#!/bin/sh\nsleep 60 </dev/null >'{held_name}' 2>/dev/null &\nkill -KILL $$\n"),
+        &format!(
+            "#!/bin/sh\nexec 3>'{held_name}'\nsleep 60 </dev/null >/dev/null 2>&1 &\nkill -KILL $$\n"
+        ),
     );
     for jobs in both_places(&scratch, &find_git().unwrap(), &program) {
         let last_one_gone = all_written_to(&held);
