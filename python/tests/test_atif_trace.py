@@ -9,6 +9,7 @@ from harbor.models.trajectories import Trajectory
 
 from halter_harness.atif_trace import (
     RecordNotTraceable,
+    active_path,
     read_record,
     reasoning_characters,
     trace_from_record,
@@ -23,6 +24,13 @@ def fixture_lines() -> list[dict[str, Any]]:
 
 def trace() -> dict[str, Any]:
     return trace_from_record(fixture_lines())
+
+
+def trace_of(lines: list[dict[str, Any]]) -> dict[str, Any]:
+    """The trace of these lines, numbered as the lines of one straight conversation."""
+    return trace_from_record(
+        [{**line, "seq": at, "parent": at - 1 if at else None} for at, line in enumerate(lines)]
+    )
 
 
 def steps_by_source(source: str) -> list[dict[str, Any]]:
@@ -69,7 +77,7 @@ def test_the_agent_names_halter_its_commit_the_model_and_the_tools():
 def test_a_dirty_build_says_so_in_its_version():
     lines = fixture_lines()
     lines[0]["halter"]["dirty"] = True
-    assert trace_from_record(lines)["agent"]["version"].endswith("-dirty")
+    assert trace_of(lines)["agent"]["version"].endswith("-dirty")
 
 
 def test_the_first_step_is_the_system_prompt():
@@ -174,7 +182,7 @@ def test_notes_no_step_took_stay_in_the_trace_in_record_order():
     lines = fixture_lines()
     # Cut the record before prompt 2 ends, as a kill would.
     cut = [line for line in lines if line["seq"] <= 19] + [lines[-1]]
-    left = trace_from_record(cut)["extra"]["after_last_step"]
+    left = trace_of(cut)["extra"]["after_last_step"]
     assert [line["type"] for line in left] == [
         "model_call_failed",
         "model_call_stopped",
@@ -226,7 +234,7 @@ def test_a_call_whose_input_was_not_json_keeps_its_text():
         "error": "EOF while parsing a string",
     }
     lines = [fixture_lines()[0], reply(1, [block])]
-    (call,) = trace_from_record(lines)["steps"][1]["tool_calls"]
+    (call,) = trace_of(lines)["steps"][1]["tool_calls"]
     assert call["arguments"] == {}
     assert call["extra"] == {
         "arguments_text": '{"command": "ls',
@@ -237,7 +245,7 @@ def test_a_call_whose_input_was_not_json_keeps_its_text():
 def test_a_tool_input_that_is_not_an_object_is_kept_under_input():
     block = {"type": "tool_call", "id": "call_9", "name": "shell", "input": "ls"}
     lines = [fixture_lines()[0], reply(1, [block])]
-    assert trace_from_record(lines)["steps"][1]["tool_calls"][0]["arguments"] == {"input": "ls"}
+    assert trace_of(lines)["steps"][1]["tool_calls"][0]["arguments"] == {"input": "ls"}
 
 
 def test_an_anthropic_reply_gives_its_thinking_as_reasoning():
@@ -254,7 +262,7 @@ def test_an_anthropic_reply_gives_its_thinking_as_reasoning():
         fixture_lines()[0],
         reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
     ]
-    assert trace_from_record(lines)["steps"][1]["reasoning_content"] == "First look.\n\nThen check."
+    assert trace_of(lines)["steps"][1]["reasoning_content"] == "First look.\n\nThen check."
 
 
 @pytest.mark.parametrize(
@@ -273,12 +281,12 @@ def test_a_reply_without_reasoning_has_none(content: dict[str, Any]):
         fixture_lines()[0],
         reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
     ]
-    assert "reasoning_content" not in trace_from_record(lines)["steps"][1]
+    assert "reasoning_content" not in trace_of(lines)["steps"][1]
 
 
 def test_a_stopped_call_with_a_cost_but_no_usage_keeps_the_cost():
     lines = [fixture_lines()[0], reply(1, [{"type": "text", "text": "Hi."}], cost_usd=0.5)]
-    assert trace_from_record(lines)["steps"][1]["metrics"] == {"cost_usd": 0.5}
+    assert trace_of(lines)["steps"][1]["metrics"] == {"cost_usd": 0.5}
 
 
 def test_a_result_for_a_call_no_reply_made_is_refused():
@@ -292,7 +300,7 @@ def test_a_result_for_a_call_no_reply_made_is_refused():
         "bytes_left_out": 0,
     }
     with pytest.raises(RecordNotTraceable, match="unknown call call_404"):
-        trace_from_record([fixture_lines()[0], finished])
+        trace_of([fixture_lines()[0], finished])
 
 
 @pytest.mark.parametrize("lines", [[], [{"type": "prompt_started"}]])
@@ -332,7 +340,7 @@ def test_cache_writes_count_in_the_prompt_tokens_of_a_step_and_of_the_totals():
         "session_totals": {"turns": 1, "usage": usage, "cost_usd": 0.1},
     }
     lines = [fixture_lines()[0], reply(1, [{"type": "text", "text": "Hi."}], usage=usage), ended]
-    document = trace_from_record(lines)
+    document = trace_of(lines)
     assert document["steps"][1]["metrics"]["prompt_tokens"] == 127
     assert document["steps"][1]["extra"]["cache_write_tokens"] == 7
     assert document["final_metrics"]["total_prompt_tokens"] == 127
@@ -356,7 +364,7 @@ def ended(reason: str, **fields: Any) -> dict[str, Any]:
 
 def test_a_model_error_ending_keeps_its_failure():
     failure = {"kind": "server_error"}
-    document = trace_from_record([fixture_lines()[0], ended("model_error", failure=failure)])
+    document = trace_of([fixture_lines()[0], ended("model_error", failure=failure)])
     assert document["extra"]["prompt_endings"] == [
         {"prompt": 1, "reason": "model_error", "failure": failure}
     ]
@@ -387,7 +395,7 @@ def test_openai_compatible_reasoning_is_read_under_each_name(
         fixture_lines()[0],
         reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
     ]
-    assert trace_from_record(lines)["steps"][1]["reasoning_content"] == reasoning
+    assert trace_of(lines)["steps"][1]["reasoning_content"] == reasoning
 
 
 def test_responses_reasoning_is_read_from_its_reasoning_items():
@@ -407,10 +415,7 @@ def test_responses_reasoning_is_read_from_its_reasoning_items():
         fixture_lines()[0],
         reply(1, [{"type": "text", "text": "Done."}], provider_content=content),
     ]
-    assert (
-        trace_from_record(lines)["steps"][1]["reasoning_content"]
-        == "Look first.\n\nChecked the tests."
-    )
+    assert trace_of(lines)["steps"][1]["reasoning_content"] == "Look first.\n\nChecked the tests."
 
 
 def test_responses_reasoning_characters_count_each_item_once_and_add_up_the_items():
@@ -431,7 +436,7 @@ def test_a_reply_keeps_its_backend_and_request_hash():
     turn = {"seq": 2, "ts": "2027-01-10T10:00:00.000Z", "type": "turn_started", "turn": 1}
     turn["request_sha256"] = "c" * 64
     lines = [fixture_lines()[0], turn, reply(1, [], backend="example-backend-7")]
-    extra = trace_from_record(lines)["steps"][1]["extra"]
+    extra = trace_of(lines)["steps"][1]["extra"]
     assert (extra["backend"], extra["request_sha256"]) == ("example-backend-7", "c" * 64)
 
 
@@ -450,7 +455,7 @@ def test_a_result_keeps_the_name_of_its_saved_output_file():
         "bytes_left_out": 2048,
     }
     lines = [fixture_lines()[0], reply(1, [block]), finished]
-    (result,) = trace_from_record(lines)["steps"][1]["observation"]["results"]
+    (result,) = trace_of(lines)["steps"][1]["observation"]["results"]
     assert result["extra"]["output_file"] == "outputs/call_1.txt"
     assert result["extra"]["bytes_left_out"] == 2048
 
@@ -458,7 +463,7 @@ def test_a_result_keeps_the_name_of_its_saved_output_file():
 def test_the_project_instructions_note_reaches_the_trace():
     lines = fixture_lines()
     lines[0]["project_instructions"] = {"not_used": "no AGENTS.md in the workspace"}
-    assert trace_from_record(lines)["extra"]["project_instructions"] == {
+    assert trace_of(lines)["extra"]["project_instructions"] == {
         "not_used": "no AGENTS.md in the workspace"
     }
 
@@ -474,6 +479,123 @@ def test_reading_refuses_a_line_that_is_not_an_object(tmp_path: Path):
     record.write_text(RECORD.read_text().splitlines()[0] + "\n[1, 2]\n{}\n")
     with pytest.raises(RecordNotTraceable, match="line 2 is not a JSON object"):
         read_record(record)
+
+
+@pytest.mark.parametrize("version", [1, 4, "3", None])
+def test_reading_refuses_a_format_it_does_not_know(tmp_path: Path, version: object):
+    lines = fixture_lines()
+    lines[0]["schema_version"] = version
+    record = tmp_path / "record.jsonl"
+    record.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    with pytest.raises(
+        RecordNotTraceable, match=f"its format is version {version}, and this package reads 2 and 3"
+    ):
+        read_record(record)
+
+
+def test_a_record_an_older_halter_wrote_still_gives_a_trace():
+    lines = read_record(RECORD.with_name("version_2_record.jsonl"))
+    assert lines[0]["schema_version"] == 2
+    assert active_path(lines) == lines
+    Trajectory.model_validate(trace_from_record(lines))
+
+
+REWOUND = RECORD.with_name("rewound_record.jsonl")
+# The paths the Rust core's own test expects of the same record.
+ACTIVE_PATHS = json.loads(RECORD.with_name("active_paths.json").read_text())
+
+
+@pytest.mark.parametrize("name", ACTIVE_PATHS)
+def test_the_active_path_is_the_one_the_core_finds(name: str):
+    expected = ACTIVE_PATHS[name]
+    path = active_path(read_record(REWOUND)[: expected["lines"]])
+    assert [line["seq"] for line in path] == expected["path"]
+
+
+@pytest.mark.parametrize("parent", [None, 5, 6, -1, "4"])
+def test_a_line_with_no_parent_before_it_has_no_path(parent: object):
+    lines = fixture_lines()[:6]
+    lines[5]["parent"] = parent
+    with pytest.raises(RecordNotTraceable, match=f"line 5: its parent is {parent}"):
+        active_path(lines)
+
+
+def test_a_record_with_a_line_missing_has_no_path():
+    lines = fixture_lines()
+    del lines[3]
+    with pytest.raises(RecordNotTraceable, match="line 3: its seq is 4"):
+        active_path(lines)
+
+
+def tokens_and_cost(lines: list[dict[str, Any]]) -> tuple[int, int, int, float]:
+    """The input read, the part of it from the cache, the output and the cost of these lines."""
+    usages = [line["usage"] for line in lines if line.get("usage")]
+    return (
+        sum(
+            usage["input_tokens"] + usage["cache_read_tokens"] + usage["cache_write_tokens"]
+            for usage in usages
+        ),
+        sum(usage["cache_read_tokens"] for usage in usages),
+        sum(usage["output_tokens"] for usage in usages),
+        sum(line.get("cost_usd") or 0 for line in lines),
+    )
+
+
+def test_a_rewound_session_gives_the_conversation_it_ended_on():
+    # Rewound to before prompt 2, then prompt 3 ran.
+    lines = read_record(REWOUND)[:24]
+    document = trace_from_record(lines)
+    Trajectory.model_validate(document)
+    assert [(step["source"], step["message"]) for step in document["steps"][1:]] == [
+        ("user", "make the failing test in tests/test_dates.py pass"),
+        ("agent", document["steps"][2]["message"]),
+        ("agent", "days_between now returns whole days."),
+        ("user", lines[19]["message"]),
+        ("user", "add a test for the first of March"),
+        ("agent", "I added the test."),
+    ]
+    rewind = document["steps"][4]["extra"]["rewind"]
+    assert (rewind["target"], rewind["receipt"]) == (8, lines[19]["receipt"])
+    assert [ending["prompt"] for ending in document["extra"]["prompt_endings"]] == [1, 3]
+
+
+def test_the_branch_a_rewind_left_travels_whole_and_its_tokens_make_up_the_totals():
+    lines = read_record(REWOUND)[:24]
+    document = trace_from_record(lines)
+    left = document["extra"]["left_by_rewinds"]
+    assert left == lines[9:19]
+    metrics = [step["metrics"] for step in document["steps"] if step.get("metrics")]
+    read, cached, written, cost = tokens_and_cost(left)
+    final = document["final_metrics"]
+    assert final["total_prompt_tokens"] == read + sum(step["prompt_tokens"] for step in metrics)
+    assert final["total_cached_tokens"] == cached + sum(step["cached_tokens"] for step in metrics)
+    assert final["total_completion_tokens"] == written + sum(
+        step["completion_tokens"] for step in metrics
+    )
+    assert final["total_cost_usd"] == pytest.approx(
+        cost + sum(step["cost_usd"] for step in metrics)
+    )
+
+
+def test_the_totals_count_a_branch_no_prompt_has_followed_yet():
+    lines = read_record(REWOUND)[:20]
+    document = trace_from_record(lines)
+    assert document["steps"][-1]["message"] == lines[19]["message"]
+    assert document["final_metrics"]["total_cost_usd"] == lines[17]["session_totals"]["cost_usd"]
+
+
+def test_a_rewind_the_model_is_not_told_about_is_a_note_on_the_next_step():
+    lines = read_record(REWOUND)
+    document = trace_from_record(lines)
+    (step,) = [step for step in document["steps"] if step["message"] == "run the tests once more"]
+    (note,) = step["extra"]["before_this_step"]
+    assert (note["type"], note["target"]) == ("rewound", 17)
+    # The undone rewind and prompt 3, which ran after it, are on the branch that was left.
+    assert document["extra"]["left_by_rewinds"] == lines[18:25]
+
+
+def test_a_session_with_no_rewind_has_no_left_branch():
+    assert "left_by_rewinds" not in trace()["extra"]
 
 
 GATED = RECORD.with_name("boundary_record.jsonl")
@@ -539,7 +661,7 @@ def test_an_approval_line_for_an_unknown_call_is_refused():
     asked = next(line for line in lines if line["type"] == "approval_requested")
     asked["call_id"] = "call_99"
     with pytest.raises(RecordNotTraceable, match="unknown call call_99"):
-        trace_from_record(lines)
+        trace_of(lines)
 
 
 def test_an_approval_line_goes_on_the_call_it_names_among_several():
@@ -555,7 +677,7 @@ def test_an_approval_line_goes_on_the_call_it_names_among_several():
         0, {"type": "tool_call", "id": "call_9", "name": "shell", "input": {"command": "true"}}
     )
 
-    document = trace_from_record(lines)
+    document = trace_of(lines)
 
     assert not call_of(document, "call_9").get("extra")
     assert len(call_of(document, "call_3")["extra"]["approval"]) == 3
