@@ -1363,6 +1363,15 @@ async fn a_message_after_a_prompt_that_failed_ends_it_and_starts_the_next() {
     session.close().await;
 
     assert_eq!(model.requests()[0].messages.last(), Some(&user(MESSAGE)));
+    let numbers: Vec<u32> = scratch
+        .lines()
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::PromptStarted { prompt, .. } | Entry::PromptEnded { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers, [1, 1, 2, 2]);
 }
 
 #[tokio::test]
