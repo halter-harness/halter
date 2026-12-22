@@ -82,9 +82,12 @@ impl StoreJobs {
         limit: Duration,
         clock: &impl Clock,
     ) -> Result<A, JobFailure> {
+        let program = self
+            .program()
+            .map_err(|problem| JobFailure::NoAnswer { problem })?;
         tokio::select! {
             biased;
-            answer = ask_once(self.program(), job) => answer.map_err(|failure| {
+            answer = ask_once(program, job) => answer.map_err(|failure| {
                 let (NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) = failure;
                 JobFailure::NoAnswer { problem }
             }),
@@ -92,12 +95,12 @@ impl StoreJobs {
         }
     }
 
-    /// The command that starts the snapshot mode in its place.
-    fn program(&self) -> Command {
+    /// The command that starts the snapshot mode in its place, or why there is none.
+    fn program(&self) -> Result<Command, String> {
         let mut program = match &self.place {
             StorePlace::Bubblewrap(bubblewrap) => {
                 let mut program = Command::new(bubblewrap.program());
-                program.args(bubblewrap.start_mode(SNAPSHOT_MODE).arguments());
+                program.args(bubblewrap.start_mode(SNAPSHOT_MODE)?.arguments());
                 program
             }
             StorePlace::Seatbelt(seatbelt) => {
@@ -119,6 +122,6 @@ impl StoreJobs {
             .arg("--workspace")
             .arg(&self.paths.workspace)
             .current_dir(&self.paths.store);
-        program
+        Ok(program)
     }
 }

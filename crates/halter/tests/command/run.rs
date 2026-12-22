@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -265,6 +266,27 @@ fn first_boundary(scratch: &Scratch) -> Boundary {
         .boundary
         .clone()
         .expect("line 0 records the boundary")
+}
+
+#[test]
+fn the_empty_files_of_a_killed_command_are_gone_after_a_run_that_starts_no_sandbox() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let left = [".git", ".halter"].map(|name| scratch.workspace().join(name));
+    for path in &left {
+        std::fs::write(path, "").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+
+    let output = output(scratch.run(TASK, &["--sandbox", "outside"]));
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    assert!(left.iter().all(|path| !path.exists()));
 }
 
 #[test]
