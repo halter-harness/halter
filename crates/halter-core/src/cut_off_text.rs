@@ -169,11 +169,9 @@ fn time_ago(then: Timestamp, now: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut};
-    use crate::grant::Grants;
+    use crate::grant::mask_for;
 
     fn at(time: &str) -> Timestamp {
         time.parse().expect("the made-up time is a time")
@@ -223,14 +221,8 @@ mod tests {
             after,
         };
         let (started, now) = ("2027-01-10T09:00:00Z", "2027-01-10T12:20:00Z");
-        let grants = Grants::new(
-            &["CI_TOKEN".to_owned()],
-            [("CI_TOKEN".into(), "made-up-token-0123456789".into())],
-            &BTreeMap::new(),
-            &[],
-            &[],
-        );
-        let mask = grants.expect("the credential can be granted").mask();
+        let current = [("CI_TOKEN".into(), "made-up-token-0123456789".into())];
+        let mask = mask_for(&["CI_TOKEN".to_owned()], &current);
         with_list(&found, at(started), at(now), &mask)
     }
 

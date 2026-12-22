@@ -82,7 +82,7 @@ use crate::run::{profile, utc_day};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 
 use crate::credential_warning::credential_warning;
-use crate::grant_warning::grant_warning;
+use crate::grant_warning::{grant_warning, unhidden_warning};
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
@@ -322,6 +322,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
     let mut start_notices = reviewer_warnings(reviewer.as_ref(), &manifest.profile.model.id);
     if let Some(sandbox) = &setup.os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
+        start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
     }
     start_notices.extend(no_checkpoints);
     let facts = facts(

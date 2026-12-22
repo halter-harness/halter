@@ -1087,15 +1087,9 @@ mod tests {
         let folder = scripts_folder("mask");
         let token = "made-up-token-0123456789";
         let file = script_at(&folder, "push.sh", format!("curl -H {token}\n").as_bytes());
-        let grants = crate::grant::Grants::new(
-            &["CI_TOKEN".to_owned()],
-            vec![("CI_TOKEN".into(), token.into())],
-            &std::collections::BTreeMap::new(),
-            &[],
-            &[],
-        )
-        .unwrap();
-        let scripts = scripts_for_review(&folder, &[file], true, &grants.mask());
+        let current = [("CI_TOKEN".into(), token.into())];
+        let mask = crate::grant::mask_for(&["CI_TOKEN".to_owned()], &current);
+        let scripts = scripts_for_review(&folder, &[file], true, &mask);
         assert_eq!(sent(&scripts), [Ok("curl -H [CI_TOKEN]\n")]);
         std::fs::remove_dir_all(&folder).unwrap();
     }

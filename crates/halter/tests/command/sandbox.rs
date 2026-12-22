@@ -532,6 +532,54 @@ fn a_repeat_of_a_command_cut_off_with_a_credential_asks_until_it_runs_again() {
 }
 
 #[test]
+fn a_questioned_script_with_a_credential_in_its_name_is_refused_without_the_value() {
+    let leave = "echo 'echo ran > ran.txt' > \"$CI_TOKEN.sh\" && ln -s \"$CI_TOKEN.sh\" run.sh";
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": leave, "grants": ["CI_TOKEN"]}),
+        ),
+        tool_call("call_2", "shell", &json!({"command": "sh run.sh"})),
+        text("Done."),
+    ]);
+    let scratch = scratch_with_key(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "[rules]\nask = [[\"sh\"]]\n").unwrap();
+
+    let run = run_granted(&scratch, &["--when-asked", "allow"]);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let refused = &outputs(&scratch)[1];
+    let why = "([CI_TOKEN].sh has a credential's value in its path)";
+    assert!(refused.contains(why), "{refused}");
+    assert!(!scratch.workspace().join("ran.txt").exists());
+    assert!(!scratch.record().contains(TOKEN));
+}
+
+#[test]
+fn a_resume_warns_of_a_credential_it_cannot_look_for() {
+    let server = ModelServer::start((0..4).map(|_| text("Done.")).collect());
+    let scratch = scratch_with_key(&server.base_url);
+    run_granted(&scratch, &[]);
+
+    for (value, warned) in [
+        (None, true),
+        (Some("7 bytes"), true),
+        (Some("8 bytes."), false),
+    ] {
+        let mut resume = scratch.resume(&["again"]);
+        resume.envs(value.map(|value| ("CI_TOKEN", value)));
+        let resumed = output(resume);
+        let said = String::from_utf8_lossy(&resumed.stderr);
+        assert_eq!(resumed.status.code(), Some(0), "{said}");
+        let warning = "warning: CI_TOKEN was granted to this session at its start";
+        assert_eq!(said.contains(warning), warned, "{said}");
+    }
+}
+
+#[test]
 fn a_call_that_lists_a_name_not_granted_is_refused() {
     let server = ModelServer::start(vec![
         tool_call(

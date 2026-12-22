@@ -43,7 +43,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if let Some((previewed, files)) = &self.previewed
             && *previewed == to
         {
-            let told = differences(files, &self.grants.mask(), &self.clock).await;
+            let told = differences(files, &self.mask, &self.clock).await;
             let differences = told.map(Box::new);
             let event = Event::RewindDifferences { to, differences };
             send(&self.log.events, event).await;
@@ -237,7 +237,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             None => Ok(None),
             Some(Ok(snapshot)) => Ok(Some(snapshot)),
             Some(Err(failure)) => {
-                self.write_failed_checkpoint(None, failure).await?;
+                self.write(Entry::CheckpointFailed {
+                    call_id: None,
+                    failure,
+                })
+                .await?;
                 Ok(None)
             }
         }
@@ -260,7 +264,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             sessions_dir: self.log.record.sessions_dir(),
             workspace: &self.workspace,
             jobs: self.checkpoints.jobs(),
-            mask: &self.names_mask,
+            mask: &self.mask,
         }
     }
 }
