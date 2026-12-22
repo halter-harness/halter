@@ -1,0 +1,98 @@
+//! Reads snapshots and stored contents back out of the store, by their ids.
+
+use std::io::{BufRead, BufReader, Error, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+
+use crate::checkpoint_store::snapshot::failure;
+use crate::checkpoint_store::snapshot_note::SnapshotNote;
+use crate::checkpoint_store::store_git::StoreGit;
+use crate::checkpoints::CheckpointFailure;
+
+/// One git that reads any number of objects, one after the other.
+///
+/// Dropping it closes its input, which ends it.
+pub(crate) struct ObjectReader {
+    git: Child,
+    ids: ChildStdin,
+    objects: BufReader<ChildStdout>,
+}
+
+impl ObjectReader {
+    pub(crate) fn start(git: &StoreGit) -> Result<ObjectReader, CheckpointFailure> {
+        let mut git = git
+            .command()
+            .and_then(|mut command| {
+                command
+                    .args(["cat-file", "--batch"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+            })
+            .map_err(|error| cannot_read(&error))?;
+        let piped = "git was started with its input and output on pipes";
+        let ids = git.stdin.take().expect(piped);
+        let objects = BufReader::new(git.stdout.take().expect(piped));
+        Ok(ObjectReader { git, ids, objects })
+    }
+
+    /// The contents of the object `id`, or none when the store has no such object.
+    pub(crate) fn read(&mut self, id: &str) -> Result<Option<Vec<u8>>, CheckpointFailure> {
+        // Git reads other words as well, such as the name of a branch.
+        if !is_object_id(id) {
+            return Ok(None);
+        }
+        self.read_object(id).map_err(|error| cannot_read(&error))
+    }
+
+    fn read_object(&mut self, id: &str) -> Result<Option<Vec<u8>>, Error> {
+        writeln!(self.ids, "{id}")?;
+        let mut about = String::new();
+        self.objects.read_line(&mut about)?;
+        // Git answers with the id, the kind and the size, or with the id and "missing".
+        let size = match about.trim_end().split(' ').collect::<Vec<_>>()[..] {
+            [_, "missing"] => return Ok(None),
+            [_, _, size] => size.parse::<usize>().ok(),
+            _ => None,
+        };
+        let size = size.ok_or_else(|| Error::other(format!("git answered {about:?}")))?;
+        let mut contents = vec![0; size];
+        self.objects.read_exact(&mut contents)?;
+        // A line break follows the contents.
+        self.objects.read_exact(&mut [0])?;
+        Ok(Some(contents))
+    }
+
+    /// The note of the snapshot `id`, or none when the store no longer has it.
+    pub(crate) fn read_note(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<SnapshotNote>, CheckpointFailure> {
+        let Some(commit) = self.read(id)? else {
+            return Ok(None);
+        };
+        let commit = String::from_utf8_lossy(&commit);
+        let note = commit
+            .split_once("\n\n")
+            .and_then(|(_, message)| serde_json::from_str(message).ok());
+        note.map(Some)
+            .ok_or_else(|| failure(&format!("the snapshot {id} has no note that can be read")))
+    }
+}
+
+impl Drop for ObjectReader {
+    fn drop(&mut self) {
+        // Both fail only for a git that has ended already.
+        let _ = self.git.kill();
+        let _ = self.git.wait();
+    }
+}
+
+fn cannot_read(error: &Error) -> CheckpointFailure {
+    failure(&format!("reading the checkpoint store failed: {error}"))
+}
+
+/// Whether `text` is the full id of a git object.
+pub(crate) fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}

@@ -16,9 +16,9 @@ use crate::checkpoint_store::StoreError;
 /// The first group keeps git from running a program or changing bytes because some file asks
 /// for it. The second keeps the names in the store the ones on disk: with the two protections
 /// on, git leaves out a name that another system reads as `.git`, and reports success. The
-/// last has a snapshot flushed to disk in one batch before the command ends, and leaves packing
+/// index stays in the one form Halter reads. The last group has a snapshot flushed to disk in one batch before the command ends, and leaves packing
 /// to Halter.
-const SETTINGS: [(&str, &str); 20] = [
+const SETTINGS: [(&str, &str); 21] = [
     ("core.hooksPath", "/dev/null"),
     ("core.fsmonitor", "false"),
     ("core.attributesFile", "/dev/null"),
@@ -33,6 +33,7 @@ const SETTINGS: [(&str, &str); 20] = [
     ("core.sparseCheckout", "false"),
     ("core.untrackedCache", "false"),
     ("core.splitIndex", "false"),
+    ("index.version", "2"),
     ("core.logAllRefUpdates", "false"),
     ("core.fsync", "all"),
     ("core.fsyncMethod", "batch"),
@@ -46,7 +47,7 @@ const SETTINGS: [(&str, &str); 20] = [
 pub struct StoreGit {
     program: PathBuf,
     store: PathBuf,
-    lock: File,
+    lock: Option<File>,
 }
 
 impl StoreGit {
@@ -58,7 +59,17 @@ impl StoreGit {
         StoreGit {
             program,
             store,
-            lock,
+            lock: Some(lock),
+        }
+    }
+
+    /// A git that only reads the store, which needs no lock: what is in it never changes, and
+    /// the tidying keeps what a session's snapshots hold.
+    pub(crate) fn reading(program: PathBuf, store: PathBuf) -> StoreGit {
+        StoreGit {
+            program,
+            store,
+            lock: None,
         }
     }
 
@@ -79,8 +90,10 @@ impl StoreGit {
     /// As [`StoreGit::command`], with `more` settings beside the fixed ones.
     pub(crate) fn command_with_settings(&self, more: &[(&str, &OsStr)]) -> io::Result<Command> {
         let mut command = Command::new(&self.program);
+        if let Some(lock) = &self.lock {
+            command.preserved_fds(vec![lock.try_clone()?.into()]);
+        }
         command
-            .preserved_fds(vec![self.lock.try_clone()?.into()])
             .env_clear()
             .env("GIT_DIR", &self.store)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

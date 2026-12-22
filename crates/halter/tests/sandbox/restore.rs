@@ -154,3 +154,89 @@ async fn a_restore_mode_that_goes_away_is_reported_with_its_last_words() {
     assert!(!scratch.path("work/a.txt").exists());
     assert!(within_3_seconds(restoration.finish()).await.is_err());
 }
+
+#[tokio::test]
+async fn a_step_on_a_protected_file_that_is_there_is_refused() {
+    let scratch = Scratch::new();
+    let config = scratch.path("work/.git/config");
+    fs::write(&config, "[core]\n").unwrap();
+    let expected = || Expected::File {
+        sha256: sha256_hex(b"[core]\n"),
+    };
+    let remove = RestoreStep::Remove {
+        path: path(".git/config"),
+        expected: expected(),
+        stays: Vec::new(),
+    };
+    let steps = [(write_file(".git/config", expected()), "x"), (remove, "")];
+    for outcome in restore(&scratch.sandboxed(), &scratch, &steps).await {
+        assert!(
+            matches!(outcome, StepOutcome::LeftAlone(LeftAlone::Refused { .. })),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(fs::read_to_string(config).unwrap(), "[core]\n");
+}
+
+#[tokio::test]
+async fn a_file_that_stops_every_command_is_left_for_the_user_by_a_restore() {
+    let scratch = Scratch::new();
+    let pointer = scratch.path("work/.git/commondir");
+    fs::write(&pointer, "..\n").unwrap();
+    let steps = [(write_file("notes.txt", Expected::Nothing), "x")];
+    let shell = scratch.sandboxed_with(&scratch.rules_with_git_pointers());
+    let outcomes = restore(&shell, &scratch, &steps).await;
+    assert_eq!(outcomes, [StepOutcome::Done]);
+    assert_eq!(fs::read_to_string(pointer).unwrap(), "..\n");
+}
+
+#[tokio::test]
+async fn a_restore_cannot_point_git_at_settings_of_its_own() {
+    let scratch = Scratch::new();
+    let shell = scratch.sandboxed_with(&scratch.rules_with_git_pointers());
+    let mut restoration = shell.restore(&scratch.path("work")).unwrap();
+    let step = write_file(".git/commondir", Expected::Nothing);
+    let ended = within_3_seconds(async {
+        let taken = restoration.take(&step, b"..\n").await;
+        (taken, restoration.finish().await)
+    })
+    .await;
+    // One system refuses the write, and the other can only remove it at the end.
+    assert!(
+        matches!(
+            ended,
+            (
+                Ok(StepOutcome::LeftAlone(LeftAlone::Refused { .. })),
+                Ok(())
+            ) | (Ok(StepOutcome::Done), Err(_))
+        ),
+        "{ended:?}"
+    );
+    assert!(!scratch.path("work/.git/commondir").exists());
+}
+
+#[tokio::test]
+async fn a_restore_whose_step_was_dropped_part_way_can_still_be_ended() {
+    let scratch = Scratch::new();
+    let shell = scratch.sandboxed();
+    let mut restoration = shell.restore(&scratch.path("work")).unwrap();
+    // More than a pipe holds, so the first try cannot send it all.
+    let large = vec![b'x'; 5_000_000];
+    let step = write_file("large", Expected::Nothing);
+    tokio::select! {
+        biased;
+        taken = restoration.take(&step, &large) => panic!("the step was not cut off: {taken:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let next = write_file("next", Expected::Nothing);
+    let ended = within_3_seconds(async {
+        let next = restoration.take(&next, b"x").await;
+        (next, restoration.finish().await)
+    })
+    .await;
+    assert!(matches!(ended, (Err(_), Err(_))), "{ended:?}");
+    assert!(!scratch.path("work/large").exists());
+    assert!(!scratch.path("work/next").exists());
+    // Nothing the sandbox blocked is left behind.
+    assert!(!scratch.path("work/.git/config").exists());
+}

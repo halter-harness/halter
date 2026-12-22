@@ -145,6 +145,18 @@ fn a_file_whose_bits_alone_changed_gets_them_back() {
 }
 
 #[test]
+fn a_file_given_the_set_user_bit_loses_it_again() {
+    let scratch = Scratch::new();
+    scratch.write("run.sh", "x");
+    let set_user = fs::Permissions::from_mode(0o4644);
+    fs::set_permissions(scratch.work("run.sh"), set_user).unwrap();
+    let step = write_file("run.sh", file("x"));
+    assert_eq!(scratch.take(&step, "x"), StepOutcome::Done);
+    let mode = fs::metadata(scratch.work("run.sh")).unwrap().mode();
+    assert_eq!(mode & 0o7777, 0o644);
+}
+
+#[test]
 fn a_deleted_file_comes_back_with_the_folders_it_lay_in() {
     let scratch = Scratch::new();
     let step = write_file("a/b/c.txt", Expected::Nothing);
@@ -336,6 +348,20 @@ fn a_file_goes_where_a_folder_stood_once_nothing_is_left_in_it() {
     );
     assert_eq!(scratch.take(&put_back, "a file"), StepOutcome::Done);
     assert_eq!(scratch.read("thing").as_deref(), Some("a file"));
+}
+
+#[test]
+fn a_write_that_fails_leaves_the_empty_folder_in_its_place() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.work("thing/inner")).unwrap();
+    // Longer than either system lets a link's target be.
+    let step = write_link("thing", Expected::Nothing, &"x".repeat(5_000));
+    assert!(matches!(
+        scratch.take(&step, ""),
+        StepOutcome::LeftAlone(LeftAlone::Failed { .. })
+    ));
+    assert!(scratch.work("thing/inner").is_dir());
+    assert_eq!(scratch.names(), ["thing"]);
 }
 
 #[test]

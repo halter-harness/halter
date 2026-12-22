@@ -114,7 +114,6 @@ pub(crate) fn remove_left_locks(store: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Writes the store's attributes file whole, so that no git ever reads half of it.
 fn write_attributes(store: &Path) -> io::Result<()> {
     let folder = store.join("info");
     let file = folder.join("attributes");
@@ -122,10 +121,16 @@ fn write_attributes(store: &Path) -> io::Result<()> {
         return Ok(());
     }
     fs::create_dir_all(&folder)?;
-    let temporary = folder.join("attributes.new");
-    fs::write(&temporary, ATTRIBUTES)?;
+    write_whole(&file, ATTRIBUTES.as_bytes())
+}
+
+/// Writes one of the store's files so that a reader finds the old contents or the new, and
+/// never a part.
+pub(crate) fn write_whole(file: &Path, contents: &[u8]) -> io::Result<()> {
+    let temporary = file.with_extension("new");
+    fs::write(&temporary, contents)?;
     fs::File::open(&temporary)?.sync_all()?;
-    fs::rename(&temporary, &file)
+    fs::rename(&temporary, file)
 }
 
 /// `path` made absolute, with links and `..` followed as far as it exists.

@@ -259,7 +259,8 @@ impl Bubblewrap {
         let undone = mounts
             .iter()
             .filter_map(|mount| match mount {
-                Mount::Undone(path) => Some(path.clone()),
+                // One that is there now was not made in this sandbox.
+                Mount::Undone(path) if fs::symlink_metadata(path).is_err() => Some(path.clone()),
                 _ => None,
             })
             .collect();

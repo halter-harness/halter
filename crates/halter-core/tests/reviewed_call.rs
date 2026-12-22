@@ -905,6 +905,64 @@ async fn a_resume_after_a_review_with_no_answer_goes_to_the_fallback_without_ask
 }
 
 #[tokio::test]
+async fn time_the_person_takes_after_a_resume_is_not_the_prompts() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let running = Running::start(
+        setup(&scratch, &clock, WhenAsked::Review),
+        script(&["echo deploy"]),
+        reviewer(
+            TestModel::Script(scripted_reviewer(vec![says("not sure")])),
+            Fallback::Wait,
+        ),
+    );
+    running
+        .stop()
+        .await
+        .0
+        .expect_err("the session waits for a decision");
+
+    let stopped = StoppedSession::open(&scratch.0.join("sessions"), SESSION).unwrap();
+    let mut running = Running {
+        handle: resume(
+            stopped,
+            resume_setup(&clock, limits()),
+            None,
+            TestModel::Script(ScriptedModel::new(vec![reply(
+                StopReason::EndTurn,
+                vec![text("done")],
+                None,
+            )])),
+            Some(reviewer(
+                TestModel::Script(scripted_reviewer(vec![])),
+                Fallback::Person,
+            )),
+        )
+        .unwrap(),
+        lines: Vec::new(),
+    };
+    running
+        .send(Command::Message("take your time".to_owned()))
+        .await;
+    // Once the message is written the question is what the session waits on.
+    running
+        .line_where(|entry| matches!(entry, Entry::UserMessage { .. }))
+        .await;
+    clock.advance(Duration::from_secs(3 * limits().max_seconds));
+    running
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    let lines = running.end().await;
+    assert_eq!(
+        call_lines(&entries(&lines), "call_1"),
+        ["Allowed by Person", "started", "finished Completed"]
+    );
+}
+
+#[tokio::test]
 async fn a_resume_whose_prompt_ends_first_closes_the_question_it_left_for_the_reviewer() {
     let scratch = Scratch::new();
     let clock = clock();

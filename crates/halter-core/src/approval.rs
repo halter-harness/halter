@@ -173,7 +173,7 @@ pub enum DecidedBy {
     AllowSetting,
     /// A flag given to `halter resume`.
     ResumeFlag,
-    /// A cancel while the question was open.
+    /// A cancel while the question was open, or a resume that closed its call without an answer.
     Cancel,
 }
 

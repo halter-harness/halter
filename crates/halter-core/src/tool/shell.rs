@@ -583,6 +583,9 @@ impl Shell {
     /// A caller can rely on what `Restorer` promises for each step. Fails with the reason, and
     /// with no file touched, when the workspace cannot be opened or the sandbox cannot start.
     /// A sandbox can also fail to start only once the first step is given.
+    ///
+    /// Inside the sandbox a path the rules hide looks as if nothing were there, so give no step
+    /// for one. A snapshot taken under the same rules holds none.
     pub fn restore(&self, workspace: &Path) -> Result<Restoration, String> {
         match &self.launch {
             Launch::Plain => Restoration::here(workspace),

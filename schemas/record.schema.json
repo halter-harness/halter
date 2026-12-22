@@ -1633,7 +1633,7 @@
           "const": "resume_flag"
         },
         {
-          "description": "A cancel while the question was open.",
+          "description": "A cancel while the question was open, or a resume that closed its call without an answer.",
           "type": "string",
           "const": "cancel"
         }

@@ -117,6 +117,7 @@ mod tests {
         let json = serde_json::to_string(&odd).unwrap();
         assert_eq!(json, r#""src/\\xff\\x0a.txt""#);
         assert_eq!(serde_json::from_str::<WorkspacePath>(&json).unwrap(), odd);
+        assert_eq!(odd.to_string(), r"src/\xff\x0a.txt");
     }
 
     #[test]

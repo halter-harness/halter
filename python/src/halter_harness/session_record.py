@@ -2,8 +2,9 @@
 end reason, the models that answered, the commands that ran and the calls the boundary refused.
 
 A record is one JSON object per line, as `schemas/record.schema.json` describes. A last line cut
-short by a kill is skipped, the way Halter itself treats it. The sandbox can write the folder a
-record sits in, so every field read is checked for its type before it is used.
+short by a kill is skipped, the way Halter itself treats it. Every line is read, those on a
+branch that a rewind left included: its tokens were paid for and its commands ran. The sandbox can
+write the folder a record sits in, so every field read is checked for its type before it is used.
 """
 
 from collections.abc import Sequence
@@ -68,7 +69,8 @@ def read_record(path: Path) -> SessionRecord | str | None:
 
     None means the record has no complete line at all, which a kill right after Halter created
     the file leaves. The end reason is the last prompt's, or None when the session was killed
-    before any prompt ended. A record whose first line is not the session's start is refused.
+    before any prompt ended. A record whose first line is not the session's start, or names a
+    format this package does not know, is refused.
     """
     try:
         lines = read_lines(path)

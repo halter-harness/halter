@@ -6,7 +6,7 @@ use std::fs::{File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use nix::dir::Dir;
@@ -14,7 +14,7 @@ use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat, readlinkat, renameat};
 use nix::libc::{dev_t, ino_t};
 use nix::sys::stat::{FileStat, Mode, SFlag, fstatat, mkdirat};
-use nix::unistd::{UnlinkatFlags, fsync, linkat, symlinkat, unlinkat};
+use nix::unistd::{UnlinkatFlags, linkat, symlinkat, unlinkat};
 
 use crate::restore_files::{
     Expected, LeftAlone, RestoreStep, StepOutcome, TEMPORARY_DIGITS, TEMPORARY_END, TEMPORARY_START,
@@ -25,6 +25,20 @@ use crate::workspace_path::WorkspacePath;
 /// How a folder is opened: only when it is a folder itself, never through a link.
 const FOLDER: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_CLOEXEC);
+
+/// How a file is read. It never waits, even if a named pipe has taken the file's place since it
+/// was looked at.
+const READ_FILE: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_NONBLOCK)
+    .union(OFlag::O_CLOEXEC);
+
+/// How a temporary file is made: new, and never through a link.
+const NEW_FILE: OFlag = OFlag::O_WRONLY
+    .union(OFlag::O_CREAT)
+    .union(OFlag::O_EXCL)
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_CLOEXEC);
 
@@ -86,7 +100,10 @@ impl From<Errno> for LeftAlone {
     fn from(error: Errno) -> LeftAlone {
         let reason = error.desc().to_owned();
         match error {
-            Errno::EACCES | Errno::EPERM | Errno::EROFS => LeftAlone::Refused { reason },
+            // On Linux the sandbox protects a file by mounting it, which makes it busy.
+            Errno::EACCES | Errno::EPERM | Errno::EROFS | Errno::EBUSY => {
+                LeftAlone::Refused { reason }
+            }
             _ => LeftAlone::Failed { reason },
         }
     }
@@ -157,7 +174,7 @@ impl Restorer {
                     None => continue,
                 },
             };
-            fsync(open)?;
+            File::from(open).sync_all()?;
         }
         Ok(())
     }
@@ -178,14 +195,17 @@ impl Restorer {
         if !found.is(expected) {
             return Err(LeftAlone::Changed);
         }
-        let removed = file_id(&status(&folder, path.name())?);
-        for other in stays {
-            if let Some((id, is_listed)) = self.name_on_disk(other)?
-                && is_same_entry(removed, id, is_listed)
-            {
-                return Err(LeftAlone::SameFile {
-                    stays: other.clone(),
-                });
+        if !stays.is_empty()
+            && let Some(removed) = self.name_on_disk(path)?
+        {
+            for other in stays {
+                if let Some(staying) = self.name_on_disk(other)?
+                    && is_same_entry(removed, staying)
+                {
+                    return Err(LeftAlone::SameFile {
+                        stays: other.clone(),
+                    });
+                }
             }
         }
         unlinkat(&folder, path.name(), UnlinkatFlags::NoRemoveDir)?;
@@ -221,10 +241,11 @@ impl Restorer {
             _ => {}
         }
         let folder = self.make_parent(path)?;
-        if found == Found::Folder {
-            clear_empty_folder(&folder, path)?;
-        }
         let placed = write_temporary(&folder, &temporary, content)
+            .and_then(|()| match found {
+                Found::Folder => clear_empty_folder(&folder, path),
+                _ => Ok(()),
+            })
             .and_then(|()| put_in_place(&folder, &temporary, name, expected));
         if placed.is_err() {
             // The path is as it was. A temporary file that cannot be removed is hidden, and the
@@ -312,7 +333,7 @@ impl Restorer {
     /// The file `path` leads to, and whether each of its parts is a name its folder lists. A
     /// disk that ignores letter case finds a file under names it does not list. None when the
     /// path leads to nothing.
-    fn name_on_disk(&self, path: &WorkspacePath) -> Result<Option<(FileId, bool)>, Errno> {
+    fn name_on_disk(&self, path: &WorkspacePath) -> Result<Option<NameOnDisk>, Errno> {
         let Some(folder) = self.parent(path)? else {
             return Ok(None);
         };
@@ -330,7 +351,7 @@ impl Restorer {
                 open = openat(&open, part, FOLDER, Mode::empty())?;
             }
         }
-        Ok(Some((id, is_listed)))
+        Ok(Some(NameOnDisk { id, is_listed }))
     }
 }
 
@@ -341,13 +362,20 @@ fn file_id(status: &FileStat) -> FileId {
     (status.st_dev, status.st_ino)
 }
 
-/// Whether removing a file with the id `removed` takes the file at another path away too, given
-/// that path's id and whether its folder lists its name.
+/// What a path leads to.
+#[derive(Debug, Clone, Copy)]
+struct NameOnDisk {
+    id: FileId,
+    /// Whether each part of the path is a name its folder lists.
+    is_listed: bool,
+}
+
+/// Whether removing the file at one path takes the file at the other away too.
 ///
 /// Two hard links share an id, and both names are listed: removing one leaves the other. A name
 /// that leads to the file without being listed is another spelling of the one listed name.
-fn is_same_entry(removed: FileId, other: FileId, other_is_listed: bool) -> bool {
-    removed == other && !other_is_listed
+fn is_same_entry(removed: NameOnDisk, staying: NameOnDisk) -> bool {
+    removed.id == staying.id && !(removed.is_listed && staying.is_listed)
 }
 
 /// The path of `part` below `folder`, which is none for the workspace's top.
@@ -381,11 +409,10 @@ fn look_at(folder: &OwnedFd, name: &OsStr) -> Result<Found, LeftAlone> {
     };
     match kind(&status) {
         SFlag::S_IFREG => {
-            // Never waits, even if a named pipe has taken the file's place since.
-            let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
-            let file = File::from(openat(folder, name, flags, Mode::empty())?);
+            let file = File::from(openat(folder, name, READ_FILE, Mode::empty())?);
             Ok(Found::File {
-                mode: file.metadata()?.mode() & PERMISSION_BITS,
+                // The set-user and set-group bits too, so that a file with one is written anew.
+                mode: file.metadata()?.permissions().mode() & 0o7777,
                 sha256: sha256_hex_read(file)?.0,
             })
         }
@@ -419,21 +446,12 @@ fn write_temporary(
 ) -> Result<(), LeftAlone> {
     match content {
         Content::File { bytes, mode } => {
-            // Made new and never through a link, and private until it has the file's own bits.
-            let flags = OFlag::O_WRONLY
-                | OFlag::O_CREAT
-                | OFlag::O_EXCL
-                | OFlag::O_NOFOLLOW
-                | OFlag::O_CLOEXEC;
-            let mut file = File::from(openat(
-                folder,
-                temporary,
-                flags,
-                Mode::from_bits_truncate(0o600),
-            )?);
+            // Private until it has the file's own bits.
+            let mode_until_then = Mode::from_bits_truncate(0o600);
+            let mut file = File::from(openat(folder, temporary, NEW_FILE, mode_until_then)?);
             file.write_all(bytes)?;
             file.set_permissions(Permissions::from_mode(*mode))?;
-            fsync(&file)?;
+            flush_before_rename(&file)?;
         }
         Content::Link { target } => symlinkat(OsStr::from_bytes(target), folder, temporary)?,
     }
@@ -449,16 +467,34 @@ fn put_in_place(
 ) -> Result<(), LeftAlone> {
     if *expected == Expected::Nothing {
         // A hard link fails when the name is taken, so a file made since the look is kept.
-        return match linkat(folder, temporary, folder, name, AtFlags::empty()) {
-            Ok(()) => Ok(unlinkat(folder, temporary, UnlinkatFlags::NoRemoveDir)?),
-            Err(Errno::EEXIST) => Err(LeftAlone::Changed),
-            Err(error) => Err(error.into()),
-        };
+        match linkat(folder, temporary, folder, name, AtFlags::empty()) {
+            Ok(()) => {
+                // The path holds its new contents whatever becomes of the temporary name, which
+                // the next restore of this path removes too.
+                let _ = unlinkat(folder, temporary, UnlinkatFlags::NoRemoveDir);
+                return Ok(());
+            }
+            Err(Errno::EEXIST) => return Err(LeftAlone::Changed),
+            // The disk knows no hard links, as one formatted for Windows does not. When there
+            // is another reason, the rename below fails for it too.
+            Err(_) => {}
+        }
     }
     if !look_at(folder, name)?.is(expected) {
         return Err(LeftAlone::Changed);
     }
     Ok(renameat(folder, temporary, folder, name)?)
+}
+
+/// Makes sure that `file`'s contents reach the disk before a rename that comes later does.
+fn flush_before_rename(file: &File) -> io::Result<()> {
+    // On a Mac a full flush takes far longer, for each file. This one keeps the order, and
+    // `finish` makes the full one. A disk that does not know it gets the full one here.
+    #[cfg(target_os = "macos")]
+    if nix::fcntl::fcntl(file, nix::fcntl::FcntlArg::F_BARRIERFSYNC).is_ok() {
+        return Ok(());
+    }
+    file.sync_all()
 }
 
 fn remove_if_there(folder: &OwnedFd, name: &OsStr) -> Result<(), Errno> {
@@ -525,12 +561,17 @@ mod tests {
 
     #[test]
     fn a_name_the_folder_does_not_list_is_another_spelling_of_the_listed_one() {
-        let (readme, license) = ((1, 100), (1, 200));
-        // On a disk that ignores letter case both spellings lead to one file.
-        assert!(is_same_entry(readme, readme, false));
+        let name = |file, is_listed| NameOnDisk {
+            id: (1, file),
+            is_listed,
+        };
+        // On a disk that ignores letter case both spellings lead to one file, and the folder
+        // lists one of them, or a third.
+        assert!(is_same_entry(name(100, true), name(100, false)));
+        assert!(is_same_entry(name(100, false), name(100, true)));
+        assert!(is_same_entry(name(100, false), name(100, false)));
         // Two hard links are two names.
-        assert!(!is_same_entry(readme, readme, true));
-        assert!(!is_same_entry(readme, license, false));
-        assert!(!is_same_entry(readme, (2, 100), false));
+        assert!(!is_same_entry(name(100, true), name(100, true)));
+        assert!(!is_same_entry(name(100, true), name(200, false)));
     }
 }

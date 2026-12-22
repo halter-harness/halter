@@ -1,0 +1,308 @@
+//! Takes a snapshot of the workspace into the store.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Stdio;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::index_file::IndexFile;
+use crate::checkpoint_store::index_update::{PATHS_AT_ONCE, drop_paths, store_paths};
+use crate::checkpoint_store::listing::list_workspace;
+use crate::checkpoint_store::repository_state::repository_state;
+use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, LeftOutReason, SnapshotNote};
+use crate::checkpoint_store::sorting::{SnapshotLimits, sort_paths};
+use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_left_locks, write_whole};
+use crate::checkpoint_store::store_git::{StoreGit, output_of};
+use crate::checkpoint_store::workspace_git::WorkspaceGit;
+use crate::checkpoints::CheckpointFailure;
+
+/// The most paths a note names as left out.
+const NAMED_LEFT_OUT: usize = 10_000;
+
+/// The store's file with the permission bits of what it holds.
+const MODES_FILE: &str = "modes.json";
+
+/// How far a long snapshot is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotProgress {
+    /// How many files are stored.
+    pub stored: usize,
+    /// How many there are to store.
+    pub files: usize,
+}
+
+/// Takes a snapshot for the session `session` and returns its id, a commit in the store. The
+/// session's last snapshot is returned again when nothing changed since.
+///
+/// The caller holds the store's lock. When the store holds nothing yet, or many files are new or
+/// changed, `progress` hears how far the snapshot is, the first time before any file is stored.
+/// What cannot be stored is left
+/// out and listed in the snapshot's note, so no single file fails a snapshot. Killed or failed
+/// at any point, it leaves the earlier snapshots whole, and the next one starts from there.
+pub fn take_snapshot(
+    git: &WorkspaceGit,
+    session: &str,
+    limits: &SnapshotLimits,
+    now: Timestamp,
+    progress: &mut dyn FnMut(SnapshotProgress),
+) -> Result<String, CheckpointFailure> {
+    let reference = session_reference(session)?;
+    remove_left_locks(git.store_git().store())?;
+    let note = update_store(git, limits, progress)?;
+    let tree = id_from(&output_of(
+        "writing the snapshot's files",
+        git.store_git().command().map(|mut command| {
+            command.arg("write-tree");
+            command
+        }),
+    )?);
+    let message = serde_json::to_string(&note).map_err(|error| failure(&error.to_string()))?;
+    let last = last_snapshot(git.store_git(), &reference)?;
+    if let Some(last) = &last
+        && last.tree == tree
+        && last.message == message
+    {
+        return Ok(last.id.clone());
+    }
+    let parent = last.map(|last| last.id);
+    let id = write_commit(git.store_git(), &tree, parent.as_deref(), &message, now)?;
+    let named = git.store_git().command().map(|mut command| {
+        command.args(["update-ref", &reference, &id]);
+        command
+    });
+    output_of("keeping the snapshot", named)?;
+    Ok(id)
+}
+
+/// Brings the store's index up to date with the workspace, and returns the note of what it
+/// holds then.
+fn update_store(
+    git: &WorkspaceGit,
+    limits: &SnapshotLimits,
+    progress: &mut dyn FnMut(SnapshotProgress),
+) -> Result<SnapshotNote, CheckpointFailure> {
+    let store = git.store_git().store();
+    let (index, kept_modes) = read_state(store)?;
+    let sorted = sort_paths(
+        git.workspace(),
+        list_workspace(git, &index)?,
+        &index,
+        limits,
+    )?;
+    let mut modes = kept_modes
+        .unwrap_or_else(|| FileModes::from_most(sorted.store.iter().filter_map(|file| file.mode)));
+    for path in &sorted.drop {
+        modes.forget(path);
+    }
+    for file in &sorted.store {
+        match file.mode {
+            Some(mode) => modes.keep(&file.path, mode),
+            None => modes.forget(&file.path),
+        }
+    }
+    // Written before the index. A kill between the two leaves bits for a file the index has yet
+    // to take, and the next snapshot lists that file again.
+    write_modes(store, &modes)?;
+    drop_paths(git, &sorted.drop)?;
+
+    let files = sorted.store.len();
+    let is_long = index.files() == 0 || files > PATHS_AT_ONCE;
+    let mut report = |stored: usize| {
+        if is_long {
+            progress(SnapshotProgress { stored, files });
+        }
+    };
+    report(0);
+    let paths: Vec<_> = sorted.store.into_iter().map(|file| file.path).collect();
+    let refused = store_paths(git, &paths, &mut report)?;
+
+    let mut left_out = sorted.left_out;
+    left_out.extend(refused.into_iter().map(|path| LeftOut {
+        path,
+        reason: LeftOutReason::Unreadable,
+    }));
+    left_out.sort();
+    let unnamed = left_out.len().saturating_sub(NAMED_LEFT_OUT) as u64;
+    left_out.truncate(NAMED_LEFT_OUT);
+    Ok(SnapshotNote {
+        left_out,
+        unnamed,
+        modes,
+        repository: repository_state(git.workspace()),
+    })
+}
+
+/// The files `store` holds and their permission bits, which are none before a first snapshot.
+///
+/// When either file is damaged or the bits are gone, the store starts over as if it held
+/// nothing. The next index is then right again, at the cost of reading every file once.
+fn read_state(store: &Path) -> Result<(IndexFile, Option<FileModes>), CheckpointFailure> {
+    let cannot = |error: io::Error| failure(&format!("reading the store failed: {error}"));
+    let modes = match fs::read(store.join(MODES_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(cannot(error)),
+    };
+    match IndexFile::read(store) {
+        Ok(index) if modes.is_some() || index.files() == 0 => return Ok((index, modes)),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+        Err(error) => return Err(cannot(error)),
+    }
+    fs::remove_file(store.join("index")).map_err(cannot)?;
+    Ok((IndexFile::default(), None))
+}
+
+fn write_modes(store: &Path, modes: &FileModes) -> Result<(), CheckpointFailure> {
+    let written = serde_json::to_vec(modes)
+        .map_err(io::Error::from)
+        .and_then(|bytes| write_whole(&store.join(MODES_FILE), &bytes));
+    written.map_err(|error| failure(&format!("writing the store's file modes failed: {error}")))
+}
+
+/// The reference that keeps a session's snapshots.
+///
+/// Fails for an id that is not plain letters, digits, `-` and `_`: any other could name a
+/// place outside the sessions' own folder.
+fn session_reference(session: &str) -> Result<String, CheckpointFailure> {
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    if session.is_empty() || !session.bytes().all(is_plain) {
+        return Err(failure("the session's id cannot name its snapshots"));
+    }
+    Ok(format!("{SESSION_REFERENCES}/{session}"))
+}
+
+/// A session's newest snapshot.
+struct LastSnapshot {
+    id: String,
+    tree: String,
+    message: String,
+}
+
+/// The snapshot that `reference` names, or none when the session has none yet.
+fn last_snapshot(
+    git: &StoreGit,
+    reference: &str,
+) -> Result<Option<LastSnapshot>, CheckpointFailure> {
+    // Every session's reference stays a file of its own, since git never packs them here.
+    let id = match fs::read(git.store().join(reference)) {
+        Ok(bytes) => id_from(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(failure(&format!(
+                "reading the last snapshot failed: {error}"
+            )));
+        }
+    };
+    let job = "reading the last snapshot";
+    let commit = output_of(
+        job,
+        git.command().map(|mut command| {
+            command.args(["cat-file", "commit", &id]);
+            command
+        }),
+    )?;
+    let commit = String::from_utf8_lossy(&commit);
+    let parts = commit
+        .strip_prefix("tree ")
+        .and_then(|rest| Some((rest.split_once('\n')?.0, rest.split_once("\n\n")?.1)));
+    let (tree, message) = parts.ok_or_else(|| failure(&format!("{job} failed: it is damaged")))?;
+    Ok(Some(LastSnapshot {
+        tree: tree.to_owned(),
+        message: message.to_owned(),
+        id,
+    }))
+}
+
+/// Writes the commit of a snapshot and returns its id.
+fn write_commit(
+    git: &StoreGit,
+    tree: &str,
+    parent: Option<&str>,
+    message: &str,
+    now: Timestamp,
+) -> Result<String, CheckpointFailure> {
+    let job = "writing the snapshot";
+    let cannot = |error: io::Error| failure(&format!("{job} failed: {error}"));
+    let mut command = git.command().map_err(cannot)?;
+    command
+        .args(["commit-tree", tree])
+        .args(parent.map(|parent| ["-p", parent]).into_iter().flatten())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for who in ["AUTHOR", "COMMITTER"] {
+        command
+            .env(format!("GIT_{who}_NAME"), "Halter")
+            .env(format!("GIT_{who}_EMAIL"), "")
+            .env(
+                format!("GIT_{who}_DATE"),
+                format!("@{} +0000", now.as_second()),
+            );
+    }
+    let mut child = command.spawn().map_err(cannot)?;
+    // Git prints nothing before it has read the whole message.
+    let sent = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut input| input.write_all(message.as_bytes()));
+    let ended = child.wait_with_output().map_err(cannot)?;
+    if !ended.status.success() {
+        let said = String::from_utf8_lossy(&ended.stderr);
+        return Err(failure(&format!("{job} failed: {}", said.trim())));
+    }
+    sent.map_err(cannot)?;
+    Ok(id_from(&ended.stdout))
+}
+
+/// The id git printed, or wrote to a file, on a line of its own.
+fn id_from(line: &[u8]) -> String {
+    String::from_utf8_lossy(line).trim_end().to_owned()
+}
+
+/// The failure that `problem` describes, in git's words or the system's.
+pub(crate) fn failure(problem: &str) -> CheckpointFailure {
+    // What both systems call a full disk, and a disk on which the user has no space left.
+    if ["No space left on device", "quota exceeded"]
+        .iter()
+        .any(|full| problem.contains(full))
+    {
+        return CheckpointFailure::DiskFull;
+    }
+    CheckpointFailure::GitFailed {
+        // The record takes one line.
+        problem: problem.trim().replace('\n', "; "),
+    }
+}
+
+impl From<StoreError> for CheckpointFailure {
+    fn from(error: StoreError) -> CheckpointFailure {
+        failure(&error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_told_apart_from_other_failures() {
+        for text in [
+            "error: unable to write file x: No space left on device\nfatal: a",
+            "cannot write: Disk quota exceeded (os error 122)",
+            "cannot write: Disc quota exceeded (os error 69)",
+        ] {
+            assert_eq!(failure(text), CheckpointFailure::DiskFull, "{text}");
+        }
+        assert_eq!(
+            failure("error: a\nfatal: b\n"),
+            CheckpointFailure::GitFailed {
+                problem: "error: a; fatal: b".to_owned()
+            }
+        );
+    }
+}
