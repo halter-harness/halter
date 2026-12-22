@@ -23,6 +23,10 @@ const NAMES_IN_A_MESSAGE: usize = 50;
 /// How many characters of a command a message holds.
 const COMMAND_CHARACTERS: usize = 200;
 
+/// What stands for the names that no snapshot could tell.
+const NOT_COVERED_UNREAD: &str = "files in ignored folders, large files, other repositories and \
+    the git repository itself, none of which can be listed now";
+
 /// What a message can name, by its name in the prompt files.
 type Named = Vec<(&'static str, Option<String>)>;
 
@@ -50,9 +54,12 @@ pub(super) fn after_conversation(
     commands: u32,
 ) -> Option<String> {
     let paths = changed.paths.iter().map(quoted);
+    let unread = changed.not_covered_unread;
+    let unread = unread.then(|| NOT_COVERED_UNREAD.to_owned());
+    let not_covered = not_tracked(&changed.not_tracked).into_iter().chain(unread);
     let mut named = vec![
         ("changed", list(paths, 0)),
-        ("not_tracked", not_tracked(&changed.not_tracked)),
+        ("not_tracked", list(not_covered, 0)),
         ("repository", changed.repository.as_ref().map(moved)),
         (
             "calls_without_checkpoint",
@@ -320,6 +327,7 @@ Look at a file again before you rely on what this conversation says about it."#
                 now: place(Some("main"), Some("2222")),
                 other_references_changed: false,
             }),
+            not_covered_unread: false,
         };
         assert_eq!(
             after_conversation(&changed, &quiet(), 1).unwrap(),
@@ -335,6 +343,21 @@ The git repository was not taken back. This is how it had moved when the last ca
 
 Look at a file again before you rely on what this conversation says about it."#
         );
+    }
+
+    #[test]
+    fn what_the_snapshots_could_not_tell_is_told_as_not_known() {
+        let changed = ChangedBySession {
+            not_tracked: NotTracked {
+                outside_folders: vec!["/srv/data".to_owned()],
+                ..NotTracked::default()
+            },
+            not_covered_unread: true,
+            ..ChangedBySession::default()
+        };
+        let message = after_conversation(&changed, &quiet(), 1).unwrap();
+        let told = format!("may have changed: \"/srv/data\", {NOT_COVERED_UNREAD}\n");
+        assert!(message.contains(&told), "{message}");
     }
 
     #[test]
