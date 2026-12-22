@@ -61,7 +61,7 @@ mod shell_word;
 pub mod tool;
 mod tool_arguments;
 mod tool_call;
-mod totals;
+pub mod totals;
 mod unknown_key;
 pub mod when_asked;
 mod wrapper_command;

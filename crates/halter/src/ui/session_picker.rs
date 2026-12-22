@@ -84,12 +84,14 @@ impl Picker {
     }
 
     /// Shows the list until the user picks a session or leaves, or `stop` is set. Returns the
-    /// session's id, if one was picked. Fails when the terminal does, as one that was closed.
+    /// session's id, if one was picked. `in_use` says whether another Halter has a session open
+    /// now. Fails when the terminal does, as one that was closed.
     pub(crate) fn run(
         &mut self,
         screen: &mut Screen,
         look: &Look,
         clock: &impl Clock,
+        in_use: impl Fn(&str) -> bool,
         stop: &AtomicBool,
     ) -> io::Result<Option<String>> {
         let mut changed = true;
@@ -102,7 +104,7 @@ impl Picker {
             while event::poll(Duration::ZERO)? {
                 changed = true;
                 if let TerminalEvent::Key(key) = event::read()?
-                    && let Some(picked) = self.take_key(key)
+                    && let Some(picked) = self.take_key(key, &in_use)
                 {
                     return Ok(match picked {
                         Picked::Session(session_id) => Some(session_id),
@@ -115,8 +117,9 @@ impl Picker {
     }
 
     /// Takes one key: the arrows move, the send key opens the chosen session, and Esc, q,
-    /// Ctrl+C and Ctrl+D leave. Other keys do nothing.
-    fn take_key(&mut self, key: KeyEvent) -> Option<Picked> {
+    /// Ctrl+C and Ctrl+D leave. Other keys do nothing. A session that was in use when the list
+    /// was made opens once `in_use` says it no longer is.
+    fn take_key(&mut self, key: KeyEvent, in_use: impl Fn(&str) -> bool) -> Option<Picked> {
         if key.kind == KeyEventKind::Release {
             return None;
         }
@@ -131,11 +134,10 @@ impl Picker {
             }
             KeyCode::Enter => {
                 let session = self.list.sessions.get(self.chosen)?;
-                match session.standing {
-                    Standing::Ended | Standing::CutOff => {
-                        return Some(Picked::Session(session.session_id.clone()));
-                    }
-                    Standing::InUse => self.refused = true,
+                if session.standing == Standing::InUse && in_use(&session.session_id) {
+                    self.refused = true;
+                } else {
+                    return Some(Picked::Session(session.session_id.clone()));
                 }
             }
             _ => {}
@@ -169,19 +171,16 @@ impl Picker {
         }
         put(area.height.saturating_sub(3), &self.note(theme));
         put(area.height.saturating_sub(1), &keys_line(look));
-        if let Some(row) = u16::try_from(self.chosen - first)
-            .ok()
-            .filter(|row| *row < rows)
-        {
-            let margin = u16::try_from(MARGIN).unwrap_or(0);
-            let row = Rect::new(
-                margin,
-                ABOVE + row,
-                area.width.saturating_sub(2 * margin),
-                1,
-            );
-            buffer.set_style(row.intersection(area), Style::new().bg(theme.chosen_fill));
-        }
+        // The chosen row is one of the `rows` shown, so its place among them fits their type.
+        let chosen = u16::try_from(self.chosen - first).unwrap_or(0);
+        let margin = u16::try_from(MARGIN).unwrap_or(0);
+        let row = Rect::new(
+            margin,
+            ABOVE + chosen,
+            area.width.saturating_sub(2 * margin),
+            1,
+        );
+        buffer.set_style(row.intersection(area), Style::new().bg(theme.chosen_fill));
         look.glyphs.cells(buffer);
     }
 
@@ -488,8 +487,9 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
+    /// Presses a key while each session that was in use when the list was made still is.
     fn press(picker: &mut Picker, code: KeyCode) -> Option<Picked> {
-        picker.take_key(KeyEvent::from(code))
+        picker.take_key(KeyEvent::from(code), |_| true)
     }
 
     #[test]
@@ -578,6 +578,23 @@ mod tests {
     }
 
     #[test]
+    fn a_session_closed_elsewhere_since_the_list_was_made_opens() {
+        let mut picker = picker(0);
+        press(&mut picker, KeyCode::Down);
+        press(&mut picker, KeyCode::Down);
+        let chosen = picker.list.sessions[2].session_id.clone();
+        let asked = std::cell::RefCell::new(Vec::new());
+
+        let ended = picker.take_key(KeyEvent::from(KeyCode::Enter), |session_id| {
+            asked.borrow_mut().push(session_id.to_owned());
+            false
+        });
+
+        assert_eq!(ended, Some(Picked::Session(chosen.clone())));
+        assert_eq!(asked.into_inner(), [chosen]);
+    }
+
+    #[test]
     fn a_list_longer_than_the_window_keeps_the_chosen_row_in_sight() {
         let look = look(Glyphs::Unicode, TimeZone::UTC);
         let mut picker = picker(0);
@@ -594,6 +611,28 @@ mod tests {
         assert!(screen.contains("❯ 18 Dec 2025"), "{screen}");
         assert!(screen.contains("make the failing test"), "{screen}");
         assert!(!screen.contains("why does"), "{screen}");
+        // The fill is on the chosen row, the second of the two shown.
+        let filled: Vec<u16> = {
+            let buffer = drawn(&picker, 100, 9, &look);
+            (0..9)
+                .filter(|row| buffer[(50, *row)].bg == DARK.chosen_fill)
+                .collect()
+        };
+        assert_eq!(filled, [ABOVE + 1]);
+    }
+
+    #[test]
+    fn a_long_folder_is_cut_to_leave_room_for_the_key_that_quits() {
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        let mut picker = picker(0);
+        picker.folder = "~/work/clients/the-example-company/shop".to_owned();
+
+        let screen = text(&drawn(&picker, 40, 18, &look));
+
+        assert_eq!(
+            screen.lines().nth(1),
+            Some("   sessions in ~/work/cli…   esc quit")
+        );
     }
 
     #[test]
@@ -603,11 +642,11 @@ mod tests {
         }
         for letter in ['c', 'd'] {
             let key = KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
-            assert_eq!(picker(0).take_key(key), Some(Picked::Nothing));
+            assert_eq!(picker(0).take_key(key, |_| true), Some(Picked::Nothing));
             assert_eq!(press(&mut picker(0), KeyCode::Char(letter)), None);
         }
         let mut released = KeyEvent::from(KeyCode::Enter);
         released.kind = KeyEventKind::Release;
-        assert_eq!(picker(0).take_key(released), None);
+        assert_eq!(picker(0).take_key(released, |_| true), None);
     }
 }

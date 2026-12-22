@@ -48,11 +48,12 @@ use std::time::Duration;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::Line;
 use halter_core::profile::Profile;
+use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
 use halter_core::session::{
     Command, Event, OpenSessionHandle, SessionError, SessionSetup, open as open_session,
 };
-use halter_core::session_list::{SessionList, sessions_of};
+use halter_core::session_list::{SessionList, cut_off, sessions_of};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -79,7 +80,7 @@ use crate::ui::clipboard::Clipboard;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::Picker;
-use crate::ui::state::{Action, State};
+use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
@@ -220,7 +221,10 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
                 keys: key_names::this_machine(),
                 time_zone: jiff::tz::TimeZone::system(),
             };
-            let picked = list.run(&mut screen, &look, &SystemClock, &stopped);
+            // A lock that can't be tried is no reason to refuse here: opening the session says
+            // what is wrong with it.
+            let in_use = |session_id: &str| in_use(&sessions_folder, session_id).unwrap_or(false);
+            let picked = list.run(&mut screen, &look, &SystemClock, in_use, &stopped);
             // Skipped as for the session's screen: dropping it prints when the terminal has
             // gone, and `give_back` shows the cursor.
             std::mem::forget(screen);
@@ -241,7 +245,10 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
             }
         };
         match picked {
-            Ok(Ok(session_id)) => Ok((session_id, Taken { signals, looks })),
+            Ok(Ok(session_id)) => {
+                let session_id = unless_stopped(session_id, &stop);
+                Ok((session_id, Taken { signals, looks }))
+            }
             Ok(Err(error)) => Err(Outcome::Shown(format!(
                 "no session opened, since the terminal could no longer be used: {error}"
             ))),
@@ -250,6 +257,11 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
             )),
         }
     })
+}
+
+/// The session that was picked, or none when a signal came as the user picked it.
+fn unless_stopped(picked: Option<String>, stop: &AtomicBool) -> Option<String> {
+    picked.filter(|_| !stop.load(Ordering::Relaxed))
 }
 
 /// Why there is no session to pick in `folder`.
@@ -434,9 +446,12 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         mouse,
     } = opening;
     let session_id = facts.session_id.clone();
-    let resume_command = resume_command(&session_id, session_dir.as_deref());
-    let temp_of = session_id.clone();
-    let print = move |state: &State| print_conversation(state, &session_id, &resume_command);
+    let closed_session = session_id.clone();
+    let closed_in = session_dir.clone();
+    let print = move |state: &State| {
+        let command = carry_on_command(state.activity, &session_id, session_dir.as_deref());
+        print_conversation(state, &session_id, &command);
+    };
     let outcome = runtime.block_on(async move {
         let (signals, looks) = match taken {
             Some(Taken { signals, looks }) => (signals, Some(looks)),
@@ -454,10 +469,21 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         Ok::<_, Outcome>(run_both(handle, signals, facts, first, looks, mouse, print).await)
     });
     runtime.shutdown_background();
-    remove_session_temp(&temp_of);
+    if !left_cut_off(&closed_session, closed_in) {
+        remove_session_temp(&closed_session);
+    }
     let outcome = outcome?;
     leave_on_any_signal(&outcome);
     Ok(outcome)
+}
+
+/// Whether the session closed with a prompt still cut off, whose commands may need the files
+/// they left in the session's temporary folder. A record that can't be read may hold one.
+fn left_cut_off(session_id: &str, session_dir: Option<PathBuf>) -> bool {
+    sessions_dir(session_dir)
+        .ok()
+        .and_then(|folder| read_lines(&folder, session_id).ok())
+        .is_none_or(|lines| cut_off(&lines))
 }
 
 /// Prints the conversation into the normal terminal, with the session's totals and the command
@@ -541,10 +567,17 @@ fn stop_open_program(open_program: &foreground::OpenProgram, editor_file: &Path)
     let _ = std::fs::remove_file(editor_file);
 }
 
-/// The command that gives the session its next prompt, with the sessions folder when it was
-/// not the default one.
-fn resume_command(session_id: &str, session_dir: Option<&Path>) -> String {
-    with_session_dir(format!("halter resume {session_id} \"...\""), session_dir)
+/// The command that carries the session on, with the sessions folder when it was not the default
+/// one: one that gives it its next prompt, or, while a prompt is still cut off, one that opens
+/// it on the screen again.
+fn carry_on_command(activity: Activity, session_id: &str, session_dir: Option<&Path>) -> String {
+    let command = match activity {
+        Activity::CutOff => format!("halter --resume {session_id}"),
+        Activity::Idle | Activity::Working | Activity::Waiting(_) => {
+            format!("halter resume {session_id} \"...\"")
+        }
+    };
+    with_session_dir(command, session_dir)
 }
 
 /// The command that prints the session's meter, with the sessions folder when it was not the
@@ -874,21 +907,40 @@ mod tests {
     #[test]
     fn the_resume_command_names_a_sessions_folder_that_is_not_the_default() {
         assert_eq!(
-            resume_command("0193f2a1", None),
+            carry_on_command(Activity::Idle, "0193f2a1", None),
             "halter resume 0193f2a1 \"...\""
         );
         assert_eq!(
-            resume_command("0193f2a1", Some(Path::new("/tmp/my sessions"))),
+            carry_on_command(
+                Activity::Idle,
+                "0193f2a1",
+                Some(Path::new("/tmp/my sessions"))
+            ),
             "halter resume 0193f2a1 \"...\" --session-dir '/tmp/my sessions'"
         );
         assert_eq!(
-            resume_command("0193f2a1", Some(Path::new("runs/it's"))),
+            carry_on_command(Activity::Idle, "0193f2a1", Some(Path::new("runs/it's"))),
             r#"halter resume 0193f2a1 "..." --session-dir 'runs/it'\''s'"#
         );
         assert_eq!(
-            resume_command("0193f2a1", Some(Path::new("runs-2.d/x"))),
+            carry_on_command(Activity::Idle, "0193f2a1", Some(Path::new("runs-2.d/x"))),
             "halter resume 0193f2a1 \"...\" --session-dir runs-2.d/x"
         );
+    }
+
+    #[test]
+    fn a_prompt_still_cut_off_is_carried_on_from_the_screen() {
+        assert_eq!(
+            carry_on_command(Activity::CutOff, "0193f2a1", Some(Path::new("runs"))),
+            "halter --resume 0193f2a1 --session-dir runs"
+        );
+    }
+
+    #[test]
+    fn a_signal_that_comes_as_a_session_is_picked_opens_nothing() {
+        let picked = || Some("0193f2a1".to_owned());
+        assert_eq!(unless_stopped(picked(), &AtomicBool::new(true)), None);
+        assert_eq!(unless_stopped(picked(), &AtomicBool::new(false)), picked());
     }
 
     #[test]

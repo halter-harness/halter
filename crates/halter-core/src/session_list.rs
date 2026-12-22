@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use crate::active_path::active_path;
 use crate::event::{Entry, Line};
 use crate::record::{RecordError, in_use, read_lines, record_path};
-use crate::totals::prompt_and_session_totals;
+use crate::totals::session_totals;
 
 /// The sessions of one workspace that had a prompt, the one used last first.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,16 +116,9 @@ fn summary(sessions_dir: &Path, session_id: &str) -> Result<Option<SessionSummar
         .iter()
         .filter(|line| matches!(line.entry, Entry::PromptStarted { .. }))
         .count();
-    let prices = match lines.first().map(|line| &line.entry) {
-        Some(Entry::SessionStarted(manifest)) => {
-            manifest.profile.price_usd_per_million_tokens.as_ref()
-        }
-        _ => None,
-    };
-    let (_, totals) = prompt_and_session_totals(&lines, prices);
     let standing = if in_use(sessions_dir, session_id)? {
         Standing::InUse
-    } else if prompt_is_open(&path) {
+    } else if cut_off(&lines) {
         Standing::CutOff
     } else {
         Standing::Ended
@@ -135,14 +128,16 @@ fn summary(sessions_dir: &Path, session_id: &str) -> Result<Option<SessionSummar
         last_used: last.ts,
         prompt,
         prompts,
-        cost_usd: totals.cost_usd,
+        cost_usd: session_totals(&lines).cost_usd,
         standing,
     }))
 }
 
-/// Whether the conversation's last prompt has no end yet.
-fn prompt_is_open(path: &[&Line]) -> bool {
-    path.iter()
+/// Whether the last prompt of the conversation in `lines`, a session's whole record, has no end
+/// yet. When no process has the session open, the prompt was cut off.
+pub fn cut_off(lines: &[Line]) -> bool {
+    active_path(lines)
+        .iter()
         .rev()
         .find_map(|line| match line.entry {
             Entry::PromptStarted { .. } => Some(true),

@@ -20,6 +20,18 @@ pub(crate) fn cost_usd(usage: &Usage, prices: Option<&Prices>) -> Option<f64> {
     )
 }
 
+/// What the whole session has used, counted from its whole record, a prompt that never ended
+/// included. The prices are the ones its first line names, and without them the cost is none.
+pub fn session_totals(lines: &[Line]) -> Totals {
+    let prices = match lines.first().map(|line| &line.entry) {
+        Some(Entry::SessionStarted(manifest)) => {
+            manifest.profile.price_usd_per_million_tokens.as_ref()
+        }
+        _ => None,
+    };
+    prompt_and_session_totals(lines, prices).1
+}
+
 /// What the latest prompt and the whole session have used, from every reply, every failed or
 /// stopped attempt and every review in `lines`. A review adds tokens and cost but no turn.
 ///

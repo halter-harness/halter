@@ -981,17 +981,57 @@ fn a_session_picked_from_the_list_opens_as_it_was_and_takes_its_next_prompt() {
     );
 }
 
-#[test]
-fn a_cut_off_session_opened_by_its_id_is_carried_on_by_a_message() {
-    let server = ModelServer::start(vec![text("Never seen."), text("The dates are fixed.")]);
-    let scratch = with_one_session(&server);
+/// Cuts the folder's only session off before the reply to its prompt, and returns its id.
+fn cut_off_before_the_reply(scratch: &Scratch) -> String {
     let id = scratch.session_id();
     let record = scratch.record();
     let cut: String = record
         .split_inclusive('\n')
         .take_while(|line| !line.contains("assistant_message"))
         .collect();
-    std::fs::write(scratch.sessions().join(&id).join("record.jsonl"), cut).unwrap();
+    std::fs::write(scratch.sessions().join(&id).join("record.jsonl"), cut)
+        .expect("the record is writable");
+    id
+}
+
+#[test]
+fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() {
+    let server = ModelServer::start(vec![text("Never seen."), text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let id = cut_off_before_the_reply(&scratch);
+    let left = scratch
+        .path()
+        .join("home/.halter/temp")
+        .join(&id)
+        .join("notes.txt");
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(&left, "left by a command").unwrap();
+
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("The last prompt was cut off.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let printed = printed_after_the_screen(&written);
+    let command = format!("Carry on with  halter --resume {id} --session-dir ");
+    assert!(printed.contains(&command), "{printed:?}");
+    assert!(left.exists());
+
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("The last prompt was cut off.");
+    halter.press("go on\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_cut_off_session_opened_by_its_id_is_carried_on_by_a_message() {
+    let server = ModelServer::start(vec![text("Never seen."), text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let id = cut_off_before_the_reply(&scratch);
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
 
     halter.written.wait_for("The last prompt was cut off.");

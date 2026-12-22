@@ -392,11 +392,12 @@ pub(crate) fn record_path(sessions_dir: &Path, session_id: &str) -> Result<PathB
     Ok(session_folder(sessions_dir, session_id)?.join(RECORD_FILE))
 }
 
-/// Whether another process has the session open now.
+/// Whether another process has the session open now. Fails when there is no such session, or its
+/// lock can't be tried.
 ///
 /// The answer comes from taking the session's lock and giving it back at once, so a process that
 /// opens the session at that very moment is told that it is in use.
-pub(crate) fn in_use(sessions_dir: &Path, session_id: &str) -> Result<bool, RecordError> {
+pub fn in_use(sessions_dir: &Path, session_id: &str) -> Result<bool, RecordError> {
     match take_lock(&session_folder(sessions_dir, session_id)?) {
         Ok(_) => Ok(false),
         Err(RecordError::InUse { .. }) => Ok(true),

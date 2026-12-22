@@ -14,6 +14,7 @@ use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::session::Event;
+use halter_core::totals::session_totals;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -314,7 +315,8 @@ pub(crate) struct State {
     pub(crate) clicks: bool,
     // The item to keep at the top after the view changed while scrolled up.
     keep_at_top: Option<usize>,
-    /// What the whole session had used at the end of its latest prompt.
+    /// What the whole session had used at the end of its latest prompt, or where that was cut
+    /// off.
     pub(crate) session_totals: Option<Totals>,
     /// What became of the project's AGENTS.md, once the session has started.
     pub(crate) instructions: Option<ProjectInstructions>,
@@ -332,8 +334,9 @@ pub(crate) struct State {
     running_edit: Option<RunningEdit>,
     /// The gate's question shown in place of the writing area, until it is answered.
     pub(crate) question: Option<GateQuestion>,
-    // The gate's question that a cut-off prompt was waiting on, until the prompt is carried on.
-    held_question: Option<GateQuestion>,
+    // The gate's question that a cut-off prompt was waiting on, with its call, until the prompt
+    // is carried on.
+    held_question: Option<(String, Question)>,
     // The session's boundary from line 0, which each process that takes it over starts from.
     first_boundary: Option<Boundary>,
     // The boundary the session runs under now, which says what a stopped command could reach.
@@ -429,9 +432,13 @@ impl State {
     /// Takes in one event from the session.
     pub(crate) fn take_event(&mut self, event: Event) {
         // A new line in the record is a new step, which the status line's hints follow. Line 0
-        // comes as the screen opens, so a note from opening stays until the first real step.
+        // or the line of a session opened again comes as the screen opens, so a note from opening
+        // stays until the first real step.
         if let Event::Recorded(line) = &event
-            && !matches!(line.entry, Entry::SessionStarted(_))
+            && !matches!(
+                line.entry,
+                Entry::SessionStarted(_) | Entry::SessionResumed { .. }
+            )
         {
             self.note = None;
         }
@@ -470,19 +477,32 @@ impl State {
         }
         self.lines = lines.to_vec();
         self.meter = meter_rows(&self.lines).pop();
-        self.session_totals = lines.iter().rev().find_map(|line| match &line.entry {
-            Entry::PromptEnded { session_totals, .. } => Some(*session_totals),
-            _ => None,
-        });
+        if !lines.is_empty() {
+            self.session_totals = Some(session_totals(lines));
+        }
         if self.activity != Activity::Idle {
             self.activity = Activity::CutOff;
         }
         // The session asks about hosts again when a command reaches them, so only a question
         // about a command is still open.
-        self.held_question = self
+        let open = self
             .question
             .take()
             .filter(|question| question.asking == Asking::Command);
+        self.held_question = open.and(lines.iter().rev().find_map(|line| match &line.entry {
+            Entry::ApprovalRequested {
+                call_id, question, ..
+            } => Some((call_id.clone(), question.clone())),
+            _ => None,
+        }));
+    }
+
+    /// How long the prompt that was cut off had run, or 0 when none was.
+    pub(crate) fn cut_off_seconds(&self) -> u64 {
+        match (self.activity, self.prompt_started, self.lines.last()) {
+            (Activity::CutOff, Some(started), Some(last)) => seconds_between(started, last.ts),
+            _ => 0,
+        }
     }
 
     fn take_line(&mut self, line: Line) {
@@ -583,7 +603,13 @@ impl State {
             Entry::CheckpointFailed { failure, .. } => {
                 self.notice(failed_checkpoint_words(failure));
             }
-            Entry::UserMessage { text, .. } => self.message_recorded(text),
+            Entry::UserMessage { text, .. } => {
+                self.message_recorded(text);
+                // The message carried a cut-off prompt on, up to the question it waited on.
+                if let Some((call_id, question)) = self.held_question.take() {
+                    self.ask(&call_id, &question);
+                }
+            }
             // A guard's message is Halter's, not the person's, so it shows as a notice.
             Entry::GuardMessage { guard, .. } => self.notice(guard_words(*guard)),
             Entry::ApprovalRequested {
@@ -1462,8 +1488,6 @@ impl State {
         if self.runs() {
             return Some(Action::Send(text));
         }
-        // The message carries a cut-off prompt on, up to the question it was waiting on.
-        self.question = self.held_question.take();
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.scrolled_to = None;
         self.keep_at_top = None;
@@ -3668,7 +3692,7 @@ mod tests {
     /// A finished prompt that ran a command.
     fn a_prompt_with_a_command() -> Vec<Event> {
         let command = serde_json::json!({"command": "python3 tests/test_dates.py"});
-        vec![
+        let mut events = vec![
             session_started(),
             prompt_started(1, "00:00.000", "fix the failing date test"),
             turn_started(2, "00:00.010"),
@@ -3695,8 +3719,16 @@ mod tests {
             ),
             turn_started(6, "00:02.010"),
             reply(7, "00:03.000", "It passes.", 3000),
-            prompt_ended(8, "00:42.000"),
-        ]
+        ];
+        let used = session_totals(&record(events.clone()));
+        let Event::Recorded(mut end) = prompt_ended(8, "00:42.000") else {
+            unreachable!("prompt_ended gives a recorded line");
+        };
+        if let Entry::PromptEnded { session_totals, .. } = &mut end.entry {
+            *session_totals = used;
+        }
+        events.push(Event::Recorded(end));
+        events
     }
 
     /// The first `count` lines of that prompt, so it is cut off there.
@@ -3877,6 +3909,29 @@ mod tests {
         assert_eq!(*seconds, 5);
     }
 
+    /// Sends a message to a session that was opened again on a cut-off prompt, under a boundary
+    /// that lets commands reach `pypi.org`, and records it.
+    fn carry_on_with_a_message(state: &mut State) {
+        let mut boundary = os_boundary();
+        boundary.allowed_hosts = vec!["pypi.org".to_owned()];
+        state.take_event(session_resumed(
+            5,
+            "10:00.000",
+            &serde_json::json!({"boundary": boundary}),
+        ));
+        typed(state, "go on");
+        assert_eq!(state.text(), "go on");
+        state.take_key(press(KeyCode::Enter));
+        // The session takes no answer before it has carried the prompt on.
+        assert_eq!(state.question, None);
+        state.take_event(line(
+            6,
+            "10:05.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "go on"}),
+        ));
+    }
+
     #[test]
     fn a_question_open_at_the_cut_comes_back_once_the_prompt_is_carried_on() {
         let mut live = working();
@@ -3884,15 +3939,15 @@ mod tests {
         let mut lines = std::mem::take(&mut live.lines);
         let mut state = State::new();
         state.show_earlier(&lines);
-        assert!(state.question.is_none());
-        typed(&mut state, "go on");
-        assert_eq!(state.text(), "go on");
+        assert_eq!(state.question, None);
 
-        state.take_key(press(KeyCode::Enter));
+        carry_on_with_a_message(&mut state);
 
         let question = state.question.expect("the question is open again");
         assert_eq!(question.call_id, "call_7");
         assert_eq!(question.command, "terraform destroy -auto-approve");
+        assert!(question.finding.contains("terraform destroy"));
+        assert!(question.reach.contains("pypi.org"), "{}", question.reach);
 
         // One about hosts closes with its command, so it does not come back.
         let Some(Entry::ApprovalRequested { question, .. }) =
@@ -3905,9 +3960,37 @@ mod tests {
                 .unwrap();
         let mut state = State::new();
         state.show_earlier(&lines);
-        typed(&mut state, "go on");
-        state.take_key(press(KeyCode::Enter));
-        assert!(state.question.is_none());
+        carry_on_with_a_message(&mut state);
+        assert_eq!(state.question, None);
+    }
+
+    #[test]
+    fn a_cut_off_prompt_counts_in_the_sessions_totals_and_time() {
+        let ended = opened_again(a_prompt_with_a_command());
+        assert_eq!(ended.cut_off_seconds(), 0);
+        assert_eq!(State::new().session_totals, None);
+
+        let mut state = cut_after(6);
+
+        let totals = state.session_totals.expect("the session used something");
+        assert_eq!(totals.turns, 1);
+        assert!(totals.usage.input_tokens > 0);
+        assert_eq!(state.cut_off_seconds(), 2);
+        // The time no process had the session open is not the prompt's.
+        state.take_event(session_resumed(6, "50:00.000", &serde_json::json!({})));
+        assert_eq!(state.cut_off_seconds(), 2);
+    }
+
+    #[test]
+    fn a_note_from_opening_stays_until_a_session_opened_again_takes_its_first_step() {
+        let mut state = cut_after(3);
+        state.use_settings(Settings::default(), Some("ui.toml is damaged".to_owned()));
+
+        state.take_event(session_resumed(3, "50:00.000", &serde_json::json!({})));
+        assert_eq!(state.note.as_deref(), Some("ui.toml is damaged"));
+
+        state.take_event(turn_started(4, "50:01.000"));
+        assert_eq!(state.note, None);
     }
 
     #[test]
