@@ -1,23 +1,32 @@
 name: macOS on a branch
-
-# A button on the Actions page that runs the macOS check on any branch, so a change to how
-# commands run on macOS is proved before it merges. It is a workflow of its own so that a press
-# never posts a run named `check` on a pull request's commit, and never shares a group with the
-# runs on main.
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   macos:
-    # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
-    name: check on macOS
-    runs-on: macos-latest
-    timeout-minutes: 15
+    name: command test times
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          fetch-depth: 0
       - run: rustup toolchain install
-      - run: scripts/check.sh
+      - run: |
+          export RUSTC_BOOTSTRAP=1 HALTER_PROBE=1
+          mkdir -p /tmp/out
+          git worktree add /tmp/before 092b87d0120c8a9167a153356587c7b88ea7040e
+          (cd /tmp/before && env -u RUSTC_BOOTSTRAP cargo test -p halter-harness --locked --test command --no-run)
+          env -u RUSTC_BOOTSTRAP cargo test -p halter-harness --locked --test command --no-run
+          for i in $(seq 1 10); do
+            for tree in /tmp/before "$PWD"; do
+              name=$(basename "$tree")
+              bin=$(ls -t "$tree"/target/debug/build/halter-harness/*/out/command-* "$tree"/target/debug/deps/command-* 2>/dev/null | grep -v '\.d$' | head -1)
+              echo "== round $i $name load $(sysctl -n vm.loadavg)"
+              (cd "$tree/crates/halter" && "$bin" -Zunstable-options --report-time) > "/tmp/out/$i-$name" 2>&1 || grep -a "FAILED" "/tmp/out/$i-$name"
+              grep -a "test result" "/tmp/out/$i-$name"
+              grep -a "^test .*<" "/tmp/out/$i-$name" | sed 's/.*:://; s/ \.\.\. / /' | awk '{t=$NF; gsub(/[<>s]/,"",t); print t, $1}' | sort -rn | head -4
+              top -l 1 -n 6 -o cpu -stats command,cpu 2>/dev/null | tail -6 | tr '\n' ';'; echo
+            done
+          done
