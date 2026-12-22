@@ -14,7 +14,7 @@ import pytest
 
 from halter_harness.model_relay import ModelRelay, Prices, Upstream, Usage, cost_usd, usage_of
 
-PRICES = Prices(input=1.0, cache_read=0.1, cache_write=2.0, output=10.0)
+PRICES = Prices(input=3.0, cache_read=0.1, cache_write=2.0, output=10.0)
 STREAM = (
     b'event: message_start\ndata: {"type": "message_start", "message": {"usage": '
     b'{"input_tokens": 100, "cache_read_input_tokens": 2000, "cache_creation_input_tokens": 30, '
@@ -30,8 +30,9 @@ def model(
     before_reply: Callable[[], object] = lambda: None,
     leads_to: str | None = None,
 ) -> Iterator[tuple[str, list[dict[str, str]]]]:
-    """A model that answers every request with `reply`, and the headers it was sent. It calls
-    `before_reply` when its own headers are out, and names `leads_to` as the place to go on."""
+    """A model that answers every request with `reply`, and the headers and body it was sent.
+    It calls `before_reply` when its own headers are out, and names `leads_to` as the place to go
+    on."""
     seen: list[dict[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -39,8 +40,9 @@ def model(
             self.do_POST()
 
         def do_POST(self) -> None:
-            self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            seen.append({name.lower(): value for name, value in self.headers.items()})
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            seen.append(headers | {"body": body.decode()})
             self.send_response(status)
             self.send_header("Content-Type", "text/event-stream")
             if leads_to is not None:
@@ -91,6 +93,7 @@ def test_the_model_gets_the_real_key_and_the_harness_its_reply_as_it_came(tmp_pa
         asked = relay.asked()
 
     assert answer == (200, "text/event-stream", STREAM)
+    assert seen[0]["body"] == '{"messages": []}'
     assert seen[0]["x-api-key"] == "made-up-real-key"
     assert "authorization" not in seen[0]
     assert seen[0]["accept-encoding"] != "gzip"
@@ -107,8 +110,8 @@ def test_what_every_reply_used_is_added_up(tmp_path: Path) -> None:
         ask(relay, b"{}")
         twice = relay.spent_usd()
 
-    # 100 at $1, 2,000 at $0.10, 30 at $2 and 50 at $10 per million.
-    assert once == pytest.approx(860 / 1_000_000)
+    # 100 at $3, 2,000 at $0.10, 30 at $2 and 50 at $10 per million.
+    assert once == pytest.approx(1060 / 1_000_000)
     assert twice == pytest.approx(2 * once)
 
 
@@ -129,7 +132,29 @@ def test_the_end_waits_for_a_reply_whose_harness_has_gone_and_counts_it(
             with socket.create_connection((address.hostname, address.port), timeout=5) as harness:
                 harness.sendall(b"POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
                 assert harness.recv(4) == b"HTTP"
-        assert relay.spent_usd() == pytest.approx(860 / 1_000_000)
+        assert relay.spent_usd() == pytest.approx(1060 / 1_000_000)
+
+
+def test_a_reply_the_model_breaks_off_is_passed_on_and_counted_as_far_as_it_came(
+    tmp_path: Path,
+) -> None:
+    def break_off(listening: socket.socket) -> None:
+        asking, _ = listening.accept()
+        with asking:
+            asking.recv(65536)
+            # The next piece says it holds 255 bytes, and only four of them come.
+            piece = b"%x\r\n%s\r\nff\r\ndata" % (len(STREAM), STREAM)
+            asking.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + piece)
+
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        thread = threading.Thread(target=break_off, args=(listening,), daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{listening.getsockname()[1]}"
+        with ModelRelay(upstream(url), tmp_path / "asked.jsonl") as relay:
+            status, _, answer = ask(relay, b"{}")
+        thread.join()
+    assert (status, answer) == (200, STREAM + b"data")
+    assert relay.spent_usd() == pytest.approx(1060 / 1_000_000)
 
 
 def test_a_refusal_of_the_model_reaches_the_harness(tmp_path: Path) -> None:
@@ -205,4 +230,4 @@ def test_a_count_that_is_null_does_not_replace_one_that_came_before() -> None:
 
 def test_the_cost_is_per_million_tokens() -> None:
     usage = Usage(input=1_000_000, cache_read=2_000_000, cache_write=500_000, output=100_000)
-    assert cost_usd(usage, PRICES) == pytest.approx(1 + 0.2 + 1 + 1)
+    assert cost_usd(usage, PRICES) == pytest.approx(3 + 0.2 + 1 + 1)
