@@ -13,16 +13,19 @@ candidate trial. If the model finds some of its own mistakes when asked, the can
 tries.
 
 The claim is a higher score, so the score rule decides. Both arms run the same build and differ
-only in the profile's guards table. The build is the one Muse Glimmer's smoke run uses. It holds
-the finish check, and its shell tool shows a NUL byte in command output as the replacement mark:
-in the run against itself, DeepInfra refused the next request in all 5 sessions whose command
-output held a NUL byte, and each of those sessions ended there. The run against itself passed
-52.2% of its tries, so there is more room for the check to show than on deepseek-flash.
+only in the profile's guards table. The build is the first on main that holds the finish check,
+shows a NUL byte in command output as the replacement mark and caps a prompt at 400 model calls
+instead of 150. In the run against itself, DeepInfra refused the next request in all 5 sessions
+whose command output held a NUL byte, and each of those sessions ended there, and the cap of 150
+ended 31 sessions, all on DeepSWE and all failed. The run against itself passed 52.2% of its
+tries, so there is more room for the check to show than on deepseek-flash.
 
 The run against itself cost $17.02 for 402 trials at DeepInfra's prices, which have no peak hours.
-The check adds at least one model call to each candidate session, and more when the model finds
-something to fix, so the run cap is $25. The costliest trial in the run against itself was $0.29,
-so the trial cap of $1 stops only a session that runs away. The notes give each arm's cost per
+The 31 sessions the old cap stopped cost $3.17; output tokens make up most of Qwen4's cost, so
+running them up to 400 calls adds at most about $6. The check adds at least one model call to each
+candidate session, and more when the model finds something to fix, so the run cap is $30. The
+costliest trial in the run against itself was $0.29 at 150 calls, so the trial cap of $1 stops
+only a session that runs away. The notes give each arm's cost per
 solve and, from halter-failure-mix, what the model did after the message: ended at once, read more,
 or changed files.
 
@@ -33,17 +36,17 @@ change = "The profile turns the finish check on, where the baseline has no guard
 claim = "score"
 tries_per_task = 3
 sandbox = "docker"
-cost_cap_usd = 25.0
+cost_cap_usd = 30.0
 trial_cost_cap_usd = 1.0
 
 [baseline]
 kind = "halter"
-commit = "cb9c4bdbe59bb262e4b5969e12f8118ba179f2be"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/qwen4-35b-a3b-deepinfra.toml"
 
 [candidate]
 kind = "halter"
-commit = "cb9c4bdbe59bb262e4b5969e12f8118ba179f2be"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/qwen4-35b-a3b-deepinfra-finish-check.toml"
 
 [model]

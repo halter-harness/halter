@@ -11,9 +11,9 @@ final answer again. Harbor runs `halter run`, which is headless, so the check ap
 candidate trial. Terminus 2, Harbor's own agent, asks a similar question before a task is graded.
 If the model finds some of its own mistakes when asked, the candidate passes more tries.
 
-The claim is a higher score, so the score rule decides. Both arms run the same build, the first
-commit on main that holds the finish check, and differ only in the profile's guards table. The run
-against itself used an older build, so its 77.4% pass rate shows how much room is left, not what
+The claim is a higher score, so the score rule decides. Both arms run the same build, which holds
+the finish check and caps a prompt at 400 model calls instead of 150, and differ only in the
+profile's guards table. The run against itself used an older build, so its 77.4% pass rate shows how much room is left, not what
 this baseline will score. Only failing tries can turn into passes, and the 83 sessions above are
 the share of those the check aims at.
 
@@ -35,12 +35,12 @@ trial_cost_cap_usd = 3.0
 
 [baseline]
 kind = "halter"
-commit = "a917c6b2fa2d4d7e5856937fa8467509a33ad1e6"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/deepseek-flash.toml"
 
 [candidate]
 kind = "halter"
-commit = "a917c6b2fa2d4d7e5856937fa8467509a33ad1e6"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/deepseek-flash-finish-check.toml"
 
 [model]

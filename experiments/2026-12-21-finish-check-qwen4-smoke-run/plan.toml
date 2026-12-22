@@ -2,8 +2,8 @@ schema_version = 2
 kind = "comparison"
 title = "Smoke run: the Qwen4 finish-check screen's two arms on 4 development tasks"
 hypothesis = """
-The Qwen4 finish-check screen runs a newer build than Qwen4's run against itself, with a new
-candidate profile. This run uses the screen's exact arms, build and profiles, with one try each on
+The Qwen4 finish-check screen runs a newer build than Qwen4's run against itself, with a turn cap
+of 400 in place of 150 and a new candidate profile. This run uses the screen's exact arms, build and profiles, with one try each on
 the first 2 development tasks of each benchmark in the split file's order, so a fault in the build,
 the profile, the key or the check costs cents before the screen's 402 trials. Nothing is decided:
 the decision halter-result writes is not acted on.
@@ -28,12 +28,12 @@ trial_cost_cap_usd = 1.0
 
 [baseline]
 kind = "halter"
-commit = "cb9c4bdbe59bb262e4b5969e12f8118ba179f2be"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/qwen4-35b-a3b-deepinfra.toml"
 
 [candidate]
 kind = "halter"
-commit = "cb9c4bdbe59bb262e4b5969e12f8118ba179f2be"
+commit = "e2f7c960381faac0962da3deb64e212048027ab3"
 profile = "harbor/qwen4-35b-a3b-deepinfra-finish-check.toml"
 
 [model]
