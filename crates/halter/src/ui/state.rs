@@ -1073,9 +1073,9 @@ impl State {
 
     /// Takes a key while a cut-off prompt waits: the send key carries it on, up to the question
     /// it was waiting on, and a second `s` in a row, which `ends_armed` says this would be, ends
-    /// it. Nothing
-    /// can be written before the choice, so any other key is most likely text meant for the
-    /// writing area: it does nothing, and the bar's own keys have to settle again after it.
+    /// it. Nothing can be written before the choice, so any other key is most likely text meant
+    /// for the writing area: it does nothing, and the bar's own keys have to settle again after
+    /// it.
     fn key_in_cut_off_bar(
         &mut self,
         code: KeyCode,
@@ -4096,6 +4096,30 @@ mod tests {
         assert_eq!(state.take_key_at(enter(), at("50:12.600")), None);
         let chosen = state.take_key_at(enter(), at("50:13.100"));
         assert_eq!(chosen, Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn the_stop_key_with_control_held_neither_asks_nor_ends() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let mut seconds = 0..;
+        let mut press_a_second_later = |key: KeyEvent| {
+            let now = format!("50:0{}.000", seconds.next().unwrap());
+            if let Some(cut_off) = &mut state.cut_off {
+                cut_off.drawn_at(at(&now));
+            }
+            let later = at(&now) + SignedDuration::from_millis(900);
+            let action = state.take_key_at(key, later);
+            let armed = state.cut_off.as_ref().is_some_and(|bar| bar.stop_armed);
+            (action, armed)
+        };
+
+        assert_eq!(press_a_second_later(control('s')), (None, false));
+        assert_eq!(
+            press_a_second_later(press(KeyCode::Char('s'))),
+            (None, true)
+        );
+        assert_eq!(press_a_second_later(control('s')), (None, false));
     }
 
     #[test]
