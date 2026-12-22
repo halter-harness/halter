@@ -26,6 +26,7 @@ from halter_harness.failure_mix import (
 def started(model: str = "example-model-1") -> dict[str, Any]:
     return {
         "type": "session_started",
+        "schema_version": 3,
         "halter": {"version": "0.1.0", "commit": "2" * 40, "dirty": False},
         "profile_sha256": "3" * 64,
         "profile": {"schema_version": 1, "model": {"id": model}},
@@ -536,7 +537,10 @@ def test_a_trial_with_two_records_stops_the_count(tmp_path: Path, capsys) -> Non
         ('{"type": "prompt_started"}\n', "does not start with the session"),
         ('{"type": "turn_started"}\n', "does not start with the session"),
         ("", "does not start with the session"),
-        ('{"type": "session_started", "profile": {"model": {}}}\n', "id is missing"),
+        (
+            '{"type": "session_started", "schema_version": 3, "profile": {"model": {}}}\n',
+            "id is missing",
+        ),
     ],
 )
 def test_a_record_that_cant_be_read_names_its_trial_and_stops_the_count(
