@@ -34,6 +34,7 @@ mod sandbox_entry;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
 mod signals;
+mod snapshot_entry;
 mod text_log;
 mod ui;
 mod when_asked_choice;
@@ -133,6 +134,9 @@ enum Command {
     /// person never does.
     #[command(hide = true)]
     RestoreEntry,
+    /// Do one job on the project's checkpoint store. Halter starts this; a person never does.
+    #[command(hide = true)]
+    SnapshotEntry(snapshot_entry::SnapshotEntryArgs),
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -335,6 +339,10 @@ fn main() -> ExitCode {
     if let Some(Command::RestoreEntry) = &cli.command {
         return restore_entry::restore_entry();
     }
+    // And the snapshot mode's.
+    if let Some(Command::SnapshotEntry(args)) = &cli.command {
+        return snapshot_entry::snapshot_entry(args);
+    }
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
@@ -360,6 +368,9 @@ fn main() -> ExitCode {
             }
             Some(Command::RestoreEntry) => {
                 Outcome::Bug("the restore mode is handled before this".to_owned())
+            }
+            Some(Command::SnapshotEntry(_)) => {
+                Outcome::Bug("the snapshot mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {

@@ -208,6 +208,22 @@ impl FileRules {
             .chain(self.writable.iter().map(PathBuf::as_path))
     }
 
+    /// The rules for the git that keeps the checkpoint store in the folder `store`, for a
+    /// session with these rules: it may read what a command may read, and the store besides,
+    /// and write the store alone.
+    #[must_use]
+    pub fn for_checkpoint_store(&self, store: &Path) -> FileRules {
+        FileRules {
+            workspace: self.workspace.clone(),
+            workspace_access: WorkspaceAccess::ReadOnly,
+            temp: store.to_owned(),
+            writable: Vec::new(),
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: self.hidden.clone(),
+        }
+    }
+
     /// Fails when a protected path, or a folder between it and the workspace, is a link.
     fn check_no_links_to_protected(&self) -> Result<(), FileRulesError> {
         for path in &self.protected {
