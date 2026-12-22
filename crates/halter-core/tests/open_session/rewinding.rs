@@ -142,6 +142,27 @@ async fn a_preview_says_what_a_rewind_would_do_and_leaves_no_line() {
 }
 
 #[tokio::test]
+async fn differences_of_a_rewind_that_touches_no_file_are_never_told() {
+    let scratch = Scratch::new();
+    let mut session = Opened::new(&scratch, ScriptedModel::new(vec![done("one")]));
+    session.prompt("first").await;
+    let to = conversation(before_prompt(&scratch.lines(), 1));
+
+    session.send(Command::ReadDifferences(to)).await;
+    session.send(Command::PreviewRewind(to)).await;
+    session.send(Command::ReadDifferences(to)).await;
+    session.send(Command::PreviewRewind(to)).await;
+
+    for _ in 0..2 {
+        assert!(matches!(
+            session.answer().await,
+            Event::RewindPreview { .. }
+        ));
+    }
+    session.close().await;
+}
+
+#[tokio::test]
 async fn a_rewind_that_cannot_be_done_says_why_and_leaves_no_line() {
     let scratch = Scratch::new();
     let mut session = Opened::new(&scratch, ScriptedModel::new(vec![done("one"), done("two")]));

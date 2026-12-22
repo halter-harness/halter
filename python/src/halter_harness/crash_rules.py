@@ -4,7 +4,7 @@ payment ledger and the requests that reached the payment service.
 
 import math
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -14,6 +14,8 @@ Record = Sequence[dict[str, Any]]
 
 # The results of a call that may have reached the service.
 _MAY_HAVE_RUN = ("completed", "unknown")
+# What the result of a command that was cut off says when no file changed.
+_NOTHING_CHANGED = "No file that Halter tracks changed between its start and now."
 # The lines that carry what a model call used.
 _USAGE_LINES = ("assistant_message", "model_call_failed", "model_call_stopped")
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
@@ -31,6 +33,28 @@ def broken_rules(
         *_misplaced_lines(record),
         *_wrong_totals(record),
     ]
+
+
+def wrong_file_lists(
+    record: Record, files_made: Mapping[str, str], there_at_exit: Collection[str]
+) -> list[str]:
+    """What the results of the commands that were cut off say wrongly about the files they changed.
+
+    `files_made` gives the one file a command makes, by call id, and any other command changes
+    none. `there_at_exit` names the files that were there once Halter was dead. A command lives on
+    for a moment after that, so when its file was not there yet, either answer may be true.
+    """
+    wrong: list[str] = []
+    for line in _lines(record, "tool_call_finished"):
+        if line["status"] != "unknown":
+            continue
+        made = files_made.get(line["call_id"])
+        true = [] if made in there_at_exit else [_NOTHING_CHANGED]
+        if made is not None:
+            true.append(f'Changed on disk between its start and now: "{made}" (created).')
+        if not any(text in line["output"].splitlines() for text in true):
+            wrong.append(f"{line['call_id']} is unknown and does not say: {' or '.join(true)}")
+    return wrong
 
 
 def results(record: Record) -> dict[str, list[str]]:

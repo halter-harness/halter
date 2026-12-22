@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::os::fd::BorrowedFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, killpg, pthread_sigmask};
 use nix::sys::termios::{SetArg, tcgetattr, tcsetattr};
@@ -23,12 +23,19 @@ use nix::unistd::{Pid, getpgrp, tcsetpgrp};
 pub(crate) struct OpenProgram {
     // The program's process group while it runs, and 0 when none does.
     group: AtomicI32,
+    // Set once `stop` was called, since a program may open just after it.
+    stopped: AtomicBool,
 }
 
 impl OpenProgram {
-    /// Ends the program, if one is open, so the thread that waits for it goes on. Safe to call
-    /// from any thread at any time.
+    /// Ends the program, if one is open, and every one that opens later, so the thread that waits
+    /// for it goes on. Safe to call from any thread at any time.
     pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.end();
+    }
+
+    fn end(&self) {
         let group = self.group.load(Ordering::SeqCst);
         if group != 0 {
             // The group may have ended since it was read; then there is nothing left to stop.
@@ -76,6 +83,9 @@ pub(crate) fn run(
     let mut child = command.spawn()?;
     let group = Pid::from_raw(child.id().cast_signed());
     open.group.store(group.as_raw(), Ordering::SeqCst);
+    if open.stopped.load(Ordering::SeqCst) {
+        open.end();
+    }
     // A terminal that is not this process's own cannot be handed over, and then it sends this
     // process no signals either, so the program runs as it is.
     let handed = tcsetpgrp(terminal, group).is_ok();
