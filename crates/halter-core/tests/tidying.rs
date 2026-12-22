@@ -1,4 +1,4 @@
-//! Tests of dropping old sessions' snapshots and of packing the store.
+//! Tests of dropping old sessions' snapshots, of packing the store and of telling what it holds.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use halter_core::checkpoint_store::git_program::find_git;
-use halter_core::checkpoint_store::serve_job::StorePaths;
+use halter_core::checkpoint_store::serve_job::{StoreJob, StorePaths, serve_job};
 use halter_core::checkpoint_store::snapshot::take_snapshot;
 use halter_core::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use halter_core::checkpoint_store::store_folder::{make_store_folder, prepare_store};
@@ -19,6 +19,7 @@ use halter_core::checkpoint_store::workspace_git::WorkspaceGit;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::ManualClock;
 use jiff::{SignedDuration, Timestamp};
+use serde_json::{Value, json};
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -72,6 +73,28 @@ impl Project {
             hidden: Vec::new(),
         };
         take_snapshot(&git, session, &coverage, now, &mut |_| ()).expect("the snapshot is taken")
+    }
+
+    /// What the job that looks at the whole store from `snapshot` answers.
+    fn summary(&self, snapshot: &str) -> Value {
+        let paths = StorePaths {
+            git: self.git.clone(),
+            store: self.store(),
+            workspace: self.root.join("work"),
+        };
+        let job = StoreJob::Summary {
+            snapshot: snapshot.to_owned(),
+        };
+        let job = serde_json::to_vec(&job).expect("the job can be written");
+        let mut answer = Vec::new();
+        let clock = ManualClock::new(day(0));
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let runtime = runtime.expect("the runtime starts");
+        runtime
+            .block_on(serve_job(&paths, &clock, &mut job.as_slice(), &mut answer))
+            .expect("the job is served");
+        let mut answer: Value = serde_json::from_slice(&answer).expect("the answer is one line");
+        answer["answer"].take()
     }
 
     fn tidy(&self, keep_days: u32, now: Timestamp) -> Result<Tidied, CheckpointFailure> {
@@ -430,4 +453,75 @@ fn a_store_that_another_session_tidies_is_left_to_it() {
     assert_eq!(project.packs(), 0);
     other.unlock().unwrap();
     assert_eq!(project.dropped(1, day(9)), 1);
+}
+
+#[test]
+fn a_summary_counts_the_snapshots_files_and_names_what_it_leaves_out() {
+    let project = Project::new();
+    project.write(".gitignore", "/build/\n");
+    fs::create_dir_all(project.root.join("work/build")).expect("the workspace is writable");
+    project.write("build/output", "made");
+    fs::create_dir_all(project.root.join("work/src")).expect("the workspace is writable");
+    project.write("src/first line\nsecond line", "one file whatever its name");
+    project.write("notes", "text");
+    let first = project.snapshot("s1", day(3));
+    project.write("more", "text");
+    let second = project.snapshot("s2", day(5));
+
+    let summary = project.summary(&first)["Ok"].take();
+    assert_eq!(summary["files"], 3);
+    assert_eq!(
+        summary["left_out"],
+        json!([{"path": "build", "reason": "ignored_folder"}])
+    );
+    assert_eq!(summary["unnamed"], 0);
+    assert_eq!(project.summary(&second)["Ok"]["files"], 4);
+}
+
+#[test]
+fn a_summary_tells_the_size_of_the_store_and_the_time_of_its_oldest_snapshot() {
+    let project = Project::new();
+    project.write("notes", "text");
+    project.snapshot("s1", day(3));
+    project.write("notes", "changed");
+    project.snapshot("s1", day(4));
+    let newest = project.snapshot("s2", day(5));
+
+    let before = project.summary(&newest)["Ok"].take();
+    assert_eq!(before["oldest_second"], day(3).as_second());
+    let padding = project.store().join("objects/padding");
+    fs::write(padding, [0; 1000]).expect("the store is writable");
+    let after = project.summary(&newest)["Ok"].take();
+    let bytes = |summary: &Value| summary["bytes"].as_u64().expect("the size is a number");
+    assert_eq!(bytes(&after), bytes(&before) + 1000);
+}
+
+#[test]
+fn damage_to_another_sessions_snapshot_takes_only_the_age_from_a_summary() {
+    let project = Project::new();
+    project.write("notes", "text");
+    let damaged = project.snapshot("s1", day(3));
+    let newest = project.snapshot("s2", day(5));
+    let (folder, name) = damaged.split_at(2);
+    let damaged = project.store().join("objects").join(folder).join(name);
+    fs::remove_file(&damaged).expect("the store is writable");
+    fs::write(&damaged, "not an object").expect("the store is writable");
+
+    let summary = project.summary(&newest)["Ok"].take();
+    assert_eq!(summary["files"], 1);
+    assert_eq!(summary["oldest_second"], Value::Null);
+}
+
+#[test]
+fn a_summary_from_a_snapshot_that_is_gone_is_empty() {
+    let project = Project::new();
+    project.write("notes", "text");
+    project.snapshot("s1", day(3));
+
+    assert_eq!(project.summary(&"1".repeat(40)), json!({"Ok": null}));
+    let refused = project.summary("--all");
+    assert_eq!(
+        refused["Err"]["problem"],
+        "a snapshot to look at has no usable id"
+    );
 }

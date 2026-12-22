@@ -84,17 +84,7 @@ fn a_session_from_an_older_record_format_resumes_without_a_word_on_checkpoints()
     let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
     run(&scratch, &[]);
-    let record = scratch
-        .sessions()
-        .join(scratch.session_id())
-        .join("record.jsonl");
-    let written = fs::read_to_string(&record).expect("the record reads");
-    assert!(written.contains("\"schema_version\":3,"));
-    fs::write(
-        &record,
-        written.replacen("\"schema_version\":3,", "\"schema_version\":2,", 1),
-    )
-    .expect("the record is written");
+    scratch.make_the_record_older();
 
     resume(&scratch, &["Again.", "--no-checkpoints"]);
 

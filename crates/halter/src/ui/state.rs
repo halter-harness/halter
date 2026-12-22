@@ -8,6 +8,7 @@ use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
+use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
 use halter_core::manifest::Manifest;
@@ -306,6 +307,9 @@ pub(crate) struct State {
     pub(crate) note: Option<String>,
     /// How far a snapshot that is still storing files got, until it is done or the next step.
     pub(crate) storing: Option<SnapshotProgress>,
+    /// What the session last said the checkpoint store holds, or why its last snapshot could not
+    /// be taken.
+    pub(crate) store: Result<Option<Box<StoreSummary>>, CheckpointFailure>,
     /// The first line of the conversation shown, when the user has scrolled up, or none while
     /// the screen follows the newest line.
     pub(crate) scrolled_to: Option<usize>,
@@ -450,6 +454,7 @@ impl State {
             after_rewind: None,
             note: None,
             storing: None,
+            store: Ok(None),
             scrolled_to: None,
             last_view: ConversationView::default(),
             view: View::default(),
@@ -515,6 +520,10 @@ impl State {
             } => self.take_output(call_seq, &text, bytes_skipped),
             Event::CheckpointProgress(done) => {
                 self.storing = (done.stored < done.files).then_some(done);
+            }
+            Event::CheckpointStore(told) => {
+                self.storing = None;
+                self.store = told;
             }
             Event::RewindPreview { to, receipt } => {
                 if let Some(Page::Rewind(page)) = &mut self.page {
@@ -4124,6 +4133,7 @@ mod tests {
                 Event::MessageDelta { .. }
                 | Event::ToolOutput { .. }
                 | Event::CheckpointProgress(_)
+                | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }
                 | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")

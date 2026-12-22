@@ -3,6 +3,7 @@
 
 mod ansi_text;
 mod background;
+mod checkpoint_words;
 mod clipboard;
 mod code_colours;
 mod cut_off_bar;
@@ -58,6 +59,7 @@ use halter_core::resume::reopen;
 use halter_core::session::{
     Command, Event, OpenSessionHandle, SessionError, SessionSetup, open as open_session,
 };
+use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, cut_off, sessions_of};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -327,6 +329,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         Path::new(&manifest.workspace),
         session_id,
         args.session_dir.as_deref(),
+        &setup.checkpoints,
     );
     let earlier = stopped.lines().to_vec();
     Ok(Opening {
@@ -347,6 +350,7 @@ fn facts(
     workspace: &Path,
     session_id: &str,
     session_dir: Option<&Path>,
+    checkpoints: &CheckpointSetup,
 ) -> Facts {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     Facts {
@@ -360,6 +364,10 @@ fn facts(
         meter_command: meter_command(session_id, session_dir),
         window_known: profile.model.window_tokens.is_some(),
         prices_known: profile.price_usd_per_million_tokens.is_some(),
+        checkpoints_off: match checkpoints {
+            CheckpointSetup::On(_) => None,
+            CheckpointSetup::Off(reason) => Some(reason.clone()),
+        },
     }
 }
 
@@ -412,18 +420,19 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     if let Some(sandbox) = &os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
     }
+    let (checkpoints, no_checkpoints) = checkpoint_setup(
+        args.no_checkpoints,
+        &policy,
+        &workspace,
+        os_sandbox.as_ref(),
+    );
     let facts = facts(
         &profile,
         with_home_as_tilde(&profile_file, home.as_deref()),
         &workspace,
         &session_id,
         session_dir.as_deref(),
-    );
-    let (checkpoints, no_checkpoints) = checkpoint_setup(
-        args.no_checkpoints,
-        &policy,
-        &workspace,
-        os_sandbox.as_ref(),
+        &checkpoints,
     );
     start_notices.extend(no_checkpoints);
     let setup = SessionSetup {

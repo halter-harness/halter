@@ -266,6 +266,7 @@ impl Running {
                     Event::MessageDelta { .. }
                     | Event::ToolOutput { .. }
                     | Event::CheckpointProgress(_)
+                    | Event::CheckpointStore(_)
                     | Event::RewindPreview { .. }
                     | Event::RewindRefused { .. } => None,
                 })
@@ -2170,6 +2171,7 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
             }
             Event::MessageDelta { .. }
             | Event::CheckpointProgress(_)
+            | Event::CheckpointStore(_)
             | Event::RewindPreview { .. }
             | Event::RewindRefused { .. } => {}
         }
@@ -2200,6 +2202,7 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                 ),
                 Event::MessageDelta { .. }
                 | Event::CheckpointProgress(_)
+                | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }
                 | Event::RewindRefused { .. } => {}
             }

@@ -265,6 +265,7 @@ impl Opened {
                     Event::MessageDelta { .. }
                     | Event::ToolOutput { .. }
                     | Event::CheckpointProgress(_)
+                    | Event::CheckpointStore(_)
                     | Event::RewindPreview { .. }
                     | Event::RewindRefused { .. } => {}
                 }

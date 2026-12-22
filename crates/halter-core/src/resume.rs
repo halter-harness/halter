@@ -385,13 +385,9 @@ fn take_over<C: Clock, M, T>(
         ),
         grants: granted_uses(sandbox.as_ref()),
     };
-    let (checkpoints, recorded_checkpoints) =
-        if manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS {
-            let recorded = setup.checkpoints.recorded();
-            (setup.checkpoints, Some(recorded))
-        } else {
-            (setup.checkpoints.for_an_older_record(), None)
-        };
+    let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
+    let recorded_checkpoints =
+        (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,

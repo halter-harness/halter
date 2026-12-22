@@ -4,6 +4,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
+use halter_core::checkpoints::CheckpointsOff;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use jiff::Timestamp;
@@ -16,6 +17,7 @@ use ratatui_textarea::WrapMode;
 
 use crate::meter_line::grouped;
 use crate::text_log::shown;
+use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::gate_question::{Asking, GateQuestion, READ_KEY};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
@@ -72,6 +74,17 @@ pub(crate) struct Facts {
     pub(crate) window_known: bool,
     /// Whether the profile has prices, so the session's cost can be shown.
     pub(crate) prices_known: bool,
+    /// Why the session takes no checkpoints, when it does not.
+    pub(crate) checkpoints_off: Option<CheckpointsOff>,
+}
+
+/// What is known of the session's checkpoints.
+fn checkpoints<'a>(state: &'a State, facts: &'a Facts) -> Checkpoints<'a> {
+    Checkpoints {
+        off: facts.checkpoints_off.as_ref(),
+        storing: state.storing,
+        store: &state.store,
+    }
 }
 
 /// How the screen looks: its colours and its names for keys.
@@ -173,10 +186,7 @@ fn draw_everything(
         state.set_item_starts(drawn.item_starts);
         (drawn.lines, drawn.copies)
     } else {
-        (
-            start_lines(facts, state.instructions.as_ref(), width, look),
-            Vec::new(),
-        )
+        (start_lines(facts, state, width, look), Vec::new())
     };
     state.set_view(ConversationView {
         lines: lines.len(),
@@ -274,6 +284,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
                 copy_key: look.keys.copy,
                 clicks: state.clicks,
                 prices_known: facts.prices_known,
+                checkpoints: &checkpoints(state, facts).paragraphs(now),
             };
             let rows = state.meter_rows();
             let (lines, command) = status_page_lines(&session, &rows, width, &look.theme);
@@ -444,15 +455,10 @@ fn instructions_note(instructions: Option<&ProjectInstructions>) -> String {
     }
 }
 
-/// The start screen: Halter's name and version, the ruled table of model, project and
-/// session, and one line on what to do. The project's row says what became of its AGENTS.md
+/// The start screen: Halter's name and version, the ruled table of model, project, checkpoints
+/// and session, and one line on what to do. The project's row says what became of its AGENTS.md
 /// once the session has looked.
-fn start_lines(
-    facts: &Facts,
-    instructions: Option<&ProjectInstructions>,
-    width: usize,
-    look: &Look,
-) -> Vec<Line<'static>> {
+fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
     let indent = || Span::raw(" ".repeat(TABLE_LEFT));
     let mut project = shown(&facts.folder);
@@ -461,6 +467,7 @@ fn start_lines(
     }
     let session = short_id(&facts.session_id);
     let table = Table::fitting(width);
+    let (checkpoints, checkpoints_note) = checkpoints(state, facts).row(table.note_room());
     let mut lines = vec![
         Line::default(),
         Line::from(vec![
@@ -477,7 +484,14 @@ fn start_lines(
             theme,
         ),
         table.rule('┼', theme),
-        table.row("project", &project, &instructions_note(instructions), theme),
+        table.row(
+            "project",
+            &project,
+            &instructions_note(state.instructions.as_ref()),
+            theme,
+        ),
+        table.rule('┼', theme),
+        table.row("checkpoints", &checkpoints, &checkpoints_note, theme),
         table.rule('┼', theme),
         table.row("session", &session, "new", theme),
         table.rule('┴', theme),
@@ -508,6 +522,12 @@ impl Table {
             right,
             notes: right > SECOND_DIVIDER + 2,
         }
+    }
+
+    /// The columns a note has.
+    fn note_room(&self) -> usize {
+        // One more stays free at its end.
+        self.right.saturating_sub(SECOND_DIVIDER + 2)
     }
 
     /// A rule across the table, with `junction` where it meets each divider.
@@ -1101,10 +1121,13 @@ mod tests {
     use crate::ui::state::{Action, ScreenAction};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
+    use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
+    use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
     use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
+    use halter_core::workspace_path::WorkspacePath;
     use serde_json::json;
 
     fn facts() -> Facts {
@@ -1119,6 +1142,7 @@ mod tests {
             meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             window_known: true,
             prices_known: true,
+            checkpoints_off: None,
         }
     }
 
@@ -1195,10 +1219,44 @@ mod tests {
         assert_eq!(window_percent(0.42), "42%");
     }
 
+    fn store_known() -> Event {
+        store_without("node_modules")
+    }
+
+    /// A store with the ignored folder `path` left out.
+    fn store_without(path: &str) -> Event {
+        Event::CheckpointStore(Ok(Some(Box::new(StoreSummary {
+            files: 1_240,
+            left_out: vec![LeftOut {
+                path: WorkspacePath::new(path).expect("the path is inside"),
+                reason: LeftOutReason::IgnoredFolder,
+            }],
+            unnamed: 0,
+            bytes: 7 << 20,
+            oldest_second: Some(
+                (at("00:00.000") - jiff::SignedDuration::from_hours(50)).as_second(),
+            ),
+        }))))
+    }
+
+    #[test]
+    fn the_start_table_names_a_folder_only_where_a_space_is_left_after_it() {
+        let row = |letters: usize| {
+            let mut state = State::new();
+            state.take_event(session_started());
+            state.take_event(store_without(&"m".repeat(letters)));
+            row_text(&drawn(&mut state, 100, 38, "00:00.000"), 11)
+        };
+        assert!(row(17).ends_with(&format!("not covered: {}/", "m".repeat(17))));
+        assert_eq!(row(17).chars().count(), TABLE_RIGHT);
+        assert!(row(18).contains("1 path not covered"), "{}", row(18));
+    }
+
     #[test]
     fn the_start_screen_shows_the_table_and_what_to_do() {
         let mut state = State::new();
         state.take_event(session_started());
+        state.take_event(store_known());
         let buffer = drawn(&mut state, 100, 38, "00:00.000");
         assert_fixture("start", &buffer);
         // The bar is green: it is the user's turn.
@@ -2476,6 +2534,7 @@ mod tests {
         state.take_event(turn_started(6, "01:00.010"));
         state.take_event(reply(7, "01:03.000", "They pass too.", 3100));
         state.take_event(prompt_ended(8, "01:04.000"));
+        state.take_event(store_known());
         typed(&mut state, "/status");
         state.take_key(KeyEvent::from(KeyCode::Enter));
 
