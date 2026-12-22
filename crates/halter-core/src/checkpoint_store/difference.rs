@@ -12,7 +12,7 @@ use crate::checkpoints::CheckpointFailure;
 use crate::workspace_path::WorkspacePath;
 
 /// Two snapshots to compare, by their ids.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SnapshotPair {
     /// The earlier one.
     pub before: String,

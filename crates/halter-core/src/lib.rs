@@ -51,6 +51,7 @@ pub mod resume;
 pub mod retry;
 pub mod review_reply;
 pub mod reviewer;
+pub mod rewind_plan;
 pub mod sandbox;
 pub mod sandbox_setting;
 mod script_file;

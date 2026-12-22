@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::difference::{SnapshotPair, compare};
 use crate::checkpoint_store::git_program::usable_version;
+use crate::checkpoint_store::names_alike::names_alike;
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure, take_snapshot};
 use crate::checkpoint_store::sorting::Coverage;
@@ -23,6 +24,7 @@ use crate::checkpoint_store::tidying::tidy;
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
+use crate::workspace_path::WorkspacePath;
 
 /// The name of the halter binary's mode that does a job.
 pub const SNAPSHOT_MODE: &str = "snapshot-entry";
@@ -64,6 +66,21 @@ pub enum StoreJob {
     Compare {
         /// The pairs.
         pairs: Vec<SnapshotPair>,
+    },
+    /// Reads the notes of snapshots. The answer is a
+    /// [`SnapshotNote`](super::snapshot_note::SnapshotNote) for each, or none for one the store
+    /// no longer has, or a [`CheckpointFailure`].
+    Notes {
+        /// The ids of the snapshots.
+        snapshots: Vec<String>,
+    },
+    /// Finds the paths in a snapshot that a disk may take for other paths. The answer is a list
+    /// of paths for each of those given, or a [`CheckpointFailure`].
+    NamesAlike {
+        /// The id of the snapshot.
+        snapshot: String,
+        /// The paths to find others for.
+        paths: Vec<WorkspacePath>,
     },
     /// Reads stored contents by their ids. For each there is a [`ContentsLine`], with the
     /// contents themselves after it. There is no other answer.
@@ -124,6 +141,24 @@ pub async fn serve_job(
         StoreJob::Compare { pairs } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
             write_line(output, &JobLine::Answer(compare(&git, &pairs)))
+        }
+        StoreJob::Notes { snapshots } => {
+            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            let notes = ObjectReader::start(&git).and_then(|mut reader| {
+                let notes = snapshots.iter().map(|id| reader.read_note(id));
+                notes.collect::<Result<Vec<_>, _>>()
+            });
+            write_line(output, &JobLine::Answer(notes))
+        }
+        StoreJob::NamesAlike {
+            snapshot,
+            paths: names,
+        } => {
+            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
+            write_line(
+                output,
+                &JobLine::Answer(names_alike(&git, &snapshot, &names)),
+            )
         }
         StoreJob::Read { contents } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
