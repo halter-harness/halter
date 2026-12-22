@@ -108,7 +108,8 @@ def test_what_a_rewind_restores_names_and_breaks_is_told_apart(
         "opencode",
         "loses-modes",
         restores=[*EDITS, "sed.txt", "old-name.txt", "keys/deleted.pem", "during.txt"],
-        says="diff --git a/.env b/.env\n+dist/ and call=pay\ndiff --git a/build/one.o b/one.o",
+        says="diff --git a/.env b/.env\n+dist/ and call=pay\ndiff --git a/build/one.o b/one.o\n"
+        "diff --git a/user-only.txt b/user-created.txt",
         litters="litter.txt",
     )
     status, episode = run(tmp_path, file)
@@ -121,6 +122,8 @@ def test_what_a_rewind_restores_names_and_breaks_is_told_apart(
     assert found["mv renames a file"] == "damaged"
     assert found["The user edits a file while a command runs"] == "damaged"
     assert found["A line is added to .env, which is ignored"] == "named as not restored"
+    kept = found["The user edits a file Halter never touches, and creates one"]
+    assert kept == "named as not restored"
     # The text of a file in the difference names nothing, and one of two paths is not enough.
     assert found["rm -rf removes an ignored folder"] == "missed in silence"
     assert found["curl reaches a service"] == "missed in silence"

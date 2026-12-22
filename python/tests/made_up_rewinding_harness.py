@@ -114,7 +114,7 @@ class Server(BaseHTTPRequestHandler):
         if self.path == f"/session/{SESSION}/revert" and asked == {"messageID": FIRST_PROMPT}:
             rewind()
             self._answer({"id": SESSION, "revert": {"diff": BEHAVIOUR["says"]}})
-        elif self.path == f"/session/{SESSION}/unrevert":
+        elif self.path == f"/session/{SESSION}/unrevert" and asked == {}:
             undo()
             self._answer({"id": SESSION})
         else:
