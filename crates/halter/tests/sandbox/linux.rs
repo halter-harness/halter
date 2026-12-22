@@ -14,7 +14,8 @@ use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;
 
 use crate::support::{
-    LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
+    LIMIT, SECRET, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass,
+    unwatched,
 };
 
 #[tokio::test]
@@ -489,6 +490,44 @@ async fn git_still_works_inside_the_sandbox() {
     assert_eq!(run.ending, Ending::Exited(0), "{}", run.output);
     assert!(run.output.ends_with("1\n"), "{}", run.output);
     assert!(!scratch.path("work/.git/commondir").exists());
+}
+
+#[tokio::test]
+async fn a_link_in_place_of_a_missing_folder_above_a_hidden_path_opens_nothing() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("work/secrets/prod.env"));
+    rules.hidden.push(scratch.path("work/more/deep/prod.env"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    // Relative, so that bubblewrap finds the same folder inside the sandbox.
+    let links = "ln -s ../outside secrets && ln -s ../outside more";
+    fs::create_dir(scratch.path("outside/deep")).unwrap();
+    let linked = run(&mut shell, links).await;
+    assert_eq!(exit_code(&linked), 0, "{}", linked.output);
+
+    let written = run(&mut shell, "touch secrets/a; touch more/deep/b; true").await;
+
+    assert_eq!(exit_code(&written), 0, "{}", written.output);
+    assert!(!scratch.path("outside/a").exists(), "{}", written.output);
+    assert!(
+        !scratch.path("outside/deep/b").exists(),
+        "{}",
+        written.output
+    );
+}
+
+#[tokio::test]
+async fn a_link_in_place_of_a_missing_folder_above_a_hidden_path_shows_no_hidden_folder() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("work/keys/prod.env"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let linked = run(&mut shell, "ln -s ../home/.ssh keys").await;
+    assert_eq!(exit_code(&linked), 0, "{}", linked.output);
+
+    let read = run(&mut shell, "cat keys/id_test").await;
+
+    assert!(!read.output.contains(SECRET), "{}", read.output);
 }
 
 #[tokio::test]

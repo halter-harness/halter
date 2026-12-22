@@ -480,7 +480,13 @@ fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
             let is_hidden = rules.hidden.iter().any(|hidden| folder.starts_with(hidden));
             !is_read_only && !is_hidden && !is_protected(rules, folder)
         })
-        .filter(|folder| folder.is_dir())
+        // bubblewrap follows links, so a pin on one would open the folder it leads to.
+        .filter(|folder| {
+            folder.is_dir()
+                && folder
+                    .canonicalize()
+                    .is_ok_and(|real| real.as_path() == *folder)
+        })
         .map(|folder| Mount::Pinned(folder.to_owned()))
         .collect()
 }
