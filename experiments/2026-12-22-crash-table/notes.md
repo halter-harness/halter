@@ -45,4 +45,4 @@ Both binaries come from the plan's build command. Linux was a cloud container, w
 
 - On either side of every line of the session but the first, a kill left a record that the resume read rightly.
 - The table found a bug it was not made for. The proxy's tests gave each name one address, and the Linux machine that Halter was built on has one for `localhost`.
-- Three kinds of kill are not in this table. A kill at the first line leaves no session to resume. A kill during the resume itself was not tried. A kill in the middle of writing a line is covered by Halter's own tests.
+- Three kinds of kill are not in this table. A kill around the first line was not tried: just before it there is no session to resume, and just after it nothing has been asked. A kill during the resume itself was not tried either. A kill in the middle of writing a line is covered by Halter's own tests.
