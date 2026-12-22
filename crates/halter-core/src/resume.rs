@@ -193,6 +193,7 @@ where
         calls_in_doubt,
         limits: setup.limits,
         boundary,
+        checkpoints: None,
     };
     let started = reopened
         .lines
@@ -343,6 +344,7 @@ fn keep_cut_count<C: Clock>(
             calls_in_doubt: Vec::new(),
             limits: setup.limits,
             boundary: None,
+            checkpoints: None,
         };
         reopened.record.append(setup.clock.now(), entry)?;
     }
@@ -526,6 +528,9 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::AssistantMessage { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
+        | Entry::CheckpointFailed { .. }
+        | Entry::RewindStarted { .. }
+        | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
@@ -823,6 +828,7 @@ mod tests {
             input: json!({"command": "ls"}),
             before_sha256: None,
             after_sha256: None,
+            workspace_before: None,
         }
     }
 
@@ -836,6 +842,8 @@ mod tests {
             bytes_left_out: 0,
             output_file: None,
             network: None,
+            workspace_after: None,
+            closed_late: false,
         }
     }
 
@@ -865,6 +873,7 @@ mod tests {
                 max_cost_usd: None,
             },
             boundary: None,
+            checkpoints: None,
         }
     }
 

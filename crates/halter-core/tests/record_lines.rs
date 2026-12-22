@@ -13,6 +13,10 @@ const RECORD: &str = include_str!("fixtures/record.jsonl");
 const BOUNDARY_RECORD: &str = include_str!("fixtures/boundary_record.jsonl");
 /// A headless session in which the finish check asked the model to check its work.
 const GUARD_RECORD: &str = include_str!("fixtures/guard_record.jsonl");
+/// A session with checkpoints: a call that was cut off, a rewind, and a rewind that undoes it.
+const REWOUND_RECORD: &str = include_str!("fixtures/rewound_record.jsonl");
+/// A session that a build from before checkpoints wrote.
+const VERSION_2_RECORD: &str = include_str!("fixtures/version_2_record.jsonl");
 
 fn parse(text: &str) -> Line {
     serde_json::from_str(text).unwrap_or_else(|error| panic!("{error} in line {text}"))
@@ -26,6 +30,8 @@ fn every_line_is_written_back_byte_for_byte() {
         .lines()
         .chain(BOUNDARY_RECORD.lines())
         .chain(GUARD_RECORD.lines())
+        .chain(REWOUND_RECORD.lines())
+        .chain(VERSION_2_RECORD.lines())
     {
         let line = parse(text);
         assert_eq!(serde_json::to_string(&line).unwrap(), text);

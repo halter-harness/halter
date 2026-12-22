@@ -6,8 +6,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use halter_core::event::{Entry, Line, SCHEMA_VERSION};
+use halter_core::event::{Entry, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION};
 use halter_core::manifest::Manifest;
+use halter_core::receipt::RewindKind;
 use halter_core::record::{Record, RecordError, read_lines};
 use jiff::Timestamp;
 
@@ -259,19 +260,12 @@ fn a_session_folder_with_no_record_file_is_damaged() {
 }
 
 #[test]
-fn a_record_from_another_format_is_refused() {
-    // No build migrates an older record yet, and a newer one may hold lines this build misreads.
-    for other in [SCHEMA_VERSION + 1, SCHEMA_VERSION - 1] {
+fn a_record_from_a_format_this_build_does_not_read_is_refused() {
+    // A newer one may hold lines this build misreads, and no build migrates one this old.
+    for other in [SCHEMA_VERSION + 1, OLDEST_SCHEMA_VERSION - 1] {
         let scratch = Scratch::new();
         write_session(&scratch, 1);
-        let file = fs::read_to_string(scratch.record_file()).unwrap();
-        let changed = file.replacen(
-            &format!("\"schema_version\":{SCHEMA_VERSION},"),
-            &format!("\"schema_version\":{other},"),
-            1,
-        );
-        assert_ne!(changed, file);
-        fs::write(scratch.record_file(), changed).unwrap();
+        name_version(&scratch, other);
 
         let error = Record::open(scratch.sessions(), SESSION).unwrap_err();
         assert!(
@@ -279,6 +273,171 @@ fn a_record_from_another_format_is_refused() {
             "format {other} gave {error}"
         );
     }
+}
+
+/// Changes the record format that line 0 names.
+fn name_version(scratch: &Scratch, version: u32) {
+    let file =
+        fs::read_to_string(scratch.record_file()).expect("the record file can be read and written");
+    let changed = file.replacen(
+        &format!("\"schema_version\":{SCHEMA_VERSION},"),
+        &format!("\"schema_version\":{version},"),
+        1,
+    );
+    assert_ne!(changed, file);
+    fs::write(scratch.record_file(), changed).expect("the record file can be read and written");
+}
+
+/// The lines of the fixture session that was rewound twice.
+fn rewound_lines() -> Vec<Line> {
+    include_str!("fixtures/rewound_record.jsonl")
+        .lines()
+        .map(|text| serde_json::from_str(text).expect("the fixture's lines are valid"))
+        .collect()
+}
+
+#[test]
+fn a_session_an_older_build_started_carries_on_in_its_own_format() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 2);
+    name_version(&scratch, 2);
+    let before = fs::read_to_string(scratch.record_file()).unwrap();
+    let mut reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    let next = fixture_lines().remove(3);
+
+    let line = reopened.record.append(next.ts, next.entry).unwrap();
+
+    let expected = format!("{before}{}\n", FIXTURE.lines().nth(3).unwrap());
+    assert_eq!(line.seq, 3);
+    assert_eq!(fs::read_to_string(scratch.record_file()).unwrap(), expected);
+}
+
+#[test]
+fn a_session_an_older_build_started_takes_nothing_its_format_has_no_place_for() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 2);
+    name_version(&scratch, 2);
+    let before = fs::read(scratch.record_file()).unwrap();
+    let mut reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    // A call with its two snapshots, a resume that says whether checkpoints are on, and the
+    // lines about rewinds and failed snapshots.
+    let newer = [4, 5, 13, 14, 18, 19, 29];
+    let lines = rewound_lines();
+
+    for at in newer {
+        let mut entry = lines[at].entry.clone();
+        if let Entry::Rewound { target, .. } = &mut entry {
+            *target = 1;
+        }
+        let error = reopened.record.append(lines[at].ts, entry).unwrap_err();
+        assert!(
+            matches!(error, RecordError::Unwritable { seq: 3, .. }),
+            "line {at} gave {error}"
+        );
+    }
+
+    assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+}
+
+#[test]
+fn a_late_close_alone_has_no_place_in_an_older_format() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 2);
+    name_version(&scratch, 2);
+    let mut reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    let mut line = rewound_lines().remove(14);
+    let Entry::ToolCallFinished {
+        workspace_after, ..
+    } = &mut line.entry
+    else {
+        panic!("line 14 is {:?}", line.entry);
+    };
+    *workspace_after = None;
+
+    let error = reopened.record.append(line.ts, line.entry).unwrap_err();
+    assert!(
+        matches!(error, RecordError::Unwritable { seq: 3, .. }),
+        "got {error}"
+    );
+}
+
+/// Writes the rewound fixture's lines again, one by one, into a new record.
+fn write_rewound_session(scratch: &Scratch) -> Record {
+    let mut lines = rewound_lines().into_iter();
+    let Some(Entry::SessionStarted(manifest)) = lines.next().map(|line| line.entry) else {
+        panic!("the fixture starts with line 0");
+    };
+    let (mut record, _) =
+        Record::create(scratch.sessions(), time("2027-01-12T09:00:00Z"), *manifest)
+            .expect("the record takes the fixture's lines");
+    for line in lines {
+        record
+            .append(line.ts, line.entry)
+            .expect("the record takes the fixture's lines");
+    }
+    record
+}
+
+#[test]
+fn a_rewind_of_the_conversation_follows_its_target_and_every_other_line_the_one_before() {
+    let scratch = Scratch::new();
+    drop(write_rewound_session(&scratch));
+
+    // The fixture holds the parents: 8 for the first rewind and 17 for the one that undoes it.
+    assert_eq!(
+        fs::read_to_string(scratch.record_file()).unwrap(),
+        include_str!("fixtures/rewound_record.jsonl")
+    );
+    let reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    assert_eq!(reopened.lines, rewound_lines());
+}
+
+#[test]
+fn a_rewind_of_the_files_alone_follows_the_line_before_it() {
+    let scratch = Scratch::new();
+    let mut record = write_rewound_session(&scratch);
+    let mut line = rewound_lines().remove(19);
+    let Entry::Rewound { kind, .. } = &mut line.entry else {
+        panic!("line 19 is {:?}", line.entry);
+    };
+    *kind = RewindKind::Files;
+
+    let written = record.append(line.ts, line.entry).unwrap();
+    assert_eq!((written.seq, written.parent), (35, Some(34)));
+}
+
+#[test]
+fn a_rewind_to_a_line_that_is_not_written_yet_is_refused() {
+    let scratch = Scratch::new();
+    let mut record = write_rewound_session(&scratch);
+    let before = fs::read(scratch.record_file()).unwrap();
+    // The first rewind's two lines, sent somewhere else.
+    let entry = |at: usize, line: u64, kind_of_rewind: RewindKind| {
+        let mut entry = rewound_lines().remove(at).entry;
+        if let Entry::RewindStarted { target, kind, .. } | Entry::Rewound { target, kind, .. } =
+            &mut entry
+        {
+            *target = line;
+            *kind = kind_of_rewind;
+        }
+        entry
+    };
+    let now = time("2027-01-12T10:00:00Z");
+
+    for at in [18, 19] {
+        for kind in [RewindKind::FilesAndConversation, RewindKind::Files] {
+            let error = record.append(now, entry(at, 35, kind)).unwrap_err();
+            assert!(
+                matches!(error, RecordError::Unwritable { seq: 35, .. }),
+                "line {at} as {kind:?} gave {error}"
+            );
+        }
+    }
+    assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
+    let line = record
+        .append(now, entry(19, 34, RewindKind::Conversation))
+        .unwrap();
+    assert_eq!(line.parent, Some(34));
 }
 
 #[test]

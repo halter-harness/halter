@@ -3,7 +3,7 @@
 //! It is worked out from the record before each turn and keeps no state, so a resumed session
 //! decides the same as the process that stopped.
 
-use crate::context::chain;
+use crate::active_path::active_path;
 use crate::event::{Entry, Line};
 use crate::model::{ModelFailure, Usage};
 use crate::profile::ContextSettings;
@@ -35,12 +35,12 @@ pub struct Batch {
 /// less any output cleared since. With no reported size at all, every byte from line 0 on is
 /// counted, the system prompt and the tool specs included.
 pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64) -> Option<Batch> {
-    let chain = chain(lines).ok()?;
-    let batch = batch(&chain, settings)?;
-    if retry_promised(&chain) {
+    let path = active_path(lines);
+    let batch = batch(&path, settings)?;
+    if retry_promised(&path) {
         return Some(batch);
     }
-    let estimate = estimated_tokens(&chain);
+    let estimate = estimated_tokens(&path);
     let worth_it =
         estimate > window || batch.bytes / BYTES_PER_TOKEN >= settings.clear_at_least_tokens;
     (estimate >= settings.clear_at_tokens && worth_it).then_some(batch)
@@ -50,8 +50,8 @@ pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64
 /// when nothing is left to clear. Right after such a clear only the newest `keep_results` are
 /// left, so a second refusal in the same turn finds nothing and the prompt ends.
 pub fn batch_after_too_long(lines: &[Line], settings: &ContextSettings) -> Option<Batch> {
-    let chain = chain(lines).ok()?;
-    batch(&chain, settings)
+    let path = active_path(lines);
+    batch(&path, settings)
 }
 
 /// Whether the session's profile clears old output and a batch is left to clear, so a request
@@ -71,13 +71,13 @@ pub(crate) fn can_clear_after_too_long(lines: &[Line]) -> bool {
 /// Only results the model has read go in a batch: those written before the last reply, whose
 /// request carried them. A result the model has not read yet is never cleared, whatever
 /// `keep_results` says, so it can't be replaced before the model has seen it once.
-fn batch(chain: &[&Line], settings: &ContextSettings) -> Option<Batch> {
-    let last_reply = chain
+fn batch(path: &[&Line], settings: &ContextSettings) -> Option<Batch> {
+    let last_reply = path
         .iter()
         .rev()
         .find(|line| matches!(line.entry, Entry::AssistantMessage { .. }))
         .map_or(0, |line| line.seq);
-    let cleared_through = chain
+    let cleared_through = path
         .iter()
         .filter_map(|line| {
             let Entry::ContextCleared { through_seq, .. } = line.entry else {
@@ -86,7 +86,7 @@ fn batch(chain: &[&Line], settings: &ContextSettings) -> Option<Batch> {
             Some(through_seq)
         })
         .max();
-    let open: Vec<(u64, u64)> = chain
+    let open: Vec<(u64, u64)> = path
         .iter()
         .filter(|line| cleared_through.is_none_or(|through| line.seq > through))
         .filter_map(|line| {
@@ -113,8 +113,8 @@ fn batch(chain: &[&Line], settings: &ContextSettings) -> Option<Batch> {
 
 /// Whether the last model call failed as too long for the window and the loop said it would try
 /// again, with no clear written since.
-fn retry_promised(chain: &[&Line]) -> bool {
-    for line in chain.iter().rev() {
+fn retry_promised(path: &[&Line]) -> bool {
+    for line in path.iter().rev() {
         match &line.entry {
             Entry::ModelCallFailed {
                 failure,
@@ -131,6 +131,9 @@ fn retry_promised(chain: &[&Line]) -> bool {
             | Entry::TurnStarted { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
+            | Entry::CheckpointFailed { .. }
+            | Entry::RewindStarted { .. }
+            | Entry::Rewound { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -142,8 +145,8 @@ fn retry_promised(chain: &[&Line]) -> bool {
 }
 
 /// The next request's size in tokens, estimated as `batch_before_turn` says.
-fn estimated_tokens(chain: &[&Line]) -> u64 {
-    let reported = chain
+fn estimated_tokens(path: &[&Line]) -> u64 {
+    let reported = path
         .iter()
         .enumerate()
         .rev()
@@ -151,7 +154,7 @@ fn estimated_tokens(chain: &[&Line]) -> u64 {
     let (start, base) = reported.map_or((0, 0), |(at, tokens)| (at + 1, tokens));
     let mut added = 0_u64;
     let mut cleared = 0_u64;
-    for line in &chain[start..] {
+    for line in &path[start..] {
         match &line.entry {
             Entry::ContextCleared { bytes, .. } => cleared = cleared.saturating_add(*bytes),
             entry => added = added.saturating_add(text_bytes(entry)),
@@ -184,6 +187,9 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::TurnStarted { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
+        | Entry::CheckpointFailed { .. }
+        | Entry::RewindStarted { .. }
+        | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
@@ -214,6 +220,7 @@ fn text_bytes(entry: &Entry) -> u64 {
         Entry::PromptStarted { text, .. }
         | Entry::UserMessage { text, .. }
         | Entry::GuardMessage { text, .. } => byte_count(text),
+        Entry::Rewound { message, .. } => message.as_deref().map_or(0, byte_count),
         Entry::AssistantMessage { blocks, .. } => {
             serde_json::to_string(blocks).map_or(0, |json| widen(json.len()))
         }
@@ -222,6 +229,8 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ModelCallFailed { .. }
         | Entry::ModelCallStopped { .. }
         | Entry::ToolCallStarted { .. }
+        | Entry::CheckpointFailed { .. }
+        | Entry::RewindStarted { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }

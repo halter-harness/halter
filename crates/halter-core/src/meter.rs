@@ -200,6 +200,9 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         | Entry::ContextCleared { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
+        | Entry::CheckpointFailed { .. }
+        | Entry::RewindStarted { .. }
+        | Entry::Rewound { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }

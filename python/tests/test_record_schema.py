@@ -11,6 +11,13 @@ FIXTURES = REPO / "crates" / "halter-core" / "tests" / "fixtures"
 RECORD = FIXTURES / "record.jsonl"
 BOUNDARY_RECORD = FIXTURES / "boundary_record.jsonl"
 GUARD_RECORD = FIXTURES / "guard_record.jsonl"
+REWOUND_RECORD = FIXTURES / "rewound_record.jsonl"
+
+
+def all_lines() -> list[dict]:
+    """Return the lines of every fixture in the current format."""
+    records = (RECORD, BOUNDARY_RECORD, GUARD_RECORD, REWOUND_RECORD)
+    return [line for record in records for line in record_lines(record)]
 
 
 def record_lines(path: Path = RECORD) -> list[dict]:
@@ -27,9 +34,9 @@ def test_schema_is_valid_json_schema():
     Draft202012Validator.check_schema(SCHEMA)
 
 
-def test_every_line_of_both_records_fits_the_schema():
+def test_every_line_of_every_record_fits_the_schema():
     check = validator()
-    for line in record_lines() + record_lines(BOUNDARY_RECORD) + record_lines(GUARD_RECORD):
+    for line in all_lines():
         errors = [error.message for error in check.iter_errors(line)]
         assert errors == [], f"line {line['seq']}: {errors}"
 
@@ -45,10 +52,7 @@ def test_a_result_with_an_unknown_call_status_is_refused():
 def test_the_record_holds_every_kind_of_line():
     # Without this a new kind of line could go untried by the test above.
     kinds_in_schema = {kind["properties"]["type"]["const"] for kind in SCHEMA["oneOf"]}
-    kinds_in_record = {
-        line["type"]
-        for line in record_lines() + record_lines(BOUNDARY_RECORD) + record_lines(GUARD_RECORD)
-    }
+    kinds_in_record = {line["type"] for line in all_lines()}
     assert kinds_in_record == kinds_in_schema
 
 

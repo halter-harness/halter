@@ -1,0 +1,175 @@
+//! The receipt of a rewind: what it put back, what it left alone and what it can't reach.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// What a rewind takes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindKind {
+    /// The files and the conversation.
+    FilesAndConversation,
+    /// The conversation. The files stay as they are.
+    Conversation,
+    /// The files. The conversation stays as it is.
+    Files,
+}
+
+/// What a rewind did, and what it could not do.
+///
+/// A path is as seen from the workspace's root. A path that is not UTF-8 is written with
+/// escapes, so it names the file for a reader and can't be used to open it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Receipt {
+    /// The paths that were put back, up to the number a receipt names.
+    pub restored: Vec<RestoredPath>,
+    /// How many more paths were put back than `restored` names.
+    pub more_restored: u64,
+    /// The paths that were left as they are, up to the number a receipt names.
+    pub left_alone: Vec<LeftAlonePath>,
+    /// How many more paths were left as they are than `left_alone` names.
+    pub more_left_alone: u64,
+    /// What no snapshot covers.
+    pub not_tracked: NotTracked,
+    /// Where the user's own repository stood at the target and stands now, or none when nothing
+    /// about it changed or there is none.
+    pub repository: Option<RepositoryChange>,
+    /// What commands may have changed outside the workspace since the target.
+    pub outside: Vec<OutsideAction>,
+    /// Whether the hosts that commands reached are known. A session without Halter's proxy
+    /// doesn't know them.
+    pub network_known: bool,
+    /// How many calls since the target ran without a checkpoint, so their changes were left.
+    pub calls_without_checkpoint: u32,
+    /// Why a rewind that takes back files touched none, or none when it ran.
+    pub files_untouched: Option<FilesUntouched>,
+}
+
+/// One path a rewind put back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RestoredPath {
+    /// The path.
+    pub path: String,
+    /// What was done to it.
+    pub action: RestoreAction,
+}
+
+/// What a rewind did to a path it put back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreAction {
+    /// The file was changed since, and has its old contents again.
+    ContentsPutBack,
+    /// The file was deleted since, and is there again.
+    BroughtBack,
+    /// The file was created since, and is gone again.
+    Removed,
+}
+
+/// One path a rewind left as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeftAlonePath {
+    /// The path.
+    pub path: String,
+    /// Why it was left.
+    #[serde(flatten)]
+    pub reason: LeftAloneReason,
+}
+
+/// Why a rewind left a path as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum LeftAloneReason {
+    /// Something other than Halter changed it since the target.
+    ChangedOutsideHalter,
+    /// It moved in or out of what a snapshot covers.
+    CoverageChanged,
+    /// It changed while a command was cut off, so nobody can tell who changed it.
+    CutOff,
+    /// Another session changed it while one of this session's calls ran.
+    OtherSession {
+        /// The other session's id.
+        session_id: String,
+    },
+    /// A file Halter did not write stands in its way.
+    Blocked {
+        /// The path in the way.
+        by: String,
+    },
+    /// The boundary refused the write.
+    RefusedByBoundary,
+    /// It changed while the rewind ran.
+    ChangedDuringRewind,
+    /// It could not be written.
+    WriteFailed {
+        /// What went wrong, in one line.
+        problem: String,
+    },
+}
+
+/// What was in or near the workspace that no snapshot covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotTracked {
+    /// The folders the workspace ignores.
+    pub ignored_folders: Vec<String>,
+    /// The files over the size limit whose size or time changed since the target.
+    pub changed_large_files: Vec<String>,
+    /// The files Halter could not read.
+    pub unreadable_files: Vec<String>,
+    /// The folders that are repositories of their own.
+    pub nested_repositories: Vec<String>,
+    /// The folders outside the workspace that commands could write to.
+    pub outside_folders: Vec<String>,
+}
+
+/// How the user's own repository moved between a rewind's target and the rewind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepositoryChange {
+    /// Where it stood at the target.
+    pub before: RepositoryPlace,
+    /// Where it stands now.
+    pub now: RepositoryPlace,
+    /// Whether a branch, a tag or a stash changed besides the current branch.
+    pub other_references_changed: bool,
+}
+
+/// Where a repository stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepositoryPlace {
+    /// The current branch, or none when no branch is checked out.
+    pub branch: Option<String>,
+    /// The current commit's id, or none before the first commit.
+    pub commit: Option<String>,
+}
+
+/// A command that may have changed something outside the workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideAction {
+    /// The `seq` of the call's `tool_call_started` line.
+    pub call_seq: u64,
+    /// The command.
+    pub command: String,
+    /// The hosts it reached, as the proxy counted them.
+    pub hosts: Vec<String>,
+    /// The names of the credentials it held.
+    pub credentials: Vec<String>,
+    /// Whether the gate asked about it and it was allowed.
+    pub allowed_when_asked: bool,
+    /// Whether it was cut off, so the hosts it reached are not known.
+    pub cut_off: bool,
+}
+
+/// Why a rewind that takes back files touched none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum FilesUntouched {
+    /// The session takes no checkpoints.
+    CheckpointsOff,
+    /// The snapshot a rewind takes first failed.
+    SnapshotFailed {
+        /// Why it failed.
+        failure: crate::checkpoints::CheckpointFailure,
+    },
+    /// A snapshot the rewind needs is no longer in the store.
+    SnapshotGone,
+}
