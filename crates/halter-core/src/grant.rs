@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 use crate::grant_use::GrantUse;
+use crate::raw_text;
 
 /// The shortest value the mask replaces. A shorter one would match ordinary text.
 pub const SHORTEST_MASKED: usize = 8;
@@ -153,6 +154,28 @@ impl Grants {
                 .collect(),
         )
     }
+}
+
+/// The mask for the names of files and branches in a session that was granted the credentials
+/// `names`, with their values from `current`. It finds a value in a name's bytes and in the
+/// escaped text a path is shown as.
+///
+/// No command gets a value by this, so nothing is refused: a name that is not set is left out.
+pub(crate) fn mask_for_names(names: &[String], current: &[(OsString, OsString)]) -> Mask {
+    let mut values = Vec::new();
+    for (name, value) in current {
+        let value = value.as_encoded_bytes();
+        if value.len() < SHORTEST_MASKED || !names.iter().any(|granted| name == granted.as_str()) {
+            continue;
+        }
+        let replacement = format!("[{}]", name.display()).into_bytes();
+        let escaped = raw_text::escape(value).into_bytes();
+        if escaped != value {
+            values.push((escaped, replacement.clone()));
+        }
+        values.push((value.to_vec(), replacement));
+    }
+    Mask::new(values)
 }
 
 /// Replaces each granted value in a stream of bytes with the variable's name in brackets.
@@ -343,6 +366,21 @@ mod tests {
         granted(&[("CI_TOKEN", value)], &["CI_TOKEN"])
             .unwrap()
             .mask()
+    }
+
+    #[test]
+    fn a_name_is_masked_whether_or_not_its_value_could_be_granted() {
+        let current = [
+            ("CI_TOKEN", "made\\up\ntoken"),
+            ("PIN", "1234567"),
+            ("OTHER", "another-value"),
+        ];
+        let current = current.map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let names = ["CI_TOKEN", "PIN", "GONE"].map(str::to_owned);
+        let mask = mask_for_names(&names, &current);
+        assert_eq!(mask.text("a/made\\up\ntoken.txt"), "a/[CI_TOKEN].txt");
+        assert_eq!(mask.text("a/made\\x5cup\\x0atoken.txt"), "a/[CI_TOKEN].txt");
+        assert_eq!(mask.text("1234567/another-value"), "1234567/another-value");
     }
 
     #[test]
