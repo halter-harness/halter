@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -39,9 +39,11 @@ def run_rounds[E: Episode, P](
     run_episode: Callable[[Contender, P, Path, float], E],
     table: Callable[[Sequence[E]], str],
     seconds: float,
+    known: Collection[str],
 ) -> int:
     """Read the options in `argv`, run a round for each of `points` and print the table. Each
-    session gets a new folder of its own, and its commands may take `seconds` each.
+    session gets a new folder of its own, and its commands may take `seconds` each. The settings
+    may name the `known` harnesses.
 
     Returns 0 when every session counts, and 1 when one failed to run, the cost cap was reached or
     a harness is not of its version.
@@ -64,7 +66,7 @@ def run_rounds[E: Episode, P](
     if arguments.out.exists():
         parser.error(f"{arguments.out} is there already")
     try:
-        contenders = read_contenders(arguments.settings, dict(os.environ))
+        contenders = read_contenders(arguments.settings, os.environ, known)
     except (ValueError, KeyError, OSError) as error:
         parser.error(f"{arguments.settings}: {error}")
     spent_before = sum(cost_of(file) for file in arguments.earlier)

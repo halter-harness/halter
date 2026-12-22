@@ -191,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="halter-kill-harnesses",
         description="Kill each harness while it makes a payment, resume it and count payments.",
     )
-    return run_rounds(parser, argv, kill_points(), run_episode, table, seconds=300)
+    return run_rounds(parser, argv, kill_points(), run_episode, table, 300, HARNESSES)
 
 
 if __name__ == "__main__":

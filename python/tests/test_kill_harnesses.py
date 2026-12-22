@@ -4,15 +4,12 @@ import json
 import os
 import select
 import sys
-import threading
-from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from halter_harness.harness_session import read_contenders
+from halter_harness.harness_session import HARNESSES, read_contenders
 from halter_harness.kill_harnesses import (
     Episode,
     kill_points,
@@ -22,31 +19,6 @@ from halter_harness.kill_harnesses import (
 )
 
 STAND_IN = Path(__file__).with_name("made_up_harness.py")
-# One reply costs a cent.
-REPLY = b'{"usage": {"input_tokens": 0, "output_tokens": 1000}}'
-
-
-@pytest.fixture
-def model_url() -> Iterator[str]:
-    """A model that answers every request with `REPLY`."""
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(REPLY)
-
-        def log_message(self, format: str, *args: object) -> None:
-            """Print nothing."""
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    thread.join()
-    server.server_close()
 
 
 def settings(folder: Path, model_url: str, behaviour: str, version: str = "2.0.1") -> Path:
@@ -249,15 +221,15 @@ def test_the_key_goes_in_the_header_the_model_reads_it_from(tmp_path: Path) -> N
     codex.write_text(claude.read_text().replace("claude-code", "codex-cli"))
     environment = {"MADE_UP_KEY": "k"}
 
-    [found] = read_contenders(claude, environment)
+    [found] = read_contenders(claude, environment, HARNESSES)
     assert found.upstream.key_headers == {"x-api-key": "k"}
-    [found] = read_contenders(codex, environment)
+    [found] = read_contenders(codex, environment, HARNESSES)
     assert found.upstream.key_headers == {"Authorization": "Bearer k"}
     with pytest.raises(ValueError, match="MADE_UP_KEY is not set, which claude-code needs"):
-        read_contenders(claude, {})
+        read_contenders(claude, {}, HARNESSES)
     codex.write_text(claude.read_text().replace("claude-code", "another"))
-    with pytest.raises(ValueError, match="no harness is called another"):
-        read_contenders(codex, environment)
+    with pytest.raises(ValueError, match="another is not a harness of this comparison"):
+        read_contenders(codex, environment, HARNESSES)
 
 
 @pytest.mark.parametrize("wrong", ["a folder that is there", "no key"])

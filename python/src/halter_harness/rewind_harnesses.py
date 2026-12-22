@@ -273,10 +273,12 @@ def says(printed: str, change: Change, changed: Sequence[str]) -> bool:
 
 
 def _holds(printed: str, path: str) -> bool:
-    shown = path.replace("\n", "\\n")
-    folders = "|".join(re.escape(f"{folder}/") for folder in PurePath(shown).parents)
+    # A harness escapes a newline in a name in one of these ways.
+    shown = re.escape(path).replace("\\\n", r"\\(?:n|x0a)")
+    folders = "|".join(re.escape(f"{folder}/") for folder in PurePath(path).parents)
     # A name inside a longer one is another path, and `folder/file` says nothing of its folder.
-    return bool(re.search(rf"(?<![\w-])({re.escape(shown)}(?![\w-])|({folders})(?!\S))", printed))
+    whole = rf"(?<![\w-])({shown}(?![\w-]|\.\w)|({folders})(?!\S))"
+    return bool(re.search(whole, printed))
 
 
 def table(episodes: Sequence[Episode]) -> str:
@@ -332,7 +334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="halter-rewind-harnesses",
         description="Rewind a session of each harness and say what became of its changes.",
     )
-    return run_rounds(parser, argv, rewind_points(), run_episode, table, seconds=1800)
+    return run_rounds(parser, argv, rewind_points(), run_episode, table, 1800, REWINDS)
 
 
 if __name__ == "__main__":

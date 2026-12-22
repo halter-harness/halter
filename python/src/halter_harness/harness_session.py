@@ -7,7 +7,7 @@ import os
 import signal
 import subprocess
 import tomllib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,15 +112,17 @@ class Session:
         return status, printed.read_text(encoding="utf-8", errors="replace")
 
 
-def read_contenders(settings: Path, environment: dict[str, str]) -> list[Contender]:
+def read_contenders(
+    settings: Path, environment: Mapping[str, str], known: Collection[str]
+) -> list[Contender]:
     """The harnesses that `settings` names, with each model's key taken from `environment`.
 
-    Raises ValueError when a harness is not one of the known ones, or its key is not set.
+    Raises ValueError when a harness is not one of the `known` ones, or its key is not set.
     """
     contenders: list[Contender] = []
     for name, named in tomllib.loads(settings.read_text(encoding="utf-8"))["harness"].items():
-        if name not in HARNESSES:
-            raise ValueError(f"no harness is called {name}")
+        if name not in known:
+            raise ValueError(f"{name} is not a harness of this comparison")
         key = environment.get(named["key_env"])
         if not key:
             raise ValueError(f"{named['key_env']} is not set, which {name} needs")
