@@ -2,9 +2,9 @@
 
 It runs the commands it is asked for with no sandbox, and a rewind puts back a fixed list of paths
 from a copy of the workspace. `behaviour.json` beside it holds that list, the receipt each rewind
-leaves, a file it `litters` the workspace with, and a `fault`: `never-dies` lives through a kill's request by not sending it,
-`second-fails` ends every session but the first at once, `call-fails` ends one command badly,
-`snapshot-fails` says so of one,
+leaves, a file it `litters` the workspace with, and a `fault`: `never-dies` lives through a kill by
+not sending the request that brings it, `second-fails` ends every session but the first at once,
+`call-fails` ends one command badly, `snapshot-fails` says that one could not be taken,
 `undo-forgets` puts nothing back the second time and `then-forgets` nothing the third time.
 """
 
