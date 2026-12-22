@@ -291,9 +291,15 @@ impl OnTerminal {
     /// Presses `keys` until `done` holds, since the bar about a cut-off prompt drops the keys
     /// pressed in its first moment. Fails after 3 seconds.
     fn press_until(&mut self, keys: &str, done: impl Fn() -> bool) {
-        for _ in 0..60 {
+        self.press_every(50, keys, done);
+    }
+
+    /// Presses `keys` each time the screen has been still for `quiet` milliseconds, until `done`
+    /// holds. Fails after 3 seconds.
+    fn press_every(&mut self, quiet: u16, keys: &str, done: impl Fn() -> bool) {
+        for _ in 0..3000 / quiet {
             self.press(keys);
-            while self.written.read_within(50) {}
+            while self.written.read_within(quiet) {}
             if done() {
                 return;
             }
@@ -1201,8 +1207,8 @@ fn a_prompt_is_rewound_with_its_file_from_the_screen() {
     halter
         .written
         .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
-    // The page takes the key once the preview has been in sight a moment.
-    halter.press_until("\r", || scratch.record().contains("rewind_started"));
+    // The page takes the key once the preview has been in sight half a second with no early press.
+    halter.press_every(550, "\r", || scratch.record().contains("rewind_started"));
     halter.written.wait_until("the rewind's end", || {
         scratch.record().contains("\"rewound\"")
     });

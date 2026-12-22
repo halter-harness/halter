@@ -41,8 +41,8 @@ pub(crate) struct RewindPage {
 /// What a rewind to the chosen place would do, as far as it is known.
 #[derive(Debug, Clone, PartialEq)]
 struct Preview {
-    /// Whether what changed while a command was cut off is put back as well.
-    include_interrupted: bool,
+    /// The rewind that was last asked about, or that is being done.
+    to: RewindTo,
     known: Known,
     /// Since when the answer has been in sight.
     shown_at: Option<Timestamp>,
@@ -71,10 +71,14 @@ impl RewindPage {
     }
 
     /// Whether a key pressed at `now` counts. What a rewind would do has to be in sight a moment
-    /// before a key can start it, so a second press of the key that asked for it can't.
-    pub(crate) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
-        match &self.preview {
-            Some(preview) if starts_a_rewind(code) => settled(preview.shown_at, now),
+    /// before a key can start it, so a second press of the key that asked for it can't. One that
+    /// comes too early starts the wait again, so a key that is held down never counts.
+    pub(crate) fn takes_key_at(&mut self, code: KeyCode, now: Timestamp) -> bool {
+        match &mut self.preview {
+            Some(preview) if starts_a_rewind(code) && !settled(preview.shown_at, now) => {
+                preview.shown_at = None;
+                false
+            }
             Some(_) | None => true,
         }
     }
@@ -109,7 +113,7 @@ impl RewindPage {
                 return Asked::Nothing;
             }
             KeyCode::Char('i' | 'I') if preview.offers_the_cut_off() => {
-                return self.ask(!preview.include_interrupted);
+                return self.ask(!preview.to.include_interrupted);
             }
             KeyCode::Enter => preview.on_return(),
             KeyCode::Char('c' | 'C') => preview
@@ -121,13 +125,9 @@ impl RewindPage {
         let Some(kind) = kind else {
             return Asked::Nothing;
         };
-        let to = RewindTo {
-            target: self.menu.chosen().line,
-            kind,
-            include_interrupted: preview.include_interrupted,
-        };
+        let to = RewindTo { kind, ..preview.to };
         self.preview = Some(Preview {
-            include_interrupted: preview.include_interrupted,
+            to,
             known: Known::Underway,
             shown_at: None,
         });
@@ -147,36 +147,37 @@ impl RewindPage {
 
     /// Asks for the preview of the chosen place.
     fn ask(&mut self, include_interrupted: bool) -> Asked {
-        self.preview = Some(Preview {
-            include_interrupted,
-            known: Known::Awaited,
-            shown_at: None,
-        });
-        Asked::Preview(RewindTo {
+        let to = RewindTo {
             target: self.menu.chosen().line,
             kind: RewindKind::FilesAndConversation,
             include_interrupted,
-        })
+        };
+        self.preview = Some(Preview {
+            to,
+            known: Known::Awaited,
+            shown_at: None,
+        });
+        Asked::Preview(to)
     }
 
-    /// Takes the session's answer about the rewind `to`. One that is no longer asked for, since
-    /// the user went on to another, is dropped.
+    /// Takes the session's answer about the rewind `to`. One that is no longer waited for, since
+    /// the user went on to another or chose this one, is dropped.
     pub(crate) fn would(&mut self, to: RewindTo, receipt: Box<Receipt>) {
-        self.answered(to, Known::Would(receipt));
+        if let Some(preview) = &mut self.preview
+            && preview.to == to
+            && preview.known == Known::Awaited
+        {
+            preview.known = Known::Would(receipt);
+        }
     }
 
     /// Takes why the rewind `to` can't be done, whether it was asked about or underway.
     pub(crate) fn cannot(&mut self, to: RewindTo, why: RewindRefused) {
-        self.answered(to, Known::Cannot(why));
-    }
-
-    fn answered(&mut self, to: RewindTo, known: Known) {
         if let Some(preview) = &mut self.preview
-            && to.target == self.menu.chosen().line
-            && to.include_interrupted == preview.include_interrupted
+            && preview.to == to
+            && matches!(preview.known, Known::Awaited | Known::Underway)
         {
-            preview.known = known;
-            preview.shown_at = None;
+            preview.known = Known::Cannot(why);
         }
     }
 
@@ -261,7 +262,7 @@ impl RewindPage {
         }
         let mut lines = Vec::new();
         if preview.offers_the_cut_off() {
-            lines.push(if preview.include_interrupted {
+            lines.push(if preview.to.include_interrupted {
                 "i leave alone what a cut-off command changed".to_owned()
             } else {
                 "i put back what a cut-off command changed too".to_owned()
@@ -307,12 +308,14 @@ impl Preview {
         }
     }
 
-    /// Whether there are files that changed while a command was cut off to choose about.
+    /// Whether there are files that changed while a command was cut off to choose about, or may
+    /// be among those the receipt only counts.
     fn offers_the_cut_off(&self) -> bool {
         let Known::Would(receipt) = &self.known else {
             return false;
         };
-        self.include_interrupted
+        self.to.include_interrupted
+            || receipt.more_left_alone > 0
             || receipt
                 .left_alone
                 .iter()
@@ -387,6 +390,35 @@ mod tests {
 
         page.would(second, Box::default());
         assert!(said(&page).starts_with("No file to put back."));
+    }
+
+    #[test]
+    fn an_answer_that_comes_twice_gives_a_rewind_underway_no_keys() {
+        let mut page = page();
+        let to = asked(&mut page);
+        page.would(to, Box::default());
+        assert_eq!(page.take_key(KeyCode::Enter), Asked::Rewind(to));
+        page.would(to, Box::default());
+        assert_eq!(said(&page), "Rewinding …");
+        assert_eq!(page.take_key(KeyCode::Enter), Asked::Nothing);
+    }
+
+    #[test]
+    fn files_the_receipt_only_counts_may_be_a_cut_off_commands_too() {
+        let mut page = page();
+        let to = asked(&mut page);
+        let receipt = Receipt {
+            more_left_alone: 1,
+            ..Receipt::default()
+        };
+        page.would(to, Box::new(receipt));
+        assert_eq!(
+            page.take_key(KeyCode::Char('i')),
+            Asked::Preview(RewindTo {
+                include_interrupted: true,
+                ..to
+            })
+        );
     }
 
     #[test]

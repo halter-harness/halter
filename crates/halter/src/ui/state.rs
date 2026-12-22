@@ -27,11 +27,12 @@ use ratatui::crossterm::event::{
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
+use crate::rewind::cannot_be_undone;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
-use crate::ui::gate_question::{Asking, GateQuestion};
+use crate::ui::gate_question::{Asking, GateQuestion, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::rewind_menu::RewindMenu;
@@ -140,6 +141,10 @@ pub(crate) struct ConversationView {
 
 /// Rows one turn of the mouse wheel scrolls.
 const WHEEL_ROWS: usize = 3;
+
+/// What a rewind that changed files says when no snapshot could be taken after it.
+const NO_UNDO: &str = "No checkpoint could be taken after the rewind, so what it did to the files \
+                       can't be undone.";
 
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
@@ -288,6 +293,10 @@ pub(crate) struct State {
     /// Whether Esc was pressed once with nothing running or typed, so a second press shows the
     /// places to rewind to.
     pub(crate) rewind_armed: bool,
+    /// The rewind the user chose, until the session has done it or said why it can't.
+    rewinding: Option<RewindTo>,
+    /// The wait before the send key counts after a rewind.
+    pub(crate) after_rewind: Option<AfterRewind>,
     /// Messages sent while Halter works that it has not read yet, oldest first.
     pub(crate) waiting: Vec<Waiting>,
     /// What the last key asked of the screen itself, until the screen has done it.
@@ -409,6 +418,14 @@ struct RunningEdit {
     after_sha256: Option<String>,
 }
 
+/// A rewind that was just done. Its page closes by itself and the writing area may hold the prompt
+/// that was taken back, so a send key meant for the page would send it.
+#[derive(Debug, Default)]
+pub(crate) struct AfterRewind {
+    /// Since when the writing area has been in sight again.
+    pub(crate) shown_at: Option<Timestamp>,
+}
+
 impl State {
     /// A state with an empty conversation and an empty writing area.
     pub(crate) fn new() -> State {
@@ -429,6 +446,8 @@ impl State {
             waiting: Vec::new(),
             screen_action: None,
             rewind_armed: false,
+            rewinding: None,
+            after_rewind: None,
             note: None,
             storing: None,
             scrolled_to: None,
@@ -502,12 +521,20 @@ impl State {
                     page.would(to, receipt);
                 }
             }
-            Event::RewindRefused { to, why } => match &mut self.page {
-                Some(Page::Rewind(page)) => page.cannot(to, why),
-                Some(Page::Keys | Page::Status) | None => {
-                    self.note = Some(format!("not rewound: {why}"));
+            Event::RewindRefused { to, why } => {
+                let chosen = self
+                    .rewinding
+                    .take_if(|rewinding| *rewinding == to)
+                    .is_some();
+                match &mut self.page {
+                    Some(Page::Rewind(page)) => page.cannot(to, why),
+                    Some(Page::Keys | Page::Status) | None if chosen => {
+                        self.note = Some(format!("not rewound: {why}"));
+                    }
+                    // What it would do was asked, and the user has left the page since.
+                    Some(Page::Keys | Page::Status) | None => {}
                 }
-            },
+            }
         }
     }
 
@@ -581,7 +608,7 @@ impl State {
         let last_item = self
             .items
             .iter()
-            .rfind(|item| !matches!(item, Item::Rewound { .. }));
+            .rfind(|item| !matches!(item, Item::Rewound { .. } | Item::Notice { .. }));
         let doing = match (question, last_item, self.activity) {
             (Some(question), _, _) => Some(Doing::Question(question.command.clone())),
             (
@@ -648,8 +675,10 @@ impl State {
     }
 
     fn take_line(&mut self, line: Line) {
-        if let (Entry::Rewound { .. }, Some(Page::Rewind(_))) = (&line.entry, &self.page) {
+        if let Entry::Rewound { .. } = line.entry {
             self.page = None;
+            self.rewinding = None;
+            self.after_rewind = Some(AfterRewind::default());
         }
         // Taken out so that the state can change while the line before is read.
         let mut lines = std::mem::take(&mut self.lines);
@@ -813,12 +842,12 @@ impl State {
                 target,
                 kind,
                 receipt,
+                workspace_after,
                 ..
-            } => self.items.push(Item::Rewound {
-                place: rewind_receipt::place(record, *target),
-                kind: *kind,
-                receipt: receipt.clone(),
-            }),
+            } => {
+                let place = rewind_receipt::place(record, *target);
+                self.rewound(place, *kind, receipt, workspace_after.as_deref());
+            }
             Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
         }
     }
@@ -847,6 +876,19 @@ impl State {
     }
 
     /// Adds a line of Halter's own to the conversation.
+    /// Shows what a rewind to `place` did, and warns when it changed files and there is no
+    /// snapshot `after` it.
+    fn rewound(&mut self, place: String, kind: RewindKind, receipt: &Receipt, after: Option<&str>) {
+        self.items.push(Item::Rewound {
+            place,
+            kind,
+            receipt: Box::new(receipt.clone()),
+        });
+        if cannot_be_undone(receipt, after) {
+            self.notice(NO_UNDO.to_owned());
+        }
+    }
+
     fn notice(&mut self, text: String) {
         self.items.push(Item::Notice { text });
     }
@@ -1080,6 +1122,10 @@ impl State {
             self.note = Some("a rewind waits until Halter has stopped".to_owned());
             return;
         }
+        if self.rewinding.is_some() {
+            self.note = Some("a rewind is still running".to_owned());
+            return;
+        }
         match rewind_targets(&self.lines) {
             Err(why) => self.note = Some(why.to_string()),
             Ok(targets) => match RewindMenu::new(&targets, &self.lines) {
@@ -1115,6 +1161,7 @@ impl State {
                 if self.cut_off.take().is_some() {
                     self.activity = Activity::Idle;
                 }
+                self.rewinding = Some(to);
                 Some(Action::Rewind(to))
             }
         }
@@ -1250,16 +1297,29 @@ impl State {
 
     /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
     /// every key is dropped, so a key meant for the text being written can't answer it. The keys
-    /// that settle a cut-off prompt wait the same way.
+    /// that settle a cut-off prompt wait the same way, and so does the send key after a rewind.
     pub(crate) fn take_key_at(&mut self, key: KeyEvent, now: Timestamp) -> Option<Action> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let ends = !control && matches!(key.code, KeyCode::Char('s' | 'S'));
         let rewinds = !control && matches!(key.code, KeyCode::Char('r' | 'R'));
-        if let (None, Some(Page::Rewind(page))) = (&self.question, &self.page)
+        if let (None, Some(Page::Rewind(page))) = (&self.question, &mut self.page)
             && !control
             && !page.takes_key_at(key.code, now)
         {
             return None;
+        }
+        if let (None, None, None, Some(after)) = (
+            &self.question,
+            &self.page,
+            &self.cut_off,
+            &mut self.after_rewind,
+        ) {
+            if key.code == KeyCode::Enter && !settled(after.shown_at, now) {
+                // A key that is held down never settles.
+                after.shown_at = None;
+                return None;
+            }
+            self.after_rewind = None;
         }
         let early = match (&self.question, &self.cut_off) {
             (Some(question), _) => !question.takes_keys_at(now),
@@ -4485,25 +4545,76 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_starts_a_rewind_counts_once_the_preview_has_been_seen_a_moment() {
-        let time = |text: &str| -> Timestamp { text.parse().expect("a time") };
+    fn a_held_send_key_never_starts_a_rewind_and_never_sends_what_one_gave_back() {
+        let start: Timestamp = "2027-01-10T12:00:00Z".parse().expect("a time");
+        let after = |milliseconds| start + jiff::SignedDuration::from_millis(milliseconds);
         let mut state = choosing();
-        let now = time("2027-01-10T12:00:00Z");
-        assert!(state.take_key_at(enter(), now).is_some());
+        assert!(state.take_key_at(enter(), start).is_some());
         state.take_event(would(Receipt::default()));
-        assert_eq!(state.take_key_at(enter(), now), None);
-        let Some(Page::Rewind(page)) = &mut state.page else {
-            panic!("the page is open");
+        let seen = |state: &mut State, at| match (&mut state.page, &mut state.after_rewind) {
+            (Some(Page::Rewind(page)), _) => page.drawn_at(at),
+            (_, Some(after)) => _ = after.shown_at.get_or_insert(at),
+            _ => panic!("nothing waits"),
         };
-        page.drawn_at(now);
-        assert_eq!(state.take_key_at(enter(), now), None);
-
-        let later = time("2027-01-10T12:00:05Z");
-
+        for at in [0, 400, 800, 1200] {
+            seen(&mut state, after(at));
+            assert_eq!(state.take_key_at(enter(), after(at + 399)), None, "{at}");
+        }
+        seen(&mut state, after(2000));
         assert_eq!(
-            state.take_key_at(enter(), later),
+            state.take_key_at(enter(), after(2500)),
             Some(Action::Rewind(TO_PROMPT_2))
         );
+
+        for line in rewound_lines(20).split_off(18) {
+            state.take_event(Event::Recorded(line));
+        }
+        let given_back = written(&state);
+        assert_eq!(given_back, "also handle leap years");
+        assert_eq!(state.take_key_at(enter(), after(2600)), None);
+        for at in [3000, 3400, 3800] {
+            seen(&mut state, after(at));
+            assert_eq!(state.take_key_at(enter(), after(at + 399)), None, "{at}");
+        }
+        seen(&mut state, after(5000));
+        assert_eq!(
+            state.take_key_at(enter(), after(5500)),
+            Some(Action::Send(given_back))
+        );
+    }
+
+    #[test]
+    fn typing_after_a_rewind_ends_the_wait_of_the_send_key() {
+        let mut state = before_the_rewind(&[]);
+        state.take_event(Event::Recorded(rewound_line()));
+        let now: Timestamp = "2027-01-10T12:00:00Z".parse().expect("a time");
+        state.take_key_at(press(KeyCode::Char('!')), now);
+        let text = written(&state);
+        assert_eq!(state.take_key_at(enter(), now), Some(Action::Send(text)));
+    }
+
+    #[test]
+    fn a_rewind_that_cannot_be_undone_says_so_and_one_that_can_does_not() {
+        let said = |snapshot: Option<&str>| {
+            let mut line = rewound_line();
+            let Entry::Rewound {
+                workspace_after, ..
+            } = &mut line.entry
+            else {
+                panic!("the line is a rewind");
+            };
+            *workspace_after = snapshot.map(str::to_owned);
+            let mut state = before_the_rewind(&[]);
+            state.take_event(Event::Recorded(line));
+            state.items.last().cloned()
+        };
+        assert_eq!(
+            said(None),
+            Some(Item::Notice {
+                text: NO_UNDO.to_owned()
+            })
+        );
+        assert!(matches!(said(Some("a")), Some(Item::Rewound { .. })));
     }
 
     #[test]
@@ -4512,6 +4623,8 @@ mod tests {
         state.take_key(enter());
         state.take_event(would(Receipt::default()));
         assert_eq!(state.take_key(press(KeyCode::Char('i'))), None);
+        state.take_key(press(KeyCode::Esc));
+        state.take_key(enter());
         state.take_event(would(left_by_a_cut_off_command()));
 
         let with = RewindTo {
@@ -4608,11 +4721,39 @@ mod tests {
         }
         assert_eq!(state.page, None);
         assert!(matches!(state.items.last(), Some(Item::Rewound { .. })));
+    }
 
-        // With the page closed while the rewind ran, the reason is a note.
+    #[test]
+    fn a_rewind_whose_page_was_closed_says_why_it_failed_and_lets_no_other_begin() {
+        let refused = Event::RewindRefused {
+            to: TO_PROMPT_2,
+            why: RewindRefused::Files(FilesUntouched::SnapshotGone),
+        };
+        let mut state = choosing();
+        state.take_key(enter());
+        state.take_key(press(KeyCode::Esc));
+        state.take_key(press(KeyCode::Esc));
+        // Only what it would do was asked, and nobody waits for that any more.
+        state.take_event(refused.clone());
+        assert_eq!(state.note, None);
+
+        let mut state = choosing();
+        state.take_key(enter());
+        state.take_event(would(Receipt::default()));
+        state.take_key(enter());
+        state.take_key(press(KeyCode::Esc));
+        assert_eq!(state.page, None);
+        state.take_key(press(KeyCode::Esc));
+        state.take_key(press(KeyCode::Esc));
+        assert_eq!(state.page, None);
+        assert_eq!(state.note.as_deref(), Some("a rewind is still running"));
+
         state.take_event(refused);
-        let note = state.note.expect("the reason is shown");
+        let note = state.note.take().expect("the reason is shown");
         assert!(note.contains("no longer has the snapshots"), "{note}");
+        state.take_key(press(KeyCode::Esc));
+        state.take_key(press(KeyCode::Esc));
+        assert!(state.page.is_some());
     }
 
     #[test]

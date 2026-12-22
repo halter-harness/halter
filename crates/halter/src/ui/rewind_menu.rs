@@ -1,6 +1,5 @@
 //! The list of places a session can be rewound to, one of which the user picks.
 
-use halter_core::active_path::active_path;
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::RewindKind;
 use halter_core::rewind_targets::{RewindTarget, TargetPlace};
@@ -38,7 +37,8 @@ pub(crate) struct Place {
 /// What going back to a place takes back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Since {
-    /// These calls of the conversation the session is on.
+    /// These calls of the session, those on the branches it left too: a rewind of the
+    /// conversation alone leaves what they did to the files.
     Calls {
         /// How many files were edited, each time counted.
         edits: usize,
@@ -50,14 +50,14 @@ pub(crate) enum Since {
 }
 
 impl Place {
-    /// The place `target` in a session on the conversation `path`.
-    fn new(target: &RewindTarget, path: &[&RecordLine]) -> Place {
+    /// The place `target` in the session `record`.
+    fn new(target: &RewindTarget, record: &[RecordLine]) -> Place {
         let (name, about, at, since) = match &target.place {
             TargetPlace::BeforePrompt { prompt, text, sent } => (
                 format!("before prompt {prompt}"),
                 text.clone(),
                 *sent,
-                Since::calls(path, target.seq),
+                Since::calls(record, target.seq),
             ),
             TargetPlace::BeforeRewind {
                 after_prompt,
@@ -89,10 +89,11 @@ impl Place {
 }
 
 impl Since {
-    /// The calls that started after the line `target` of the conversation `path`.
-    pub(crate) fn calls(path: &[&RecordLine], target: u64) -> Since {
+    /// The calls that started after the line `target` of the session `record`.
+    fn calls(record: &[RecordLine], target: u64) -> Since {
         let started = |tool: &str| {
-            path.iter()
+            record
+                .iter()
                 .filter(|line| line.seq > target)
                 .filter(
                     |line| matches!(&line.entry, Entry::ToolCallStarted { name, .. } if name == tool),
@@ -143,10 +144,9 @@ impl RewindMenu {
     /// A menu of the `targets` of the session `record` on its first one, or none when there is
     /// none.
     pub(crate) fn new(targets: &[RewindTarget], record: &[RecordLine]) -> Option<RewindMenu> {
-        let path = active_path(record);
         let mut places: Vec<Place> = targets
             .iter()
-            .map(|target| Place::new(target, &path))
+            .map(|target| Place::new(target, record))
             .collect();
         // Stable, so each group keeps the newest first.
         places.sort_by_key(|place| place.since == Since::Rewind);
@@ -392,13 +392,14 @@ mod tests {
     #[test]
     fn what_goes_back_is_counted_from_the_place_on() {
         let record = record();
-        let path = active_path(&record);
         for (target, words) in [
             (0, "1 edit · 2 commands"),
             (u64::MAX, "no edits or commands"),
         ] {
-            assert_eq!(Since::calls(&path, target).words(), words);
+            assert_eq!(Since::calls(&record, target).words(), words);
         }
+        // Its command is on the branch that the rewind of the first 20 lines left.
+        assert_eq!(Since::calls(&record[..20], 0).words(), "1 edit · 1 command");
         let calls = |edits, commands| Since::Calls { edits, commands }.words();
         assert_eq!(calls(2, 0), "2 edits");
         assert_eq!(calls(0, 1), "1 command");

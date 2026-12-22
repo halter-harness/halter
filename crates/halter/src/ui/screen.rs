@@ -210,17 +210,26 @@ fn draw_everything(
         })
         .collect();
     state.set_copy_rows(copy_rows);
+    note_drawn(state, bar_seen_since, now);
+    draw_writing(frame, state, writing_top, writing_rows, pad, now, look);
+    let status = status_line(state, facts, width, look);
+    put(frame.buffer_mut(), area, area.height - 1, &status);
+    conversation.top()..conversation.bottom()
+}
+
+/// Notes that the conversation and what waits for a key beside it are drawn at `now`, from which
+/// their keys start to settle. The bar of a cut-off prompt was drawn since `bar_seen_since`.
+fn note_drawn(state: &mut State, bar_seen_since: Option<Timestamp>, now: Timestamp) {
     if let Some(question) = &mut state.question {
         question.shown_at.get_or_insert(now);
+    }
+    if let Some(after) = &mut state.after_rewind {
+        after.shown_at.get_or_insert(now);
     }
     if let Some(cut_off) = &mut state.cut_off {
         cut_off.shown_at = bar_seen_since;
         cut_off.drawn_at(now);
     }
-    draw_writing(frame, state, writing_top, writing_rows, pad, now, look);
-    let status = status_line(state, facts, width, look);
-    put(frame.buffer_mut(), area, area.height - 1, &status);
-    conversation.top()..conversation.bottom()
 }
 
 /// The lines above the first row of a page that is a list: its heading and an empty one.
