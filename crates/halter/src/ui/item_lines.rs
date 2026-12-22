@@ -11,9 +11,11 @@ use crate::text_log::shown;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::outline_lines;
 use crate::ui::reply_text::reply_rows;
+use crate::ui::rewind_receipt;
 use crate::ui::state::{Activity, Item, seconds_between};
 use crate::ui::step_lines::{
     Run, Unended, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
+    rewound_lines,
 };
 use crate::ui::theme::{Theme, marks};
 
@@ -148,6 +150,7 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
         Item::Edit { .. }
         | Item::NotRun { .. }
         | Item::Notice { .. }
+        | Item::Rewound { .. }
         | Item::Message { .. }
         | Item::End { .. } => None,
     }
@@ -195,6 +198,11 @@ fn item_lines(
             reason,
         } => not_run_lines(name, input, reason, width, theme),
         Item::Notice { text } => notice_lines(text, width, theme),
+        Item::Rewound {
+            place,
+            kind,
+            receipt,
+        } => rewound_lines(place, *kind, receipt, layout.view, width, theme),
         Item::Message { text } => message_lines(text, width, theme),
         Item::End {
             end,
@@ -229,6 +237,14 @@ fn outline_line(item: &Item, unended: Unended, width: usize, theme: &Theme) -> L
             outline_lines::note_line(marks::NOTICE, &format!("{name} {input}"), width, theme)
         }
         Item::Notice { text } => outline_lines::note_line(marks::NOTICE, text, width, theme),
+        Item::Rewound {
+            place,
+            kind,
+            receipt,
+        } => {
+            let summary = rewind_receipt::summary(place, *kind, receipt);
+            outline_lines::note_line(marks::REWOUND, &summary, width, theme)
+        }
         Item::Message { text } => outline_lines::note_line(marks::MESSAGE, text, width, theme),
         Item::End {
             end,
