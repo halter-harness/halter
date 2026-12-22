@@ -1214,6 +1214,26 @@ fn the_first_screen_and_status_say_what_checkpoints_cover() {
 }
 
 #[test]
+fn status_says_that_a_session_from_an_older_record_format_takes_no_checkpoints() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let ran = output(scratch.run("Say hello.", &[]));
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    scratch.make_the_record_older();
+
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("Hello.");
+    halter.press("/status\r");
+    let why = "the session's record has no place for checkpoints";
+    halter
+        .written
+        .wait_for_row(CHECKPOINTS_ROW + 4, &format!("Checkpoints: off, {why}"));
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn a_prompt_is_rewound_with_its_file_from_the_screen() {
     let command = json!({"command": "echo new > made.txt"});
     let server = ModelServer::start(vec![

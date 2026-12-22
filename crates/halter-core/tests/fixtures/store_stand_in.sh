@@ -3,7 +3,8 @@
 # checkpoint store, and keeps no copies. It runs in the store's folder, next to the workspace.
 #
 # Each snapshot adds the text of the workspace's state.txt to `seen`, and is named after its place
-# in there. A file `answers/3` is run in place of the third snapshot's answer.
+# in there. A file `answers/3` is run in place of the third snapshot's answer. With a file
+# `no_summary`, the store can't be looked at.
 
 job=$(cat)
 printf '%s\n' "$job" >> jobs
@@ -15,7 +16,11 @@ case $job in
     echo '{"answer":{"Ok":{"dropped_sessions":0,"packed":false}}}'
     ;;
 *'"job":"summary"'*)
-    echo '{"answer":{"Ok":{"files":1,"left_out":[],"unnamed":0,"bytes":5,"oldest":"2027-01-10T12:00:00Z"}}}'
+    # It holds as many files as the snapshot's number, to tell which one was asked about.
+    [ -f no_summary ] && exit 1
+    files=${job##*snapshot }
+    files=${files%%\"*}
+    echo '{"answer":{"Ok":{"files":'"$files"',"left_out":[],"unnamed":0,"bytes":5,"oldest_second":1799582400}}}'
     ;;
 *'"job":"snapshot"'*)
     cat ../workspace/state.txt >> seen

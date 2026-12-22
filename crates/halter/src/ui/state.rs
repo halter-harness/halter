@@ -307,9 +307,9 @@ pub(crate) struct State {
     pub(crate) note: Option<String>,
     /// How far a snapshot that is still storing files got, until it is done or the next step.
     pub(crate) storing: Option<SnapshotProgress>,
-    /// What the checkpoint store holds, or why the first snapshot could not be taken, once the
-    /// session has said so. The reason goes once a later snapshot worked.
-    pub(crate) store: Option<Result<Box<StoreSummary>, CheckpointFailure>>,
+    /// What the session last said the checkpoint store holds, or why its last snapshot could not
+    /// be taken.
+    pub(crate) store: Result<Option<Box<StoreSummary>>, CheckpointFailure>,
     /// The first line of the conversation shown, when the user has scrolled up, or none while
     /// the screen follows the newest line.
     pub(crate) scrolled_to: Option<usize>,
@@ -454,7 +454,7 @@ impl State {
             after_rewind: None,
             note: None,
             storing: None,
-            store: None,
+            store: Ok(None),
             scrolled_to: None,
             last_view: ConversationView::default(),
             view: View::default(),
@@ -503,14 +503,6 @@ impl State {
             self.note = None;
             self.storing = None;
         }
-        if let Event::Recorded(line) = &event
-            && let Entry::ToolCallStarted {
-                workspace_before: Some(_),
-                ..
-            } = &line.entry
-        {
-            self.store.take_if(|store| store.is_err());
-        }
         match event {
             Event::Recorded(line) => self.take_line(line),
             Event::MessageDelta { text, .. } => {
@@ -531,7 +523,7 @@ impl State {
             }
             Event::CheckpointStore(told) => {
                 self.storing = None;
-                self.store = Some(told);
+                self.store = told;
             }
             Event::RewindPreview { to, receipt } => {
                 if let Some(Page::Rewind(page)) = &mut self.page {
@@ -4605,30 +4597,6 @@ mod tests {
             state.take_key_at(enter(), after(6400)),
             Some(Action::Send(given_back))
         );
-    }
-
-    #[test]
-    fn why_the_first_snapshot_failed_is_known_until_a_later_one_works() {
-        let mut state = State::new();
-        state.take_event(session_started());
-        let failed = Err(CheckpointFailure::DiskFull);
-        state.take_event(Event::CheckpointStore(failed.clone()));
-        let mut call = |seq, snapshot: Option<&str>| {
-            let mut started =
-                crate::ui::sample::command_started(seq, "00:01.000", "call_1", "true");
-            if let Event::Recorded(line) = &mut started
-                && let Entry::ToolCallStarted {
-                    workspace_before, ..
-                } = &mut line.entry
-            {
-                *workspace_before = snapshot.map(str::to_owned);
-            }
-            state.take_event(started);
-            state.store.clone()
-        };
-
-        assert_eq!(call(1, None), Some(failed));
-        assert_eq!(call(2, Some("snapshot")), None);
     }
 
     #[test]

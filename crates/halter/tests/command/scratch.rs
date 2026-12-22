@@ -159,6 +159,15 @@ impl Scratch {
         self.halter(&args)
     }
 
+    /// Gives the record of the one session the format from before checkpoints.
+    pub(crate) fn make_the_record_older(&self) {
+        let record = self.sessions().join(self.session_id()).join("record.jsonl");
+        let written = fs::read_to_string(&record).expect("the record reads");
+        let older = written.replacen("\"schema_version\":3,", "\"schema_version\":2,", 1);
+        assert_ne!(older, written);
+        fs::write(&record, older).expect("the record is written");
+    }
+
     /// The only session's id.
     pub(crate) fn session_id(&self) -> String {
         let mut ids: Vec<String> = fs::read_dir(self.sessions())

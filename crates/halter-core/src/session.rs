@@ -161,9 +161,13 @@ pub enum Event {
     /// How far a snapshot with many files to store is, such as a project's first one. A call
     /// waits for it. When the client falls behind, some of these are dropped.
     CheckpointProgress(SnapshotProgress),
-    /// What the project's checkpoint store holds, once the first snapshot of this process is
-    /// taken and again once the store is tidied, or why that snapshot could not be taken.
-    CheckpointStore(Result<Box<StoreSummary>, CheckpointFailure>),
+    /// What the project's checkpoint store holds as the last snapshot left it, or why that one
+    /// could not be taken. None when the snapshot was taken and the store can't be looked at.
+    ///
+    /// Only a session that stays open sends it: after its first snapshot, once the store is tidied,
+    /// after a prompt or a rewind that took snapshots, and at once when snapshots stop working or
+    /// work again.
+    CheckpointStore(Result<Option<Box<StoreSummary>>, CheckpointFailure>),
     /// What a rewind would do, as `Command::PreviewRewind` asked.
     RewindPreview {
         /// The rewind.
@@ -693,7 +697,10 @@ where
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), SessionError>> + Send + 'static,
 {
-    let (events, commands, task) = spawn_task(parts, body);
+    let (events, commands, task) = spawn_task(parts, |mut session| {
+        session.checkpoints.keep_telling(&session.clock);
+        body(session)
+    });
     OpenSessionHandle {
         events,
         commands,
@@ -967,7 +974,11 @@ enum AttemptEnd {
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Takes prompts one after another until the session is closed.
     async fn serve(&mut self) -> Result<(), SessionError> {
-        while let Some(asked) = self.inbox.next_while_idle().await {
+        loop {
+            self.checkpoints.tell_newest();
+            let Some(asked) = self.inbox.next_while_idle().await else {
+                return Ok(());
+            };
             match asked {
                 WhileIdle::Prompt(text) => {
                     self.run_prompt(self.prompt + 1, text).await?;
@@ -976,7 +987,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
             }
         }
-        Ok(())
     }
 
     /// Runs the prompt with this number until something ends it, and returns why it ended.

@@ -486,12 +486,28 @@ fn a_summary_tells_the_size_of_the_store_and_the_time_of_its_oldest_snapshot() {
     let newest = project.snapshot("s2", day(5));
 
     let before = project.summary(&newest)["Ok"].take();
-    assert_eq!(before["oldest"], format!("{:.3}", day(3)));
+    assert_eq!(before["oldest_second"], day(3).as_second());
     let padding = project.store().join("objects/padding");
     fs::write(padding, [0; 1000]).expect("the store is writable");
     let after = project.summary(&newest)["Ok"].take();
     let bytes = |summary: &Value| summary["bytes"].as_u64().expect("the size is a number");
     assert_eq!(bytes(&after), bytes(&before) + 1000);
+}
+
+#[test]
+fn damage_to_another_sessions_snapshot_takes_only_the_age_from_a_summary() {
+    let project = Project::new();
+    project.write("notes", "text");
+    let damaged = project.snapshot("s1", day(3));
+    let newest = project.snapshot("s2", day(5));
+    let (folder, name) = damaged.split_at(2);
+    let damaged = project.store().join("objects").join(folder).join(name);
+    fs::remove_file(&damaged).expect("the store is writable");
+    fs::write(&damaged, "not an object").expect("the store is writable");
+
+    let summary = project.summary(&newest)["Ok"].take();
+    assert_eq!(summary["files"], 1);
+    assert_eq!(summary["oldest_second"], Value::Null);
 }
 
 #[test]

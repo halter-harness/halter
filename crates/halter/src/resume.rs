@@ -160,7 +160,8 @@ pub(crate) fn get_ready(
         environment_names: environment_names(),
         gate_environment: gate_environment(),
         os_sandbox,
-        checkpoints,
+        // As the session itself takes it, so that a screen says the same.
+        checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
         decision: None,
     };
     Ok(ReadyToResume {

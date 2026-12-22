@@ -83,7 +83,7 @@ fn checkpoints<'a>(state: &'a State, facts: &'a Facts) -> Checkpoints<'a> {
     Checkpoints {
         off: facts.checkpoints_off.as_ref(),
         storing: state.storing,
-        store: state.store.as_ref(),
+        store: &state.store,
     }
 }
 
@@ -1219,18 +1219,37 @@ mod tests {
         assert_eq!(window_percent(0.42), "42%");
     }
 
-    /// A store with one ignored folder left out.
     fn store_known() -> Event {
-        Event::CheckpointStore(Ok(Box::new(StoreSummary {
+        store_without("node_modules")
+    }
+
+    /// A store with the ignored folder `path` left out.
+    fn store_without(path: &str) -> Event {
+        Event::CheckpointStore(Ok(Some(Box::new(StoreSummary {
             files: 1_240,
             left_out: vec![LeftOut {
-                path: WorkspacePath::new("node_modules").expect("the path is inside"),
+                path: WorkspacePath::new(path).expect("the path is inside"),
                 reason: LeftOutReason::IgnoredFolder,
             }],
             unnamed: 0,
             bytes: 7 << 20,
-            oldest: at("00:00.000") - jiff::SignedDuration::from_hours(50),
-        })))
+            oldest_second: Some(
+                (at("00:00.000") - jiff::SignedDuration::from_hours(50)).as_second(),
+            ),
+        }))))
+    }
+
+    #[test]
+    fn the_start_table_names_a_folder_only_where_a_space_is_left_after_it() {
+        let row = |letters: usize| {
+            let mut state = State::new();
+            state.take_event(session_started());
+            state.take_event(store_without(&"m".repeat(letters)));
+            row_text(&drawn(&mut state, 100, 38, "00:00.000"), 11)
+        };
+        assert!(row(17).ends_with(&format!("not covered: {}/", "m".repeat(17))));
+        assert_eq!(row(17).chars().count(), TABLE_RIGHT);
+        assert!(row(18).contains("1 path not covered"), "{}", row(18));
     }
 
     #[test]

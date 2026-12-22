@@ -21,9 +21,9 @@ pub(crate) struct Checkpoints<'a> {
     pub(crate) off: Option<&'a CheckpointsOff>,
     /// How far a snapshot that is still storing files is.
     pub(crate) storing: Option<SnapshotProgress>,
-    /// What the store holds after the first snapshot, or why that one could not be taken. None
-    /// before the session has said either, and once a snapshot worked after a first that did not.
-    pub(crate) store: Option<&'a Result<Box<StoreSummary>, CheckpointFailure>>,
+    /// What the store holds after the last snapshot the session told of, or why that one could
+    /// not be taken. None before the session has said either, and when it could not look.
+    pub(crate) store: &'a Result<Option<Box<StoreSummary>>, CheckpointFailure>,
 }
 
 impl Checkpoints<'_> {
@@ -40,12 +40,12 @@ impl Checkpoints<'_> {
             );
         }
         match self.store {
-            None => ("on".to_owned(), String::new()),
-            Some(Err(failure @ CheckpointFailure::OverLimit { .. })) => {
+            Ok(None) => ("on".to_owned(), String::new()),
+            Err(failure @ CheckpointFailure::OverLimit { .. }) => {
                 ("off".to_owned(), shown(&failure.to_string()))
             }
-            Some(Err(failure)) => ("not working".to_owned(), shown(&failure.to_string())),
-            Some(Ok(store)) => (
+            Err(failure) => ("not working".to_owned(), shown(&failure.to_string())),
+            Ok(Some(store)) => (
                 format!("on · {}", counted_files(store.files)),
                 left_out_in(store, room),
             ),
@@ -55,18 +55,22 @@ impl Checkpoints<'_> {
     /// The paragraphs of /status.
     pub(crate) fn paragraphs(self, now: Timestamp) -> Vec<String> {
         let store = match (self.off, self.store) {
-            (None, Some(Ok(store))) => store,
-            (None, None) => return vec!["Checkpoints: on".to_owned()],
-            (Some(_), _) | (None, Some(Err(_))) => {
+            (None, Ok(Some(store))) => store,
+            (None, Ok(None)) => return vec!["Checkpoints: on".to_owned()],
+            (Some(_), _) | (None, Err(_)) => {
                 let (value, why) = self.row(0);
                 return vec![format!("Checkpoints: {value}, {why}")];
             }
         };
+        let oldest = store
+            .oldest_second
+            .and_then(|second| Timestamp::from_second(second).ok())
+            .map(|oldest| format!(" · oldest snapshot {}", time_ago(oldest, now)));
         let mut told = vec![format!(
-            "Checkpoints: on · {} · {} for all sessions · oldest snapshot {}",
+            "Checkpoints: on · {} · {} for all sessions{}",
             counted_files(store.files),
             size(store.bytes),
-            time_ago(store.oldest, now)
+            oldest.unwrap_or_default()
         )];
         let named: Vec<String> = store.left_out.iter().take(NAMED).map(name).collect();
         let more = count_left_out(store) - named.len() as u64;
@@ -160,7 +164,7 @@ mod tests {
     const KNOWN: Checkpoints = Checkpoints {
         off: None,
         storing: None,
-        store: None,
+        store: &Ok(None),
     };
 
     fn left_out(path: &str, reason: LeftOutReason) -> LeftOut {
@@ -176,19 +180,17 @@ mod tests {
             left_out,
             unnamed,
             bytes: 84 << 20,
-            oldest: NOW - SignedDuration::from_hours(73),
+            oldest_second: Some((NOW - SignedDuration::from_hours(73)).as_second()),
         }
     }
 
     fn row(store: Result<StoreSummary, CheckpointFailure>, room: usize) -> (String, String) {
-        let store = store.map(Box::new);
-        let store = Some(&store);
+        let store = &store.map(|store| Some(Box::new(store)));
         Checkpoints { store, ..KNOWN }.row(room)
     }
 
     fn paragraphs(store: Result<StoreSummary, CheckpointFailure>) -> Vec<String> {
-        let store = store.map(Box::new);
-        let store = Some(&store);
+        let store = &store.map(|store| Some(Box::new(store)));
         Checkpoints { store, ..KNOWN }.paragraphs(NOW)
     }
 
@@ -235,6 +237,14 @@ mod tests {
                  days ago"
             ]
         );
+        let damaged = StoreSummary {
+            oldest_second: None,
+            ..store(Vec::new(), 0)
+        };
+        assert_eq!(
+            paragraphs(Ok(damaged)),
+            ["Checkpoints: on · 12,412 files · 84 MB for all sessions"]
+        );
         let twenty = &paragraphs(Ok(store(many(20), 0)))[1];
         assert!(twenty.starts_with("Not covered: 00, 01, "), "{twenty}");
         assert!(twenty.ends_with(", 18, 19"), "{twenty}");
@@ -247,10 +257,10 @@ mod tests {
         let git = CheckpointsOff::GitTooOld {
             found: "2.30.2".to_owned(),
         };
-        let kept = Ok(Box::new(store(Vec::new(), 0)));
+        let kept = Ok(Some(Box::new(store(Vec::new(), 0))));
         let off = Checkpoints {
             off: Some(&git),
-            store: Some(&kept),
+            store: &kept,
             ..KNOWN
         };
         let why = "git 2.30.2 is too old";

@@ -4,7 +4,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::object_reader::{ObjectReader, is_object_id};
@@ -13,7 +12,6 @@ use crate::checkpoint_store::snapshot_note::LeftOut;
 use crate::checkpoint_store::store_folder::SESSION_REFERENCES;
 use crate::checkpoint_store::store_git::{StoreGit, output_of};
 use crate::checkpoints::CheckpointFailure;
-use crate::event::millisecond_time;
 
 /// What a project's checkpoint store holds, seen from one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,9 +24,9 @@ pub struct StoreSummary {
     pub unnamed: u64,
     /// The size of the whole store, with every session's snapshots, in bytes.
     pub bytes: u64,
-    /// When the oldest snapshot in the store was taken.
-    #[serde(with = "millisecond_time")]
-    pub oldest: Timestamp,
+    /// When the oldest snapshot in the store was taken, in seconds since 1970, or none when some
+    /// session's snapshots can't be read.
+    pub oldest_second: Option<i64>,
 }
 
 /// Looks at the whole store from `snapshot`. None when the store no longer has it.
@@ -52,7 +50,8 @@ pub(crate) fn summarize(
         left_out: note.left_out,
         unnamed: note.unnamed,
         bytes,
-        oldest: oldest(git)?,
+        // Damage to another session's snapshots takes nothing from what this one covers.
+        oldest_second: oldest_second(git).ok(),
     }))
 }
 
@@ -67,7 +66,7 @@ fn count_files(git: &StoreGit, snapshot: &str) -> Result<u64, CheckpointFailure>
 }
 
 /// When the first of all the snapshots that sessions still keep was taken.
-fn oldest(git: &StoreGit) -> Result<Timestamp, CheckpointFailure> {
+fn oldest_second(git: &StoreGit) -> Result<i64, CheckpointFailure> {
     let job = "finding the oldest snapshot";
     let listed = git.command().map(|mut command| {
         command
@@ -76,12 +75,10 @@ fn oldest(git: &StoreGit) -> Result<Timestamp, CheckpointFailure> {
         command
     });
     let listed = output_of(job, listed)?;
-    let first = String::from_utf8_lossy(&listed)
+    String::from_utf8_lossy(&listed)
         .lines()
         .filter_map(|line| line.split(' ').next()?.parse().ok())
-        .min();
-    first
-        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .min()
         .ok_or_else(|| failure(&format!("{job} failed: the store lists none")))
 }
 
