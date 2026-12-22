@@ -921,6 +921,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
         if let Some(step) = cut_off {
+<<<<<<< HEAD
             let choice = self.inbox.next_choice().await;
             self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
             match choice {
@@ -931,6 +932,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         self.carry_on(step).await?
                     }
                 },
+=======
+            match self.inbox.next_choice().await {
+                None => return Ok(()),
+                Some(Choice::CarryOn) => self.carry_on(step).await?,
+>>>>>>> origin/main
                 Some(Choice::CarryOnWith(text)) => self.carry_on_with(step, text).await?,
                 Some(Choice::Stop) => self.stop_at(step).await?,
             };
@@ -944,7 +950,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn carry_on_with(&mut self, step: Step, text: String) -> Result<EndReason, SessionError> {
         match step {
             Step::EndPrompt { prompt, end } => {
+<<<<<<< HEAD
                 self.end_at_last_line(prompt, end).await?;
+=======
+                self.prompt = prompt;
+                // What the client sent after the message is for the next prompt, so it stays in
+                // the inbox.
+                self.write_prompt_ended(self.end_or_checked(end)).await?;
+>>>>>>> origin/main
                 self.run_prompt(self.prompt + 1, text).await
             }
             Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
@@ -955,6 +968,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
+<<<<<<< HEAD
     /// Writes the last line of a prompt that lacks nothing else. What the client sent meanwhile
     /// is for the next prompt, so it stays in the inbox.
     async fn end_at_last_line(
@@ -966,6 +980,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         self.write_prompt_ended(self.end_or_checked(end)).await
     }
 
+=======
+>>>>>>> origin/main
     /// Takes the step a resume worked out and carries the prompt on from there.
     async fn carry_on(&mut self, step: Step) -> Result<EndReason, SessionError> {
         // The prompt's time starts again in each process.
@@ -2526,6 +2542,7 @@ impl Inbox {
             match self.arrival(command) {
                 Some(Arrival::Message(text)) => messages.push(text),
                 Some(Arrival::Cancel) => self.cancel_waiting = true,
+<<<<<<< HEAD
                 // No other question is open between steps.
                 Some(Arrival::Decide { call_id, decision }) => {
                     if let Some(question) = &mut self.open_question
@@ -2535,6 +2552,10 @@ impl Inbox {
                     }
                 }
                 None => {}
+=======
+                // No question is open between steps.
+                Some(Arrival::Decide { .. }) | None => {}
+>>>>>>> origin/main
             }
         }
         messages
