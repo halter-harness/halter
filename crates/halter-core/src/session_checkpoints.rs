@@ -6,7 +6,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
 use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::SnapshotLimits;
 use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::{CheckpointFailure, Checkpoints, CheckpointsOff};
@@ -126,6 +128,16 @@ impl CheckpointSetup {
     }
 }
 
+/// Two snapshots, compared.
+pub(crate) struct Compared {
+    /// The paths that differ.
+    pub(crate) changes: Vec<PathChange>,
+    /// The note of the earlier one.
+    pub(crate) before: SnapshotNote,
+    /// The note of the later one.
+    pub(crate) after: SnapshotNote,
+}
+
 /// The checkpoints of one session while its process runs.
 ///
 /// Dropping it stops everything it runs in the background.
@@ -183,6 +195,12 @@ impl SessionCheckpoints {
         }
     }
 
+    /// Whether the process takes checkpoints, as far as it is known. The first snapshot can still
+    /// find the workspace too large.
+    pub(crate) fn are_on(&self) -> bool {
+        self.store.is_some()
+    }
+
     /// Waits for the first snapshot, and returns why it could not be taken, the first time this
     /// is asked. When the workspace is over the store's limit, no snapshot is taken from then on.
     ///
@@ -206,6 +224,33 @@ impl SessionCheckpoints {
     /// it can still be read once no more are taken.
     pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
         self.store.as_ref().map(|store| &store.jobs)
+    }
+
+    /// What changed in the workspace between two snapshots, or none when the store no longer has
+    /// both.
+    ///
+    /// Dropping the future stops the comparison.
+    pub(crate) async fn compare(
+        &self,
+        between: SnapshotPair,
+        clock: &impl Clock,
+    ) -> Result<Option<Compared>, CheckpointFailure> {
+        let Some(CheckpointStore { jobs, .. }) = &self.store else {
+            return Ok(None);
+        };
+        let ids = [between.before.clone(), between.after.clone()];
+        let mut changes = jobs.compare(&[between], clock).await?;
+        let mut notes = jobs.notes(&ids, clock).await?;
+        let (after, before) = (notes.pop().flatten(), notes.pop().flatten());
+        Ok(changes
+            .pop()
+            .flatten()
+            .zip(before.zip(after))
+            .map(|(changes, (before, after))| Compared {
+                changes,
+                before,
+                after,
+            }))
     }
 
     /// Takes a snapshot of the workspace as it is now and returns its id, or none when the
