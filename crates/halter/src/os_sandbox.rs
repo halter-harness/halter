@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::SystemClock;
 use halter_core::policy::Policy;
+use halter_core::record::{RecordError, lock_session};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox::stand_in::remove_left_stand_ins;
@@ -87,13 +88,37 @@ pub(crate) fn clear_left_stand_ins(workspace: &Path) {
     }
 }
 
+/// Makes the session's temporary folder when it is not there. While the session's record is
+/// locked, no other Halter removes it.
+pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
+    let cannot = |problem: String| Outcome::CannotRun(format!("the os sandbox: {problem}"));
+    let temp = temp_folder(&halter_home().map_err(cannot)?, session_id);
+    private_folder(&temp)
+        .map_err(|error| cannot(format!("cannot make {}: {error}", temp.display())))
+}
+
 /// Removes the session's temporary folder, once the session no longer runs commands. A failure
 /// leaves a folder in Halter's home, which the next run of the same session uses again.
-pub(crate) fn remove_session_temp(session_id: &str) {
+pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
     if let Ok(halter_home) = halter_home() {
+        remove_temp_unless_in_use(
+            &temp_folder(&halter_home, session_id),
+            sessions_dir,
+            session_id,
+        );
+    }
+}
+
+/// Removes `temp`, the session's temporary folder, unless another Halter has opened the session
+/// since this one closed it. That one's commands need the folder.
+fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str) {
+    // Held while the folder goes, so no other Halter opens the session then. A session that
+    // never got a folder of its own has no lock, and nobody can open it.
+    let held = lock_session(sessions_dir, session_id);
+    if !matches!(held, Err(RecordError::InUse { .. })) {
         // `remove_dir_all` does not follow links, so a link a command left there is removed
         // and not what it points at.
-        let _ = fs::remove_dir_all(temp_folder(&halter_home, session_id));
+        let _ = fs::remove_dir_all(temp);
     }
 }
 
@@ -296,6 +321,31 @@ fn first_in(folders: &[&str], name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_temporary_folder_goes_unless_another_halter_has_the_session_open() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-temp-in-use-{}", std::process::id()));
+        let (sessions, temp) = (scratch.join("sessions"), scratch.join("temp"));
+        fs::create_dir_all(sessions.join("s1")).unwrap();
+        let is_kept = |session_id: &str| {
+            fs::create_dir_all(temp.join("inside")).unwrap();
+            remove_temp_unless_in_use(&temp, &sessions, session_id);
+            temp.exists()
+        };
+
+        let other = lock_session(&sessions, "s1").unwrap();
+        let while_open = is_kept("s1");
+        drop(other);
+        let once_closed = is_kept("s1");
+        let never_started = is_kept("s2");
+
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            [while_open, once_closed, never_started],
+            [true, false, false]
+        );
+    }
 
     #[test]
     fn the_cache_folder_names_the_project_and_tells_two_of_the_same_name_apart() {
