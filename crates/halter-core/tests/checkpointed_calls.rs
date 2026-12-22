@@ -920,13 +920,18 @@ const UNTIL_GONE: Duration = Duration::from_secs(3);
 /// command.
 async fn take_over(scratch: &Scratch) -> (ManualClock, Running) {
     let checkpoints = scratch.store(&CheckpointSettings::default()).await;
-    take_over_with(scratch, checkpoints).await
+    take_over_with(scratch, checkpoints, limits()).await
 }
 
-async fn take_over_with(scratch: &Scratch, checkpoints: CheckpointSetup) -> (ManualClock, Running) {
+async fn take_over_with(
+    scratch: &Scratch,
+    checkpoints: CheckpointSetup,
+    limits: Limits,
+) -> (ManualClock, Running) {
     let (stopped, setup) = stopped(scratch, None).await;
     let clock = ManualClock::new("2027-01-10T11:00:00Z".parse().unwrap());
     let setup = ResumeSetup {
+        limits,
         clock: clock.clone(),
         checkpoints,
         ..setup
@@ -1011,7 +1016,8 @@ async fn a_cut_off_command_gets_its_second_snapshot_and_a_list_of_what_changed()
         text,
         "The harness stopped while this command was running, so it may have run in part or in \
          full.\n\
-         Changed on disk between its start and now: dist/app.js (deleted), state.txt (changed).\n\
+         Changed on disk between its start and now: \"dist/app.js\" (deleted), \"state.txt\" \
+         (changed).\n\
          It started 2 hours ago, so some of these changes may be someone else's.\n\
          This list shows files only. It can't show whether a request to another machine went \
          through.\n\
@@ -1087,7 +1093,7 @@ async fn a_cut_off_call_with_no_second_snapshot_to_take_is_closed_at_once() {
         } else {
             scratch.store(&CheckpointSettings::default()).await
         };
-        let (_, running) = take_over_with(&scratch, checkpoints).await;
+        let (_, running) = take_over_with(&scratch, checkpoints, limits()).await;
 
         let (_, lines) = running.end().await;
 
@@ -1157,6 +1163,75 @@ async fn a_cancel_while_a_cut_off_call_is_closed_ends_the_prompt_with_its_result
         assert_eq!(said(&lines), expected, "{held}");
         assert_eq!(result_of(&lines, "call_1").1, held == "compare", "{held}");
     }
+}
+
+#[tokio::test]
+async fn closing_a_cut_off_call_has_ten_seconds_when_the_prompts_time_is_over() {
+    // While the snapshot the resume begins with takes too long, and while the comparison does.
+    for stuck in ["first", "compare"] {
+        let scratch = Scratch::new();
+        cut_off_during(&scratch, shell("call_1", "true"), |_| ()).await;
+        let (pipe, wait) = hold(&scratch);
+        match stuck {
+            "first" => scratch.answer(1, &wait),
+            _ => fs::write(scratch.path("store/answers/compare"), &wait).unwrap(),
+        }
+        let checkpoints = scratch.store(&CheckpointSettings::default()).await;
+        let short = Limits {
+            max_seconds: UNTIL_GONE.as_secs(),
+            ..limits()
+        };
+        let (clock, running) = take_over_with(&scratch, checkpoints, short).await;
+        within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+        // The pipe opens once the store reads it.
+        let opened = tokio::task::spawn_blocking(move || {
+            fs::OpenOptions::new().write(true).open(pipe).unwrap()
+        });
+        let open_pipe = within_3_seconds(opened).await.unwrap();
+        // The ten seconds for the first snapshot began with the wait for the command's end.
+        let left = if stuck == "first" { 7 } else { 10 };
+        within_3_seconds(clock.advance_through_sleep(Duration::from_secs(left))).await;
+
+        let (end, lines) = running.end().await;
+
+        drop(open_pipe);
+        assert_eq!(end, EndReason::TimeCap, "{stuck}");
+        let (text, _) = result_of(&lines, "call_1");
+        assert!(text.contains("Halter has no list"), "{stuck}: {text}");
+        let late = no_checkpoint(Some("call_1"), CheckpointFailure::TimedOut);
+        let expected = if stuck == "first" {
+            vec![late, finished("call_1", ToolStatus::Unknown, None)]
+        } else {
+            vec![finished("call_1", ToolStatus::Unknown, Some(2))]
+        };
+        assert_eq!(said(&lines), expected, "{stuck}");
+    }
+}
+
+#[tokio::test]
+async fn a_rewind_takes_no_second_snapshot_of_an_edit_that_was_never_made() {
+    let scratch = Scratch::new();
+    cut_off_before_the_edit(&scratch, |_| ()).await;
+    let (stopped, setup) = stopped(&scratch, None).await;
+    let to = RewindTo {
+        target: 0,
+        kind: RewindKind::Conversation,
+        include_interrupted: false,
+    };
+
+    // The clock stands still, so a wait for the call's command to end would never be over.
+    let rewound = within_3_seconds(Box::pin(rewind(stopped, setup, to))).await;
+
+    assert!(matches!(
+        rewound.unwrap().unwrap().entry,
+        Entry::Rewound { .. }
+    ));
+    let lines = halter_core::record::read_lines(&scratch.path("sessions"), SESSION).unwrap();
+    assert_eq!(
+        said(&lines).last(),
+        Some(&finished("call_1", ToolStatus::Cancelled, None))
+    );
+    assert!(!result_of(&lines, "call_1").1);
 }
 
 #[tokio::test]

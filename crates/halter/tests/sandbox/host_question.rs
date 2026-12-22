@@ -140,7 +140,7 @@ impl Drop for Scratch {
 }
 
 #[cfg(target_os = "linux")]
-fn program() -> SandboxProgram {
+pub(crate) fn program() -> SandboxProgram {
     let program = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
@@ -155,7 +155,7 @@ fn program() -> SandboxProgram {
 }
 
 #[cfg(target_os = "macos")]
-fn program() -> SandboxProgram {
+pub(crate) fn program() -> SandboxProgram {
     SandboxProgram::Seatbelt {
         entry: PathBuf::from(env!("CARGO_BIN_EXE_halter")),
     }

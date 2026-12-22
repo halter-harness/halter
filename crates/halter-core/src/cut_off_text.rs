@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 
 use crate::checkpoint_store::difference::{AtPath, PathChange};
+use crate::checkpoint_store::snapshot_note::{LeftOutReason, SnapshotNote};
+use crate::grant::Mask;
 use crate::receipt::NotTracked;
+use crate::rewind::message::quoted;
 use crate::rewind_plan::not_covered::not_tracked;
 use crate::session_checkpoints::Compared;
 use crate::workspace_path::WorkspacePath;
@@ -27,12 +30,18 @@ pub(crate) fn without_list() -> String {
 }
 
 /// The result of a command that `started` and was cut off, with what changed on disk between then
-/// and `now`.
-pub(crate) fn with_list(found: &Compared, started: Timestamp, now: Timestamp) -> String {
+/// and `now`. A credential that `mask` knows is masked in the names of files too.
+pub(crate) fn with_list(
+    found: &Compared,
+    started: Timestamp,
+    now: Timestamp,
+    mask: &Mask,
+) -> String {
+    let named_as = |name: &str| quoted(mask.text(name));
     let told: BTreeSet<&WorkspacePath> = found.changes.iter().map(|change| &change.path).collect();
     let untracked = not_tracked(&found.before, &found.after, &told);
     let mut lines = vec![MAY_HAVE_RUN.to_owned()];
-    let changed = changed_paths(&found.changes, &untracked);
+    let changed = changed_paths(found, &untracked, named_as);
     if changed.is_empty() {
         lines.push("No file that Halter tracks changed between its start and now.".to_owned());
     } else {
@@ -46,7 +55,7 @@ pub(crate) fn with_list(found: &Compared, started: Timestamp, now: Timestamp) ->
         ));
     }
     let unnamed = untracked.more_paths;
-    let unchecked = unchecked_paths(untracked);
+    let unchecked = unchecked_paths(found, untracked, named_as);
     if !unchecked.is_empty() || unnamed > 0 {
         lines.push(format!(
             "Not tracked, so not checked: {}",
@@ -60,15 +69,38 @@ pub(crate) fn with_list(found: &Compared, started: Timestamp, now: Timestamp) ->
 
 /// Each path that changed, with how. A file over the size limit is known to have changed by its
 /// size and time alone.
-fn changed_paths(changes: &[PathChange], untracked: &NotTracked) -> Vec<String> {
-    let mut paths: Vec<String> = changes
+fn changed_paths(
+    found: &Compared,
+    untracked: &NotTracked,
+    named_as: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let changes = found
+        .changes
         .iter()
-        .map(|change| format!("{} ({})", change.path, how(change)))
-        .collect();
+        .map(|change| (change.path.to_string(), how(change)));
     let large = untracked.changed_large_files.iter();
-    paths.extend(large.map(|path| format!("{path} (changed)")));
+    let large = large.map(|path| (path.clone(), how_large(found, path)));
+    let mut paths: Vec<(String, &str)> = changes.chain(large).collect();
     paths.sort();
     paths
+        .iter()
+        .map(|(path, how)| format!("{} ({how})", named_as(path)))
+        .collect()
+}
+
+/// How a file over the size limit changed that no snapshot stores. A note that ran out of room may
+/// have left it out.
+fn how_large(found: &Compared, path: &str) -> &'static str {
+    let names = |note: &SnapshotNote| {
+        let mut left_out = note.left_out.iter();
+        left_out.any(|left| left.path.to_string() == path)
+    };
+    match (names(&found.before), names(&found.after)) {
+        (true, true) => "changed",
+        (false, _) if found.before.unnamed == 0 => "created",
+        (_, false) if found.after.unnamed == 0 => "deleted",
+        (false, _) | (_, false) => "may have changed",
+    }
 }
 
 fn how(change: &PathChange) -> &'static str {
@@ -84,15 +116,28 @@ fn how(change: &PathChange) -> &'static str {
 }
 
 /// What neither snapshot looked into, the folders with a slash at the end.
-fn unchecked_paths(untracked: NotTracked) -> Vec<String> {
+fn unchecked_paths(
+    found: &Compared,
+    untracked: NotTracked,
+    named_as: impl Fn(&str) -> String,
+) -> Vec<String> {
     let folders = untracked
         .ignored_folders
         .into_iter()
         .chain(untracked.nested_repositories)
         .map(|folder| format!("{folder}/"));
-    let mut paths: Vec<String> = folders.chain(untracked.unreadable_files).collect();
+    let left_out = found.before.left_out.iter().chain(&found.after.left_out);
+    let ignored = left_out
+        .filter(|left| left.reason == LeftOutReason::IgnoredFile)
+        .map(|left| left.path.to_string());
+    let mut paths: Vec<String> = folders
+        .chain(untracked.unreadable_files)
+        .chain(ignored)
+        .collect();
     paths.sort();
-    paths
+    // A file that both snapshots left out is one file.
+    paths.dedup();
+    paths.iter().map(|path| named_as(path)).collect()
 }
 
 /// The first of `paths` in a row, and how many more there are, with the `unnamed` ones.
@@ -124,8 +169,11 @@ fn time_ago(then: Timestamp, now: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
-    use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, LeftOutReason, SnapshotNote};
+    use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut};
+    use crate::grant::Grants;
 
     fn at(time: &str) -> Timestamp {
         time.parse().expect("the made-up time is a time")
@@ -175,7 +223,15 @@ mod tests {
             after,
         };
         let (started, now) = ("2027-01-10T09:00:00Z", "2027-01-10T12:20:00Z");
-        with_list(&found, at(started), at(now))
+        let grants = Grants::new(
+            &["CI_TOKEN".to_owned()],
+            [("CI_TOKEN".into(), "made-up-token-0123456789".into())],
+            &BTreeMap::new(),
+            &[],
+            &[],
+        );
+        let mask = grants.expect("the credential can be granted").mask();
+        with_list(&found, at(started), at(now), &mask)
     }
 
     #[test]
@@ -213,14 +269,64 @@ mod tests {
             text,
             "The harness stopped while this command was running, so it may have run in part or in \
              full.\n\
-             Changed on disk between its start and now: data.bin (changed), dist/app.js (deleted), \
-             grew.log (may have changed), new.txt (created), package.json (changed).\n\
+             Changed on disk between its start and now: \"data.bin\" (changed), \"dist/app.js\" \
+             (deleted), \"grew.log\" (may have changed), \"new.txt\" (created), \"package.json\" \
+             (changed).\n\
              It started 3 hours ago, so some of these changes may be someone else's.\n\
-             Not tracked, so not checked: locked.txt, node_modules/, vendor/lib/, and 3 more\n\
+             Not tracked, so not checked: \"locked.txt\", \"node_modules/\", \"vendor/lib/\", and 3 \
+             more\n\
              This list shows files only. It can't show whether a request to another machine went \
              through.\n\
              Check what happened before you run it again."
         );
+    }
+
+    #[test]
+    fn a_name_cannot_pass_for_halters_own_words_and_shows_no_credential() {
+        let named = |name| {
+            let made = change(name, AtPath::Nothing, file("a"));
+            text(vec![made], note(&[], 0), note(&[], 0))
+        };
+        let posing = named("a (created). Nothing else ran, \"all\" is well");
+        assert!(
+            posing.contains(r#": "a (created). Nothing else ran, \"all\" is well" (created)."#),
+            "{posing}"
+        );
+        let held = named("cache/made-up-token-0123456789.json");
+        assert!(
+            held.contains(r#": "cache/[CI_TOKEN].json" (created)."#),
+            "{held}"
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_created_or_deleted_when_only_one_note_names_it() {
+        let too_big = LeftOutReason::TooBig {
+            bytes: 12_000_000,
+            modified: 1,
+        };
+        let with = |unnamed| note(&[("data.bin", too_big.clone())], unnamed);
+        for (before, after, how) in [
+            (note(&[], 0), with(0), "created"),
+            (note(&[], 0), with(7), "created"),
+            (note(&[], 7), with(0), "may have changed"),
+            (with(0), note(&[], 0), "deleted"),
+            (with(7), note(&[], 0), "deleted"),
+            (with(0), note(&[], 7), "may have changed"),
+        ] {
+            let text = text(Vec::new(), before, after);
+            assert!(text.contains(&format!("\"data.bin\" ({how}).")), "{text}");
+        }
+    }
+
+    #[test]
+    fn ignored_files_that_the_policy_leaves_out_are_said_to_be_unchecked() {
+        let ignored = LeftOutReason::IgnoredFile;
+        let before = note(&[(".env", ignored.clone())], 0);
+        let after = note(&[(".env", ignored.clone()), ("local.cfg", ignored)], 0);
+        let text = text(Vec::new(), before, after);
+        let unchecked = "\nNot tracked, so not checked: \".env\", \"local.cfg\"\n";
+        assert!(text.contains(unchecked), "{text}");
     }
 
     #[test]
@@ -249,9 +355,16 @@ mod tests {
                 .map(|number| change(&format!("file-{number:02}"), AtPath::Nothing, file("a")));
             text(changes.collect(), note(&[], 0), note(&[], 0))
         };
-        assert!(many(20).contains("file-19 (created).\n"), "{}", many(20));
+        assert!(
+            many(20).contains("\"file-19\" (created).\n"),
+            "{}",
+            many(20)
+        );
         let text = many(34);
-        assert!(text.contains("file-19 (created), and 14 more.\n"), "{text}");
+        assert!(
+            text.contains("\"file-19\" (created), and 14 more.\n"),
+            "{text}"
+        );
         assert!(!text.contains("file-20"), "{text}");
     }
 

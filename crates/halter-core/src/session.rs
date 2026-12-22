@@ -1153,20 +1153,15 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 ..
             } => {
                 if let Some(in_doubt) = in_doubt
-                    && let Some(NotLanded {
-                        call_id,
-                        workspace_before,
-                        ..
-                    }) = self.close_in_doubt(*in_doubt).await?
+                    && let Some(NotLanded { call_id, .. }) = self.close_in_doubt(*in_doubt).await?
                 {
                     let text = "the harness stopped before this edit was made, and the user then \
                                 stopped the prompt, so it was not made"
                         .to_owned();
-                    let after = self
-                        .checkpoint_late(&call_id, workspace_before.is_some())
+                    // It changed nothing, so whatever changed since its first snapshot is
+                    // someone else's, as it is when there is no second one.
+                    self.write(finished(call_id, ToolStatus::Cancelled, text))
                         .await?;
-                    let line = finished(call_id, ToolStatus::Cancelled, text);
-                    self.write(closed_late(line, after)).await?;
                 }
                 self.inbox.cancel_waiting = true;
                 self.run_calls(not_started).await?;
@@ -2371,8 +2366,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// Takes the second snapshot of a call that an earlier process left running, or none when it
     /// has no first one or this process takes no checkpoints. It waits until the call's command
-    /// is gone for certain. A failure gets its line, and a cancel while it waits or takes the
-    /// snapshot is left for the next step.
+    /// is gone for certain, and for the snapshot this process began with, until the later end of
+    /// the prompt's time and of [`SNAPSHOT_GRACE`]. A failure gets its line, and a cancel while it
+    /// waits or takes the snapshot is left for the next step.
     async fn checkpoint_late(
         &mut self,
         call_id: &str,
@@ -2382,6 +2378,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             return Ok(None);
         }
         let until_gone = LEFT_COMMAND_ENDS_WITHIN.saturating_sub(self.since(self.opened));
+        let left = self.limits.time_left(self.prompt_time());
         let Session {
             checkpoints,
             clock,
@@ -2394,12 +2391,18 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             clock.sleep(until_gone).await;
             checkpoints.first_failure().await
         };
-        let Some(first_failure) = unless_cancelled(ready, inbox, log, &*clock, *prompt).await?
-        else {
-            self.inbox.cancel_waiting = true;
-            return self
-                .snapshot_or_line(call_id, Some(Err(CheckpointFailure::Stopped)))
-                .await;
+        let ready = in_time(ready, left.max(SNAPSHOT_GRACE), &*clock);
+        let first_failure = match unless_cancelled(ready, inbox, log, &*clock, *prompt).await? {
+            Some(Some(first_failure)) => first_failure,
+            Some(None) => {
+                let late = Some(Err(CheckpointFailure::TimedOut));
+                return self.snapshot_or_line(call_id, late).await;
+            }
+            None => {
+                self.inbox.cancel_waiting = true;
+                let stopped = Some(Err(CheckpointFailure::Stopped));
+                return self.snapshot_or_line(call_id, stopped).await;
+            }
         };
         if let Some(failure) = first_failure {
             self.write(Entry::CheckpointFailed {
@@ -2416,7 +2419,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     }
 
     /// What the model reads about a command that an earlier process left running: what changed on
-    /// disk between its two snapshots, when both are there and can be compared.
+    /// disk between its two snapshots, when both are there and can be compared before the later
+    /// end of the prompt's time and of [`SNAPSHOT_GRACE`].
     async fn cut_off_result(
         &mut self,
         before: Option<String>,
@@ -2426,6 +2430,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let Some((before, after)) = before.zip(after) else {
             return Ok(cut_off_text::without_list());
         };
+        let left = self.limits.time_left(self.prompt_time());
         let Session {
             checkpoints,
             clock,
@@ -2435,14 +2440,18 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             ..
         } = self;
         let comparing = checkpoints.compare(SnapshotPair { before, after }, &*clock);
+        let comparing = in_time(comparing, left.max(SNAPSHOT_GRACE), &*clock);
         let found = unless_cancelled(comparing, inbox, log, &*clock, *prompt).await?;
         if found.is_none() {
             self.inbox.cancel_waiting = true;
         }
         // The list is a help and no more, so the result goes without one that can't be made.
         Ok(match found {
-            Some(Ok(Some(found))) => cut_off_text::with_list(&found, started, self.clock.now()),
-            Some(Ok(None) | Err(_)) | None => cut_off_text::without_list(),
+            Some(Some(Ok(Some(found)))) => {
+                let mask = self.grants.mask();
+                cut_off_text::with_list(&found, started, self.clock.now(), &mask)
+            }
+            Some(Some(Ok(None) | Err(_)) | None) | None => cut_off_text::without_list(),
         })
     }
 

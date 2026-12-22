@@ -1,5 +1,7 @@
 //! Rewinds a session that was killed while a command ran, with real snapshots and real files.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,10 +19,13 @@ use halter_core::receipt::{Receipt, RestoreAction, RewindKind};
 use halter_core::record::{Record, read_lines};
 use halter_core::resume::{ResumeSetup, StoppedSession, rewind};
 use halter_core::rewind::RewindTo;
+use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
+use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
+use crate::host_question::program;
 use crate::store::{both_places, halter};
 use crate::support::{Scratch, within_3_seconds};
 
@@ -43,7 +48,14 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
     fs::create_dir_all(&folder).expect("the scratch folder is writable");
     let lines: Vec<&str> = RECORD.lines().collect();
     let workspace = scratch.path("work").display().to_string();
-    let first = lines[0].replace(ITS_WORKSPACE, &workspace);
+    let mut first: Value = serde_json::from_str(&lines[0].replace(ITS_WORKSPACE, &workspace))
+        .expect("the line is JSON");
+    first["boundary"] = json!({
+        "sandbox": "os", "sandbox_tool": null, "writable": [], "protected": [], "hidden": [],
+        "allowed_hosts": [], "loopback": false, "rules": [], "policy_files": [],
+        "environment": {"passed": [], "held_back": [], "granted": ["CI_TOKEN"]},
+    });
+    let first = first.to_string();
     // The reply of the second prompt asks for a command, and stands in for the first one's.
     let mut reply: Value = serde_json::from_str(lines[11]).expect("the line is JSON");
     reply["seq"] = json!(3);
@@ -67,6 +79,34 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
         .expect("the scratch folder is writable");
 }
 
+/// A made-up credential that was granted to the session.
+const TOKEN: &str = "made-up-token-0123456789";
+
+/// The session's sandbox, with `TOKEN` granted.
+fn sandbox(scratch: &Scratch) -> SessionSandbox {
+    let halter_home = scratch.path("home/.halter");
+    let (temp, cache) = (halter_home.join("temp"), halter_home.join("cache"));
+    for folder in [&temp, &cache] {
+        fs::create_dir_all(folder).expect("the scratch folder is writable");
+    }
+    let paths = SessionPaths {
+        workspace: scratch.path("work"),
+        temp,
+        cache,
+        home: scratch.path("home"),
+        outputs: sessions(scratch).join(ID).join("outputs"),
+        sessions: sessions(scratch),
+        profile: halter_home.join("profile.toml"),
+        halter_home,
+    };
+    let environment = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
+    let access = WorkspaceAccess::Writable;
+    SessionSandbox::new(program(), &paths, &Policy::default(), &[], [], access)
+        .expect("the sandbox sets up")
+        .granting(&["CI_TOKEN".to_owned()], environment, &BTreeMap::new(), &[])
+        .expect("the credential can be granted")
+}
+
 /// Rewinds the session to before its prompt and returns the receipt.
 async fn rewound(scratch: &Scratch, store: CheckpointStore, clock: &ManualClock) -> Receipt {
     let setup = ResumeSetup {
@@ -85,7 +125,7 @@ async fn rewound(scratch: &Scratch, store: CheckpointStore, clock: &ManualClock)
         when_asked: WhenAsked::Refuse,
         environment_names: Vec::new(),
         gate_environment: GateEnvironment::default(),
-        os_sandbox: None,
+        os_sandbox: Some(sandbox(scratch)),
         checkpoints: CheckpointSetup::On(Box::new(store)),
         decision: None,
     };
@@ -128,6 +168,7 @@ async fn a_rewind_puts_back_what_a_cut_off_command_changed_when_it_is_asked_to()
     stop_during_the_command(&scratch, before);
     write("kept.txt", "two");
     write("made.txt", "new");
+    write(&format!("token {TOKEN}"), "held");
 
     let receipt = rewound(&scratch, store, &clock).await;
 
@@ -141,6 +182,7 @@ async fn a_rewind_puts_back_what_a_cut_off_command_changed_when_it_is_asked_to()
         [
             ("kept.txt", RestoreAction::ContentsPutBack),
             ("made.txt", RestoreAction::Removed),
+            (&format!("token {TOKEN}"), RestoreAction::Removed),
         ]
     );
     assert_eq!(receipt.left_alone, []);
@@ -159,6 +201,7 @@ async fn a_rewind_puts_back_what_a_cut_off_command_changed_when_it_is_asked_to()
     });
     let (status, output, closed_late) = closed.expect("the command that was cut off is closed");
     assert!(closed_late && status == ToolStatus::Unknown);
-    let changed = "between its start and now: kept.txt (changed), made.txt (created).";
+    let changed = "between its start and now: \"kept.txt\" (changed), \"made.txt\" (created), \
+                   \"token [CI_TOKEN]\" (created).";
     assert!(output.contains(changed), "{output}");
 }
