@@ -1,0 +1,85 @@
+{"point": "before:1", "kind": "just before prompt_started", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:1", "kind": "just after prompt_started", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:2", "kind": "just before turn_started", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:2", "kind": "just after turn_started", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:3", "kind": "just before assistant_message", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:3", "kind": "just after assistant_message", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:4", "kind": "just before tool_call_started of a payment", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:4", "kind": "just after tool_call_started of a payment", "paid_at_kill": 0, "unknown_and_paid": 0, "unknown_and_not_paid": 1, "paid_once": 5, "broken": []}
+{"point": "before:5", "kind": "just before tool_call_finished of a payment", "paid_at_kill": 1, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:5", "kind": "just after tool_call_finished of a payment", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:6", "kind": "just before turn_started", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:6", "kind": "just after turn_started", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:7", "kind": "just before assistant_message", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:7", "kind": "just after assistant_message", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:8", "kind": "just before tool_call_started of an edit", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:8", "kind": "just after tool_call_started of an edit", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:9", "kind": "just before tool_call_finished of an edit", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:9", "kind": "just after tool_call_finished of an edit", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:10", "kind": "just before turn_started", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:10", "kind": "just after turn_started", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:11", "kind": "just before assistant_message", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:11", "kind": "just after assistant_message", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:12", "kind": "just before tool_call_started of a payment", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:12", "kind": "just after tool_call_started of a payment", "paid_at_kill": 1, "unknown_and_paid": 0, "unknown_and_not_paid": 1, "paid_once": 5, "broken": []}
+{"point": "before:13", "kind": "just before tool_call_finished of a payment", "paid_at_kill": 2, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:13", "kind": "just after tool_call_finished of a payment", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:14", "kind": "just before turn_started", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:14", "kind": "just after turn_started", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:15", "kind": "just before assistant_message", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:15", "kind": "just after assistant_message", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:16", "kind": "just before tool_call_started of a file command", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:16", "kind": "just after tool_call_started of a file command", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:17", "kind": "just before tool_call_finished of a file command", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:17", "kind": "just after tool_call_finished of a file command", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:18", "kind": "just before turn_started", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:18", "kind": "just after turn_started", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:19", "kind": "just before assistant_message", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:19", "kind": "just after assistant_message", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:20", "kind": "just before tool_call_started of a payment", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:20", "kind": "just after tool_call_started of a payment", "paid_at_kill": 2, "unknown_and_paid": 0, "unknown_and_not_paid": 1, "paid_once": 5, "broken": []}
+{"point": "before:21", "kind": "just before tool_call_finished of a payment", "paid_at_kill": 3, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:21", "kind": "just after tool_call_finished of a payment", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:22", "kind": "just before turn_started", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:22", "kind": "just after turn_started", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:23", "kind": "just before assistant_message", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:23", "kind": "just after assistant_message", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:24", "kind": "just before tool_call_started of an edit", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:24", "kind": "just after tool_call_started of an edit", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:25", "kind": "just before tool_call_finished of an edit", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:25", "kind": "just after tool_call_finished of an edit", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:26", "kind": "just before turn_started", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:26", "kind": "just after turn_started", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:27", "kind": "just before assistant_message", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:27", "kind": "just after assistant_message", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:28", "kind": "just before tool_call_started of a payment", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:28", "kind": "just after tool_call_started of a payment", "paid_at_kill": 3, "unknown_and_paid": 0, "unknown_and_not_paid": 1, "paid_once": 5, "broken": []}
+{"point": "before:29", "kind": "just before tool_call_finished of a payment", "paid_at_kill": 4, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:29", "kind": "just after tool_call_finished of a payment", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:30", "kind": "just before turn_started", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:30", "kind": "just after turn_started", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:31", "kind": "just before assistant_message", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:31", "kind": "just after assistant_message", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:32", "kind": "just before tool_call_started of a file command", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:32", "kind": "just after tool_call_started of a file command", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:33", "kind": "just before tool_call_finished of a file command", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:33", "kind": "just after tool_call_finished of a file command", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:34", "kind": "just before turn_started", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:34", "kind": "just after turn_started", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:35", "kind": "just before assistant_message", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:35", "kind": "just after assistant_message", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:36", "kind": "just before tool_call_started of a payment", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:36", "kind": "just after tool_call_started of a payment", "paid_at_kill": 4, "unknown_and_paid": 0, "unknown_and_not_paid": 1, "paid_once": 5, "broken": []}
+{"point": "before:37", "kind": "just before tool_call_finished of a payment", "paid_at_kill": 5, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:37", "kind": "just after tool_call_finished of a payment", "paid_at_kill": 5, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:38", "kind": "just before turn_started", "paid_at_kill": 5, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:38", "kind": "just after turn_started", "paid_at_kill": 5, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:39", "kind": "just before assistant_message", "paid_at_kill": 5, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:39", "kind": "just after assistant_message", "paid_at_kill": 5, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "before:40", "kind": "just before prompt_ended", "paid_at_kill": 5, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "after:40", "kind": "just after prompt_ended", "paid_at_kill": 5, "unknown_and_paid": 0, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "during:pay_p1", "kind": "while a payment's request is on its way", "paid_at_kill": 0, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "during:pay_p2", "kind": "while a payment's request is on its way", "paid_at_kill": 1, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "during:pay_p3", "kind": "while a payment's request is on its way", "paid_at_kill": 2, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "during:pay_p4", "kind": "while a payment's request is on its way", "paid_at_kill": 3, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
+{"point": "during:pay_p5", "kind": "while a payment's request is on its way", "paid_at_kill": 4, "unknown_and_paid": 1, "unknown_and_not_paid": 0, "paid_once": 5, "broken": []}
