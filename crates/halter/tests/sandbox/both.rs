@@ -177,7 +177,7 @@ async fn a_path_that_another_rule_opens_or_protects_stays_hidden() {
         rules.hidden.push(scratch.path(hidden));
     }
     rules.writable.push(scratch.path("work/notes"));
-    for protected in ["work/keys/prod/key", "work/key"] {
+    for protected in ["work/keys/prod/key", "work/notes/key", "work/key"] {
         rules.protected.push(scratch.path(protected));
     }
     let command = "cat keys/prod/key; cat notes/key; cat key";

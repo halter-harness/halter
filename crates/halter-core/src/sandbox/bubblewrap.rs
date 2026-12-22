@@ -279,7 +279,7 @@ impl Bubblewrap {
             .hidden
             .iter()
             .flat_map(|path| path.ancestors().skip(1))
-            .filter(|folder| is_open_for_writing(rules, folder))
+            .filter(|folder| can_have_changed(rules, folder))
             .map(Path::to_owned);
         let mut folders: Vec<PathBuf> = writable
             .chain([rules.workspace.clone()])
@@ -322,7 +322,7 @@ impl Bubblewrap {
             let in_reach = path
                 .ancestors()
                 .skip(1)
-                .any(|folder| is_open_for_writing(&self.rules, folder));
+                .any(|folder| can_have_changed(&self.rules, folder));
             if !is_missing(&error) && in_reach {
                 return Err(format!(
                     "the hidden path {} cannot be looked at: {error}. A command may have closed a \
@@ -518,12 +518,15 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
 }
 
 /// Whether commands see nothing at `path`, because the deepest folder around it that a rule names
-/// is a hidden one that exists.
+/// is a hidden one that exists. A folder that is hidden and writable is hidden.
 fn is_hidden(rules: &FileRules, path: &Path) -> bool {
     let depth = |rule: &Path| path.starts_with(rule).then(|| rule.components().count());
     let hidden = rules.hidden.iter().filter(|hidden| hidden.exists());
     let shown = rules.all_writable().filter_map(depth).max();
-    hidden.filter_map(|path| depth(path)).max() > shown
+    hidden
+        .filter_map(|path| depth(path))
+        .max()
+        .is_some_and(|hidden| Some(hidden) >= shown)
 }
 
 /// The pins on the folders between `path` and the writable folder it lies in, if it lies in one.
@@ -544,6 +547,12 @@ fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
         })
         .map(|folder| Mount::Pinned(folder.to_owned()))
         .collect()
+}
+
+/// Whether a command of this session or another one can have changed `folder`. Another session
+/// may write a workspace that is read-only in this one.
+fn can_have_changed(rules: &FileRules, folder: &Path) -> bool {
+    folder.starts_with(&rules.workspace) || is_open_for_writing(rules, folder)
 }
 
 /// Whether commands may write in `folder`. The deepest rule above it decides, as the order of

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::sandbox::bubblewrap::Bubblewrap;
-use halter_core::sandbox::file_rules::FileRules;
+use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use halter_core::sandbox::stand_in::{StandInLock, remove_left_stand_ins};
 use halter_core::tool::shell::{Ending, Shell};
 use nix::sys::stat::Mode;
@@ -539,7 +539,12 @@ async fn a_link_above_a_protected_or_hidden_path_stops_the_next_command() {
     let (mut protects, mut hides) = (scratch.rules(), scratch.rules());
     protects.protected.push(key.clone());
     hides.hidden.push(key);
-    let mut shells = [&protects, &hides].map(|rules| scratch.sandboxed_with(rules));
+    // Another session may write a workspace that is read-only in this one.
+    let reads = FileRules {
+        workspace_access: WorkspaceAccess::ReadOnly,
+        ..hides.clone()
+    };
+    let mut shells = [&protects, &hides, &reads].map(|rules| scratch.sandboxed_with(rules));
     let swap = run(
         &mut scratch.unsandboxed(),
         "mv config aside && ln -s ../outside config",
