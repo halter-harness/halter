@@ -86,7 +86,7 @@ pub enum LeftAloneReason {
     CoverageChanged,
     /// It changed while a command was cut off, so nobody can tell who changed it.
     CutOff,
-    /// Another session changed it while one of this session's calls ran.
+    /// Another session changed it, or may have, while one of this session's calls ran.
     OtherSession {
         /// The other session's id.
         session_id: String,
@@ -120,6 +120,9 @@ pub struct NotTracked {
     pub nested_repositories: Vec<String>,
     /// The folders outside the workspace that commands could write to.
     pub outside_folders: Vec<String>,
+    /// How many more paths a snapshot left out, since the store was full or the list too long.
+    #[serde(default, skip_serializing_if = "crate::approval::is_zero")]
+    pub more_paths: u64,
 }
 
 /// How the user's own repository moved between a rewind's target and the rewind.
@@ -172,4 +175,9 @@ pub enum FilesUntouched {
     },
     /// A snapshot the rewind needs is no longer in the store.
     SnapshotGone,
+    /// The checkpoint store could not be read.
+    StoreFailed {
+        /// Why not.
+        failure: crate::checkpoints::CheckpointFailure,
+    },
 }

@@ -201,8 +201,9 @@ fn not_tracked_words(not_tracked: &NotTracked) -> Vec<String> {
         unreadable_files,
         nested_repositories,
         outside_folders,
+        more_paths,
     } = not_tracked;
-    [
+    let named = [
         (ignored_folders, ""),
         (changed_large_files, "   too large, and changed since"),
         (unreadable_files, "   could not be read"),
@@ -210,8 +211,8 @@ fn not_tracked_words(not_tracked: &NotTracked) -> Vec<String> {
         (outside_folders, "   outside the workspace"),
     ]
     .into_iter()
-    .flat_map(|(paths, why)| paths.iter().map(move |path| format!("{path}{why}")))
-    .collect()
+    .flat_map(|(paths, why)| paths.iter().map(move |path| format!("{path}{why}")));
+    with_more(named, *more_paths)
 }
 
 fn repository_words(change: &RepositoryChange) -> Vec<String> {
@@ -284,6 +285,10 @@ fn untouched_words(why: &FilesUntouched) -> String {
             checkpoint_failure_words(failure)
         ),
         FilesUntouched::SnapshotGone => "a snapshot it needs is no longer kept".to_owned(),
+        FilesUntouched::StoreFailed { failure } => format!(
+            "the checkpoint store could not be read, {}",
+            checkpoint_failure_words(failure)
+        ),
     }
 }
 
@@ -366,6 +371,12 @@ mod tests {
             (
                 FilesUntouched::SnapshotGone,
                 "a snapshot it needs is no longer kept",
+            ),
+            (
+                FilesUntouched::StoreFailed {
+                    failure: CheckpointFailure::TimedOut,
+                },
+                "the checkpoint store could not be read, it took too long",
             ),
         ] {
             receipt.files_untouched = Some(why);
@@ -456,6 +467,7 @@ mod tests {
                 unreadable_files: vec!["secret".to_owned()],
                 nested_repositories: vec!["vendor/lib/".to_owned()],
                 outside_folders: vec!["/tmp/made-up".to_owned()],
+                more_paths: 3,
             },
             outside: vec![
                 OutsideAction {
@@ -481,6 +493,7 @@ mod tests {
                 "               secret   could not be read",
                 "               vendor/lib/   a repository of its own",
                 "               /tmp/made-up   outside the workspace",
+                "               and 3 more",
                 "outside        `pip install example`   reached pypi.org, example.com, held EXAMPLE_TOKEN",
                 "               `make \\ …`   ran after you allowed it, was cut off, so what it reached is not known",
                 "network        the hosts that commands reached are not known",
