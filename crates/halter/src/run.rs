@@ -95,12 +95,13 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
     };
+    let folder = setup.sessions_dir.clone();
     let outcome = run_session(
         || start(setup, prompt, model, reviewer),
         args.common.output,
         Vec::new(),
     );
-    remove_session_temp(&session_id);
+    remove_session_temp(&folder, &session_id);
     Ok(outcome)
 }
 

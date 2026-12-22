@@ -31,6 +31,7 @@ mod session_picker;
 mod settings;
 mod short_id;
 mod slash_command;
+mod small_file;
 mod state;
 mod status_page;
 mod step_lines;
@@ -470,8 +471,10 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         Ok::<_, Outcome>(run_both(handle, signals, facts, first, looks, mouse, print).await)
     });
     runtime.shutdown_background();
-    if !left_cut_off(&closed_session, closed_in) {
-        remove_session_temp(&closed_session);
+    if let Ok(folder) = sessions_dir(closed_in)
+        && !left_cut_off(&folder, &closed_session)
+    {
+        remove_session_temp(&folder, &closed_session);
     }
     let outcome = outcome?;
     leave_on_any_signal(&outcome);
@@ -481,11 +484,8 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
 /// Whether the session closed with a prompt still cut off, whose commands may need the files
 /// they left in the session's temporary folder. A record that can't be read may hold one, but a
 /// session that never got as far as its first line does not.
-fn left_cut_off(session_id: &str, session_dir: Option<PathBuf>) -> bool {
-    let Ok(folder) = sessions_dir(session_dir) else {
-        return true;
-    };
-    match read_lines(&folder, session_id) {
+fn left_cut_off(sessions_dir: &Path, session_id: &str) -> bool {
+    match read_lines(sessions_dir, session_id) {
         Ok(lines) => cut_off(&lines),
         Err(error) => !matches!(
             error,
@@ -956,8 +956,7 @@ mod tests {
         std::fs::write(sessions.join("empty/record.jsonl"), "").unwrap();
         std::fs::write(sessions.join("damaged/record.jsonl"), "{}\n").unwrap();
 
-        let left =
-            ["missing", "empty", "damaged"].map(|id| left_cut_off(id, Some(sessions.clone())));
+        let left = ["missing", "empty", "damaged"].map(|id| left_cut_off(&sessions, id));
 
         std::fs::remove_dir_all(&sessions).unwrap();
         assert_eq!(left, [false, false, true]);

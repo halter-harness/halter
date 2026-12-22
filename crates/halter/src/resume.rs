@@ -66,7 +66,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         args.common.output,
         earlier,
     );
-    remove_session_temp(&session_id);
+    remove_session_temp(&sessions_dir, &session_id);
     Ok(outcome)
 }
 

@@ -1,7 +1,8 @@
 //! The git branch a folder is on, read from the repository's files.
 
-use std::fs;
 use std::path::Path;
+
+use super::small_file::read_small_file;
 
 /// The branch the repository holding `folder` is on, or the first 7 characters of the commit
 /// when no branch is checked out. None when the folder is in no repository or its head cannot
@@ -13,13 +14,13 @@ pub(crate) fn branch(folder: &Path) -> Option<String> {
         .find(|git| git.exists())?;
     // In a worktree, `.git` is a file that names the folder holding its head.
     let head = if git.is_file() {
-        let pointer = fs::read_to_string(&git).ok()?;
+        let pointer = read_small_file(&git)?;
         let folder = pointer.strip_prefix("gitdir:")?.trim();
         git.parent()?.join(folder).join("HEAD")
     } else {
         git.join("HEAD")
     };
-    from_head(&fs::read_to_string(head).ok()?)
+    from_head(&read_small_file(&head)?)
 }
 
 /// The branch named by the text of a HEAD file.
@@ -41,6 +42,7 @@ fn from_head(head: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
@@ -79,6 +81,16 @@ mod tests {
         fs::create_dir_all(root.join("src/deep")).unwrap();
 
         assert_eq!(branch(&root.join("src/deep")).as_deref(), Some("dates"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_named_pipe_in_place_of_the_head_gives_no_branch_and_no_wait() {
+        let root = scratch("pipe");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        nix::unistd::mkfifo(&root.join(".git/HEAD"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+
+        assert_eq!(branch(&root), None);
         fs::remove_dir_all(root).unwrap();
     }
 

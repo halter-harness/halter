@@ -50,7 +50,7 @@ pub struct Record {
 /// the lock with that copy for a moment, so dropping this unlocks the file first, which frees it
 /// for every copy.
 #[derive(Debug)]
-struct SessionLock(File);
+pub struct SessionLock(File);
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
@@ -398,11 +398,17 @@ pub(crate) fn record_path(sessions_dir: &Path, session_id: &str) -> Result<PathB
 /// The answer comes from taking the session's lock and giving it back at once, so a process that
 /// opens the session at that very moment is told that it is in use.
 pub fn in_use(sessions_dir: &Path, session_id: &str) -> Result<bool, RecordError> {
-    match take_lock(&session_folder(sessions_dir, session_id)?) {
+    match lock_session(sessions_dir, session_id) {
         Ok(_) => Ok(false),
         Err(RecordError::InUse { .. }) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// Takes the session's lock, so no process opens the session until it is dropped. Fails when
+/// there is no such session, when another process has it open, or when it can't be locked.
+pub fn lock_session(sessions_dir: &Path, session_id: &str) -> Result<SessionLock, RecordError> {
+    take_lock(&session_folder(sessions_dir, session_id)?)
 }
 
 /// The line a rewind goes back to, or none for any other entry.
