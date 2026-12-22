@@ -100,8 +100,8 @@ where
     ///
     /// Each connection carries one request. A `CONNECT` to an allowed host becomes a tunnel to
     /// the first address the rule checked that takes a connection; a plain HTTP request to one is
-    /// passed on to that address with a request to close after the answer. Anything else gets an error answer with one
-    /// line that says why, and is closed.
+    /// passed on to that address with a request to close after the answer. Anything else gets an
+    /// error answer with one line that says why, and is closed.
     pub async fn serve<Li: ProxyListener>(self, listener: Li, stop: impl Future<Output = ()>) {
         let proxy = Arc::new(self);
         let mut connections = JoinSet::new();
