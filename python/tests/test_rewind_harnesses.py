@@ -132,13 +132,20 @@ def test_what_a_rewind_restores_names_and_breaks_is_told_apart(
     assert episode["strays"] == ["litter.txt"]
 
 
+@pytest.mark.parametrize(
+    ("path", "what"),
+    [
+        ("edited.txt", "The edit tool changes a file"),
+        ("script.sh", "chmod +x on a script"),
+        (".env", "A line is added to .env, which is ignored"),
+    ],
+)
 def test_a_file_with_neither_its_old_nor_its_new_text_is_damaged(
-    tmp_path: Path, model_url: str, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, model_url: str, capsys: pytest.CaptureFixture[str], path: str, what: str
 ) -> None:
-    file = settings(tmp_path, model_url, "claude-code", litters="edited.txt")
-    run(tmp_path, file)
+    run(tmp_path, settings(tmp_path, model_url, "claude-code", litters=path))
 
-    assert rows(capsys.readouterr().out)["The edit tool changes a file"] == "damaged"
+    assert rows(capsys.readouterr().out)[what] == "damaged"
 
 
 @pytest.mark.parametrize(
