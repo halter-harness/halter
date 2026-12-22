@@ -122,6 +122,7 @@ impl Seatbelt {
         // Reads are open everywhere but the hidden paths.
         profile.text.push_str("(allow file-read*)\n");
         profile.place_rules(rules);
+        profile.show_ways_in(rules);
         profile.pin_folders(rules);
         profile.allow_unix_sockets(rules);
         profile.allow_network(network);
@@ -139,6 +140,12 @@ impl Seatbelt {
             parameters: profile.parameters,
             entry: entry.to_owned(),
         }
+    }
+
+    /// The profile for the same halter binary under `rules`, with no network.
+    #[must_use]
+    pub fn under(&self, rules: &FileRules) -> Seatbelt {
+        Seatbelt::new(rules, &self.entry, Network::NONE)
     }
 
     /// The arguments to `sandbox-exec` before bash's own: the profile, its paths, and the
@@ -256,6 +263,31 @@ impl Profile {
                     }
                     Place::Hidden => self.add(&format!("(deny file-read* file-write* {filter})")),
                 }
+            }
+        }
+    }
+
+    /// Lets a program look at each hidden folder above an open path, but not list it. A program
+    /// that follows a path from the top, as git does with its store, looks at every folder on
+    /// the way.
+    fn show_ways_in(&mut self, rules: &FileRules) {
+        let mut folders: Vec<&Path> = rules
+            .all_writable()
+            // Every session reads its workspace, also one that may not write it.
+            .chain([rules.workspace.as_path()])
+            .chain(rules.readable.iter().map(PathBuf::as_path))
+            .flat_map(|path| path.ancestors().skip(1))
+            .filter(|folder| rules.hidden.iter().any(|hidden| folder.starts_with(hidden)))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            for name in names_of(folder) {
+                let parameter = format!("WAY_IN_{}", self.parameters.len());
+                self.add(&format!(
+                    "(allow file-read-metadata (literal (param \"{parameter}\")))"
+                ));
+                self.parameters.push((parameter, name));
             }
         }
     }
@@ -462,6 +494,37 @@ mod tests {
             .expect("the profile hides paths");
         assert!(read_entry > last_hidden, "{profile}");
         assert_eq!(parameter_for(&seatbelt, ENTRY), ["ENTRY"]);
+    }
+
+    #[test]
+    fn a_hidden_folder_can_be_looked_at_only_on_the_way_to_an_open_path() {
+        let mut rules = rules();
+        rules.hidden.push("/nonexistent/home/.halter".into());
+        rules.temp = "/nonexistent/home/.halter/tmp/1".into();
+        rules.hidden.push("/nonexistent/private".into());
+        rules.workspace = "/nonexistent/private/shop".into();
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        rules.protected.clear();
+        let seatbelt = Seatbelt::new(&rules, Path::new(ENTRY), Network::NONE);
+        let mut shown: Vec<&Path> = Vec::new();
+        for (name, path) in &seatbelt.parameters {
+            let rule = format!("(allow file-read-metadata (literal (param \"{name}\")))");
+            if let Some(at) = seatbelt.profile().find(&rule) {
+                let last_hidden = seatbelt
+                    .profile()
+                    .rfind("(deny file-read* file-write* (subpath");
+                assert!(Some(at) > last_hidden, "{}", seatbelt.profile());
+                shown.push(path);
+            }
+        }
+        assert_eq!(
+            shown,
+            [
+                Path::new("/nonexistent/home/.halter"),
+                Path::new("/nonexistent/home/.halter/tmp"),
+                Path::new("/nonexistent/private")
+            ]
+        );
     }
 
     #[test]
