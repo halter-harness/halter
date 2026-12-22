@@ -1054,9 +1054,13 @@ impl State {
         if !early {
             return self.take_key(key);
         }
-        // A key that is held down, or a word with two of the letter, never settles.
-        if ends && let Some(cut_off) = &mut self.cut_off {
-            cut_off.shown_at = None;
+        if let Some(cut_off) = &mut self.cut_off {
+            if ends {
+                // A key that is held down, or a word with two of the letter, never settles.
+                cut_off.shown_at = None;
+            } else {
+                cut_off.stop_armed = false;
+            }
         }
         None
     }
@@ -1465,7 +1469,12 @@ impl State {
     pub(crate) fn take_paste(&mut self, text: &str) {
         // Pasted text could hold a `y`, so it never reaches an open question, and there is no
         // writing area while a cut-off prompt waits.
-        if self.question.is_some() || self.cut_off.is_some() {
+        if let Some(cut_off) = &mut self.cut_off {
+            cut_off.shown_at = None;
+            cut_off.stop_armed = false;
+            return;
+        }
+        if self.question.is_some() {
             return;
         }
         self.recall = None;
@@ -4106,6 +4115,32 @@ mod tests {
         assert_eq!(press_at(&mut state, "50:01.400"), None);
         assert_eq!(press_at(&mut state, "50:01.800"), None);
         assert_eq!(press_at(&mut state, "50:02.300"), Some(Action::Cancel));
+    }
+
+    #[test]
+    fn a_paste_or_an_early_send_key_after_the_stop_key_chooses_nothing() {
+        let bar = |state: &State| state.cut_off.clone().expect("the prompt still waits");
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        state.cut_off.as_mut().unwrap().drawn_at(at("50:00.000"));
+        state.take_key_at(press(KeyCode::Char('s')), at("50:01.000"));
+        state.cut_off.as_mut().unwrap().drawn_at(at("50:01.000"));
+        assert!(bar(&state).stop_armed);
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Enter), at("50:01.100")),
+            None
+        );
+        assert!(!bar(&state).stop_armed);
+
+        state.take_key_at(press(KeyCode::Char('s')), at("50:02.000"));
+        state.cut_off.as_mut().unwrap().drawn_at(at("50:02.000"));
+        state.take_paste("use the standard library");
+        assert!(!bar(&state).stop_armed);
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Enter), at("50:10.000")),
+            None
+        );
     }
 
     #[test]
