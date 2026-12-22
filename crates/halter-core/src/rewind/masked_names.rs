@@ -48,7 +48,8 @@ pub(super) fn masked_reason(reason: FilesUntouched, mask: &Mask) -> FilesUntouch
     }
 }
 
-fn masked_failure(failure: CheckpointFailure, mask: &Mask) -> CheckpointFailure {
+/// The same for why a snapshot failed.
+pub(crate) fn masked_failure(failure: CheckpointFailure, mask: &Mask) -> CheckpointFailure {
     match failure {
         CheckpointFailure::GitFailed { problem } => CheckpointFailure::GitFailed {
             problem: mask.text(&problem),
@@ -205,6 +206,7 @@ mod tests {
                 calls_without_checkpoint: 0,
                 not_tracked,
                 repository: Some(repository),
+                not_covered_unread: true,
             }
         };
         assert_eq!(

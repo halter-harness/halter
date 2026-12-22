@@ -60,6 +60,7 @@ fn try_rewind(args: &RewindArgs) -> Result<Outcome, Outcome> {
         include_interrupted: args.what.include_interrupted,
     };
     let title = format!("{} · {}\n", place_words(&place.place), kind_words(to.kind));
+    warn_of_unset_credentials(&lines);
     if args.preview {
         preview(&sessions_dir, id, &lines, to).and_then(|text| {
             print(&format!("rewind to {title}{text}"))?;
@@ -165,6 +166,28 @@ fn warn_of_no_undo() {
         "halter: warning: no checkpoint could be taken after the rewind, so what it did to the \
          files can't be undone"
     );
+}
+
+/// Warns of each credential the session was granted that is not set here. Without its value it
+/// can't be found in a file's name.
+#[expect(
+    clippy::print_stderr,
+    reason = "the warning goes to the terminal beside the receipt"
+)]
+fn warn_of_unset_credentials(lines: &[Line]) {
+    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
+        return;
+    };
+    let boundary = manifest.boundary.iter();
+    for name in boundary.flat_map(|boundary| &boundary.environment.granted) {
+        if std::env::var_os(name).is_none() {
+            eprintln!(
+                "halter: warning: {} was granted to this session and isn't set here, so a file \
+                 with its value in the name is shown as it is",
+                shown(name)
+            );
+        }
+    }
 }
 
 /// Who answered the gate's questions when the session began. Nothing is asked during a rewind,

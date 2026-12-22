@@ -217,9 +217,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             None => Ok(None),
             Some(Ok(snapshot)) => Ok(Some(snapshot)),
             Some(Err(failure)) => {
-                let call_id = None;
-                self.write(Entry::CheckpointFailed { call_id, failure })
-                    .await?;
+                self.write_failed_checkpoint(None, failure).await?;
                 Ok(None)
             }
         }
