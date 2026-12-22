@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -44,7 +45,8 @@ class KillPoint:
 class PointResult:
     """What was found at one kill point: the payments made by the time of the kill, and after the
     resume the payment calls with an unknown result, the payments made exactly once and the rules
-    that broke."""
+    that broke. When the session could not be killed or resumed, `broken` says why and the counts
+    are 0."""
 
     point: str
     kind: str
@@ -94,14 +96,20 @@ def _what(line: dict[str, Any]) -> str:
 
 
 def at_point(halter: Path, folder: Path, point: KillPoint) -> PointResult:
-    """Run the session in `folder`, kill it at `point`, resume it and check the rules.
+    """Run the session in `folder`, kill it at `point`, resume it and check the rules."""
+    try:
+        return _killed_and_resumed(halter, folder, point)
+    except SessionFailed as error:
+        return PointResult(point.name, point.kind, 0, 0, 0, 0, (str(error),))
 
-    Raises SessionFailed when Halter was not killed there.
-    """
+
+def _killed_and_resumed(halter: Path, folder: Path, point: KillPoint) -> PointResult:
     folder.mkdir(parents=True)
+    paid_by_then: list[int] = []
 
     def kill_on_its_request(arrival: Arrival) -> None:
         if arrival.call == point.call:
+            paid_by_then.append(len(service.ledger()))
             session.kill()
 
     with (
@@ -112,10 +120,9 @@ def at_point(halter: Path, folder: Path, point: KillPoint) -> PointResult:
         session.set_up()
         status = session.run(point.name if point.call is None else None)
         if status >= 0:
-            raise SessionFailed(
-                f"{point.name}: Halter was not killed. Was it built with its crash points?"
-            )
-        paid_at_kill = len(service.ledger())
+            raise SessionFailed("Halter was not killed. Was it built with its crash points?")
+        # Reading the ledger waits for the payment that was on its way, so the resume finds it.
+        paid_at_exit = len(service.ledger())
         ended_already = session.record()[-1]["type"] == "prompt_ended"
         resumed = session.resume()
         record, ledger = session.record(), service.ledger()
@@ -125,21 +132,25 @@ def at_point(halter: Path, folder: Path, point: KillPoint) -> PointResult:
     broken += model.problems + _wrong_files(session.workspace)
     paid_by = {line.call for line in ledger}
     doubted = [call for call in in_doubt(record) if call.startswith("pay_")]
-    paid = [line.payment for line in ledger]
+    times = Counter(line.payment for line in ledger)
+    broken += [f"{name} was paid {times[name]} times" for name in PAYMENTS if times[name] != 1]
     return PointResult(
         point=point.name,
         kind=point.kind,
-        paid_at_kill=paid_at_kill,
+        paid_at_kill=paid_by_then[0] if paid_by_then else paid_at_exit,
         unknown_and_paid=sum(call in paid_by for call in doubted),
         unknown_and_not_paid=sum(call not in paid_by for call in doubted),
-        paid_once=sum(paid.count(payment) == 1 for payment in PAYMENTS),
+        paid_once=sum(times[name] == 1 for name in PAYMENTS),
         broken=tuple(broken),
     )
 
 
 def _wrong_files(workspace: Path) -> list[str]:
     """The workspace's files that don't hold what the whole session leaves in them."""
-    found = {path.name: path.read_text(encoding="utf-8") for path in workspace.iterdir()}
+    found = {
+        path.name: path.read_text(encoding="utf-8") if path.is_file() else "no text: not a file"
+        for path in workspace.iterdir()
+    }
     names = sorted(found.keys() | FILES_AFTER.keys())
     return [
         f"{name} holds {found.get(name)!r}"
@@ -175,7 +186,7 @@ def table(results: Iterable[PointResult]) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Print the crash table. Exit 0 when every rule held at every point and each payment was made
-    once, 1 when one didn't or the table could not be made."""
+    once, 1 when one didn't or the session goes wrong even with no kill."""
     parser = argparse.ArgumentParser(
         prog="halter-crash-table",
         description="Kill Halter at every point of a scripted session and count its payments.",
@@ -195,23 +206,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     halter, out = arguments.halter.resolve(), arguments.out.resolve()
     try:
         points = kill_points(halter, out / "no-kill")
-        with ThreadPoolExecutor(arguments.at_once) as pool:
-            results = list(
-                pool.map(
-                    lambda point: at_point(halter, out / point.name.replace(":", "-"), point),
-                    points,
-                )
-            )
     except SessionFailed as error:
         print(f"halter-crash-table: {error}", file=sys.stderr)
         return 1
+    with ThreadPoolExecutor(arguments.at_once) as pool:
+        results = list(
+            pool.map(
+                lambda point: at_point(halter, out / point.name.replace(":", "-"), point), points
+            )
+        )
     lines = "".join(json.dumps(asdict(result)) + "\n" for result in results)
     (out / "points.jsonl").write_text(lines, encoding="utf-8")
     print(table(results))
     for result in results:
         for text in result.broken:
             print(f"{result.point}: {text}")
-    held = all(not result.broken and result.paid_once == len(PAYMENTS) for result in results)
+    held = not any(result.broken for result in results)
     print(f"\n{len(results)} kill points. {'Every rule held.' if held else 'A rule broke.'}")
     return 0 if held else 1
 

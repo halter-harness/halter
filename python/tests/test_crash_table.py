@@ -52,7 +52,7 @@ def test_no_table_is_made_when_the_session_fails_with_no_kill(tmp_path: Path) ->
     [
         ("before:1", None, 0, 0, 0),
         ("after:3", None, 0, 0, 1),
-        ("during:pay_p2", "pay_p2", 2, 1, 0),
+        ("during:pay_p2", "pay_p2", 1, 1, 0),
         ("before:4", None, 1, 1, 0),
         ("after:29", None, 5, 0, 0),
         ("after:30", None, 5, 0, 0),
@@ -88,13 +88,33 @@ def test_a_payment_sent_again_by_the_resume_is_found(tmp_path: Path) -> None:
     assert result.broken == (
         "pay_p1 sent POST p1 2 times",
         "pay_p1 has the results ['completed'] and not one unknown",
+        "p1 was paid 2 times",
     )
 
 
-def test_a_halter_built_without_crash_points_makes_no_table(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("fault", "problem"),
+    [
+        ("never-dies", "Halter was not killed. Was it built with its crash points?"),
+        ("breaks-the-record", "the record cannot be read: "),
+    ],
+)
+def test_a_point_that_cannot_be_judged_says_why(tmp_path: Path, fault: str, problem: str) -> None:
+    result = at_point(
+        halter(tmp_path, fault), tmp_path / "out", KillPoint("before:4", "a kind", None)
+    )
+
+    [said] = result.broken
+    assert said.startswith(problem)
+    assert result == PointResult("before:4", "a kind", 0, 0, 0, 0, (said,))
+
+
+def test_a_folder_the_session_left_in_the_workspace_is_found(tmp_path: Path) -> None:
     point = KillPoint("before:4", "a kind", None)
-    with pytest.raises(SessionFailed, match="before:4: Halter was not killed"):
-        at_point(halter(tmp_path, "never-dies"), tmp_path / "out", point)
+
+    result = at_point(halter(tmp_path, "leaves-a-folder"), tmp_path / "out", point)
+
+    assert result.broken == ("left-over holds 'no text: not a file'",)
 
 
 def made_up(point: str, kind: str, paid_at_kill: int, *broken: str) -> PointResult:

@@ -2,7 +2,8 @@
 
 It plays a session as Halter does, with a record of the same shape, and can be told to go wrong by
 a file named `fault` beside it: `runs-again` sends a cut-off payment a second time by itself,
-`never-dies` has no crash points, and `fails` ends every run at once.
+`never-dies` has no crash points, `fails` ends every run at once, `breaks-the-record` spoils a
+line of it on the resume and `leaves-a-folder` makes one in the workspace then.
 """
 
 import http.client
@@ -165,6 +166,11 @@ def main() -> int:
         session.add("prompt_started", text=arguments[0])
     else:
         session = Session(sessions / arguments[0])
+        if FAULT == "breaks-the-record":
+            session.path.write_text("spoiled\n" + session.path.read_text())
+            return 0
+        if FAULT == "leaves-a-folder":
+            Path("left-over").mkdir()
         if session.lines[-1]["type"] == "prompt_ended":
             return 2
         base_url = session.lines[0]["base_url"]

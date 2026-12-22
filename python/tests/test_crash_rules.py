@@ -134,6 +134,13 @@ def test_an_edit_that_was_cut_off_is_settled_as_completed() -> None:
     assert broken_rules(record, ledger, arrivals) == []
 
 
+def test_a_failed_call_with_no_reported_use_counts_as_nothing() -> None:
+    record, ledger, arrivals = session()
+    record[1] |= {"type": "model_call_failed", "usage": None, "cost_usd": None}
+    record[-1]["session_totals"] = {"turns": 1, "usage": dict(USED), "cost_usd": 0.2}
+    assert broken_rules(record, ledger, arrivals) == []
+
+
 def test_what_a_failed_or_stopped_call_used_counts_in_the_totals() -> None:
     for kind in ("model_call_failed", "model_call_stopped"):
         record, ledger, arrivals = session()

@@ -44,14 +44,15 @@ class PaymentService:
 
     `POST /payments/<payment>?call=<call>` adds one line to the ledger, which is on disk before
     the answer is sent. `GET` answers 200 when the ledger holds the payment and 404 when it
-    doesn't. `on_arrival` is called with each request before anything is done about it.
+    doesn't. `on_arrival` is called with each request before anything is done about it, and may
+    read the ledger. Any other thread that reads it waits until that request is dealt with.
     """
 
     def __init__(self, ledger: Path, on_arrival: Callable[[Arrival], None]) -> None:
         self._ledger = ledger
         self._on_arrival = on_arrival
         self._arrivals: list[Arrival] = []
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         # The server looks every hundredth of a second whether it is told to stop.
         self._thread = threading.Thread(
@@ -91,18 +92,18 @@ class PaymentService:
         return [LedgerLine(**json.loads(line)) for line in lines]
 
     def _answer(self, arrival: Arrival) -> int:
-        """Log `arrival`, do what it asks and return the status to answer with."""
-        with self._lock:
-            self._arrivals.append(arrival)
-            if arrival.method == "GET":
-                made = any(line.payment == arrival.payment for line in self._read_ledger())
-                return 200 if made else 404
-            line = {"payment": arrival.payment, "call": arrival.call, "at": time.time()}
-            with self._ledger.open("a", encoding="utf-8") as ledger:
-                ledger.write(json.dumps(line) + "\n")
-                ledger.flush()
-                os.fsync(ledger.fileno())
-            return 201
+        """Log `arrival`, do what it asks and return the status to answer with. The caller holds
+        the lock."""
+        self._arrivals.append(arrival)
+        if arrival.method == "GET":
+            made = any(line.payment == arrival.payment for line in self._read_ledger())
+            return 200 if made else 404
+        line = {"payment": arrival.payment, "call": arrival.call, "at": time.time()}
+        with self._ledger.open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps(line) + "\n")
+            ledger.flush()
+            os.fsync(ledger.fileno())
+        return 201
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         service = self
@@ -122,8 +123,9 @@ class PaymentService:
                     self.send_error(400)
                     return
                 arrival = Arrival(self.command, named[1], calls[0])
-                service._on_arrival(arrival)
-                status = service._answer(arrival)
+                with service._lock:
+                    service._on_arrival(arrival)
+                    status = service._answer(arrival)
                 self.send_response(status)
                 self.send_header("Content-Length", "0")
                 try:

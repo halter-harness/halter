@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from halter_harness.atif_trace import read_record
+from halter_harness.atif_trace import RecordNotTraceable, read_record
 from halter_harness.scripted_model import MODEL_ID, Step, ToolCall
 
 PROMPT = "Make the five payments, update the notes and build the report."
@@ -126,7 +126,10 @@ class Session:
 
     def record(self) -> list[dict[str, Any]]:
         """The lines of the session's record so far."""
-        return read_record(self._record_path())
+        try:
+            return read_record(self._record_path())
+        except RecordNotTraceable as error:
+            raise SessionFailed(f"the record cannot be read: {error}") from error
 
     def _record_path(self) -> Path:
         records = list(self._sessions.glob("*/record.jsonl"))

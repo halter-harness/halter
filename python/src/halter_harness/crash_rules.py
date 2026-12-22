@@ -109,12 +109,13 @@ def _wrong_totals(record: Record) -> Iterator[str]:
     totals = record[-1]["session_totals"]
     used = [line for line in record if line["type"] in _USAGE_LINES]
     for key in _USAGE_KEYS:
-        added = sum(line["usage"][key] for line in used)
+        added = sum(line["usage"][key] for line in used if line["usage"])
         if totals["usage"][key] != added:
             yield f"the totals say {totals['usage'][key]} {key} and the lines add up to {added}"
     replies = sum(line["type"] == "assistant_message" for line in used)
     if totals["turns"] != replies:
         yield f"the totals say {totals['turns']} turns and the record holds {replies} replies"
-    cost = sum(line["cost_usd"] for line in used)
+    # A call the server reported no use for has none in its line, and counts as nothing.
+    cost = sum(line["cost_usd"] or 0 for line in used)
     if not math.isclose(totals["cost_usd"], cost, rel_tol=1e-9, abs_tol=1e-12):
         yield f"the totals say ${totals['cost_usd']} and the lines add up to ${cost}"

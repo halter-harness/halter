@@ -1,6 +1,7 @@
 """Tests for the payment service, over real requests to this machine."""
 
 import json
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -49,6 +50,26 @@ def test_a_look_says_whether_the_payment_was_made_and_makes_none(tmp_path: Path)
         Arrival("GET", "p1", "look"),
         Arrival("GET", "p2", "look"),
     ]
+
+
+def test_a_reader_waits_for_the_payment_whose_callback_runs(tmp_path: Path) -> None:
+    arrived = threading.Event()
+    counted: list[int] = []
+
+    def on_arrival(_arrival: Arrival) -> None:
+        counted.append(len(service.ledger()))
+        arrived.set()
+
+    with PaymentService(tmp_path / "ledger.jsonl", on_arrival) as service:
+        address = f"{service.url}/payments/p1?call=pay"
+        sender = threading.Thread(target=send, args=(address, "POST"))
+        sender.start()
+        assert arrived.wait(3)
+        seen_after = len(service.ledger())
+        sender.join()
+
+    assert counted == [0]
+    assert seen_after == 1
 
 
 def test_the_callback_runs_before_the_payment_is_made(tmp_path: Path) -> None:
