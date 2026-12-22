@@ -173,6 +173,12 @@ impl Bubblewrap {
         self
     }
 
+    /// The same bubblewrap and halter binary under `rules`, with no way out to a proxy.
+    #[must_use]
+    pub fn under(&self, rules: &FileRules) -> Bubblewrap {
+        Bubblewrap::new(self.program.clone(), self.entry.clone(), rules)
+    }
+
     /// The bubblewrap program.
     pub fn program(&self) -> &Path {
         &self.program

@@ -1,7 +1,7 @@
 //! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
 
 mod bubblewrap_run;
-mod entry_process;
+pub(crate) mod entry_process;
 pub mod restoration;
 mod sandboxed_edit;
 

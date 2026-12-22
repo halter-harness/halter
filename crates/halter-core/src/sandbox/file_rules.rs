@@ -24,6 +24,9 @@ const ALWAYS_PROTECTED: [&str; 6] = [
 /// being made rather than putting an empty file there.
 pub const GIT_COMMON_FOLDER_FILE: &str = ".git/commondir";
 
+/// The folder in a checkpoint store that the store's own sandbox has as its temporary folder.
+pub(crate) const STORE_TEMPORARY_FOLDER: &str = "temporary";
+
 /// Whether commands and edits may change the workspace.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WorkspaceAccess {
@@ -207,6 +210,24 @@ impl FileRules {
             .into_iter()
             .chain([self.temp.as_path()])
             .chain(self.writable.iter().map(PathBuf::as_path))
+    }
+
+    /// The rules for the git that keeps the checkpoint store in the folder `store`, for a
+    /// session with these rules: it may read what a command may read, and the store besides,
+    /// and write the store alone.
+    #[must_use]
+    pub fn for_checkpoint_store(&self, store: &Path) -> FileRules {
+        FileRules {
+            workspace: self.workspace.clone(),
+            workspace_access: WorkspaceAccess::ReadOnly,
+            // Not the store itself: bubblewrap shows this folder as `/tmp`, and leaves folders in
+            // it when the workspace lies below the real one.
+            temp: store.join(STORE_TEMPORARY_FOLDER),
+            writable: vec![store.to_owned()],
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: self.hidden.clone(),
+        }
     }
 
     /// Fails when a protected path, or a folder between it and the workspace, is a link.
