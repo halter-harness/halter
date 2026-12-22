@@ -346,6 +346,17 @@ mod tests {
             "   ❯  before prompt 4   run the tests onc…   1 command"
         );
         assert_eq!(first(45), "   ❯  before prompt 4   run the tests onc…");
+        // Each column stays as long as the prompt has 16 columns beside it.
+        let shown = |width| {
+            let row = first(width);
+            (row.contains("ago"), row.contains("1 command"))
+        };
+        let narrowest = |wanted| (36..120).find(|width| shown(*width) == wanted);
+        let with_both = narrowest((true, true)).expect("a wide window has both");
+        let with_one = narrowest((false, true)).expect("a narrower one has the count");
+        for width in [with_both, with_one] {
+            assert!(first(width).contains("   run the tests o…   "), "{width}");
+        }
         for width in 36..120 {
             let widest = rows(&menu, width)
                 .iter()
@@ -392,6 +403,15 @@ mod tests {
         assert_eq!(calls(2, 0), "2 edits");
         assert_eq!(calls(0, 1), "1 command");
         assert_eq!(calls(1, 1), "1 edit · 1 command");
+    }
+
+    #[test]
+    fn a_session_rewound_to_its_start_lists_only_what_rewinds_left() {
+        let record = record();
+        let mut targets = rewind_targets(&record).expect("the record is a new one");
+        targets.retain(|target| matches!(target.place, TargetPlace::BeforeRewind { .. }));
+        let menu = RewindMenu::new(&targets, &record).expect("there are places");
+        assert_eq!(menu.lines(record[0].ts, 80, &DARK).1, 2);
     }
 
     #[test]

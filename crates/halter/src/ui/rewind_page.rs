@@ -390,6 +390,22 @@ mod tests {
     }
 
     #[test]
+    fn only_a_key_that_starts_a_rewind_waits_until_the_preview_was_seen() {
+        let mut page = page();
+        let now = Timestamp::UNIX_EPOCH;
+        assert!(page.takes_key_at(KeyCode::Enter, now));
+        let to = asked(&mut page);
+        page.would(to, Box::default());
+        page.drawn_at(now);
+        for key in [KeyCode::Enter, KeyCode::Char('c'), KeyCode::Char('F')] {
+            assert!(!page.takes_key_at(key, now), "{key:?}");
+        }
+        for key in [KeyCode::Esc, KeyCode::Down, KeyCode::Char('i')] {
+            assert!(page.takes_key_at(key, now), "{key:?}");
+        }
+    }
+
+    #[test]
     fn why_the_files_stay_is_said_and_the_conversation_can_still_go_back() {
         let mut page = page();
         let to = asked(&mut page);
