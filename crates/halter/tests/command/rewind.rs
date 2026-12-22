@@ -625,12 +625,13 @@ fn a_credential_that_could_not_be_granted_now_stops_no_rewind() {
     let flags = ["--grant", "CI_TOKEN", "--when-asked", "allow"];
     with_token(scratch.run("First prompt.", &flags), "made-up-token-1");
     let to = before_prompt(&scratch, 1);
-    let unset = output(scratch.rewind(&["--to", &to, "--preview"]));
-    let said = String::from_utf8(unset.stderr).expect("the output is text");
-    assert!(
-        said.contains("warning: CI_TOKEN was granted to this session and isn't set here"),
-        "{said}"
-    );
+    for value in [None, Some("short-1"), Some("not-short")] {
+        let mut preview = scratch.rewind(&["--to", &to, "--preview"]);
+        preview.envs(value.map(|value| ("CI_TOKEN", value)));
+        let said = String::from_utf8(output(preview).stderr).expect("the output is text");
+        let warned = said.contains("warning: CI_TOKEN was granted to this session");
+        assert_eq!(warned, value != Some("not-short"), "{said}");
+    }
     for flags in [&["--preview"][..], &[]] {
         let rewind = scratch.rewind(&[&["--to", &to], flags].concat());
         with_token(rewind, "two\nlines-of-it");
