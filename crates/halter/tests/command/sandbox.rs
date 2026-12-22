@@ -506,7 +506,8 @@ fn a_repeat_of_a_command_cut_off_with_a_credential_asks_until_it_runs_again() {
         );
     };
 
-    resume(&["--when-asked", "refuse"]);
+    // Closing the cut-off command waits for real time only when it had a checkpoint.
+    resume(&["--when-asked", "refuse", "--no-checkpoints"]);
 
     let refused = outputs(&scratch).pop().unwrap();
     assert!(
