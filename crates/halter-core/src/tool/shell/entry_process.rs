@@ -7,7 +7,7 @@ use std::sync::PoisonError;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 use super::{Group, STARTING, Watchdog, group_of};
@@ -105,18 +105,39 @@ pub(crate) enum NoAnswer {
 ///
 /// Returns once the mode and everything it started have ended. Dropping the future kills them.
 pub(crate) async fn ask_once<R: DeserializeOwned>(
+    program: Command,
+    request: &impl Serialize,
+) -> Result<R, NoAnswer> {
+    ask(program, request, &mut Some).await
+}
+
+/// As [`ask_once`], for a mode that writes several lines of JSON. Each goes to `read_line` as
+/// it arrives, and the last one for which that returns something is the reply.
+pub(crate) async fn ask<L: DeserializeOwned, R>(
     mut program: Command,
     request: &impl Serialize,
+    read_line: &mut (impl FnMut(L) -> Option<R> + Send),
 ) -> Result<R, NoAnswer> {
     let mut mode = EntryProcess::start(&mut program).map_err(NoAnswer::NotStarted)?;
     let sent = mode.send(request).await;
-    let mut said = Vec::new();
-    if let Some(mut output) = mode.child.stdout.take() {
-        // A failure shows as a reply that cannot be read.
-        let _ = output.read_to_end(&mut said).await;
+    let mut reply = None;
+    if let Some(output) = mode.child.stdout.take() {
+        let mut output = BufReader::new(output);
+        let mut line = Vec::new();
+        // A failure shows as a reply that does not come.
+        while output
+            .read_until(b'\n', &mut line)
+            .await
+            .is_ok_and(|read| read > 0)
+        {
+            if let Ok(line) = serde_json::from_slice(&line) {
+                reply = read_line(line).or(reply.take());
+            }
+            line.clear();
+        }
     }
-    match (sent, serde_json::from_slice::<R>(&said)) {
-        (Ok(()), Ok(reply)) => {
+    match (sent, reply) {
+        (Ok(()), Some(reply)) => {
             mode.end().await;
             Ok(reply)
         }
