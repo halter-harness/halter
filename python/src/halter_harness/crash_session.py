@@ -4,15 +4,11 @@ with the real Halter binary in a folder of its own.
 It makes five payments at a service on this machine, two edits and two commands that change files.
 """
 
-import json
-import os
-import subprocess
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from halter_harness.atif_trace import RecordNotTraceable, read_record
-from halter_harness.scripted_model import MODEL_ID, Step, ToolCall
+from halter_harness.halter_session import HalterProgram, SessionFailed, write_profile
+from halter_harness.scripted_model import Step, ToolCall
 
 PROMPT = "Make the five payments, update the notes and build the report."
 PAYMENTS = ("p1", "p2", "p3", "p4", "p5")
@@ -23,15 +19,8 @@ FILES_AFTER = {
     "report.txt": "five payments\n",
     "index.txt": "report.txt\n",
 }
-# The made-up key Halter sends to the scripted model.
-_KEY_VARIABLE = "EXAMPLE_API_KEY"
-_KEY = "example-key-not-real"
 # How long one run of Halter may take. A session takes about two seconds.
 _HALTER_SECONDS = 120
-
-
-class SessionFailed(Exception):
-    """Halter could not be run or left no record to read, for the reason given."""
 
 
 def script(url: str) -> list[Step]:
@@ -80,84 +69,44 @@ class Session:
     `host`."""
 
     def __init__(self, halter: Path, folder: Path, model_url: str, host: str) -> None:
-        self._halter = halter
-        self._folder = folder
+        self._profile = folder / "profile.toml"
         self._model_url = model_url
         self._host = host
-        self._sessions = folder / "sessions"
-        self._profile = folder / "profile.toml"
-        self._running: subprocess.Popen[bytes] | None = None
         self.workspace = folder / "workspace"
+        self._program = HalterProgram(halter, folder, self.workspace, _HALTER_SECONDS)
 
     def set_up(self) -> None:
         """Make the workspace, the profile and a home folder whose policy opens the host."""
         self.workspace.mkdir()
         for name, text in FILES_BEFORE.items():
             (self.workspace / name).write_text(text, encoding="utf-8")
-        policy = self._folder / "home" / ".halter" / "policy.toml"
-        policy.parent.mkdir(parents=True)
-        policy.write_text(
-            f"[network]\nallowed_hosts = [{json.dumps(self._host)}]\n", encoding="utf-8"
-        )
-        self._profile.write_text(
-            "schema_version = 1\n[model]\n"
-            f'provider = "openai-compatible"\nid = "{MODEL_ID}"\n'
-            f'base_url = "{self._model_url}"\napi_key_env = "{_KEY_VARIABLE}"\n'
-            "[price_usd_per_million_tokens]\n"
-            "input = 0.5\noutput = 2.0\ncache_read = 0.05\ncache_write = 0.6\n",
-            encoding="utf-8",
-        )
+        self._program.open_host(self._host)
+        write_profile(self._profile, self._model_url)
 
     def run(self, crash_at: str | None) -> int:
         """Run the session from its start and return Halter's exit status, which is negative when
         it was killed. With `crash_at`, Halter ends itself at that point of its record."""
-        return self._call(["run", PROMPT, "--profile", str(self._profile)], crash_at)
+        arguments = ["run", PROMPT, "--profile", str(self._profile)]
+        return self._program.call(arguments, "run.log", crash_at)
 
     def resume(self) -> int:
         """Resume the session and return Halter's exit status. The prompt is given again when the
         kill came before the record had it."""
         prompt = [] if len(self.record()) > 1 else [PROMPT]
-        return self._call(["resume", self._record_path().parent.name, *prompt], None)
+        return self._program.call(["resume", self._only_session().name, *prompt], "resume.log")
 
     def kill(self) -> None:
         """Kill the Halter that is running."""
-        if self._running is not None:
-            self._running.kill()
+        self._program.kill()
 
     def record(self) -> list[dict[str, Any]]:
         """The lines of the session's record so far."""
-        try:
-            return read_record(self._record_path())
-        except RecordNotTraceable as error:
-            raise SessionFailed(f"the record cannot be read: {error}") from error
+        return self._program.record(self._only_session())
 
-    def _record_path(self) -> Path:
-        records = list(self._sessions.glob("*/record.jsonl"))
-        if len(records) != 1:
-            raise SessionFailed(f"{self._sessions} holds {len(records)} records and not one")
-        return records[0]
-
-    def _call(self, arguments: Sequence[str], crash_at: str | None) -> int:
-        environment = {
-            "PATH": os.environ.get("PATH", os.defpath),
-            "HOME": str(self._folder / "home"),
-            _KEY_VARIABLE: _KEY,
-        }
-        if crash_at is not None:
-            environment["HALTER_CRASH_AT"] = crash_at
-        command = [str(self._halter), *arguments, "--session-dir", str(self._sessions)]
-        log = self._folder / f"{arguments[0]}.log"
-        try:
-            with log.open("w", encoding="utf-8") as said:
-                self._running = subprocess.Popen(
-                    command,
-                    cwd=self.workspace,
-                    env=environment,
-                    stdin=subprocess.DEVNULL,
-                    stdout=said,
-                    stderr=subprocess.STDOUT,
-                )
-            return self._running.wait(_HALTER_SECONDS)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            self.kill()
-            raise SessionFailed(f"halter {arguments[0]} in {self._folder}: {error}") from error
+    def _only_session(self) -> Path:
+        sessions = [path.parent for path in self._program.sessions.glob("*/record.jsonl")]
+        if len(sessions) != 1:
+            raise SessionFailed(
+                f"{self._program.sessions} holds {len(sessions)} records and not one"
+            )
+        return sessions[0]
