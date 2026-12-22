@@ -70,6 +70,7 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
             | Item::Edit { .. }
             | Item::NotRun { .. }
             | Item::Notice { .. }
+            | Item::Rewound { .. }
             | Item::Message { .. } => 0,
         })
         .sum::<u64>()

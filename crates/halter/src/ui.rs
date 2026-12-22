@@ -21,6 +21,7 @@ mod layout;
 mod outline_lines;
 mod pager;
 mod reply_text;
+mod rewind_receipt;
 #[cfg(test)]
 mod sample;
 mod screen;
@@ -504,7 +505,7 @@ fn left_cut_off(sessions_dir: &Path, session_id: &str) -> bool {
 /// Prints the conversation into the normal terminal, with the session's totals and the command
 /// that carries it on, once the screen has closed.
 fn print_conversation(state: &State, session_id: &str, resume_command: &str) {
-    if !state.has_prompts() {
+    if !state.has_conversation() {
         return;
     }
     let width = ratatui::crossterm::terminal::size()
@@ -694,7 +695,7 @@ fn mouse(no_mouse: bool) -> Mouse {
 /// Halter's outcome, from what the screen showed last or the failure that ended it.
 fn outcome_of(closed: &Result<State, Outcome>) -> Outcome {
     match closed {
-        Ok(state) if state.has_prompts() => Outcome::Shown("session closed".to_owned()),
+        Ok(state) if state.has_conversation() => Outcome::Shown("session closed".to_owned()),
         Ok(_) => Outcome::Shown("session closed with no prompt".to_owned()),
         Err(outcome) => outcome.clone(),
     }
