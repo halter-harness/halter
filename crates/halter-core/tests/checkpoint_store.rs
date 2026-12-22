@@ -63,7 +63,7 @@ impl Scratch {
 
     /// The git of a store that is ready, for the project's files.
     fn on_work(&self) -> WorkspaceGit {
-        WorkspaceGit::new(self.prepared(), self.work())
+        WorkspaceGit::new(self.prepared(), self.work()).expect("the ignore files are read")
     }
 }
 
