@@ -411,24 +411,31 @@ fn a_rewind_to_a_line_that_is_not_written_yet_is_refused() {
     let scratch = Scratch::new();
     let mut record = write_rewound_session(&scratch);
     let before = fs::read(scratch.record_file()).unwrap();
-    let rewind_to = |line: u64| {
-        let mut entry = rewound_lines().remove(19).entry;
-        if let Entry::Rewound { target, .. } = &mut entry {
+    // The first rewind's two lines, sent somewhere else.
+    let entry = |at: usize, line: u64, kind_of_rewind: RewindKind| {
+        let mut entry = rewound_lines().remove(at).entry;
+        if let Entry::RewindStarted { target, kind, .. } | Entry::Rewound { target, kind, .. } =
+            &mut entry
+        {
             *target = line;
+            *kind = kind_of_rewind;
         }
         entry
     };
+    let now = time("2027-01-12T10:00:00Z");
 
-    let error = record
-        .append(time("2027-01-12T10:00:00Z"), rewind_to(35))
-        .unwrap_err();
-    assert!(
-        matches!(error, RecordError::Unwritable { seq: 35, .. }),
-        "got {error}"
-    );
+    for at in [18, 19] {
+        for kind in [RewindKind::FilesAndConversation, RewindKind::Files] {
+            let error = record.append(now, entry(at, 35, kind)).unwrap_err();
+            assert!(
+                matches!(error, RecordError::Unwritable { seq: 35, .. }),
+                "line {at} as {kind:?} gave {error}"
+            );
+        }
+    }
     assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
     let line = record
-        .append(time("2027-01-12T10:00:00Z"), rewind_to(34))
+        .append(now, entry(19, 34, RewindKind::Conversation))
         .unwrap();
     assert_eq!(line.parent, Some(34));
 }

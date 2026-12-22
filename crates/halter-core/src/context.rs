@@ -158,9 +158,10 @@ impl Messages {
                 self.end_turn();
                 self.push_user(text);
             }
-            // What the model is told about a rewind comes before the next prompt, as a message
-            // of its own.
+            // A rewind runs between two prompts, so a turn still open when it came has ended.
             Entry::Rewound { message, .. } => {
+                self.close_reply()?;
+                self.end_turn();
                 if let Some(text) = message {
                     self.push_user(text);
                 }

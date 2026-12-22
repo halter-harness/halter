@@ -302,10 +302,10 @@ impl Record {
         if self.schema_version < oldest_version_with(&entry) {
             return Err(self.unwritable("the session's record format has no place for it"));
         }
-        let parent = parent_of(&entry).or(self.next_seq.checked_sub(1));
-        if parent.is_some_and(|parent| parent >= self.next_seq) {
-            return Err(self.unwritable("its parent is not an earlier line"));
+        if rewind_target(&entry).is_some_and(|target| target >= self.next_seq) {
+            return Err(self.unwritable("the line it rewinds to is not in the record"));
         }
+        let parent = named_parent(&entry).or(self.next_seq.checked_sub(1));
         self.write_line(ts, parent, entry)
     }
 
@@ -387,14 +387,26 @@ pub fn read_lines(sessions_dir: &Path, session_id: &str) -> Result<Vec<Line>, Re
     Ok(lines)
 }
 
+/// The line a rewind goes back to, or none for any other entry.
+fn rewind_target(entry: &Entry) -> Option<u64> {
+    if let Entry::RewindStarted { target, .. } | Entry::Rewound { target, .. } = entry {
+        Some(*target)
+    } else {
+        None
+    }
+}
+
 /// The line `entry` follows when that is not the line just before it.
-fn parent_of(entry: &Entry) -> Option<u64> {
-    let Entry::Rewound { target, kind, .. } = entry else {
-        return None;
-    };
-    match kind {
-        RewindKind::FilesAndConversation | RewindKind::Conversation => Some(*target),
-        RewindKind::Files => None,
+fn named_parent(entry: &Entry) -> Option<u64> {
+    if let Entry::Rewound {
+        target,
+        kind: RewindKind::FilesAndConversation | RewindKind::Conversation,
+        ..
+    } = entry
+    {
+        Some(*target)
+    } else {
+        None
     }
 }
 

@@ -903,3 +903,21 @@ fn a_clear_on_a_branch_a_rewind_left_clears_nothing() {
         "the edit's result is on the path and the clear is not"
     );
 }
+
+#[test]
+fn a_message_the_last_turn_never_answered_comes_before_a_rewinds_message() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, message("use pytest"));
+    let mut rewound = rewound_lines().remove(19).entry;
+    if let Entry::Rewound { kind, message, .. } = &mut rewound {
+        *kind = RewindKind::Files;
+        *message = Some("The files went back.".to_owned());
+    }
+    push(&mut lines, rewound);
+
+    assert_eq!(
+        messages_after_prompt(&lines),
+        [user("use pytest"), user("The files went back.")]
+    );
+}
