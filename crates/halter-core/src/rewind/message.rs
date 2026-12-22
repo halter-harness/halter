@@ -132,7 +132,7 @@ fn list(names: impl Iterator<Item = String>, more: u64) -> Option<String> {
 
 /// A name as a JSON string. Someone else may have chosen it, so a line break or a quote in it
 /// must not pass for Halter's own text.
-fn quoted(name: impl Display) -> String {
+pub(crate) fn quoted(name: impl Display) -> String {
     serde_json::Value::from(name.to_string()).to_string()
 }
 

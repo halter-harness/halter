@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::event::{EndReason, Entry};
+use halter_core::event::{EndReason, Entry, Line};
 use halter_core::model::{Block, StopReason};
-use halter_core::policy::Policy;
+use halter_core::policy::{CheckpointSettings, Policy};
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, open};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
@@ -18,14 +19,12 @@ use serde_json::json;
 use crate::host_question::{Scratch, clock, done, prompt_end, reply, send};
 use crate::support::{within_3_seconds, write_program};
 
-const TOKEN: &str = "made-up-token-0123456789";
+pub(crate) const TOKEN: &str = "made-up-token-0123456789";
 
-#[tokio::test]
-async fn a_credential_in_what_git_says_of_a_file_is_hidden_in_the_record() {
-    let scratch = Scratch::new();
-    let policy = Policy::default();
-    // It opens the store, and fails every snapshot with a file's name.
-    let program = scratch.0.join("snapshots");
+/// A store in `folder` that opens and then fails every job, naming a file with `TOKEN` in its
+/// name.
+pub(crate) async fn failing_store(folder: &Path, workspace: PathBuf) -> CheckpointStore {
+    let program = folder.join("snapshots");
     let failed = format!(
         r#"{{"answer":{{"Err":{{"kind":"git_failed","problem":"cannot store {TOKEN}.txt"}}}}}}"#
     );
@@ -36,17 +35,41 @@ async fn a_credential_in_what_git_says_of_a_file_is_hidden_in_the_record() {
              *) echo '{failed}';; esac\n"
         ),
     );
-    let store = scratch.0.join("store");
-    fs::create_dir(&store).unwrap();
+    let store = folder.join("store");
+    fs::create_dir_all(&store).expect("the scratch folder is writable");
     let paths = StorePaths {
         git: "/usr/bin/git".into(),
         store,
-        workspace: scratch.0.join("work"),
+        workspace,
     };
     let jobs = StoreJobs::new(StorePlace::Outside(program), paths);
-    let name = "work-1".to_owned();
-    let store = CheckpointStore::open(jobs, name, &policy.checkpoints, &clock()).await;
-    let mut setup = scratch.setup(policy);
+    let settings = CheckpointSettings::default();
+    CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &clock())
+        .await
+        .expect("the store opens")
+}
+
+/// The failure of such a store as a record may hold it.
+pub(crate) fn hidden_failure() -> CheckpointFailure {
+    CheckpointFailure::GitFailed {
+        problem: "cannot store [CI_TOKEN].txt".to_owned(),
+    }
+}
+
+/// The failed snapshots that `lines` tell of.
+pub(crate) fn failures(lines: Vec<Line>) -> Vec<CheckpointFailure> {
+    let failure = |line: Line| match line.entry {
+        Entry::CheckpointFailed { failure, .. } => Some(failure),
+        _ => None,
+    };
+    lines.into_iter().filter_map(failure).collect()
+}
+
+#[tokio::test]
+async fn a_credential_in_what_git_says_of_a_file_is_hidden_in_the_record() {
+    let scratch = Scratch::new();
+    let store = failing_store(&scratch.0, scratch.0.join("work")).await;
+    let mut setup = scratch.setup(Policy::default());
     let granted = setup.os_sandbox.take().unwrap().granting(
         &["CI_TOKEN".to_owned()],
         [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))],
@@ -54,7 +77,7 @@ async fn a_credential_in_what_git_says_of_a_file_is_hidden_in_the_record() {
         &[],
     );
     setup.os_sandbox = Some(granted.unwrap());
-    setup.checkpoints = CheckpointSetup::On(Box::new(store.unwrap()));
+    setup.checkpoints = CheckpointSetup::On(Box::new(store));
     let call = Block::ToolCall {
         id: "call_1".to_owned(),
         name: "shell".to_owned(),
@@ -72,17 +95,7 @@ async fn a_credential_in_what_git_says_of_a_file_is_hidden_in_the_record() {
     });
 
     assert_eq!(ended.await, EndReason::Completed);
-    let failures: Vec<CheckpointFailure> = scratch
-        .lines()
-        .into_iter()
-        .filter_map(|line| match line.entry {
-            Entry::CheckpointFailed { failure, .. } => Some(failure),
-            _ => None,
-        })
-        .collect();
-    let hidden = CheckpointFailure::GitFailed {
-        problem: "cannot store [CI_TOKEN].txt".to_owned(),
-    };
     // The session's first one, and one on each side of the call.
-    assert_eq!(failures, [hidden.clone(), hidden.clone(), hidden]);
+    let hidden = [hidden_failure(), hidden_failure(), hidden_failure()];
+    assert_eq!(failures(scratch.lines()), hidden);
 }
