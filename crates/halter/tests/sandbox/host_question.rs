@@ -656,18 +656,9 @@ fn gated(id: &str) -> Result<ModelReply, ModelFailure> {
     )
 }
 
-/// A session at the terminal with a reviewer, which allows a call [`gated`] when it is asked.
-/// Returns what records what the reviewer is asked too.
-fn reviewed(scratch: &Scratch, model: ScriptedModel) -> (OpenSessionHandle, ScriptedModel) {
-    let policy = Policy {
-        rules: vec![SourcedRule {
-            rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
-            from: scratch.0.join("halter/policy.toml"),
-        }],
-        ..Policy::default()
-    };
-    let mut setup = scratch.setup(policy);
-    setup.when_asked = WhenAsked::Review;
+/// A reviewer that allows the first call it is asked about, for a prompt that says to fetch the
+/// page, with what records what it is asked.
+pub(crate) fn allowing_reviewer(scratch: &Scratch) -> (Reviewer<ScriptedModel>, ScriptedModel) {
     let reviewer_model = ScriptedModel::new(vec![reply(
         StopReason::EndTurn,
         vec![Block::Text {
@@ -681,6 +672,22 @@ fn reviewed(scratch: &Scratch, model: ScriptedModel) -> (OpenSessionHandle, Scri
         fallback: Fallback::Person,
         send_files: true,
     };
+    (reviewer, reviewer_model)
+}
+
+/// A session at the terminal with a reviewer, which allows a call [`gated`] when it is asked.
+/// Returns what records what the reviewer is asked too.
+fn reviewed(scratch: &Scratch, model: ScriptedModel) -> (OpenSessionHandle, ScriptedModel) {
+    let policy = Policy {
+        rules: vec![SourcedRule {
+            rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
+            from: scratch.0.join("halter/policy.toml"),
+        }],
+        ..Policy::default()
+    };
+    let mut setup = scratch.setup(policy);
+    setup.when_asked = WhenAsked::Review;
+    let (reviewer, reviewer_model) = allowing_reviewer(scratch);
     let session = open(setup, model, Some(reviewer)).expect("the session opens");
     (session, reviewer_model)
 }

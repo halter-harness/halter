@@ -1,6 +1,7 @@
 //! A session: the loop that sends the conversation to the model, runs the tools it asks for and
 //! writes every step to the record, until something ends the prompt.
 
+mod masked_line;
 mod rewinding;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -57,10 +58,11 @@ use crate::reviewer::{
     reviewer_retired, scripts_for_review,
 };
 use crate::rewind::differences::FileDifferences;
-use crate::rewind::{PlannedFiles, RewindRefused, RewindTo, masked_failure};
+use crate::rewind::{PlannedFiles, RewindRefused, RewindTo};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
+use crate::session::masked_line::masked_line;
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
 use crate::sha256::sha256_hex;
@@ -68,6 +70,7 @@ use crate::tool::edit::EditInput;
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
 use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
+use crate::tool::script_read::ReadScript;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
@@ -778,10 +781,10 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             .sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
-        names_mask: parts
+        mask: parts
             .sandbox
             .as_ref()
-            .map_or_else(Mask::default, |sandbox| sandbox.names_mask().clone()),
+            .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
         shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
@@ -862,12 +865,12 @@ pub(crate) fn workspace_folder(given: &Path) -> Result<PathBuf, SessionError> {
 
 /// One session's state while its task runs.
 pub(crate) struct Session<C, M> {
-    /// The credentials granted to the session, which a call gets when it lists them, and
-    /// whose values are masked in every result.
+    /// The credentials granted to this process, which a call gets when it lists them.
     grants: Grants,
-    /// Hides the credentials the session was granted at its start in the names of files and
-    /// branches that a rewind or the result of a cut-off command tells of.
-    names_mask: Mask,
+    /// Hides the credentials the session was granted at its start in what it tells of a command's
+    /// work. A process that was not granted one again still finds it where an earlier command
+    /// left it.
+    mask: Mask,
     checkpoints: SessionCheckpoints,
     /// The rewind that was last previewed and what it does to the files, if it touches any.
     previewed: Option<(RewindTo, Box<PlannedFiles>)>,
@@ -1758,7 +1761,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// The script files `command` runs, as they are now, read where its commands run, with
     /// what else the question shows about the code it runs. Fails with the reason when they
-    /// could not be read.
+    /// could not be read, or when the path of one holds a credential: the question could not
+    /// name the file.
     async fn script_files(&self, command: &str) -> Result<ScriptsSeen, String> {
         let named = named_script_files(command);
         if named.paths.is_empty() {
@@ -1775,6 +1779,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .shell
             .read_scripts(&self.workspace, named.paths, since)
             .await?;
+        let holds_credential = |script: &&ReadScript| self.mask.text(&script.path) != script.path;
+        if let Some(script) = read.files.iter().find(holds_credential) {
+            return Err(format!(
+                "{} has a credential's value in its path",
+                script.path
+            ));
+        }
         let files = read
             .files
             .into_iter()
@@ -1873,7 +1884,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             &self.workspace,
             script_files,
             review.reviewer.send_files,
-            &self.grants.mask(),
+            &self.mask,
         );
         let reachable_hosts = review.reachable_hosts();
         let facts = ReviewFacts {
@@ -2256,13 +2267,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 after_sha256,
             } => (before_sha256, after_sha256),
             EditReply::Refused { text } => {
-                let text = self.grants.mask().text(&text);
                 self.write(finished(call_id, ToolStatus::Failed, text))
                     .await?;
                 return Ok(None);
             }
             other => {
-                let text = self.grants.mask().text(&unexpected_reply(&other));
+                let text = unexpected_reply(&other);
                 self.write(finished(call_id, ToolStatus::Failed, text))
                     .await?;
                 return Ok(None);
@@ -2323,7 +2333,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         EditMade {
             status,
-            output: self.grants.mask().text(&output),
+            output,
             took: self.since(began),
         }
     }
@@ -2349,7 +2359,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         // Written before the next snapshot starts, since a cancel then would lose it.
         if let Some(failure) = first_failure {
-            self.write_failed_checkpoint(None, failure).await?;
+            self.write(Entry::CheckpointFailed {
+                call_id: None,
+                failure,
+            })
+            .await?;
         }
 
         let left = self.limits.time_left(self.prompt_time());
@@ -2450,7 +2464,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
         };
         if let Some(failure) = first_failure {
-            self.write_failed_checkpoint(None, failure).await?;
+            self.write(Entry::CheckpointFailed {
+                call_id: None,
+                failure,
+            })
+            .await?;
         }
         let after = self.checkpoint_after(call_id).await?;
         if after.stopped {
@@ -2489,7 +2507,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         // The list is a help and no more, so the result goes without one that can't be made.
         Ok(match found {
             Some(Some(Ok(Some(found)))) => {
-                cut_off_text::with_list(&found, started, self.clock.now(), &self.names_mask)
+                cut_off_text::with_list(&found, started, self.clock.now(), &self.mask)
             }
             Some(Some(Ok(None) | Err(_)) | None) | None => cut_off_text::without_list(),
         })
@@ -2506,23 +2524,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             None => Ok(None),
             Some(Ok(snapshot)) => Ok(Some(snapshot)),
             Some(Err(failure)) => {
-                self.write_failed_checkpoint(Some(call_id.to_owned()), failure)
-                    .await?;
+                self.write(Entry::CheckpointFailed {
+                    call_id: Some(call_id.to_owned()),
+                    failure,
+                })
+                .await?;
                 Ok(None)
             }
         }
-    }
-
-    /// Writes the line of a snapshot that failed. What git says of it can name a file, and a
-    /// command can have made one with a credential in its name.
-    async fn write_failed_checkpoint(
-        &mut self,
-        call_id: Option<String>,
-        failure: CheckpointFailure,
-    ) -> Result<(), SessionError> {
-        let failure = masked_failure(failure, &self.names_mask);
-        self.write(Entry::CheckpointFailed { call_id, failure })
-            .await
     }
 
     /// Calls the model until it replies, the failure is not worth another try, the attempts run
@@ -2730,8 +2739,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Duration::try_from(self.clock.now().duration_since(then)).unwrap_or_default()
     }
 
-    /// Writes a line to the record, then passes it to the client.
+    /// Writes a line to the record, with credentials hidden, then passes it to the client.
     async fn write(&mut self, entry: Entry) -> Result<(), SessionError> {
+        let entry = masked_line(entry, &self.mask);
         self.log.write(&self.clock, entry).await
     }
 

@@ -178,7 +178,6 @@ fn read_bytes(held: &HeldFile) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -186,7 +185,7 @@ mod tests {
     use crate::checkpoint_store::serve_job::StorePaths;
     use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
     use crate::clock::ManualClock;
-    use crate::grant::Grants;
+    use crate::grant::mask_for;
     use crate::rewind_plan::RewindPlan;
     use crate::workspace_path::WorkspacePath;
 
@@ -244,10 +243,6 @@ mod tests {
         }
     }
 
-    fn no_mask() -> Mask {
-        Grants::default().mask()
-    }
-
     fn file(mode: u32) -> Stored {
         let contents = "1".repeat(40);
         Stored::File { contents, mode }
@@ -296,7 +291,10 @@ mod tests {
             path("a", file(0o644), file(0o600)),
         ];
 
-        let told = scratch.differences(restore, &no_mask()).await.unwrap();
+        let told = scratch
+            .differences(restore, &Mask::default())
+            .await
+            .unwrap();
 
         let wanted = [
             ("a", Some(text(0o644, "new\n")), Some(text(0o600, "old\n"))),
@@ -329,7 +327,10 @@ mod tests {
             path("b", file(0o644), file(0o644)),
         ];
 
-        let told = scratch.differences(restore, &no_mask()).await.unwrap();
+        let told = scratch
+            .differences(restore, &Mask::default())
+            .await
+            .unwrap();
 
         let [a, b] = &told.files[..] else {
             panic!("two files were asked for: {}", told.files.len());
@@ -356,11 +357,17 @@ mod tests {
         };
 
         // Eight files hold as much as is told, and the ninth goes past it.
-        let told = scratch.differences(made(10), &no_mask()).await.unwrap();
+        let told = scratch
+            .differences(made(10), &Mask::default())
+            .await
+            .unwrap();
         assert_eq!((told.files.len(), told.more), (9, 1));
 
         let scratch = Scratch::holding("many", &[Some(&b"a"[..]); 500]);
-        let told = scratch.differences(made(502), &no_mask()).await.unwrap();
+        let told = scratch
+            .differences(made(502), &Mask::default())
+            .await
+            .unwrap();
         assert_eq!((told.files.len(), told.more), (500, 2));
     }
 
@@ -373,7 +380,10 @@ mod tests {
             .collect();
 
         // Four files hold as much as is read, and the fifth goes past it.
-        let told = scratch.differences(restore, &no_mask()).await.unwrap();
+        let told = scratch
+            .differences(restore, &Mask::default())
+            .await
+            .unwrap();
 
         assert_eq!((told.files.len(), told.more), (5, 1));
     }
@@ -387,11 +397,11 @@ mod tests {
             target: "2".repeat(40),
         };
         let names = ["CI_TOKEN".to_owned()];
-        let environment = vec![("CI_TOKEN".into(), token.into())];
-        let grants = Grants::new(&names, environment, &BTreeMap::default(), &[], &[]).unwrap();
+        let environment = [("CI_TOKEN".into(), token.into())];
+        let mask = mask_for(&names, &environment);
 
         let restore = vec![path(&format!("{token}/x"), file(0o644), link)];
-        let told = scratch.differences(restore, &grants.mask()).await.unwrap();
+        let told = scratch.differences(restore, &mask).await.unwrap();
 
         assert_eq!(told.files.len(), 1);
         assert!(!format!("{told:?}").contains(token), "{told:?}");
@@ -406,9 +416,14 @@ mod tests {
     async fn a_store_that_cannot_be_read_fails_and_an_empty_plan_reads_nothing() {
         let scratch = Scratch::holding("failed", &[]);
         let restore = vec![path("a", file(0o644), None)];
-        assert!(scratch.differences(restore, &no_mask()).await.is_err());
+        assert!(
+            scratch
+                .differences(restore, &Mask::default())
+                .await
+                .is_err()
+        );
         assert_eq!(
-            scratch.differences(Vec::new(), &no_mask()).await,
+            scratch.differences(Vec::new(), &Mask::default()).await,
             Ok(FileDifferences::default())
         );
     }

@@ -110,14 +110,14 @@ fn mask_repository(repository: Option<&mut RepositoryChange>, mask: &Mask) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grant::mask_for_names;
+    use crate::grant::mask_for;
     use crate::receipt::{LeftAlonePath, RepositoryPlace, RestoreAction, RestoredPath};
 
     const TOKEN: &str = "made-up-token-0123456789";
 
     fn mask() -> Mask {
         let names = ["CI_TOKEN".to_owned()];
-        mask_for_names(&names, &[("CI_TOKEN".into(), TOKEN.into())])
+        mask_for(&names, &[("CI_TOKEN".into(), TOKEN.into())])
     }
 
     /// A list of one name for each of its kinds, and both places of a repository.

@@ -270,7 +270,7 @@ pub async fn preview_rewind(
         return Err(no_manifest());
     };
     let workspace = workspace_folder(Path::new(&manifest.workspace))?;
-    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.names_mask().clone());
+    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.mask().clone());
     let session = RewoundSession {
         lines,
         id: &manifest.session_id,
