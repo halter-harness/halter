@@ -47,6 +47,14 @@ def test_no_table_is_made_when_the_session_fails_with_no_kill(tmp_path: Path) ->
         kill_points(halter(tmp_path, "fails"), tmp_path / "out")
 
 
+@pytest.mark.parametrize("fault", ["forgets-a-payment", "forgets-the-edits"])
+def test_no_table_is_made_when_the_session_goes_wrong_with_no_kill(
+    tmp_path: Path, fault: str
+) -> None:
+    with pytest.raises(SessionFailed, match="with no kill the session pays"):
+        kill_points(halter(tmp_path, fault), tmp_path / "out")
+
+
 @pytest.mark.parametrize(
     ("name", "call", "paid_at_kill", "unknown_and_paid", "unknown_and_not_paid"),
     [
@@ -115,6 +123,23 @@ def test_a_folder_the_session_left_in_the_workspace_is_found(tmp_path: Path) -> 
     result = at_point(halter(tmp_path, "leaves-a-folder"), tmp_path / "out", point)
 
     assert result.broken == ("left-over holds 'no text: not a file'",)
+
+
+def test_a_payment_that_was_never_made_is_found(tmp_path: Path) -> None:
+    point = KillPoint("before:4", "a kind", None)
+
+    result = at_point(halter(tmp_path, "forgets-a-payment"), tmp_path / "out", point)
+
+    assert result.paid_once == 4
+    assert result.broken == ("p3 was paid 0 times",)
+
+
+def test_a_file_that_misses_its_edit_is_found(tmp_path: Path) -> None:
+    point = KillPoint("before:4", "a kind", None)
+
+    result = at_point(halter(tmp_path, "forgets-the-edits"), tmp_path / "out", point)
+
+    assert [text.split(" holds ")[0] for text in result.broken] == ["notes.md"]
 
 
 def made_up(point: str, kind: str, paid_at_kill: int, *broken: str) -> PointResult:

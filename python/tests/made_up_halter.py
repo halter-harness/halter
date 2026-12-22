@@ -3,7 +3,8 @@
 It plays a session as Halter does, with a record of the same shape, and can be told to go wrong by
 a file named `fault` beside it: `runs-again` sends a cut-off payment a second time by itself,
 `never-dies` has no crash points, `fails` ends every run at once, `breaks-the-record` spoils a
-line of it on the resume and `leaves-a-folder` makes one in the workspace then.
+line of it on the resume, `leaves-a-folder` makes one in the workspace then, `forgets-a-payment`
+never sends the third one and `forgets-the-edits` changes no file for them.
 """
 
 import http.client
@@ -74,6 +75,8 @@ def send(method: str, address: str, body: bytes | None = None) -> tuple[int, str
 def do(call: dict[str, Any]) -> None:
     """Do what a call of the crash table's script asks."""
     if call["name"] == "edit":
+        if FAULT == "forgets-the-edits":
+            return
         path = Path(call["input"]["path"])
         path.write_text(
             path.read_text().replace(call["input"]["old_text"], call["input"]["new_text"])
@@ -82,6 +85,8 @@ def do(call: dict[str, Any]) -> None:
     command = call["input"]["command"]
     if written := re.search(r"echo '(.*)' > (\S+)$", command):
         Path(written[2]).write_text(written[1] + "\n")
+    if FAULT == "forgets-a-payment" and call["call_id"] == "pay_p3":
+        return
     for post, address in re.findall(r"(-X POST )?'(http[^']+)'", command):
         if send("POST" if post else "GET", address)[0] < 400:
             return
