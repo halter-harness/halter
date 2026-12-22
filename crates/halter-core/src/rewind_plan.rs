@@ -206,8 +206,10 @@ pub(crate) async fn changed_by_session(
     let mut paths: Vec<WorkspacePath> = put_back.chain(left).collect();
     paths.sort();
     let told = paths.iter().collect();
-    let (not_tracked, repository) =
-        not_covered_between(&history.overall, &told, jobs, clock).await?;
+    // Without what the snapshots don't cover, the paths are still worth telling.
+    let (not_tracked, repository) = not_covered_between(&history.overall, &told, jobs, clock)
+        .await
+        .unwrap_or_default();
     Ok(ChangedBySession {
         paths,
         not_tracked,

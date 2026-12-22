@@ -270,12 +270,14 @@ pub async fn preview_rewind(
         return Err(no_manifest());
     };
     let workspace = workspace_folder(Path::new(&manifest.workspace))?;
+    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.names_mask().clone());
     let session = RewoundSession {
         lines,
         id: &manifest.session_id,
         sessions_dir,
         workspace: &workspace,
         jobs: checkpoints.jobs(),
+        mask: &mask,
     };
     if let Err(why) = check_target(lines, to) {
         return Ok(Err(why));
@@ -287,8 +289,7 @@ pub async fn preview_rewind(
         }
     };
     let files = session.prepare(to, taken.as_ref(), clock).await;
-    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.grants().mask());
-    Ok(files.map(|files| session.preview(to, files, &mask)))
+    Ok(files.map(|files| session.preview(to, files)))
 }
 
 /// The model of a process that only rewinds, which calls none. A call would fail.
