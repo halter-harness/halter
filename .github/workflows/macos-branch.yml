@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-latest]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -26,8 +26,12 @@ jobs:
           ref: 251f682f05af012504f82efd74d1b54f68af1076
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: rustup toolchain install
-      - run: git status --short && cargo build --release --locked -p halter-harness --features crash-points
-      - run: git rev-parse HEAD && shasum -a 256 target/release/halter && sw_vers && uname -srm && git --version
-      - run: cd python && uv run halter-crash-table --halter ../target/release/halter --out ../../crash-out
+      - run: git status --short && cargo build --locked -p halter-harness --features crash-points
+      - run: git rev-parse HEAD && shasum -a 256 target/debug/halter && sw_vers && uname -srm && git --version
+      - run: cd python && uv run halter-crash-table --halter ../target/debug/halter --out ../../crash-out
       - if: always()
-        run: cat ../crash-out/points.jsonl
+        run: |
+          find ../crash-out -maxdepth 3 | head -50
+          find ../crash-out -name '*.log' -exec sh -c 'echo "== $1"; cat "$1"' _ {} ';'
+          find ../crash-out -name record.jsonl -exec sh -c 'echo "== $1"; cut -c1-1500 "$1"' _ {} ';'
+          dscacheutil -q host -a name localhost; cat /etc/hosts; which curl git; env | grep -i proxy || true
