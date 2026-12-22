@@ -14,8 +14,7 @@ use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;
 
 use crate::support::{
-    LIMIT, SECRET, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass,
-    unwatched,
+    LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
 };
 
 #[tokio::test]
@@ -492,44 +491,6 @@ async fn git_still_works_inside_the_sandbox() {
     assert!(!scratch.path("work/.git/commondir").exists());
 }
 
-#[tokio::test]
-async fn a_link_in_place_of_a_missing_folder_above_a_hidden_path_opens_nothing() {
-    let scratch = Scratch::new();
-    let mut rules = scratch.rules();
-    rules.hidden.push(scratch.path("work/secrets/prod.env"));
-    rules.hidden.push(scratch.path("work/more/deep/prod.env"));
-    let mut shell = scratch.sandboxed_with(&rules);
-    // Relative, so that bubblewrap finds the same folder inside the sandbox.
-    let links = "ln -s ../outside secrets && ln -s ../outside more";
-    fs::create_dir(scratch.path("outside/deep")).unwrap();
-    let linked = run(&mut shell, links).await;
-    assert_eq!(exit_code(&linked), 0, "{}", linked.output);
-
-    let written = run(&mut shell, "touch secrets/a; touch more/deep/b; true").await;
-
-    assert_eq!(exit_code(&written), 0, "{}", written.output);
-    assert!(!scratch.path("outside/a").exists(), "{}", written.output);
-    assert!(
-        !scratch.path("outside/deep/b").exists(),
-        "{}",
-        written.output
-    );
-}
-
-#[tokio::test]
-async fn a_link_in_place_of_a_missing_folder_above_a_hidden_path_shows_no_hidden_folder() {
-    let scratch = Scratch::new();
-    let mut rules = scratch.rules();
-    rules.hidden.push(scratch.path("work/keys/prod.env"));
-    let mut shell = scratch.sandboxed_with(&rules);
-    let linked = run(&mut shell, "ln -s ../home/.ssh keys").await;
-    assert_eq!(exit_code(&linked), 0, "{}", linked.output);
-
-    let read = run(&mut shell, "cat keys/id_test").await;
-
-    assert!(!read.output.contains(SECRET), "{}", read.output);
-}
-
 /// Runs `command`, which must be refused because `folder` leads somewhere else.
 async fn assert_refused(shell: &mut Shell, command: &str, folder: &str) {
     let refused = run(shell, command).await;
@@ -570,15 +531,15 @@ async fn a_link_another_session_put_on_the_way_to_a_writable_folder_stops_comman
 }
 
 #[tokio::test]
-async fn a_link_another_session_put_above_a_protected_path_stops_the_next_command() {
+async fn a_link_above_a_protected_or_hidden_path_stops_the_next_command() {
     let scratch = Scratch::new();
     fs::create_dir_all(scratch.path("work/config/prod")).unwrap();
     fs::create_dir(scratch.path("outside/prod")).unwrap();
-    let mut rules = scratch.rules();
-    rules
-        .protected
-        .push(scratch.path("work/config/prod/app.toml"));
-    let mut shell = scratch.sandboxed_with(&rules);
+    let key = scratch.path("work/config/prod/key");
+    let (mut protects, mut hides) = (scratch.rules(), scratch.rules());
+    protects.protected.push(key.clone());
+    hides.hidden.push(key);
+    let mut shells = [&protects, &hides].map(|rules| scratch.sandboxed_with(rules));
     let swap = run(
         &mut scratch.unsandboxed(),
         "mv config aside && ln -s ../outside config",
@@ -586,9 +547,39 @@ async fn a_link_another_session_put_above_a_protected_path_stops_the_next_comman
     .await;
     assert_eq!(exit_code(&swap), 0, "{}", swap.output);
 
-    assert_refused(&mut shell, "touch config/written", "work/config").await;
+    for shell in &mut shells {
+        assert_refused(shell, "touch config/written", "work/config").await;
+    }
 
     assert!(!scratch.path("outside/written").exists());
+}
+
+#[tokio::test]
+async fn a_link_in_place_of_a_missing_folder_above_a_hidden_path_shows_no_hidden_folder() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("work/keys/prod.env"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let linked = run(&mut shell, "ln -s ../home/.ssh keys").await;
+    assert_eq!(exit_code(&linked), 0, "{}", linked.output);
+
+    assert_refused(&mut shell, "cat keys/id_test", "work/keys").await;
+}
+
+#[tokio::test]
+async fn a_file_above_a_protected_or_hidden_path_stops_no_command() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/config"), "a file\n").unwrap();
+    let mut rules = scratch.rules();
+    rules
+        .protected
+        .push(scratch.path("work/config/prod/app.toml"));
+    rules.hidden.push(scratch.path("work/config/prod/key"));
+
+    let read = run(&mut scratch.sandboxed_with(&rules), "cat config").await;
+
+    assert_eq!(exit_code(&read), 0, "{}", read.output);
+    assert!(read.output.ends_with("a file\n"), "{}", read.output);
 }
 
 /// A stand-in for bubblewrap that runs the real one without the flags in `dropped` and with

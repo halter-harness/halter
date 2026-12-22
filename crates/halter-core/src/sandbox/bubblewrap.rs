@@ -263,7 +263,7 @@ impl Bubblewrap {
         refuse_bare_repository(&self.rules.workspace)
     }
 
-    /// Fails while a folder commands may use, or one on the way to a protected path, leads
+    /// Fails while a folder commands may use, or one on the way to a protected or hidden path, leads
     /// somewhere else than at the session's start or can't be looked at. bubblewrap follows links
     /// for every command anew, and a session in a folder above can have put a link on the way.
     ///
@@ -275,10 +275,21 @@ impl Bubblewrap {
             .protected
             .iter()
             .flat_map(|path| rules.folders_between(path));
-        for folder in writable
+        let above_hidden = rules
+            .hidden
+            .iter()
+            .flat_map(|path| path.ancestors().skip(1))
+            .filter(|folder| is_open_for_writing(rules, folder))
+            .map(Path::to_owned);
+        let mut folders: Vec<PathBuf> = writable
             .chain([rules.workspace.clone()])
             .chain(above_protected)
-        {
+            .chain(above_hidden)
+            .collect();
+        // Parents first, so that the link itself is named and not a folder below it.
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
             match folder.canonicalize() {
                 Ok(real) if real == folder => {}
                 Ok(real) => {
@@ -289,8 +300,8 @@ impl Bubblewrap {
                         real.display()
                     ));
                 }
-                // bubblewrap itself says so when one is missing.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                // bubblewrap itself says so when one it needs is missing.
+                Err(error) if is_missing(&error) => {}
                 // bubblewrap can get past a folder that nobody may search, as root in there.
                 Err(error) => {
                     return Err(format!("{} cannot be looked at: {error}", folder.display()));
@@ -308,15 +319,11 @@ impl Bubblewrap {
             let Err(error) = fs::metadata(path) else {
                 continue;
             };
-            let is_missing = matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            );
             let in_reach = path
                 .ancestors()
                 .skip(1)
                 .any(|folder| is_open_for_writing(&self.rules, folder));
-            if !is_missing && in_reach {
+            if !is_missing(&error) && in_reach {
                 return Err(format!(
                     "the hidden path {} cannot be looked at: {error}. A command may have closed a \
                      folder above it, so no command runs until that folder can be opened again",
@@ -420,6 +427,14 @@ fn remove_made(path: &Path) -> bool {
     true
 }
 
+/// Whether `error` says that a path is not there, which it can't be below a file either.
+fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// Every flag before the binary that runs inside, in the order bubblewrap needs them.
 fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
     let mut layout: Vec<OsString> = ISOLATION.iter().map(OsString::from).collect();
@@ -457,13 +472,6 @@ fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
 /// top of it.
 fn mounts(rules: &FileRules) -> Vec<Mount> {
     let mut mounts = Vec::new();
-    for path in &rules.hidden {
-        match fs::metadata(path) {
-            Ok(metadata) if metadata.is_dir() => mounts.push(Mount::HiddenFolder(path.clone())),
-            Ok(_) => mounts.push(Mount::HiddenFile(path.clone())),
-            Err(_) => {}
-        }
-    }
     mounts.push(match rules.workspace_access {
         WorkspaceAccess::Writable => Mount::Writable(rules.workspace.clone()),
         WorkspaceAccess::ReadOnly => Mount::Readable(rules.workspace.clone()),
@@ -472,7 +480,10 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
     mounts.extend(rules.writable.iter().cloned().map(Mount::Writable));
     mounts.extend(rules.readable.iter().cloned().map(Mount::Readable));
     for path in &rules.protected {
-        mounts.extend(protected_mounts(rules, path));
+        // Binding a path in a hidden folder would show it again.
+        if !is_hidden(rules, path) {
+            mounts.extend(protected_mounts(rules, path));
+        }
     }
     for path in rules
         .hidden
@@ -482,6 +493,14 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
         .chain([rules.workspace.as_path()])
     {
         mounts.extend(pins_above(rules, path));
+    }
+    // After the others, so that a path under two rules is hidden.
+    for path in &rules.hidden {
+        match fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => mounts.push(Mount::HiddenFolder(path.clone())),
+            Ok(_) => mounts.push(Mount::HiddenFile(path.clone())),
+            Err(_) => {}
+        }
     }
     // Sorting by the number of parts puts a parent first, and keeps the order above between
     // paths of the same depth. The same folder may come twice, such as a pin shared by two
@@ -496,6 +515,15 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
         .protected
         .iter()
         .any(|protected| path.starts_with(protected))
+}
+
+/// Whether commands see nothing at `path`, because the deepest folder around it that a rule names
+/// is a hidden one that exists.
+fn is_hidden(rules: &FileRules, path: &Path) -> bool {
+    let depth = |rule: &Path| path.starts_with(rule).then(|| rule.components().count());
+    let hidden = rules.hidden.iter().filter(|hidden| hidden.exists());
+    let shown = rules.all_writable().filter_map(depth).max();
+    hidden.filter_map(|path| depth(path)).max() > shown
 }
 
 /// The pins on the folders between `path` and the writable folder it lies in, if it lies in one.
@@ -556,9 +584,9 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
             mounts.push(Mount::Protected(folder));
             return mounts;
         }
-        // A folder that is itself protected, or lies in one, is read-only already, and a
+        // A folder that is itself protected or hidden, or lies in one, is closed already, and a
         // writable pin on it would open it again.
-        if !is_protected(rules, &folder) {
+        if !is_protected(rules, &folder) && !is_hidden(rules, &folder) {
             mounts.push(Mount::Pinned(folder));
         }
     }

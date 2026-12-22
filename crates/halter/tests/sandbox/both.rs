@@ -163,6 +163,33 @@ async fn closing_a_folder_above_a_hidden_file_does_not_show_it() {
 }
 
 #[tokio::test]
+async fn a_path_that_another_rule_opens_or_protects_stays_hidden() {
+    let scratch = Scratch::new();
+    for folder in ["work/keys/prod", "work/notes"] {
+        fs::create_dir_all(scratch.path(folder)).unwrap();
+    }
+    let secrets = ["work/keys/prod/key", "work/notes/key", "work/key"];
+    for secret in secrets {
+        fs::write(scratch.path(secret), SECRET).unwrap();
+    }
+    let mut rules = scratch.rules();
+    for hidden in ["work/keys", "work/notes", "work/key"] {
+        rules.hidden.push(scratch.path(hidden));
+    }
+    rules.writable.push(scratch.path("work/notes"));
+    for protected in ["work/keys/prod/key", "work/key"] {
+        rules.protected.push(scratch.path(protected));
+    }
+    let command = "cat keys/prod/key; cat notes/key; cat key";
+    let shown = run(&mut scratch.unsandboxed(), command).await;
+    assert_eq!(shown.output.matches(SECRET).count(), 3, "{}", shown.output);
+
+    let hidden = run(&mut scratch.sandboxed_with(&rules), command).await;
+
+    assert!(!hidden.output.contains(SECRET), "{}", hidden.output);
+}
+
+#[tokio::test]
 async fn a_missing_protected_path_cannot_be_made_and_leaves_nothing_behind() {
     let scratch = Scratch::new();
     fs::remove_dir_all(scratch.path("work/.git")).unwrap();

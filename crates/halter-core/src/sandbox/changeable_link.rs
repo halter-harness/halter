@@ -46,7 +46,9 @@ pub(crate) fn follow_links_outside(
                     Err(error)
                         if matches!(
                             error.kind(),
-                            ErrorKind::InvalidInput | ErrorKind::NotFound
+                            ErrorKind::InvalidInput
+                                | ErrorKind::NotFound
+                                | ErrorKind::NotADirectory
                         ) =>
                     {
                         reached = next;
@@ -105,7 +107,7 @@ mod tests {
             work.join("data/deep/new"),
             work.join("real/../data"),
             work.join("real/new/deeper"),
-            // A path through a file can't be looked at.
+            // Nothing is there below a file.
             scratch.join("file/new"),
         ]
         .map(|path| follow_fixed_links(&path));
@@ -122,7 +124,7 @@ mod tests {
                 link.clone(),
                 link,
                 Ok(work.join("real/new/deeper")),
-                Err(scratch.join("file/new")),
+                Ok(scratch.join("file/new")),
             ]
         );
         for (followed, real) in of_the_system {
