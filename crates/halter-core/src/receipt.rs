@@ -172,4 +172,9 @@ pub enum FilesUntouched {
     },
     /// A snapshot the rewind needs is no longer in the store.
     SnapshotGone,
+    /// The checkpoint store could not be read.
+    StoreFailed {
+        /// Why not.
+        failure: crate::checkpoints::CheckpointFailure,
+    },
 }

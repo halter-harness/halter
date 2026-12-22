@@ -1802,6 +1802,24 @@
           "required": [
             "reason"
           ]
+        },
+        {
+          "description": "The checkpoint store could not be read.",
+          "type": "object",
+          "properties": {
+            "failure": {
+              "description": "Why not.",
+              "$ref": "#/$defs/CheckpointFailure"
+            },
+            "reason": {
+              "type": "string",
+              "const": "store_failed"
+            }
+          },
+          "required": [
+            "reason",
+            "failure"
+          ]
         }
       ]
     },
