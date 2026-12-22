@@ -111,12 +111,16 @@ impl HeldStandIns {
 /// Call it before a session reads anything of the workspace. A stand-in that cannot be removed
 /// stays, and the policy and the sandbox's rules treat one at `.git` or `.halter` as missing.
 pub fn remove_left_stand_ins(halter_home: &Path, workspace: &Path) {
+    // The list outlives this process, so it holds no path that depends on the current folder.
+    let Ok(workspace) = workspace.canonicalize() else {
+        return;
+    };
     let named: Vec<PathBuf> = NEVER_THE_USERS
         .iter()
         .map(|name| workspace.join(name))
         .filter(|path| is_stand_in(path))
         .collect();
-    let lock = StandInLock::new(halter_home, workspace);
+    let lock = StandInLock::new(halter_home, &workspace);
     if named.is_empty() && !lock.0.exists() {
         return;
     }
@@ -161,13 +165,33 @@ fn remove_listed(mut lock: &File, also: &[PathBuf]) -> io::Result<()> {
     for path in &paths {
         remove_stand_in(path);
     }
-    paths.retain(|path| is_stand_in(path));
+    paths.retain(|path| may_be_stand_in(path));
     lock.set_len(0)?;
     list(lock, &paths)
 }
 
-/// Removes `path` when it is a stand-in, and leaves any other file alone.
+/// Gives the owner of the folder holding `path` read, write and search permission back.
+///
+/// A command can take them off a folder it may write, which it owns as Halter does, so that
+/// what it made there cannot be removed after it.
+pub(crate) fn open_parent_to_owner(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let Ok(metadata) = fs::symlink_metadata(parent) else {
+        return;
+    };
+    let mode = metadata.permissions().mode();
+    if metadata.is_dir() && mode & 0o700 != 0o700 {
+        // A failure shows as the removal failing next.
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(mode | 0o700));
+    }
+}
+
+/// Removes `path` when it is a stand-in, and leaves any other file alone. A folder a command
+/// locked around it is opened to its owner again.
 pub(crate) fn remove_stand_in(path: &Path) {
+    open_parent_to_owner(path);
     if is_stand_in(path) {
         // One that cannot be removed stays, and its path still counts as missing.
         let _ = fs::remove_file(path);
@@ -181,6 +205,14 @@ pub(crate) fn is_left_stand_in(workspace: &Path, path: &Path) -> bool {
         .iter()
         .any(|name| path == workspace.join(name))
         && is_stand_in(path)
+}
+
+/// Whether a stand-in may still be at `path`, which is so too when the path cannot be looked at.
+fn may_be_stand_in(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(_) => is_stand_in(path),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 /// Whether `path` looks like a file bubblewrap made: a plain empty file nobody may write.
@@ -321,6 +353,33 @@ mod tests {
         held.list(&[path.clone(), gone]).unwrap().remove();
         assert_eq!(fs::read(&lock.0).unwrap(), b"");
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_file_in_a_folder_that_was_locked_since_is_removed_too() {
+        let scratch = Scratch::new("locked");
+        let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
+        let folder = scratch.0.join("conf");
+        fs::create_dir_all(&folder).unwrap();
+        let left = scratch.file("conf/prod.yaml", "", 0o444);
+        let held = lock.hold().unwrap().list(std::slice::from_ref(&left));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+
+        held.unwrap().remove();
+
+        let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_looked_at_may_still_hold_a_stand_in() {
+        let scratch = Scratch::new("unknown");
+        let file = scratch.file("file", "x", 0o644);
+        assert!(may_be_stand_in(&file.join("below-a-file")));
+        assert!(may_be_stand_in(&scratch.file("made", "", 0o444)));
+        assert!(!may_be_stand_in(&file));
+        assert!(!may_be_stand_in(&scratch.0.join("missing")));
     }
 
     #[test]

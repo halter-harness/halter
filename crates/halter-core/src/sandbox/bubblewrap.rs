@@ -4,13 +4,14 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::fd::RawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
-use crate::sandbox::stand_in::{HeldStandIns, StandInLock, remove_stand_in};
+use crate::sandbox::stand_in::{
+    HeldStandIns, StandInLock, is_left_stand_in, open_parent_to_owner, remove_stand_in,
+};
 use crate::tool::edit_step::EDIT_MODE;
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
@@ -321,15 +322,13 @@ impl BubblewrapStart {
     ///
     /// Returns whether the command had made anything where nothing may be made.
     pub fn restore_protected(self) -> bool {
-        for path in self.leftovers.iter().chain(&self.undone) {
-            open_parent_to_owner(path);
-        }
         match self.held {
             Some(held) => held.remove(),
             None => self.leftovers.iter().for_each(|path| remove_stand_in(path)),
         }
         let mut made = false;
         for path in &self.undone {
+            open_parent_to_owner(path);
             made |= remove_made(path);
         }
         made
@@ -346,24 +345,6 @@ fn remove_made(path: &Path) -> bool {
         Err(_) => return false,
     };
     true
-}
-
-/// Gives the owner of the folder holding `path` read, write and search permission back.
-///
-/// A command can take them off a folder it may write, which it owns as Halter does, so that
-/// what it made there cannot be removed after it.
-fn open_parent_to_owner(path: &Path) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    let Ok(metadata) = fs::symlink_metadata(parent) else {
-        return;
-    };
-    let mode = metadata.permissions().mode();
-    if metadata.is_dir() && mode & 0o700 != 0o700 {
-        // A failure shows as the removal failing next.
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(mode | 0o700));
-    }
 }
 
 /// Every flag before the binary that runs inside, in the order bubblewrap needs them.
@@ -440,9 +421,14 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
 fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     let mut mounts = Vec::new();
     for folder in rules.folders_between(path) {
-        let Ok(metadata) = fs::symlink_metadata(&folder) else {
-            mounts.push(Mount::Blocked(folder));
-            return mounts;
+        let metadata = match fs::symlink_metadata(&folder) {
+            Ok(metadata) if !is_left_stand_in(&rules.workspace, &folder) => metadata,
+            // Another session's stand-in is blocked again and not bound as it is, since Git
+            // stops at an empty `.git` file and passes over a blocked one.
+            _ => {
+                mounts.push(Mount::Blocked(folder));
+                return mounts;
+            }
         };
         // A file on the way, such as the `.git` file of a linked worktree, has nothing under
         // it. It names where Git finds its settings, so it is kept read-only itself.
@@ -459,7 +445,7 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     // `start` refuses to run while Git's pointer exists, so it is always undone after.
     if *path == rules.workspace.join(GIT_COMMON_FOLDER_FILE) {
         mounts.push(Mount::Undone(path.to_owned()));
-    } else if fs::symlink_metadata(path).is_ok() {
+    } else if fs::symlink_metadata(path).is_ok() && !is_left_stand_in(&rules.workspace, path) {
         mounts.push(Mount::Protected(path.to_owned()));
     } else {
         mounts.push(Mount::Blocked(path.to_owned()));
@@ -470,6 +456,7 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     /// Made-up file numbers for the pipes, as Halter would pass them.
     const PIPES: PassedPipes = PassedPipes {
@@ -633,6 +620,23 @@ mod tests {
         let mounts = mounts(&rules);
         assert!(!mounts.contains(&Mount::Pinned(scratch.0.join(".git/hooks"))));
         assert!(mounts.contains(&Mount::Protected(scratch.0.join(".git/hooks"))));
+    }
+
+    #[test]
+    fn a_git_file_of_another_sessions_sandbox_is_blocked_as_if_it_were_missing() {
+        let scratch = Scratch::new("stale");
+        let git = scratch.0.join(".git");
+        let halter = scratch.0.join(".halter");
+        for path in [&git, &halter] {
+            fs::write(path, "").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        let mut rules = rules(&scratch.0);
+        rules.protected = vec![git.join("hooks"), halter.clone()];
+        let mounts = mounts(&rules);
+        assert!(mounts.contains(&Mount::Blocked(git.clone())));
+        assert!(mounts.contains(&Mount::Blocked(halter)));
+        assert!(!mounts.contains(&Mount::Protected(git)));
     }
 
     #[test]
