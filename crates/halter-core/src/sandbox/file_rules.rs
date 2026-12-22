@@ -116,9 +116,9 @@ pub enum FileRulesError {
         /// The link.
         path: PathBuf,
     },
-    /// A writable folder of the policy is reached through a link that lies where commands can
-    /// write. One could swap the link, and the next session's commands could then write
-    /// whatever the new link points at.
+    /// A writable folder of the policy is reached through a link in a folder of the user's.
+    /// Such a folder can be the workspace of another session, whose commands could swap the
+    /// link, and this session's commands could then write whatever the new link points at.
     #[error(
         "the writable folder {path} goes through the link {link}, which a command can change; \
          name the folder it leads to in the policy instead"
@@ -180,7 +180,7 @@ impl FileRules {
     ) -> Result<FileRules, FileRulesError> {
         let paths = &resolved_paths(given);
         let mut extras: Vec<PathBuf> = policy.writable.iter().map(|path| resolved(path)).collect();
-        check_no_links_to_writable(policy, paths, &extras)?;
+        check_no_links_to_writable(policy)?;
         let protected = match workspace_access {
             WorkspaceAccess::Writable => protected_paths(&paths.workspace, &policy.frozen),
             WorkspaceAccess::ReadOnly => {
@@ -303,22 +303,10 @@ impl FileRules {
     }
 }
 
-/// Fails when a writable folder of the policy goes through a link in a folder that commands can
-/// write in some session: the workspace, also while it is read-only, the cache, the temporary
-/// folder and the policy's `extras`.
-fn check_no_links_to_writable(
-    policy: &PolicyPaths,
-    paths: &SessionPaths,
-    extras: &[PathBuf],
-) -> Result<(), FileRulesError> {
-    let mut writable = vec![
-        paths.workspace.clone(),
-        paths.cache.clone(),
-        paths.temp.clone(),
-    ];
-    writable.extend_from_slice(extras);
+/// Fails when a writable folder of the policy goes through a link that a command can change.
+fn check_no_links_to_writable(policy: &PolicyPaths) -> Result<(), FileRulesError> {
     for path in &policy.writable {
-        if let Some(link) = changeable_link(path, &writable) {
+        if let Some(link) = changeable_link(path) {
             return Err(FileRulesError::LinkInWritablePath {
                 path: path.clone(),
                 link,
@@ -500,45 +488,33 @@ mod tests {
     }
 
     #[test]
-    fn a_writable_folder_through_a_link_a_command_made_is_refused() {
+    fn a_writable_folder_through_a_link_a_command_can_change_is_refused() {
         let scratch =
             std::env::temp_dir().join(format!("halter-writable-link-{}", std::process::id()));
-        std::fs::create_dir_all(scratch.join("work")).unwrap();
-        std::fs::create_dir_all(scratch.join("extra")).unwrap();
         std::fs::create_dir_all(scratch.join("private/out")).unwrap();
         let scratch = scratch.canonicalize().unwrap();
-        let extra = scratch.join("extra");
-        for link in ["work/build", "extra/build"] {
-            std::os::unix::fs::symlink(scratch.join("private"), scratch.join(link)).unwrap();
-        }
-        let paths = SessionPaths {
-            workspace: scratch.join("work"),
-            ..session_paths()
-        };
-        let refused = |named: &str, access| {
+        let link = scratch.join("build");
+        std::os::unix::fs::symlink(scratch.join("private"), &link).unwrap();
+        let rules_with = |writable: PathBuf| {
             let policy = PolicyPaths {
-                writable: vec![extra.clone(), scratch.join(named)],
+                writable: vec![PathBuf::from("/data"), writable],
                 ..PolicyPaths::default()
             };
-            FileRules::for_session(&paths, &policy, access)
+            FileRules::for_session(&session_paths(), &policy, WorkspaceAccess::Writable)
         };
 
-        let results = [
-            refused("work/build/out", WorkspaceAccess::Writable),
-            refused("work/build/out", WorkspaceAccess::ReadOnly),
-            refused("extra/build/out", WorkspaceAccess::Writable),
-        ];
-        let without_a_link = refused("private/out", WorkspaceAccess::Writable);
+        let through_a_link = rules_with(link.join("out"));
+        let by_its_name = rules_with(scratch.join("private/out"));
 
         std::fs::remove_dir_all(&scratch).unwrap();
-        let links = ["work/build", "work/build", "extra/build"].map(|link| scratch.join(link));
-        for (result, expected) in results.into_iter().zip(links) {
-            match result {
-                Err(FileRulesError::LinkInWritablePath { link, .. }) => assert_eq!(link, expected),
-                other => panic!("expected a refusal, got {other:?}"),
-            }
-        }
-        assert!(without_a_link.is_ok(), "{without_a_link:?}");
+        assert_eq!(
+            through_a_link,
+            Err(FileRulesError::LinkInWritablePath {
+                path: link.join("out"),
+                link,
+            })
+        );
+        assert!(by_its_name.is_ok(), "{by_its_name:?}");
     }
 
     #[test]

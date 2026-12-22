@@ -1,17 +1,20 @@
 //! Finds a link that a command could point somewhere else, on the way to a path.
 
 use std::collections::VecDeque;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 /// The most links followed on the way to one path, as the system's own limit.
 const MOST_LINKS: usize = 40;
 
-/// The first link on the way to `path` that lies in one of the `writable` folders, where a
-/// command can replace it. The path itself counts too. Every link is followed one step at a
-/// time, so a link outside those folders that leads to one inside is found as well.
+/// The first link on the way to `path` that a command can replace in some session. The path
+/// itself counts too. Every link is followed one step at a time, so a link that leads to
+/// another one is no way around this.
 ///
-/// `path` has to be absolute and the folders to hold no link.
-pub(crate) fn changeable_link(path: &Path, writable: &[PathBuf]) -> Option<PathBuf> {
+/// Any folder the user owns may be the workspace of another session, so a link counts wherever
+/// it lies in one. The system's own links, such as `/tmp` on a Mac, do not count. `path` has to
+/// be absolute.
+pub(crate) fn changeable_link(path: &Path) -> Option<PathBuf> {
     let mut ahead: VecDeque<PathBuf> = steps(path).collect();
     let mut reached = PathBuf::from("/");
     let mut links = 0;
@@ -27,9 +30,7 @@ pub(crate) fn changeable_link(path: &Path, writable: &[PathBuf]) -> Option<PathB
                     reached = next;
                     continue;
                 };
-                // The folders carry the names on disk, and a Mac also takes `Work` for `work`.
-                let holder = reached.canonicalize().unwrap_or_else(|_| reached.clone());
-                if writable.iter().any(|folder| holder.starts_with(folder)) {
+                if is_the_users(&reached) {
                     return Some(next);
                 }
                 links += 1;
@@ -43,6 +44,14 @@ pub(crate) fn changeable_link(path: &Path, writable: &[PathBuf]) -> Option<PathB
         }
     }
     None
+}
+
+/// Whether the user can put another link in `folder`. The top folder never counts, since it
+/// belongs to root and Halter can run as root in a container.
+fn is_the_users(folder: &Path) -> bool {
+    folder != Path::new("/")
+        && std::fs::metadata(folder)
+            .is_ok_and(|metadata| metadata.uid() == nix::unistd::geteuid().as_raw())
 }
 
 /// Each part of `path` on its own.
@@ -59,47 +68,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_link_is_found_where_commands_can_write_and_nowhere_else() {
+    fn a_link_in_a_folder_of_the_users_is_found_and_the_systems_own_are_not() {
         let scratch =
             std::env::temp_dir().join(format!("halter-changeable-link-{}", std::process::id()));
         fs::create_dir_all(scratch.join("work/real")).unwrap();
         fs::create_dir_all(scratch.join("outside/deep")).unwrap();
         let scratch = scratch.canonicalize().unwrap();
-        let (work, outside) = (scratch.join("work"), scratch.join("outside"));
-        symlink(&outside, work.join("data")).unwrap();
-        symlink("../work/data", outside.join("into-work")).unwrap();
-        symlink(outside.join("deep"), scratch.join("fine")).unwrap();
-        symlink("circle", scratch.join("circle")).unwrap();
-        let found = |path: PathBuf| changeable_link(&path, std::slice::from_ref(&work));
+        let work = scratch.join("work");
+        symlink(scratch.join("outside"), work.join("data")).unwrap();
 
         let answers = [
-            found(work.join("data")),
-            found(work.join("data/deep/new")),
-            found(outside.join("into-work/deep")),
-            found(work.join("real/../data")),
-            found(work.join("real/new")),
-            found(scratch.join("fine/new")),
-            found(scratch.join("circle")),
-        ];
-
-        #[cfg(target_os = "macos")]
-        let in_another_case = found(scratch.join("WORK/data"));
+            work.join("data"),
+            work.join("data/deep/new"),
+            work.join("real/../data"),
+            work.join("real/new"),
+            // Links on a Mac, and on most Linux systems.
+            PathBuf::from("/tmp/halter-new"),
+            PathBuf::from("/bin/halter-new"),
+        ]
+        .map(|path| changeable_link(&path));
 
         fs::remove_dir_all(&scratch).unwrap();
-        #[cfg(target_os = "macos")]
-        assert_eq!(in_another_case, Some(scratch.join("WORK/data")));
         let link = Some(work.join("data"));
         assert_eq!(
             answers,
-            [
-                link.clone(),
-                link.clone(),
-                link.clone(),
-                link,
-                None,
-                None,
-                None
-            ]
+            [link.clone(), link.clone(), link, None, None, None]
         );
     }
 }

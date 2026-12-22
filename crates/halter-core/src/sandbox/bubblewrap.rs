@@ -193,8 +193,9 @@ impl Bubblewrap {
     /// Fails, saying why, when the workspace's `.git` folder holds a `commondir` file. Git
     /// never makes one there, and it would point Git outside the sandbox at another folder's
     /// settings and hooks, so it is left for the user to look at and remove. Fails in the same
-    /// way while the workspace looks like a bare Git repository. Fails too when the lock that
-    /// other sessions in the workspace look at cannot be taken.
+    /// way while the workspace looks like a bare Git repository. Fails too when a writable folder
+    /// or the workspace now leads somewhere else, and when the lock that other sessions in the
+    /// workspace look at cannot be taken.
     ///
     /// bubblewrap and the halter binary inside are told the numbers of the `pipes`.
     pub fn start(&self, grace_ms: u128, pipes: PassedPipes) -> Result<BubblewrapStart, String> {
@@ -240,8 +241,9 @@ impl Bubblewrap {
     /// that read their requests on standard input, under the same file rules as a command.
     ///
     /// Unlike `start` it does not look for a planted repository, so it is for a mode that
-    /// starts no Git there. That lets a restore remove such a repository. It fails only when
-    /// the lock that other sessions in the workspace look at cannot be taken.
+    /// starts no Git there. That lets a restore remove such a repository. It fails when a
+    /// writable folder now leads somewhere else, and when the lock that other sessions in the
+    /// workspace look at cannot be taken.
     pub fn start_mode(&self, mode: &str) -> Result<BubblewrapStart, String> {
         let mut start = self.start_with_rules()?;
         start.push_entry(&self.entry);
@@ -262,8 +264,30 @@ impl Bubblewrap {
         refuse_bare_repository(&self.rules.workspace)
     }
 
+    /// Fails while a folder commands may use leads somewhere else than at the session's start.
+    /// bubblewrap follows links for every command anew, and a folder on the way to one of these
+    /// can lie in another writable folder, where a command can put a link in its place.
+    fn refuse_moved_folders(&self) -> Result<(), String> {
+        let folders = self.rules.all_writable();
+        for folder in folders.chain([self.rules.workspace.as_path()]) {
+            // bubblewrap itself says so when one is missing.
+            if let Ok(real) = folder.canonicalize()
+                && real != folder
+            {
+                return Err(format!(
+                    "{} now leads to {}: a command may have put a link there, so no command runs \
+                     until the folder is back in its place",
+                    folder.display(),
+                    real.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The isolation flags and the mounts, with what the blocked paths will leave.
     fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
+        self.refuse_moved_folders()?;
         let cannot_lock =
             |error: io::Error| format!("the lock on the workspace cannot be taken: {error}");
         let held = self

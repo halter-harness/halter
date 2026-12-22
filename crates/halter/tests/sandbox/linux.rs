@@ -491,6 +491,26 @@ async fn git_still_works_inside_the_sandbox() {
     assert!(!scratch.path("work/.git/commondir").exists());
 }
 
+#[tokio::test]
+async fn a_link_on_the_way_to_a_writable_folder_stops_the_next_command() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("work/build/out")).unwrap();
+    fs::create_dir(scratch.path("outside/out")).unwrap();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("work/build/out")];
+    let mut shell = scratch.sandboxed_with(&rules);
+    let swap = run(&mut shell, "mv build aside && ln -s ../outside build").await;
+    assert_eq!(exit_code(&swap), 0, "{}", swap.output);
+
+    let next = run(&mut shell, "touch build/out/written").await;
+
+    assert!(!scratch.path("outside/out/written").exists());
+    let Ending::CouldNotStart(message) = next.ending else {
+        panic!("the next command ran: {:?}, {}", next.ending, next.output);
+    };
+    assert!(message.contains("build/out now leads to"), "{message}");
+}
+
 /// A stand-in for bubblewrap that runs the real one without the flags in `dropped` and with
 /// those in `added`, as a broken or older sandbox would.
 fn bubblewrap_changed(scratch: &Scratch, dropped: &str, added: &str) -> PathBuf {

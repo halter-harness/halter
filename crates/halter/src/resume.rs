@@ -189,9 +189,27 @@ fn prepare(
                 .is_some_and(|boundary| boundary.read_only),
         ),
     };
+    if setting == SandboxSetting::Os {
+        check_workspace_is_in_its_place(places.workspace)?;
+    }
     let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
     Ok((policy, sandbox))
+}
+
+/// Refuses a workspace that now leads to another folder. Line 0 names it with no link in its
+/// path, so a command of a session in a folder above can have put one there, and this session's
+/// commands could then write whatever it points at.
+fn check_workspace_is_in_its_place(workspace: &Path) -> Result<(), Outcome> {
+    match workspace.canonicalize() {
+        Ok(real) if real != workspace => Err(Outcome::CannotRun(format!(
+            "the session's workspace {} is now a link to {}: put the folder back to carry on",
+            workspace.display(),
+            real.display()
+        ))),
+        // A missing workspace is reported when the session is opened.
+        Ok(_) | Err(_) => Ok(()),
+    }
 }
 
 /// Refuses a `--grant` name the session did not start with. The system prompt in line 0 names

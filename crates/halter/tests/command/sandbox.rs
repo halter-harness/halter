@@ -258,6 +258,24 @@ fn a_link_in_place_of_the_projects_cache_folder_stops_the_run() {
 }
 
 #[test]
+fn a_session_whose_workspace_became_a_link_is_not_resumed() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let first = output(scratch.run(TASK, &["--sandbox", "os"]));
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let workspace = scratch.workspace();
+    let aside = scratch.path().join("aside");
+    fs::rename(&workspace, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &workspace).unwrap();
+
+    let resumed = output(scratch.resume(&["Look again."]));
+
+    assert_eq!(resumed.status.code(), Some(2));
+    let error = last_error_line(&resumed);
+    assert!(error.contains("is now a link to"), "{error}");
+}
+
+#[test]
 fn a_file_left_open_by_halters_parent_does_not_reach_a_command() {
     use std::os::fd::AsRawFd;
 
