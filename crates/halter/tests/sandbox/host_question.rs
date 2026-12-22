@@ -21,7 +21,7 @@ use halter_core::model::{
 use halter_core::network_use::HostRefusal;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
-use halter_core::resume::{ResumeSetup, StoppedSession, resume};
+use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
 use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
@@ -123,6 +123,7 @@ impl Scratch {
             environment_names: vec!["PATH".to_owned()],
             gate_environment: GateEnvironment::default(),
             credential_files: CredentialFiles::default(),
+            checkpoints: None,
         }
     }
 }
@@ -303,36 +304,25 @@ fn decisions(lines: &[Line]) -> Vec<(Decision, DecidedBy)> {
         .collect()
 }
 
-/// Runs a session at the terminal whose two calls ask for `localhost:port`, answers the
-/// question about the first call with `answer`, and closes the session. A refused host is
-/// asked about again for the second call, and refused again.
-async fn fetch_twice_answering(scratch: &Scratch, port: u16, answer: Decision) {
-    let model = ScriptedModel::new(vec![fetch("call_1", port), fetch("call_2", port), done()]);
+/// Runs a session at the terminal whose `calls` ask for `localhost:port` one after the other,
+/// answers each question about them with `answer`, and closes the session. An allowed host is
+/// asked about once, and a refused one again for every call.
+async fn fetch_answering(scratch: &Scratch, port: u16, calls: &[&str], answer: Decision) {
+    let fetches = calls.iter().map(|id| fetch(id, port));
+    let model = ScriptedModel::new(fetches.chain([done()]).collect());
     let mut session =
         open(scratch.setup(Policy::default()), model, None).expect("the session opens");
     send(&session, Command::Message("fetch the page".to_owned())).await;
-    let (call_id, hosts) = next_host_question(&mut session.events).await;
-    assert_eq!(call_id, "call_1");
-    assert_eq!(hosts, [format!("localhost:{port}")]);
-    send(
-        &session,
-        Command::Decide {
-            call_id,
-            decision: answer,
-        },
-    )
-    .await;
-    if answer == Decision::Refused {
-        let (call_id, _) = next_host_question(&mut session.events).await;
-        assert_eq!(call_id, "call_2");
-        send(
-            &session,
-            Command::Decide {
-                call_id,
-                decision: Decision::Refused,
-            },
-        )
-        .await;
+    let asked_about = match answer {
+        Decision::Allowed => &calls[..1],
+        Decision::Refused => calls,
+    };
+    for &call in asked_about {
+        let (call_id, hosts) = next_host_question(&mut session.events).await;
+        assert_eq!(call_id, call);
+        assert_eq!(hosts, [format!("localhost:{port}")]);
+        let decision = answer;
+        send(&session, Command::Decide { call_id, decision }).await;
     }
     assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
     send(&session, Command::Close).await;
@@ -345,7 +335,7 @@ async fn a_host_the_person_allows_gets_past_the_allowed_hosts_for_the_next_comma
         let scratch = Scratch::new();
         let port = port();
 
-        fetch_twice_answering(&scratch, port, Decision::Allowed).await;
+        fetch_answering(&scratch, port, &["call_1", "call_2"], Decision::Allowed).await;
 
         let lines = scratch.lines();
         let results = results(&lines);
@@ -388,7 +378,7 @@ async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
     within_3_seconds(async {
         let scratch = Scratch::new();
 
-        fetch_twice_answering(&scratch, port(), Decision::Refused).await;
+        fetch_answering(&scratch, port(), &["call_1", "call_2"], Decision::Refused).await;
 
         let lines = scratch.lines();
         for (output, refused) in results(&lines) {
@@ -462,25 +452,33 @@ async fn the_prompts_time_does_not_run_while_the_question_is_open() {
     .await;
 }
 
-/// Resumes the session with one more prompt that asks for `localhost:port`, under `policy`,
-/// and returns why the proxy refused it.
-async fn resume_fetching(scratch: &Scratch, port: u16, policy: Policy) -> Option<HostRefusal> {
-    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
-    let setup = ResumeSetup {
+fn resume_setup(
+    scratch: &Scratch,
+    policy: Policy,
+    when_asked: WhenAsked,
+) -> ResumeSetup<ManualClock> {
+    ResumeSetup {
         limits: limits(),
         halter: build(),
         clock: clock(),
         os_sandbox: Some(scratch.sandbox(&policy)),
         policy,
-        when_asked: WhenAsked::Wait,
+        when_asked,
         environment_names: vec!["PATH".to_owned()],
         gate_environment: GateEnvironment::default(),
+        checkpoints: None,
         decision: None,
-    };
+    }
+}
+
+/// Resumes the session with one more prompt that asks for `localhost:port`, under `policy`,
+/// and returns why the proxy refused it.
+async fn resume_fetching(scratch: &Scratch, port: u16, policy: Policy) -> Option<HostRefusal> {
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
     let model = ScriptedModel::new(vec![fetch("call_3", port), done()]);
     let session = resume(
         stopped,
-        setup,
+        resume_setup(scratch, policy, WhenAsked::Wait),
         Some("fetch it again".to_owned()),
         model,
         None,
@@ -501,7 +499,7 @@ async fn a_resume_allows_again_what_the_person_allowed() {
     within_3_seconds(async {
         let scratch = Scratch::new();
         let port = port();
-        fetch_twice_answering(&scratch, port, Decision::Allowed).await;
+        fetch_answering(&scratch, port, &["call_1"], Decision::Allowed).await;
 
         let refused = resume_fetching(&scratch, port, Policy::default()).await;
 
@@ -511,11 +509,108 @@ async fn a_resume_allows_again_what_the_person_allowed() {
 }
 
 #[tokio::test]
+async fn a_host_question_left_open_is_closed_with_its_call_and_the_record_still_opens() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let record = scratch.sessions().join(SESSION).join("record.jsonl");
+        let call = |id: &str, command: String| Block::ToolCall {
+            id: id.to_owned(),
+            name: "shell".to_owned(),
+            input: json!({ "command": command }),
+        };
+        let url = format!("http://localhost:{}/", port());
+        let two_calls = reply(
+            StopReason::ToolUse,
+            vec![
+                call("call_1", format!("curl -sS --noproxy '' {url}")),
+                call("call_2", "true".to_owned()),
+            ],
+        );
+        let mut session = open(
+            scratch.setup(Policy::default()),
+            ScriptedModel::new(vec![two_calls]),
+            None,
+        )
+        .expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        next_host_question(&mut session.events).await;
+        let cut_off = fs::read_to_string(&record).expect("the session has a record");
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        fs::write(&record, &cut_off).expect("the record can be cut");
+
+        // The second time, the process stops again right after the first call was closed.
+        for _ in 0..2 {
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the record opens");
+            let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Ask);
+            let mut session = reopen(stopped, setup, ScriptedModel::new(vec![done()]), None)
+                .expect("the session opens again");
+            send(&session, Command::CarryOn).await;
+            assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+            send(&session, Command::Close).await;
+            session.finish().await.expect("the session ends cleanly");
+
+            let lines = scratch.lines();
+            assert_eq!(decisions(&lines), [(Decision::Refused, DecidedBy::Cancel)]);
+            assert_eq!(results(&lines).len(), 2);
+            let text = fs::read_to_string(&record).expect("the session has a record");
+            let closed = lines
+                .iter()
+                .position(|line| matches!(line.entry, Entry::ToolCallFinished { .. }))
+                .expect("the first call is closed");
+            let cut_off: String = text.split_inclusive('\n').take(closed + 1).collect();
+            fs::write(&record, cut_off).expect("the record can be cut");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_session_opened_again_asks_about_a_new_host_and_not_about_an_allowed_one() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let session = open(
+            scratch.setup(Policy::default()),
+            ScriptedModel::new(vec![]),
+            None,
+        )
+        .expect("the session opens");
+        session.finish().await.expect("the session ends cleanly");
+
+        for (call, asked) in [("call_1", true), ("call_2", false)] {
+            let stopped =
+                StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+            let model = ScriptedModel::new(vec![fetch(call, port), done()]);
+            let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Ask);
+            let mut session = reopen(stopped, setup, model, None).expect("the session opens again");
+            send(&session, Command::Message("fetch the page".to_owned())).await;
+            if asked {
+                let (call_id, hosts) = next_host_question(&mut session.events).await;
+                assert_eq!(hosts, [format!("localhost:{port}")]);
+                let decision = Decision::Allowed;
+                send(&session, Command::Decide { call_id, decision }).await;
+            }
+            assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+            send(&session, Command::Close).await;
+            session.finish().await.expect("the session ends cleanly");
+        }
+
+        assert_eq!(
+            decisions(&scratch.lines()),
+            [(Decision::Allowed, DecidedBy::Person)]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_resume_keeps_refusing_what_the_person_refused() {
     within_3_seconds(async {
         let scratch = Scratch::new();
         let port = port();
-        fetch_twice_answering(&scratch, port, Decision::Refused).await;
+        fetch_answering(&scratch, port, &["call_1"], Decision::Refused).await;
 
         let refused = resume_fetching(&scratch, port, Policy::default()).await;
 
@@ -529,7 +624,7 @@ async fn a_refuse_rule_added_before_a_resume_wins_over_what_the_person_allowed()
     within_3_seconds(async {
         let scratch = Scratch::new();
         let port = port();
-        fetch_twice_answering(&scratch, port, Decision::Allowed).await;
+        fetch_answering(&scratch, port, &["call_1"], Decision::Allowed).await;
         let policy = Policy {
             rules: vec![SourcedRule {
                 rule: PolicyRule::RefusedHost("localhost".to_owned()),

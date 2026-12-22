@@ -2,6 +2,7 @@
 //! exit status.
 
 mod adapter;
+mod checkpoint_choice;
 mod credential_warning;
 mod drive;
 mod edit_entry;
@@ -23,6 +24,7 @@ mod private_process;
 mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
+mod restore_entry;
 mod resume;
 mod review_verdicts;
 mod reviewer_choice;
@@ -33,6 +35,7 @@ mod sandbox_entry;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
 mod signals;
+mod snapshot_entry;
 mod text_log;
 mod ui;
 mod when_asked_choice;
@@ -70,6 +73,19 @@ struct Cli {
 /// one for the mouse.
 #[derive(Args)]
 struct OpenArgs {
+    /// Open an earlier session again, by its id. With no id, pick one from a list of the
+    /// workspace's sessions. The profile, the sandbox and the workspace stay the session's own
+    #[arg(
+        long,
+        value_name = "SESSION",
+        num_args = 0..=1,
+        conflicts_with_all = ["profile", "model", "base_url", "sandbox", "read_only"]
+    )]
+    #[expect(
+        clippy::option_option,
+        reason = "clap tells a missing flag, a bare flag and a flag with a value apart this way"
+    )]
+    resume: Option<Option<String>>,
     /// The profile to use [default: `$HALTER_HOME/profile.toml`, or `~/.halter/profile.toml`]
     #[arg(long, value_name = "FILE")]
     profile: Option<PathBuf>,
@@ -79,7 +95,7 @@ struct OpenArgs {
     /// Replace the profile's endpoint.
     #[arg(long, value_name = "URL")]
     base_url: Option<String>,
-    /// Where the tools work.
+    /// Where the tools work. With `--resume`, whose sessions are listed
     #[arg(long, value_name = "DIR", default_value = ".")]
     workspace: PathBuf,
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
@@ -100,6 +116,9 @@ struct OpenArgs {
     /// They can still write the session's temporary folder
     #[arg(long)]
     read_only: bool,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
     /// scrolls the conversation.
     #[arg(long)]
@@ -128,6 +147,13 @@ enum Command {
     /// never does.
     #[command(hide = true)]
     EditEntry,
+    /// Put files back inside the session's sandbox, one step at a time. Halter starts this; a
+    /// person never does.
+    #[command(hide = true)]
+    RestoreEntry,
+    /// Do one job on the project's checkpoint store. Halter starts this; a person never does.
+    #[command(hide = true)]
+    SnapshotEntry(snapshot_entry::SnapshotEntryArgs),
     /// Run one command inside a Linux sandbox. bubblewrap starts this; a person never does.
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
@@ -226,6 +252,9 @@ struct ResumeArgs {
     /// Don't run the command the session waits on. CALL is the id its last line names
     #[arg(long, value_name = "CALL")]
     refuse: Option<String>,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     #[command(flatten)]
     common: CommonArgs,
 }
@@ -262,6 +291,9 @@ struct RunArgs {
     /// They can still write the session's temporary folder
     #[arg(long)]
     read_only: bool,
+    /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
+    #[arg(long)]
+    no_checkpoints: bool,
     #[command(flatten)]
     common: CommonArgs,
 }
@@ -326,6 +358,14 @@ fn main() -> ExitCode {
     if let Some(Command::EditEntry) = &cli.command {
         return edit_entry::edit_entry();
     }
+    // So is the restore mode's.
+    if let Some(Command::RestoreEntry) = &cli.command {
+        return restore_entry::restore_entry();
+    }
+    // And the snapshot mode's.
+    if let Some(Command::SnapshotEntry(args)) = &cli.command {
+        return snapshot_entry::snapshot_entry(args);
+    }
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
@@ -348,6 +388,12 @@ fn main() -> ExitCode {
             ),
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
+            }
+            Some(Command::RestoreEntry) => {
+                Outcome::Bug("the restore mode is handled before this".to_owned())
+            }
+            Some(Command::SnapshotEntry(_)) => {
+                Outcome::Bug("the snapshot mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {

@@ -223,6 +223,8 @@ pub(crate) mod marks {
     pub(crate) const NOTICE: &str = "!";
     /// A message the user added while a prompt ran.
     pub(crate) const MESSAGE: &str = "↳";
+    /// What a rewind did.
+    pub(crate) const REWOUND: &str = "↶";
     /// A step that passed.
     pub(crate) const PASSED: &str = "✓";
     /// A step that failed.
@@ -243,6 +245,8 @@ pub(crate) mod marks {
     pub(crate) const METER: &str = "━";
     /// Half a cell of the context bar, its left half lit.
     pub(crate) const METER_HALF: &str = "╸";
+    /// The row of a full-screen list that the send key opens.
+    pub(crate) const CHOSEN: &str = "❯";
 }
 
 #[cfg(test)]

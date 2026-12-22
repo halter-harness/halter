@@ -58,6 +58,8 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
 
+`halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you carry it on with return or stop it with `s` twice. The model, the sandbox and the workspace stay the session's own.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
@@ -109,7 +111,7 @@ The reviewer sees your prompts, the command and what Halter found, never the age
 
 When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it to `allowed_hosts`.
 
-A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read.
+A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read. A command that was cut off while it held a credential may already have run, so the same command stops for a decision when the model sends it again, whatever that setting says. This is no promise that nothing runs twice: a repeat the model reworded is not recognised.
 
 A command in a sandbox can still write files that Git reads when you run it yourself in the workspace. Halter keeps it out of `.git/hooks` and `.git/config`, and runs no command while the workspace folder looks like a bare Git repository (it holds `HEAD` and `objects`). A command could make a folder inside the workspace look like one too, so set Git to use a bare repository only when you name it:
 

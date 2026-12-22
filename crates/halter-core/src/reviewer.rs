@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::active_path::active_path;
 use crate::approval::{Finding, NoAnswerReason, ReviewAnswer, ScriptFile};
 use crate::boundary::BoundaryReviewer;
 use crate::call_gate::{findings_text, step_text};
@@ -193,7 +194,8 @@ fn script_sent(
 
 /// The request for one review: the fixed instructions, and one user message with the user's
 /// prompts and messages in `lines`, the command, Halter's facts and the commands the reviewer
-/// denied before. Each review starts from nothing else.
+/// denied before. Each review starts from nothing else. For a repeat of a cut-off command it
+/// holds only the words that can ask for a second run, the ones an allow may quote.
 pub(crate) fn review_request(
     profile: &Profile,
     lines: &[Line],
@@ -203,7 +205,7 @@ pub(crate) fn review_request(
         profile,
         REVIEWER_INSTRUCTIONS,
         RequestForm::StepNamed,
-        &users_words(lines),
+        &asking_words(lines, facts.findings),
         &denied_commands(lines),
         facts,
     )
@@ -250,12 +252,16 @@ fn request_from(
             "Why Halter stopped it:".to_owned(),
             quoted(&format!("It {}.", findings_text(facts.findings))),
         ]),
-        RequestForm::StepNamed => rows.extend(facts.findings.iter().map(|finding| {
-            format!(
-                "The step that stopped it: {}",
-                quoted(&format!("{}.", step_text(finding)))
-            )
-        })),
+        RequestForm::StepNamed => {
+            rows.extend(facts.findings.iter().map(|finding| {
+                if let Some(step) = step_text(finding) {
+                    format!("The step that stopped it: {}", quoted(&format!("{step}.")))
+                } else {
+                    let known = findings_text(std::slice::from_ref(finding));
+                    format!("Halter also knows: {}", quoted(&format!("It {known}.")))
+                }
+            }));
+        }
     }
     rows.extend([
         match facts.allowed_hosts {
@@ -447,9 +453,9 @@ pub(crate) fn no_answer(reason: NoAnswerReason) -> ReviewAnswer {
 }
 
 /// The answer a session takes from `reply`, with the quotes behind an allow: `deny`, or `allow`
-/// whose quotes are each found in the user's words in `lines`. An allow with no quote, or with
-/// a quote that is not found, is no answer for `quote_not_found`. Anything else, a tool call
-/// included, is no answer.
+/// whose quotes are each found in the user's words in `lines` that can ask for the command. An
+/// allow with no quote, or with a quote that is not found, is no answer for `quote_not_found`.
+/// Anything else, a tool call included, is no answer.
 pub(crate) fn quoted_answer(
     reply: &ModelReply,
     lines: &[Line],
@@ -458,11 +464,32 @@ pub(crate) fn quoted_answer(
     match reply_text(reply) {
         Some(text) => taken(check_quotes(
             &quoted_reply(&text),
-            &users_words(lines),
+            &asking_words(lines, findings),
             findings,
         )),
         None => (no_answer(NoAnswerReason::NotAnAnswer), Vec::new()),
     }
+}
+
+/// The position in the record of the line after which the user's words can ask for the second run
+/// one of `findings` is about: the first `session_resumed` line after the one where the cut-off run
+/// started, or the record's end when there is none. None when no finding is about a second run.
+fn last_cut(lines: &[Line], findings: &[Finding]) -> Option<u64> {
+    let started = findings.iter().find_map(|finding| match finding {
+        Finding::RepeatsCutOff { started_at, .. } => Some(*started_at),
+        Finding::Grant { .. }
+        | Finding::AskRule { .. }
+        | Finding::Listed { .. }
+        | Finding::Unreadable { .. }
+        | Finding::SharesCutOffGrant { .. } => None,
+    })?;
+    let resumed = lines
+        .iter()
+        .skip_while(|line| {
+            line.ts != started || !matches!(line.entry, Entry::ToolCallStarted { .. })
+        })
+        .find(|line| matches!(line.entry, Entry::SessionResumed { .. }));
+    resumed.or(lines.last()).map(|line| line.seq)
 }
 
 /// The answer a session takes from a checked reply, with the quotes behind an allow.
@@ -483,7 +510,8 @@ fn taken(checked: QuoteChecked) -> (ReviewAnswer, Vec<String>) {
 
 /// Whether the reviewer is no longer asked in a session with these `lines`: it has denied
 /// `DENIALS_IN_A_ROW` reviews since its last allow, or `DENIALS_IN_A_SESSION` in all. A review
-/// with no answer neither adds to the row nor ends it.
+/// with no answer neither adds to the row nor ends it. Reviews on a branch a rewind left count
+/// too, so a rewind can't be a way to ask again until the answer changes.
 pub(crate) fn reviewer_retired(lines: &[Line]) -> bool {
     let mut in_a_row = 0;
     let mut in_all = 0;
@@ -502,10 +530,16 @@ pub(crate) fn reviewer_retired(lines: &[Line]) -> bool {
     in_a_row >= DENIALS_IN_A_ROW || in_all >= DENIALS_IN_A_SESSION
 }
 
-/// The user's prompts and the messages they sent while a prompt ran, oldest first.
-fn users_words(lines: &[Line]) -> Vec<&str> {
-    lines
-        .iter()
+/// The user's words that can ask for a command stopped for `findings`: their prompts and the
+/// messages they sent while a prompt ran, oldest first. What they asked on a branch they rewound
+/// away from is taken back, so it is left out. For a repeat of a cut-off command only what they
+/// wrote once the session went on after the cut is in: words that asked for the first run don't
+/// ask for a second.
+fn asking_words<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<&'a str> {
+    let after = last_cut(lines, findings);
+    active_path(lines)
+        .into_iter()
+        .filter(|line| after.is_none_or(|after| line.seq > after))
         .filter_map(|line| {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
@@ -517,7 +551,8 @@ fn users_words(lines: &[Line]) -> Vec<&str> {
         .collect()
 }
 
-/// The commands of the calls the reviewer denied, oldest first.
+/// The commands of the calls the reviewer denied, oldest first, on every branch of the record:
+/// a rewind takes back no denial.
 fn denied_commands(lines: &[Line]) -> Vec<String> {
     let mut commands: HashMap<&str, String> = HashMap::new();
     let mut denied = Vec::new();
@@ -548,6 +583,8 @@ fn denied_commands(lines: &[Line]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::approval::NoAnswerReason;
+    use crate::limits::Limits;
+    use crate::manifest::BuildInfo;
     use crate::model::{Provider, ProviderContent, StopReason, Usage};
 
     fn line(seq: u64, entry: Entry) -> Line {
@@ -603,6 +640,65 @@ mod tests {
     const NOT_AN_ANSWER: ReviewAnswer = ReviewAnswer::None {
         reason: NoAnswerReason::NotAnAnswer,
     };
+
+    fn said(prompt: u32, text: &str) -> Entry {
+        Entry::PromptStarted {
+            prompt,
+            text: text.to_owned(),
+        }
+    }
+
+    fn asked_to_run(call_id: &str, command: &str) -> Entry {
+        let ModelReply {
+            stop,
+            model,
+            provider_content,
+            ..
+        } = reply_of(Vec::new());
+        Entry::AssistantMessage {
+            turn: 1,
+            stop,
+            blocks: vec![Block::ToolCall {
+                id: call_id.to_owned(),
+                name: "shell".to_owned(),
+                input: serde_json::json!({ "command": command }),
+            }],
+            usage: None,
+            cost_usd: None,
+            model,
+            backend: None,
+            provider_content,
+        }
+    }
+
+    #[test]
+    fn a_rewind_takes_back_what_the_user_asked_and_no_denial() {
+        let mut lines = vec![
+            line(0, said(1, "tidy the notes")),
+            line(1, said(2, "publish the notes")),
+            line(2, asked_to_run("call_1", "publish --all")),
+            line(3, reviewed("call_1", ReviewAnswer::Deny)),
+            line(4, said(3, "check the spelling")),
+        ];
+        // Prompt 3 follows a rewind to before prompt 2.
+        lines[4].parent = Some(0);
+        assert_eq!(
+            asking_words(&lines, &[]),
+            ["tidy the notes", "check the spelling"]
+        );
+        assert_eq!(denied_commands(&lines), ["publish --all"]);
+    }
+
+    #[test]
+    fn denials_on_a_branch_that_was_left_still_retire_the_reviewer() {
+        let mut lines = vec![line(0, said(1, "tidy the notes"))];
+        for seq in 1..=3 {
+            lines.push(line(seq, reviewed("call_1", ReviewAnswer::Deny)));
+        }
+        lines.push(line(4, said(2, "check the spelling")));
+        lines[4].parent = Some(0);
+        assert!(reviewer_retired(&lines));
+    }
 
     #[test]
     fn only_the_one_word_counts_as_an_answer() {
@@ -717,6 +813,129 @@ mod tests {
         assert_eq!(
             quoted_answer(&with_a_call, &lines, &findings),
             (NOT_AN_ANSWER, Vec::new())
+        );
+    }
+
+    /// A deploy the user asked for, cut off, and a resume of its session, with `later` said after.
+    fn deploy_cut_off(later: Option<&str>) -> Vec<Line> {
+        let mut entries = vec![
+            said(1, "deploy the site to production"),
+            Entry::ToolCallStarted {
+                call_id: "call_1".to_owned(),
+                name: "shell".to_owned(),
+                input: serde_json::json!({"command": "./deploy.sh", "grants": ["DEPLOY_TOKEN"]}),
+                before_sha256: None,
+                after_sha256: None,
+                workspace_before: None,
+            },
+            Entry::UserMessage {
+                prompt: 1,
+                text: "and deploy it once more please".to_owned(),
+            },
+            Entry::SessionResumed {
+                halter: BuildInfo {
+                    version: "0.0.0".to_owned(),
+                    commit: "unknown".to_owned(),
+                    dirty: false,
+                },
+                bytes_cut: 0,
+                calls_in_doubt: vec!["call_1".to_owned()],
+                limits: Limits {
+                    max_turns: 10,
+                    max_seconds: 60,
+                    max_cost_usd: None,
+                },
+                boundary: None,
+                checkpoints: None,
+            },
+        ];
+        entries.extend(later.map(|text| said(2, text)));
+        entries
+            .into_iter()
+            .zip(0..)
+            .map(|(entry, seq)| line(seq, entry))
+            .collect()
+    }
+
+    #[test]
+    fn only_words_written_after_the_cut_ask_for_a_second_run() {
+        let repeats = [Finding::RepeatsCutOff {
+            held: vec!["DEPLOY_TOKEN".to_owned()],
+            started_at: "2027-01-10T09:00:00Z".parse().expect("the time is valid"),
+        }];
+        let answer = |lines: &[Line], findings: &[Finding], quote: &str| {
+            let reply = text_reply(&format!("allow\nquote: {quote}"));
+            quoted_answer(&reply, lines, findings).0
+        };
+        let not_found = no_answer(NoAnswerReason::QuoteNotFound);
+        let first = "deploy the site to production";
+        let during = "deploy it once more";
+        let after = "deploy the site again";
+
+        let lines = deploy_cut_off(Some(after));
+        assert_eq!(answer(&lines, &repeats, first), not_found);
+        assert_eq!(answer(&lines, &repeats, during), not_found);
+        assert_eq!(answer(&lines, &repeats, after), ReviewAnswer::Allow);
+        assert_eq!(answer(&lines, &[], first), ReviewAnswer::Allow);
+
+        let facts = ReviewFacts {
+            command: "./deploy.sh",
+            folder: "/home/example/site",
+            findings: &repeats,
+            allowed_hosts: None,
+            script_files: &[],
+        };
+        let request = review_request(&profile(), &lines, &facts);
+        let [Message::User { text }] = request.messages.as_slice() else {
+            panic!("a review is one user message");
+        };
+        assert!(
+            text.starts_with(&format!(
+                "What the user asked in this session, oldest first:\n1. {after}\n\n"
+            )),
+            "{text}"
+        );
+
+        // An earlier resume, before the run that was cut off, does not count as going on after it.
+        let mut resumed_before = deploy_cut_off(None);
+        resumed_before.rotate_right(1);
+        for (line, seq) in resumed_before.iter_mut().zip(0..) {
+            line.seq = seq;
+            line.parent = seq.checked_sub(1);
+        }
+        assert_eq!(answer(&resumed_before, &repeats, during), not_found);
+        let never_resumed = &deploy_cut_off(None)[..3];
+        assert_eq!(answer(never_resumed, &repeats, during), not_found);
+    }
+
+    #[test]
+    fn a_finding_that_stops_nothing_is_told_as_a_fact_and_not_as_a_step() {
+        let started_at = "2027-01-10T09:00:00Z".parse().expect("the time is valid");
+        let findings = [
+            Finding::Grant {
+                name: "DEPLOY_TOKEN".to_owned(),
+            },
+            Finding::SharesCutOffGrant {
+                names: vec!["DEPLOY_TOKEN".to_owned()],
+                started_at,
+                command: "./deploy.sh".to_owned(),
+            },
+        ];
+        let facts = ReviewFacts {
+            command: "./status.sh",
+            folder: "/home/example/site",
+            findings: &findings,
+            allowed_hosts: None,
+            script_files: &[],
+        };
+        let request = review_request(&profile(), &[], &facts);
+        let [Message::User { text }] = request.messages.as_slice() else {
+            panic!("a review is one user message");
+        };
+        assert_eq!(text.matches("The step that stopped it: ").count(), 1);
+        assert!(
+            text.contains("Halter also knows: \"It uses DEPLOY_TOKEN, which another command held"),
+            "{text}"
         );
     }
 

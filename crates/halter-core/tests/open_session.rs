@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use halter_core::approval::{DecidedBy, Decision};
 use halter_core::clock::ManualClock;
 use halter_core::context::build_request;
 use halter_core::credential_files::CredentialFiles;
@@ -20,10 +21,12 @@ use halter_core::model::{
 };
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
-use halter_core::resume::{ResumeSetup, StoppedSession, resume};
+use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open, start};
+use halter_core::session::{
+    Command, Event, OpenSessionHandle, SessionError, SessionSetup, open, start,
+};
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -133,6 +136,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
+        checkpoints: None,
     }
 }
 
@@ -634,20 +638,9 @@ async fn a_session_cut_after_any_line_with_a_message_mid_run_resumes_to_the_same
         let kept = clean[..=cut].join("\n") + "\n";
         fs::write(scratch.record_path(), kept).unwrap();
         let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
-        let resume_setup = ResumeSetup {
-            limits: limits(),
-            halter: build(),
-            clock: clock(),
-            policy: Policy::default(),
-            when_asked: WhenAsked::Ask,
-            environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
-            gate_environment: halter_core::gate_environment::GateEnvironment::default(),
-            os_sandbox: None,
-            decision: None,
-        };
         let mut handle = resume(
             stopped,
-            resume_setup,
+            resume_setup(WhenAsked::Ask),
             None,
             ByTurnModel(crash_script(&command)),
             None,
@@ -982,19 +975,15 @@ async fn the_finish_check_is_asked_by_a_resume_but_never_at_the_terminal() {
     )
     .unwrap();
     let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
-    let resume_setup = ResumeSetup {
-        limits: limits(),
-        halter: build(),
-        clock: clock(),
-        policy: Policy::default(),
-        when_asked: WhenAsked::Ask,
-        environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
-        gate_environment: halter_core::gate_environment::GateEnvironment::default(),
-        os_sandbox: None,
-        decision: None,
-    };
     let model = ScriptedModel::new(vec![done("checked, still fixed")]);
-    let mut handle = resume(stopped, resume_setup, None, model.clone(), None).unwrap();
+    let mut handle = resume(
+        stopped,
+        resume_setup(WhenAsked::Ask),
+        None,
+        model.clone(),
+        None,
+    )
+    .unwrap();
     let end = within_patience(async {
         while handle.events.recv().await.is_some() {}
         handle.finish().await
@@ -1022,4 +1011,627 @@ async fn the_finish_check_is_asked_by_a_resume_but_never_at_the_terminal() {
         panic!("the prompt ended");
     };
     assert_eq!(prompt_totals.turns, 3);
+}
+
+/// How a session is opened from its record in these tests.
+fn resume_setup(when_asked: WhenAsked) -> ResumeSetup<ManualClock> {
+    ResumeSetup {
+        limits: limits(),
+        halter: build(),
+        clock: clock(),
+        policy: Policy::default(),
+        when_asked,
+        environment_names: vec!["HOME".to_owned(), "PATH".to_owned()],
+        gate_environment: halter_core::gate_environment::GateEnvironment::default(),
+        os_sandbox: None,
+        checkpoints: None,
+        decision: None,
+    }
+}
+
+/// Opens the stopped session again so that it stays open.
+fn reopened(scratch: &Scratch, model: impl ModelClient + Send + Sync + 'static) -> Opened {
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the record opens");
+    Opened {
+        handle: reopen(stopped, resume_setup(WhenAsked::Ask), model, None)
+            .expect("the session opens again"),
+        lines: Vec::new(),
+    }
+}
+
+/// The record's lines up to the first that matches, that one included, as the text on disk.
+fn text_through(record: &str, wanted: impl Fn(&Entry) -> bool) -> String {
+    let at = record
+        .lines()
+        .position(|text| {
+            let line: Line = serde_json::from_str(text).expect("the line is whole");
+            wanted(&line.entry)
+        })
+        .expect("a line matches");
+    record.split_inclusive('\n').take(at + 1).collect()
+}
+
+/// Each call's results in the record, by the call's id and in the record's order.
+fn results(lines: &[Line]) -> Vec<(String, ToolStatus)> {
+    lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::ToolCallFinished {
+                call_id, status, ..
+            } => Some((call_id.clone(), *status)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A command that leaves one more line in `ran.txt` each time it runs.
+const COUNTED: &str = "echo ran >> ran.txt";
+
+fn times_run(scratch: &Scratch) -> usize {
+    fs::read_to_string(scratch.0.join("workspace/ran.txt")).map_or(0, |text| text.lines().count())
+}
+
+/// Runs one prompt to its end in an open session, closes it and returns its record's text.
+async fn one_prompt(scratch: &Scratch, model: impl ModelClient + Send + Sync + 'static) -> String {
+    let mut session = Opened::new(scratch, model);
+    session
+        .send(Command::Message("first prompt".to_owned()))
+        .await;
+    session.prompt_end().await;
+    session.close().await;
+    fs::read_to_string(scratch.record_path()).expect("the session has a record")
+}
+
+#[tokio::test]
+async fn a_session_opened_from_its_record_goes_on_where_it_ended() {
+    let scratch = Scratch::new();
+    one_prompt(&scratch, ScriptedModel::new(vec![done("first answer")])).await;
+
+    let model = ScriptedModel::new(vec![done("second answer"), done("third answer")]);
+    let mut session = reopened(&scratch, model.clone());
+    // Neither means anything while no prompt runs.
+    session.send(Command::CarryOn).await;
+    session.send(Command::Cancel).await;
+    for text in ["second prompt", "third prompt"] {
+        session.send(Command::Message(text.to_owned())).await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+    }
+    let sent = session.close().await;
+
+    let prompt_kinds = [
+        "prompt_started",
+        "turn_started",
+        "assistant_message",
+        "prompt_ended",
+    ];
+    let mut expected = vec!["session_resumed"];
+    expected.extend(prompt_kinds);
+    expected.extend(prompt_kinds);
+    assert_eq!(kinds(&sent), expected, "only the new lines are sent");
+    let lines = scratch.lines();
+    assert_eq!(lines[lines.len() - sent.len()..], sent);
+    let numbers: Vec<u32> = lines
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::PromptStarted { prompt, .. } | Entry::PromptEnded { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers, [1, 1, 2, 2, 3, 3]);
+    let asked: Vec<Message> = model.requests()[1]
+        .messages
+        .iter()
+        .filter(|message| matches!(message, Message::User { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        asked,
+        ["first prompt", "second prompt", "third prompt"].map(user)
+    );
+    let Some(Entry::PromptEnded { session_totals, .. }) = lines.last().map(|line| &line.entry)
+    else {
+        panic!("the last prompt ended");
+    };
+    assert_eq!(session_totals.turns, 3);
+}
+
+#[tokio::test]
+async fn a_cut_off_prompt_waits_and_a_close_leaves_it_as_it_is() {
+    let scratch = Scratch::new();
+    let script = vec![shell("call_1", COUNTED), done("done")];
+    let record = one_prompt(&scratch, ByTurnModel(script.clone())).await;
+    let cut = text_through(&record, |entry| {
+        matches!(entry, Entry::ToolCallStarted { .. })
+    });
+    fs::write(scratch.record_path(), &cut).unwrap();
+
+    let model = ScriptedModel::new(Vec::new());
+    let mut session = reopened(&scratch, model.clone());
+    session
+        .until(|entry| matches!(entry, Entry::SessionResumed { .. }))
+        .await;
+    session
+        .send(Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        })
+        .await;
+    let sent = session.close().await;
+
+    assert_eq!(kinds(&sent), ["session_resumed"]);
+    let Entry::SessionResumed { calls_in_doubt, .. } = &sent[0].entry else {
+        panic!("the line is {:?}", sent[0]);
+    };
+    assert_eq!(calls_in_doubt, &["call_1"]);
+    assert_eq!(model.requests().len(), 0);
+
+    // Every sender of commands going away leaves it cut off too, and it can still be carried on.
+    let session = reopened(&scratch, ScriptedModel::new(Vec::new()));
+    within_patience(session.handle.finish()).await.unwrap();
+    let mut session = reopened(&scratch, ByTurnModel(script));
+    session.send(Command::CarryOn).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+    assert_eq!(times_run(&scratch), 1);
+}
+
+#[tokio::test]
+async fn a_prompt_cut_off_after_any_line_is_carried_on_to_the_same_end_and_takes_the_next() {
+    let scratch = Scratch::new();
+    let script = vec![shell("call_1", COUNTED), done("done"), done("next")];
+    let record = one_prompt(&scratch, ByTurnModel(script.clone())).await;
+    let clean: Vec<&str> = record.lines().collect();
+
+    for cut in 1..clean.len() - 1 {
+        fs::write(scratch.record_path(), clean[..=cut].join("\n") + "\n").unwrap();
+        let mut session = reopened(&scratch, ByTurnModel(script.clone()));
+        session.send(Command::CarryOn).await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        session
+            .send(Command::Message("second prompt".to_owned()))
+            .await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        session.close().await;
+
+        let lines = scratch.lines();
+        assert_eq!(results(&lines).len(), 1, "cut after line {cut}");
+        let last = &lines[lines.len() - 1].entry;
+        assert!(
+            matches!(last, Entry::PromptEnded { prompt: 2, .. }),
+            "cut after line {cut}: {last:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cut_off_prompt_that_is_stopped_closes_its_calls_and_runs_nothing_more() {
+    let scratch = Scratch::new();
+    let two_calls = reply(
+        StopReason::ToolUse,
+        ["call_1", "call_2"]
+            .map(|id| Block::ToolCall {
+                id: id.to_owned(),
+                name: "shell".to_owned(),
+                input: json!({"command": COUNTED}),
+            })
+            .to_vec(),
+    );
+    let record = one_prompt(&scratch, ScriptedModel::new(vec![two_calls, done("done")])).await;
+    assert_eq!(times_run(&scratch), 2);
+    let clean: Vec<&str> = record.lines().collect();
+    let cut_kinds = kinds(&scratch.lines());
+
+    for cut in 1..clean.len() - 1 {
+        fs::write(scratch.record_path(), clean[..=cut].join("\n") + "\n").unwrap();
+        let model = ScriptedModel::new(vec![done("next")]);
+        let mut session = reopened(&scratch, model.clone());
+        session.send(Command::Cancel).await;
+        let end = session.prompt_end().await;
+        assert_eq!(model.requests().len(), 0, "cut after line {cut}");
+        session
+            .send(Command::Message("second prompt".to_owned()))
+            .await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        session.close().await;
+
+        // The last cut is after the final reply, so the prompt had ended in all but its line.
+        let expected = if cut == clean.len() - 2 {
+            EndReason::Completed
+        } else {
+            EndReason::Cancelled
+        };
+        assert_eq!(end, expected, "cut after line {cut}");
+        let started = cut_kinds[..=cut]
+            .iter()
+            .filter(|kind| *kind == "tool_call_started")
+            .count();
+        let finished = cut_kinds[..=cut]
+            .iter()
+            .filter(|kind| *kind == "tool_call_finished")
+            .count();
+        let replied = cut_kinds[..=cut]
+            .iter()
+            .any(|kind| kind == "assistant_message");
+        let mut statuses = vec![ToolStatus::Completed; finished];
+        statuses.resize(started, ToolStatus::Unknown);
+        statuses.resize(if replied { 2 } else { 0 }, ToolStatus::NotRun);
+        let found: Vec<ToolStatus> = results(&scratch.lines())
+            .into_iter()
+            .map(|(_, status)| status)
+            .collect();
+        assert_eq!(found, statuses, "cut after line {cut}");
+    }
+    assert_eq!(times_run(&scratch), 2, "no command ran again");
+}
+
+#[tokio::test]
+async fn an_edit_that_was_never_made_is_made_by_carrying_on_and_not_by_stopping() {
+    let edit = reply(
+        StopReason::ToolUse,
+        vec![Block::ToolCall {
+            id: "call_1".to_owned(),
+            name: "edit".to_owned(),
+            input: json!({"path": "days.txt", "old_text": "365", "new_text": "366"}),
+        }],
+    );
+    for (on_disk, choice, status, left) in [
+        ("365", Command::CarryOn, ToolStatus::Completed, "366"),
+        ("365", Command::Cancel, ToolStatus::Cancelled, "365"),
+        // The edit had reached the file, so stopping says so and takes nothing back.
+        ("366", Command::Cancel, ToolStatus::Completed, "366"),
+    ] {
+        let scratch = Scratch::new();
+        let file = scratch.0.join("workspace/days.txt");
+        fs::write(&file, "365").unwrap();
+        let script = vec![edit.clone(), done("done")];
+        let record = one_prompt(&scratch, ByTurnModel(script.clone())).await;
+        let cut = text_through(&record, |entry| {
+            matches!(entry, Entry::ToolCallStarted { .. })
+        });
+        fs::write(scratch.record_path(), cut).unwrap();
+        fs::write(&file, on_disk).unwrap();
+
+        let mut session = reopened(&scratch, ByTurnModel(script));
+        session.send(choice.clone()).await;
+        session.prompt_end().await;
+        session.close().await;
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), left, "{choice:?}");
+        assert_eq!(
+            results(&scratch.lines()),
+            [("call_1".to_owned(), status)],
+            "{choice:?} with {on_disk} on disk"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_to_a_cut_off_prompt_is_answered_in_it_or_in_the_next_one() {
+    let scratch = Scratch::new();
+    let script = vec![shell("call_1", COUNTED), done("done"), done("and that")];
+    let record = one_prompt(&scratch, ByTurnModel(script.clone())).await;
+    let clean: Vec<&str> = record.lines().collect();
+
+    let carried_on_first = [false, true];
+    for (cut, carry_on) in
+        (1..clean.len() - 1).flat_map(|cut| carried_on_first.map(|carry_on| (cut, carry_on)))
+    {
+        fs::write(scratch.record_path(), clean[..=cut].join("\n") + "\n").unwrap();
+        let mut session = reopened(&scratch, ByTurnModel(script.clone()));
+        if carry_on {
+            session.send(Command::CarryOn).await;
+        }
+        session.send(Command::Message(MESSAGE.to_owned())).await;
+        // The last cut is after the final reply, so the prompt had ended in all but its line.
+        let prompts = if cut == clean.len() - 2 { 2 } else { 1 };
+        for _ in 0..prompts {
+            assert_eq!(session.prompt_end().await, EndReason::Completed);
+        }
+        session.close().await;
+
+        let lines = scratch.lines();
+        let started = kinds(&lines)
+            .iter()
+            .filter(|kind| *kind == "prompt_started")
+            .count();
+        assert_eq!(started, prompts, "cut after line {cut}, {carry_on}");
+        let messages = build_request(&lines).unwrap().messages;
+        let at = messages
+            .iter()
+            .position(|message| *message == user(MESSAGE))
+            .expect("the message reaches the model");
+        assert!(
+            messages[at..]
+                .iter()
+                .any(|message| matches!(message, Message::Assistant { .. })),
+            "cut after line {cut}, {carry_on}: the model answered after the message"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_message_after_a_prompt_that_failed_ends_it_and_starts_the_next() {
+    let scratch = Scratch::new();
+    let model = ScriptedModel::new(vec![Err(ModelFailure::AuthFailed)]);
+    let record = one_prompt(&scratch, model).await;
+    let cut = text_through(&record, |entry| {
+        matches!(entry, Entry::ModelCallFailed { .. })
+    });
+    fs::write(scratch.record_path(), cut).unwrap();
+
+    let model = ScriptedModel::new(vec![done("done now")]);
+    let mut session = reopened(&scratch, model.clone());
+    session.send(Command::Message(MESSAGE.to_owned())).await;
+    let failure = ModelFailure::AuthFailed;
+    assert_eq!(
+        session.prompt_end().await,
+        EndReason::ModelError { failure }
+    );
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+
+    assert_eq!(model.requests()[0].messages.last(), Some(&user(MESSAGE)));
+    let numbers: Vec<u32> = scratch
+        .lines()
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::PromptStarted { prompt, .. } | Entry::PromptEnded { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers, [1, 1, 2, 2]);
+}
+
+#[tokio::test]
+async fn a_stop_right_after_that_message_ends_the_prompt_it_started() {
+    for stop in [Command::Cancel, Command::Close] {
+        let scratch = Scratch::new();
+        let record = one_prompt(&scratch, ScriptedModel::new(vec![done("done")])).await;
+        let lines = record.lines().count();
+        let cut: String = record.split_inclusive('\n').take(lines - 1).collect();
+        fs::write(scratch.record_path(), cut).unwrap();
+
+        let model = ScriptedModel::new(Vec::new());
+        let mut session = reopened(&scratch, model.clone());
+        session.send(Command::Message(MESSAGE.to_owned())).await;
+        session.send(stop).await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        assert_eq!(session.prompt_end().await, EndReason::Cancelled);
+        within_patience(session.handle.finish()).await.unwrap();
+        assert_eq!(model.requests().len(), 0);
+    }
+}
+
+/// A headless session that ran a command and was asked to check its work, stopped before its
+/// prompt ended: right after the check, or after the reply to it that `last` gives.
+async fn stopped_at_the_finish_check(last: Option<Result<ModelReply, ModelFailure>>) -> Scratch {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch);
+    setup.profile.guards = Some(Guards { finish_check: true });
+    let answered = last.is_some();
+    let mut script = vec![shell("call_1", "true"), done("fixed")];
+    script.push(last.unwrap_or_else(|| done("checked")));
+    let handle = start(setup, "fix it".to_owned(), ScriptedModel::new(script), None)
+        .expect("the session starts");
+    within_patience(handle.finish())
+        .await
+        .expect("the session ends cleanly");
+    let record = fs::read_to_string(scratch.record_path()).expect("the session has a record");
+    let lines = record.lines().count();
+    let cut = if answered {
+        record.split_inclusive('\n').take(lines - 1).collect()
+    } else {
+        text_through(&record, |entry| matches!(entry, Entry::GuardMessage { .. }))
+    };
+    fs::write(scratch.record_path(), cut).expect("the record can be cut");
+    scratch
+}
+
+#[tokio::test]
+async fn work_that_stood_finished_before_the_check_ends_as_completed_when_it_is_stopped() {
+    let cut_short = reply(
+        StopReason::OutputLimit,
+        vec![Block::Text {
+            text: "I check".to_owned(),
+        }],
+    );
+    let scratch = stopped_at_the_finish_check(Some(cut_short)).await;
+    let mut session = reopened(&scratch, ScriptedModel::new(Vec::new()));
+    session.send(Command::Cancel).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_message_that_joins_a_checked_prompt_and_fails_is_not_reported_as_completed() {
+    let scratch = stopped_at_the_finish_check(None).await;
+    let failure = ModelFailure::AuthFailed;
+    let model = ScriptedModel::new(vec![Err(failure.clone())]);
+    let mut session = reopened(&scratch, model);
+    session.send(Command::Message(MESSAGE.to_owned())).await;
+    assert_eq!(
+        session.prompt_end().await,
+        EndReason::ModelError { failure }
+    );
+    session.close().await;
+}
+
+/// A command the gate can't read, so it is asked about.
+const QUESTIONED: &str = "$(echo echo) ran >> ran.txt";
+
+/// A session whose command ran once and whose record then lost everything after the question
+/// about it.
+async fn stopped_at_a_question() -> Scratch {
+    let scratch = Scratch::new();
+    let is_question = |entry: &Entry| matches!(entry, Entry::ApprovalRequested { .. });
+    let script = vec![shell("call_1", QUESTIONED), done("done")];
+    let mut session = Opened::new(&scratch, ByTurnModel(script));
+    session.send(Command::Message("run it".to_owned())).await;
+    session.until(is_question).await;
+    session.send(decide("call_1", Decision::Allowed)).await;
+    session.prompt_end().await;
+    session.close().await;
+    let record = fs::read_to_string(scratch.record_path()).expect("the session has a record");
+    fs::write(scratch.record_path(), text_through(&record, is_question))
+        .expect("the record is cut");
+    scratch
+}
+
+fn decide(call_id: &str, decision: Decision) -> Command {
+    Command::Decide {
+        call_id: call_id.to_owned(),
+        decision,
+    }
+}
+
+#[tokio::test]
+async fn an_answer_sent_as_the_prompt_is_carried_on_is_taken() {
+    for (decision, other, status, runs) in [
+        (
+            Decision::Allowed,
+            Decision::Refused,
+            ToolStatus::Completed,
+            2,
+        ),
+        (
+            Decision::Refused,
+            Decision::Allowed,
+            ToolStatus::RefusedByBoundary,
+            1,
+        ),
+    ] {
+        let scratch = stopped_at_a_question().await;
+        let mut session = reopened(&scratch, ByTurnModel(vec![done("unused"), done("done")]));
+        session.send(Command::CarryOn).await;
+        session.send(decide("call_9", other)).await;
+        session.send(decide("call_1", decision)).await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        let sent = session.close().await;
+
+        assert!(
+            sent.iter().any(|line| matches!(
+                &line.entry,
+                Entry::ApprovalDecided { decision: written, decided_by: DecidedBy::Person, .. }
+                    if *written == decision
+            )),
+            "{sent:?}"
+        );
+        assert_eq!(results(&sent), [("call_1".to_owned(), status)]);
+        assert_eq!(times_run(&scratch), runs);
+    }
+}
+
+#[tokio::test]
+async fn a_question_left_open_is_answered_in_the_session_opened_again() {
+    for (decision, status, runs) in [
+        (Decision::Allowed, ToolStatus::Completed, 2),
+        (Decision::Refused, ToolStatus::RefusedByBoundary, 1),
+    ] {
+        let scratch = stopped_at_a_question().await;
+        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+        let setup = resume_setup(WhenAsked::Ask);
+        let clock = setup.clock.clone();
+        let mut session = Opened {
+            handle: reopen(
+                stopped,
+                setup,
+                ByTurnModel(vec![done("unused"), done("done")]),
+                None,
+            )
+            .unwrap(),
+            lines: Vec::new(),
+        };
+        session.send(Command::CarryOn).await;
+        session.send(Command::Message(MESSAGE.to_owned())).await;
+        // Once the message is written the question is what the session waits on. Time spent on
+        // it is not the prompt's, however long it is.
+        session.until(is_user_message).await;
+        clock.advance(Duration::from_secs(3 * limits().max_seconds));
+        session.send(decide("call_1", decision)).await;
+        assert_eq!(session.prompt_end().await, EndReason::Completed);
+        let sent = session.close().await;
+
+        let decided: Vec<&Entry> = sent
+            .iter()
+            .map(|line| &line.entry)
+            .filter(|entry| matches!(entry, Entry::ApprovalDecided { .. }))
+            .collect();
+        assert!(
+            matches!(
+                decided[..],
+                [Entry::ApprovalDecided { decision: written, decided_by: DecidedBy::Person, .. }]
+                    if *written == decision
+            ),
+            "{decided:?}"
+        );
+        assert_eq!(results(&sent), [("call_1".to_owned(), status)]);
+        assert_eq!(times_run(&scratch), runs);
+    }
+}
+
+#[tokio::test]
+async fn a_question_left_open_cannot_be_opened_where_it_would_wait_for_a_later_answer() {
+    let scratch = Scratch::new();
+    let script = vec![shell("call_1", "$(echo echo) ran >> ran.txt")];
+    let mut setup = setup(&scratch);
+    setup.when_asked = WhenAsked::Wait;
+    let handle = start(
+        setup,
+        "run it".to_owned(),
+        ByTurnModel(script.clone()),
+        None,
+    )
+    .unwrap();
+    let waits = within_patience(handle.finish()).await;
+    assert!(matches!(
+        waits,
+        Err(SessionError::WaitingForDecision { .. })
+    ));
+
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let refused = reopen(
+        stopped,
+        resume_setup(WhenAsked::Wait),
+        ByTurnModel(script),
+        None,
+    );
+    assert!(matches!(
+        refused,
+        Err(SessionError::WaitingForDecision { call_id, .. }) if call_id == "call_1"
+    ));
+}
+
+#[tokio::test]
+async fn the_finish_check_is_not_asked_when_a_session_is_opened_again_at_the_terminal() {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch);
+    setup.profile.guards = Some(Guards { finish_check: true });
+    let mut session = Opened {
+        handle: open(
+            setup,
+            ScriptedModel::new(vec![shell("call_1", "true"), done("fixed")]),
+            None,
+        )
+        .expect("the session opens"),
+        lines: Vec::new(),
+    };
+    session
+        .send(Command::Message("fix the dates".to_owned()))
+        .await;
+    session.prompt_end().await;
+    session.close().await;
+    let record = fs::read_to_string(scratch.record_path()).unwrap();
+    let clean: Vec<&str> = record.lines().collect();
+    fs::write(
+        scratch.record_path(),
+        clean[..clean.len() - 1].join("\n") + "\n",
+    )
+    .unwrap();
+
+    let model = ScriptedModel::new(Vec::new());
+    let mut session = reopened(&scratch, model.clone());
+    session.send(Command::CarryOn).await;
+    assert_eq!(session.prompt_end().await, EndReason::Completed);
+    session.close().await;
+    assert_eq!(model.requests().len(), 0);
 }

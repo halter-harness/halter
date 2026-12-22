@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "parent": {
-      "description": "The `seq` of the line this one follows, or none for line 0.",
+      "description": "The `seq` of the line this one follows, or none for line 0. It is the line just before,\nexcept for a `rewound` line that took the conversation back, which follows its target.",
       "type": [
         "integer",
         "null"
@@ -513,6 +513,10 @@
         "type": {
           "type": "string",
           "const": "tool_call_started"
+        },
+        "workspace_before": {
+          "description": "The snapshot of the workspace taken just before the call, or none when there is none.",
+          "type": "string"
         }
       },
       "required": [
@@ -535,6 +539,10 @@
         "call_id": {
           "description": "The id of the tool call in the reply.",
           "type": "string"
+        },
+        "closed_late": {
+          "description": "Whether a later process took that snapshot, because the one that ran the call\nstopped. The two snapshots then differ by whatever anyone changed in between.",
+          "type": "boolean"
         },
         "duration_ms": {
           "description": "How long the tool ran.\n\nNone when it never started, or when a resume closed the call and could not time it.",
@@ -572,6 +580,10 @@
         "type": {
           "type": "string",
           "const": "tool_call_finished"
+        },
+        "workspace_after": {
+          "description": "The snapshot of the workspace taken just after the call, or none when there is none.",
+          "type": "string"
         }
       },
       "required": [
@@ -580,6 +592,117 @@
         "status",
         "output",
         "bytes_left_out"
+      ]
+    },
+    {
+      "description": "A snapshot of the workspace could not be taken. The work goes on without it.",
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "description": "The id of the tool call the snapshot was for, or none when it was for no call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failure": {
+          "description": "Why it could not be taken.",
+          "$ref": "#/$defs/CheckpointFailure"
+        },
+        "type": {
+          "type": "string",
+          "const": "checkpoint_failed"
+        }
+      },
+      "required": [
+        "type",
+        "failure"
+      ]
+    },
+    {
+      "description": "A rewind is about to change files. Written before the first one is touched, so whatever\nopens the session next can finish a rewind that was cut off.",
+      "type": "object",
+      "properties": {
+        "include_interrupted": {
+          "description": "Whether it also puts back what changed while a command was cut off.",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "What the rewind takes back.",
+          "$ref": "#/$defs/RewindKind"
+        },
+        "target": {
+          "description": "The `seq` of the line the rewind goes back to. The line after it starts a prompt, or\nit is the last line of a branch that an earlier rewind left.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "rewind_started"
+        },
+        "workspace_before": {
+          "description": "The snapshot of the workspace taken before the rewind, or none when there is none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "target",
+        "kind",
+        "include_interrupted"
+      ]
+    },
+    {
+      "description": "A rewind is done. A rewind that took the conversation back has its target as its parent,\nso what follows carries on from there. After any other rewind the conversation goes on.",
+      "type": "object",
+      "properties": {
+        "closed_late": {
+          "description": "Whether a later process finished the rewind, because the one that began it stopped.\nThe rewind's two snapshots then differ by whatever anyone changed in between.",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "What the rewind took back.",
+          "$ref": "#/$defs/RewindKind"
+        },
+        "message": {
+          "description": "What the model is told about it, or none when there is nothing it has to know. The\nmodel sees it as a user message.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receipt": {
+          "description": "What it did and what it could not do.",
+          "$ref": "#/$defs/Receipt"
+        },
+        "target": {
+          "description": "The `seq` of the line the rewind went back to.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "rewound"
+        },
+        "workspace_after": {
+          "description": "The snapshot of the workspace taken after the rewind, or none when there is none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "target",
+        "kind",
+        "receipt",
+        "closed_late"
       ]
     },
     {
@@ -636,6 +759,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "checkpoints": {
+          "description": "Whether this process takes checkpoints, or none for a session from before Halter\nhad them.",
+          "$ref": "#/$defs/Checkpoints"
         },
         "halter": {
           "description": "The build that took over.",
@@ -1155,6 +1282,278 @@
         "dirty"
       ]
     },
+    "CheckpointFailure": {
+      "description": "Why a snapshot of the workspace could not be taken, or the store not be read.",
+      "oneOf": [
+        {
+          "description": "The disk that holds the store is full.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "disk_full"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Another session held the store's lock for too long.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lock_busy"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The snapshot, or the reading, ran past its time limit.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "timed_out"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The prompt was stopped while the snapshot ran.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopped"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Git ended with an error.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "git_failed"
+            },
+            "problem": {
+              "description": "What went wrong, in one line.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "problem"
+          ]
+        },
+        {
+          "description": "The workspace holds more than a store takes. This one ends checkpoints for the process.",
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "description": "How many bytes they hold.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "files": {
+              "description": "How many files there are to store.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "over_limit"
+            }
+          },
+          "required": [
+            "kind",
+            "files",
+            "bytes"
+          ]
+        }
+      ]
+    },
+    "Checkpoints": {
+      "description": "Whether a process that runs a session takes checkpoints of its workspace.",
+      "oneOf": [
+        {
+          "description": "A snapshot of the workspace is taken before and after every call that can write.",
+          "type": "object",
+          "properties": {
+            "git_version": {
+              "description": "The version of the git that keeps the store.",
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "on"
+            },
+            "store": {
+              "description": "The name of the project's folder in the checkpoint store.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "store",
+            "git_version"
+          ]
+        },
+        {
+          "description": "No snapshot is taken, for a reason known when the process started.",
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "off"
+            }
+          },
+          "oneOf": [
+            {
+              "description": "The user started Halter with the flag that switches checkpoints off.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "flag"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The user's policy file switches checkpoints off.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "policy"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "No git is in the folders Halter looks in.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "git_missing"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The git Halter found is older than the oldest one it can use.",
+              "type": "object",
+              "properties": {
+                "found": {
+                  "description": "The version found.",
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "const": "git_too_old"
+                }
+              },
+              "required": [
+                "reason",
+                "found"
+              ]
+            },
+            {
+              "description": "The Mac has no developer tools, which hold its git.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "developer_tools_missing"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The workspace is the user's home folder.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "home_folder"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The workspace is the root of a disk.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "disk_root"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The checkpoint store would sit inside the workspace, so a snapshot would hold the store.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "store_in_workspace"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The checkpoint store could not be made or opened.",
+              "type": "object",
+              "properties": {
+                "problem": {
+                  "description": "What went wrong, in one line.",
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "const": "store_failed"
+                }
+              },
+              "required": [
+                "reason",
+                "problem"
+              ]
+            }
+          ],
+          "required": [
+            "status"
+          ]
+        }
+      ]
+    },
     "ContextSettings": {
       "description": "When old tool output is cleared to keep a request inside the model's window.\n\nA clear makes the next request miss the provider's cache from the first cleared result on,\nso clears come late and in big batches.",
       "type": "object",
@@ -1234,7 +1633,7 @@
           "const": "resume_flag"
         },
         {
-          "description": "A cancel while the question was open.",
+          "description": "A cancel while the question was open, or a resume that closed its call without an answer.",
           "type": "string",
           "const": "cancel"
         }
@@ -1352,6 +1751,55 @@
         "granted"
       ]
     },
+    "FilesUntouched": {
+      "description": "Why a rewind that takes back files touched none.",
+      "oneOf": [
+        {
+          "description": "The session takes no checkpoints.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "checkpoints_off"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The snapshot a rewind takes first failed.",
+          "type": "object",
+          "properties": {
+            "failure": {
+              "description": "Why it failed.",
+              "$ref": "#/$defs/CheckpointFailure"
+            },
+            "reason": {
+              "type": "string",
+              "const": "snapshot_failed"
+            }
+          },
+          "required": [
+            "reason",
+            "failure"
+          ]
+        },
+        {
+          "description": "A snapshot the rewind needs is no longer in the store.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "snapshot_gone"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        }
+      ]
+    },
     "Finding": {
       "description": "One thing the gate found in a command.",
       "oneOf": [
@@ -1442,6 +1890,65 @@
             "finding",
             "reason"
           ]
+        },
+        {
+          "description": "The command is word for word one that was cut off while it held a credential, so it may\nalready have run.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "repeats_cut_off"
+            },
+            "held": {
+              "description": "The variable names of the credentials the cut-off command held.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "started_at": {
+              "description": "When the cut-off command started.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "finding",
+            "held",
+            "started_at"
+          ]
+        },
+        {
+          "description": "The call asks for a credential that another command held when it was cut off, and that\ncommand may already have run. It comes only beside another finding.",
+          "type": "object",
+          "properties": {
+            "command": {
+              "description": "The start of the cut-off command on one line, 60 columns at most, with `…` after it\nwhen more was left out.",
+              "type": "string"
+            },
+            "finding": {
+              "type": "string",
+              "const": "shares_cut_off_grant"
+            },
+            "names": {
+              "description": "The variable names of the credentials both ask for.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "started_at": {
+              "description": "When the cut-off command started.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "finding",
+            "names",
+            "started_at",
+            "command"
+          ]
         }
       ]
     },
@@ -1496,6 +2003,140 @@
         }
       ]
     },
+    "LeftAlonePath": {
+      "description": "One path a rewind left as it is.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The path.",
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Something other than Halter changed it since the target.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "changed_outside_halter"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "It moved in or out of what a snapshot covers.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "coverage_changed"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "It changed while a command was cut off, so nobody can tell who changed it.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "cut_off"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "Another session changed it while one of this session's calls ran.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "other_session"
+            },
+            "session_id": {
+              "description": "The other session's id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "session_id"
+          ]
+        },
+        {
+          "description": "A file Halter did not write stands in its way.",
+          "type": "object",
+          "properties": {
+            "by": {
+              "description": "The path in the way.",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "blocked"
+            }
+          },
+          "required": [
+            "reason",
+            "by"
+          ]
+        },
+        {
+          "description": "The boundary refused the write.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "refused_by_boundary"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "It changed while the rewind ran.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "changed_during_rewind"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "It could not be written.",
+          "type": "object",
+          "properties": {
+            "problem": {
+              "description": "What went wrong, in one line.",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string",
+              "const": "write_failed"
+            }
+          },
+          "required": [
+            "reason",
+            "problem"
+          ]
+        }
+      ],
+      "required": [
+        "path"
+      ]
+    },
     "Limits": {
       "description": "The caps on one run. Turns count per prompt. Time counts per prompt in this process, so a\nresume that carries a prompt on starts its time again. Cost counts the whole session.",
       "type": "object",
@@ -1533,6 +2174,10 @@
         "boundary": {
           "description": "The boundary the session's commands run under, or none for a session started before\nHalter had one.",
           "$ref": "#/$defs/Boundary"
+        },
+        "checkpoints": {
+          "description": "Whether the process that started the session takes checkpoints of the workspace, or none\nwhen it did not say, as in a session from before Halter had them.",
+          "$ref": "#/$defs/Checkpoints"
         },
         "halter": {
           "description": "The build that started the session.",
@@ -1954,6 +2599,100 @@
         }
       ]
     },
+    "NotTracked": {
+      "description": "What was in or near the workspace that no snapshot covers.",
+      "type": "object",
+      "properties": {
+        "changed_large_files": {
+          "description": "The files over the size limit whose size or time changed since the target.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ignored_folders": {
+          "description": "The folders the workspace ignores.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nested_repositories": {
+          "description": "The folders that are repositories of their own.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outside_folders": {
+          "description": "The folders outside the workspace that commands could write to.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unreadable_files": {
+          "description": "The files Halter could not read.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "ignored_folders",
+        "changed_large_files",
+        "unreadable_files",
+        "nested_repositories",
+        "outside_folders"
+      ]
+    },
+    "OutsideAction": {
+      "description": "A command that may have changed something outside the workspace.",
+      "type": "object",
+      "properties": {
+        "allowed_when_asked": {
+          "description": "Whether the gate asked about it and it was allowed.",
+          "type": "boolean"
+        },
+        "call_seq": {
+          "description": "The `seq` of the call's `tool_call_started` line.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "command": {
+          "description": "The command.",
+          "type": "string"
+        },
+        "credentials": {
+          "description": "The names of the credentials it held.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cut_off": {
+          "description": "Whether it was cut off, so the hosts it reached are not known.",
+          "type": "boolean"
+        },
+        "hosts": {
+          "description": "The hosts it reached, as the proxy counted them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "call_seq",
+        "command",
+        "hosts",
+        "credentials",
+        "allowed_when_asked",
+        "cut_off"
+      ]
+    },
     "PolicyFile": {
       "description": "A policy file that was read when the session started.",
       "type": "object",
@@ -2261,6 +3000,91 @@
         }
       ]
     },
+    "Receipt": {
+      "description": "What a rewind did, and what it could not do.\n\nA path is as seen from the workspace's root. A path that is not UTF-8 is written with\nescapes, so it names the file for a reader and can't be used to open it.",
+      "type": "object",
+      "properties": {
+        "calls_without_checkpoint": {
+          "description": "How many calls since the target ran without a checkpoint, so their changes were left.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "files_untouched": {
+          "description": "Why a rewind that takes back files touched none, or none when it ran.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilesUntouched"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left_alone": {
+          "description": "The paths that were left as they are, up to the number a receipt names.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LeftAlonePath"
+          }
+        },
+        "more_left_alone": {
+          "description": "How many more paths were left as they are than `left_alone` names.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "more_restored": {
+          "description": "How many more paths were put back than `restored` names.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "network_known": {
+          "description": "Whether the hosts that commands reached are known. A session without Halter's proxy\ndoesn't know them.",
+          "type": "boolean"
+        },
+        "not_tracked": {
+          "description": "What no snapshot covers.",
+          "$ref": "#/$defs/NotTracked"
+        },
+        "outside": {
+          "description": "What commands may have changed outside the workspace since the target.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutsideAction"
+          }
+        },
+        "repository": {
+          "description": "Where the user's own repository stood at the target and stands now, or none when nothing\nabout it changed or there is none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restored": {
+          "description": "The paths that were put back, up to the number a receipt names.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RestoredPath"
+          }
+        }
+      },
+      "required": [
+        "restored",
+        "more_restored",
+        "left_alone",
+        "more_left_alone",
+        "not_tracked",
+        "outside",
+        "network_known",
+        "calls_without_checkpoint"
+      ]
+    },
     "RefusedHost": {
       "description": "A host the proxy turned away.",
       "type": "object",
@@ -2277,6 +3101,107 @@
       "required": [
         "host",
         "reason"
+      ]
+    },
+    "RepositoryChange": {
+      "description": "How the user's own repository moved between a rewind's target and the rewind.",
+      "type": "object",
+      "properties": {
+        "before": {
+          "description": "Where it stood at the target.",
+          "$ref": "#/$defs/RepositoryPlace"
+        },
+        "now": {
+          "description": "Where it stands now.",
+          "$ref": "#/$defs/RepositoryPlace"
+        },
+        "other_references_changed": {
+          "description": "Whether a branch, a tag or a stash changed besides the current branch.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "before",
+        "now",
+        "other_references_changed"
+      ]
+    },
+    "RepositoryPlace": {
+      "description": "Where a repository stands.",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "description": "The current branch, or none when no branch is checked out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "commit": {
+          "description": "The current commit's id, or none before the first commit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "RestoreAction": {
+      "description": "What a rewind did to a path it put back.",
+      "oneOf": [
+        {
+          "description": "The file was changed since, and has its old contents again.",
+          "type": "string",
+          "const": "contents_put_back"
+        },
+        {
+          "description": "The file was deleted since, and is there again.",
+          "type": "string",
+          "const": "brought_back"
+        },
+        {
+          "description": "The file was created since, and is gone again.",
+          "type": "string",
+          "const": "removed"
+        }
+      ]
+    },
+    "RestoredPath": {
+      "description": "One path a rewind put back.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "What was done to it.",
+          "$ref": "#/$defs/RestoreAction"
+        },
+        "path": {
+          "description": "The path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "action"
+      ]
+    },
+    "RewindKind": {
+      "description": "What a rewind takes back.",
+      "oneOf": [
+        {
+          "description": "The files and the conversation.",
+          "type": "string",
+          "const": "files_and_conversation"
+        },
+        {
+          "description": "The conversation. The files stay as they are.",
+          "type": "string",
+          "const": "conversation"
+        },
+        {
+          "description": "The files. The conversation stays as it is.",
+          "type": "string",
+          "const": "files"
+        }
       ]
     },
     "SandboxSetting": {

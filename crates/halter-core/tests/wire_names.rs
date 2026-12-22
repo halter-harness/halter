@@ -336,12 +336,31 @@ fn findings_are_written_under_finding_with_their_details() {
             },
             json!({"finding": "unreadable", "reason": "too_deep"}),
         ),
+        (
+            Finding::RepeatsCutOff {
+                held: vec!["DEPLOY_TOKEN".to_owned()],
+                started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
+            },
+            json!({"finding": "repeats_cut_off", "held": ["DEPLOY_TOKEN"],
+                   "started_at": "2026-03-04T14:02:03.000Z"}),
+        ),
+        (
+            Finding::SharesCutOffGrant {
+                names: vec!["DEPLOY_TOKEN".to_owned()],
+                started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
+                command: "./deploy.sh".to_owned(),
+            },
+            json!({"finding": "shares_cut_off_grant", "names": ["DEPLOY_TOKEN"],
+                   "started_at": "2026-03-04T14:02:03.000Z", "command": "./deploy.sh"}),
+        ),
     ] {
         match &finding {
             Finding::Grant { .. }
             | Finding::AskRule { .. }
             | Finding::Listed { .. }
-            | Finding::Unreadable { .. } => {}
+            | Finding::Unreadable { .. }
+            | Finding::RepeatsCutOff { .. }
+            | Finding::SharesCutOffGrant { .. } => {}
         }
         assert_eq!(written(&finding), expected);
         let read: Finding = serde_json::from_value(expected).unwrap();

@@ -11,9 +11,11 @@ use crate::text_log::shown;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::outline_lines;
 use crate::ui::reply_text::reply_rows;
+use crate::ui::rewind_receipt;
 use crate::ui::state::{Activity, Item, seconds_between};
 use crate::ui::step_lines::{
-    Run, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
+    Run, Unended, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
+    rewound_lines,
 };
 use crate::ui::theme::{Theme, marks};
 
@@ -64,6 +66,10 @@ pub(crate) fn conversation_lines(
     layout: Layout,
     theme: &Theme,
 ) -> Conversation {
+    let unended = match activity {
+        Activity::Waiting(_) | Activity::Working => Unended::Running(now),
+        Activity::Idle | Activity::CutOff => Unended::CutOff,
+    };
     let mut lines = Vec::new();
     let mut item_starts = Vec::with_capacity(items.len());
     let mut copies = Vec::new();
@@ -88,7 +94,7 @@ pub(crate) fn conversation_lines(
             });
         }
         match (layout.view, item) {
-            (View::Outline, _) => lines.push(outline_line(item, now, width, theme)),
+            (View::Outline, _) => lines.push(outline_line(item, unended, width, theme)),
             (View::Folded | View::Full, Item::Reply { text }) => {
                 let (reply_lines, reply_copies) = reply(text, width, theme);
                 copies.extend(reply_copies.into_iter().map(|block| Copyable {
@@ -98,7 +104,7 @@ pub(crate) fn conversation_lines(
                 lines.extend(reply_lines);
             }
             (View::Folded | View::Full, _) => {
-                lines.extend(item_lines(item, now, width, layout, theme));
+                lines.extend(item_lines(item, unended, width, layout, theme));
             }
         }
     }
@@ -144,6 +150,7 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
         Item::Edit { .. }
         | Item::NotRun { .. }
         | Item::Notice { .. }
+        | Item::Rewound { .. }
         | Item::Message { .. }
         | Item::End { .. } => None,
     }
@@ -152,7 +159,7 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
 /// The lines of one item in the folded or full view.
 fn item_lines(
     item: &Item,
-    now: Timestamp,
+    unended: Unended,
     width: usize,
     layout: Layout,
     theme: &Theme,
@@ -170,19 +177,32 @@ fn item_lines(
             let run = Run {
                 started: *started,
                 live,
-                now,
+                unended,
             };
             command_lines(command, &run, end.as_ref(), layout.view, width, theme)
         }
         Item::Edit {
             path, diff, end, ..
-        } => edit_lines(path, diff.as_ref(), end.as_ref(), layout.view, width, theme),
+        } => edit_lines(
+            path,
+            diff.as_ref(),
+            end.as_ref(),
+            unended,
+            layout.view,
+            width,
+            theme,
+        ),
         Item::NotRun {
             name,
             input,
             reason,
         } => not_run_lines(name, input, reason, width, theme),
         Item::Notice { text } => notice_lines(text, width, theme),
+        Item::Rewound {
+            place,
+            kind,
+            receipt,
+        } => rewound_lines(place, *kind, receipt, layout.view, width, theme),
         Item::Message { text } => message_lines(text, width, theme),
         Item::End {
             end,
@@ -193,7 +213,7 @@ fn item_lines(
 }
 
 /// The one line of an item in the outline view.
-fn outline_line(item: &Item, now: Timestamp, width: usize, theme: &Theme) -> Line<'static> {
+fn outline_line(item: &Item, unended: Unended, width: usize, theme: &Theme) -> Line<'static> {
     match item {
         Item::Prompt { text } => {
             let first = plain(text.trim())
@@ -209,14 +229,22 @@ fn outline_line(item: &Item, now: Timestamp, width: usize, theme: &Theme) -> Lin
             started,
             end,
             ..
-        } => outline_lines::command_line(command, *started, end.as_ref(), now, width, theme),
+        } => outline_lines::command_line(command, *started, end.as_ref(), unended, width, theme),
         Item::Edit {
             path, diff, end, ..
-        } => outline_lines::edit_line(path, diff.as_ref(), end.as_ref(), width, theme),
+        } => outline_lines::edit_line(path, diff.as_ref(), end.as_ref(), unended, width, theme),
         Item::NotRun { name, input, .. } => {
             outline_lines::note_line(marks::NOTICE, &format!("{name} {input}"), width, theme)
         }
         Item::Notice { text } => outline_lines::note_line(marks::NOTICE, text, width, theme),
+        Item::Rewound {
+            place,
+            kind,
+            receipt,
+        } => {
+            let summary = rewind_receipt::summary(place, *kind, receipt);
+            outline_lines::note_line(marks::REWOUND, &summary, width, theme)
+        }
         Item::Message { text } => outline_lines::note_line(marks::MESSAGE, text, width, theme),
         Item::End {
             end,

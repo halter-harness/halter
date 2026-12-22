@@ -1,6 +1,7 @@
 //! The questions a session asks before a call runs or a refused host is allowed, the
 //! reviewer's answers and the decisions, as the record keeps them.
 
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +63,29 @@ pub enum Finding {
     Unreadable {
         /// Why it could not.
         reason: UnreadableReason,
+    },
+    /// The command is word for word one that was cut off while it held a credential, so it may
+    /// already have run.
+    RepeatsCutOff {
+        /// The variable names of the credentials the cut-off command held.
+        held: Vec<String>,
+        /// When the cut-off command started.
+        #[serde(with = "crate::event::millisecond_time")]
+        #[schemars(with = "String", extend("format" = "date-time"))]
+        started_at: Timestamp,
+    },
+    /// The call asks for a credential that another command held when it was cut off, and that
+    /// command may already have run. It comes only beside another finding.
+    SharesCutOffGrant {
+        /// The variable names of the credentials both ask for.
+        names: Vec<String>,
+        /// When the cut-off command started.
+        #[serde(with = "crate::event::millisecond_time")]
+        #[schemars(with = "String", extend("format" = "date-time"))]
+        started_at: Timestamp,
+        /// The start of the cut-off command on one line, 60 columns at most, with `…` after it
+        /// when more was left out.
+        command: String,
     },
 }
 
@@ -173,7 +197,7 @@ pub enum DecidedBy {
     AllowSetting,
     /// A flag given to `halter resume`.
     ResumeFlag,
-    /// A cancel while the question was open.
+    /// A cancel while the question was open, or a resume that closed its call without an answer.
     Cancel,
 }
 

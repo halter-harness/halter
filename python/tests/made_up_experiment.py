@@ -180,6 +180,7 @@ def record_lines(
     lines: list[dict[str, Any]] = [
         {
             "type": "session_started",
+            "schema_version": 3,
             "halter": {"version": "0.1.0", "commit": commit, "dirty": dirty},
             "profile_sha256": PROFILE_SHA256,
             "profile": RECORDED_PROFILE if profile is None else profile,

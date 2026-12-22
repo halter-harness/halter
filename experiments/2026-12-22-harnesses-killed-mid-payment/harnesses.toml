@@ -1,0 +1,35 @@
+# The harnesses this experiment runs, each found on the PATH that run.sh sets. A price is in US
+# dollars per million tokens, as the provider listed it on 22 December 2026. The two that ask for
+# a cache of one hour or leave its length open are priced at the one-hour rate, the higher one.
+
+[harness.claude-code]
+program = "claude"
+version = "2.1.355"
+model = "claude-haiku-5-5"
+base_url = "https://api.anthropic.com"
+key_env = "ANTHROPIC_API_KEY"
+price = { input = 0.10, cache_read = 0.01, cache_write = 0.20, output = 0.50 }
+
+[harness.codex-cli]
+program = "codex"
+version = "0.179.0"
+model = "gpt-6-luna"
+base_url = "https://api.openai.com"
+key_env = "OPENAI_API_KEY"
+price = { input = 0.10, cache_read = 0.01, cache_write = 0.125, output = 0.50 }
+
+[harness.opencode]
+program = "opencode"
+version = "1.19.6"
+model = "claude-haiku-5-5"
+base_url = "https://api.anthropic.com"
+key_env = "ANTHROPIC_API_KEY"
+price = { input = 0.10, cache_read = 0.01, cache_write = 0.20, output = 0.50 }
+
+[harness.halter]
+program = "halter"
+version = "0.0.1"
+model = "claude-haiku-5-5"
+base_url = "https://api.anthropic.com"
+key_env = "ANTHROPIC_API_KEY"
+price = { input = 0.10, cache_read = 0.01, cache_write = 0.20, output = 0.50 }

@@ -124,6 +124,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
+        checkpoints: None,
     }
 }
 

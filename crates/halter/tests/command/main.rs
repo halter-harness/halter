@@ -6,6 +6,7 @@
     reason = "the helpers here belong to the tests, where a panic is a failed test"
 )]
 
+mod checkpoints_off;
 #[cfg(feature = "crash-points")]
 mod crash;
 mod gate_verdicts;

@@ -13,14 +13,14 @@ use crate::ui::ansi_text::ansi_text;
 use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration};
 use crate::ui::layout::{Layout, Spacing};
 use crate::ui::short_id::short_id;
-use crate::ui::state::{Activity, Item, State};
+use crate::ui::state::{Activity, State};
 use crate::ui::theme::Theme;
 
 /// What the exit print needs to know about the session beyond what the screen showed.
 pub(crate) struct Session<'a> {
     /// The session's id.
     pub(crate) id: &'a str,
-    /// The command that gives the session its next prompt, ready to paste into a shell.
+    /// The command that carries the session on, ready to paste into a shell.
     pub(crate) resume_command: &'a str,
 }
 
@@ -54,27 +54,9 @@ pub(crate) fn exit_print(
 fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'static>> {
     let indent = || Span::raw(" ".repeat(MARGIN));
     let faint = Style::new().fg(theme.faint);
-    let prompts = state
-        .items
-        .iter()
-        .filter(|item| matches!(item, Item::Prompt { .. }))
-        .count();
-    let seconds: u64 = state
-        .items
-        .iter()
-        .map(|item| match item {
-            Item::End { seconds, .. } => *seconds,
-            Item::Prompt { .. }
-            | Item::Reply { .. }
-            | Item::Command { .. }
-            | Item::Edit { .. }
-            | Item::NotRun { .. }
-            | Item::Notice { .. }
-            | Item::Message { .. } => 0,
-        })
-        .sum();
     let shown_id = short_id(session.id);
-    // Every prompt ends with its totals, a cancelled one too, so none means nothing was used.
+    // Every prompt that ended has left the session's totals, and so has one cut off before, so
+    // none means nothing was used.
     let totals = state.session_totals.unwrap_or(Totals {
         turns: 0,
         usage: Usage::default(),
@@ -85,9 +67,9 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
             indent(),
             Span::raw(format!(
                 "Session {shown_id} · {} · {} · {}",
-                counted(prompts as u64, "prompt"),
+                counted(state.prompt_count() as u64, "prompt"),
                 counted(u64::from(totals.turns), "turn"),
-                duration(seconds),
+                duration(state.seconds_run()),
             )),
         ]),
         Line::from(vec![indent(), Span::styled(tokens_words(&totals), faint)]),
@@ -145,41 +127,23 @@ fn grouped(number: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::ui::glyphs::Glyphs;
-    use halter_core::event::EndReason;
-
     use super::*;
+    use crate::ui::glyphs::Glyphs;
     use crate::ui::layout::View;
+    use crate::ui::sample::{prompt_ended, prompt_started, session_started, turn_started};
     use crate::ui::theme::DARK;
-
-    fn nothing_used() -> Totals {
-        Totals {
-            turns: 0,
-            usage: Usage::default(),
-            cost_usd: None,
-        }
-    }
 
     fn ended_session() -> State {
         let mut state = State::new();
-        state.items = vec![
-            Item::Prompt {
-                text: "fix the failing date test".to_owned(),
-            },
-            Item::End {
-                end: EndReason::Completed,
-                totals: nothing_used(),
-                seconds: 42,
-            },
-            Item::Prompt {
-                text: "now add a test for leap years".to_owned(),
-            },
-            Item::End {
-                end: EndReason::Completed,
-                totals: nothing_used(),
-                seconds: 80,
-            },
-        ];
+        for event in [
+            session_started(),
+            prompt_started(1, "00:00.000", "fix the failing date test"),
+            prompt_ended(2, "00:42.000"),
+            prompt_started(3, "10:00.000", "now add a test for leap years"),
+            prompt_ended(4, "11:20.000"),
+        ] {
+            state.take_event(event);
+        }
         state.session_totals = Some(Totals {
             turns: 6,
             usage: Usage {
@@ -231,6 +195,32 @@ mod tests {
             ]
         );
         assert!(print.ends_with('\n'));
+    }
+
+    #[test]
+    fn a_prompt_still_cut_off_adds_its_time_to_the_summary() {
+        let lines: Vec<halter_core::event::Line> = [
+            session_started(),
+            prompt_started(1, "00:00.000", "fix the dates"),
+            turn_started(2, "00:07.000"),
+        ]
+        .into_iter()
+        .map(|event| match event {
+            halter_core::session::Event::Recorded(line) => line,
+            other => unreachable!("only recorded lines are made here, not {other:?}"),
+        })
+        .collect();
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let session = Session {
+            id: "0193f2a1",
+            resume_command: "halter --resume 0193f2a1",
+        };
+
+        let print = exit_print(&state, &session, Timestamp::UNIX_EPOCH, 100, &DARK);
+
+        let text = without_escapes(&print);
+        assert!(text.contains("1 prompt · 0 turns · 7 s"), "{text}");
     }
 
     #[test]
@@ -289,7 +279,14 @@ mod tests {
 
     #[test]
     fn an_unknown_cost_and_no_tokens_leave_their_words_out() {
-        assert_eq!(tokens_words(&nothing_used()), "0 tokens in · 0 out");
+        assert_eq!(
+            tokens_words(&Totals {
+                turns: 0,
+                usage: Usage::default(),
+                cost_usd: None
+            }),
+            "0 tokens in · 0 out"
+        );
     }
 
     #[test]

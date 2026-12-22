@@ -1,6 +1,8 @@
 //! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
 
 mod bubblewrap_run;
+pub(crate) mod entry_process;
+pub mod restoration;
 mod sandboxed_edit;
 
 use std::ffi::OsString;
@@ -29,16 +31,18 @@ use crate::host_rule::BadHost;
 use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
+use crate::restore_files::RESTORE_MODE;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
-use crate::tool::edit_step::{EditReply, EditRequest, answer};
+use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, answer};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
     NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
 };
 use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
+use crate::tool::shell::restoration::Restoration;
 
 /// How much of the start and of the end of a command's output is kept.
 const KEPT_BYTES: usize = 8 * 1024;
@@ -544,7 +548,7 @@ impl Shell {
             Launch::Seatbelt { seatbelt, .. } => {
                 let mut program = Command::new(SANDBOX_EXEC);
                 program
-                    .args(seatbelt.edit_arguments())
+                    .args(seatbelt.mode_arguments(EDIT_MODE))
                     .current_dir(&self.workspace);
                 sandboxed_edit::take_step(program, request).await
             }
@@ -568,6 +572,36 @@ impl Shell {
                 }
                 Err(problem) => sandboxed_edit::not_started(request, &problem),
             },
+        }
+    }
+
+    /// Starts putting files of `workspace` back, where this shell's commands run: in this
+    /// process for a plain shell, and in the sandbox otherwise, so the sandbox's file rules
+    /// hold for a restore as they do for a command. It runs no Git, so it also works in a
+    /// workspace where no command may run because one planted a repository.
+    ///
+    /// A caller can rely on what `Restorer` promises for each step. Fails with the reason, and
+    /// with no file touched, when the workspace cannot be opened or the sandbox cannot start.
+    /// A sandbox can also fail to start only once the first step is given.
+    ///
+    /// Inside the sandbox a path the rules hide looks as if nothing were there, so give no step
+    /// for one. A snapshot taken under the same rules holds none.
+    pub fn restore(&self, workspace: &Path) -> Result<Restoration, String> {
+        match &self.launch {
+            Launch::Plain => Restoration::here(workspace),
+            Launch::Seatbelt { seatbelt, .. } => {
+                let mut program = Command::new(SANDBOX_EXEC);
+                program
+                    .args(seatbelt.mode_arguments(RESTORE_MODE))
+                    .current_dir(&self.workspace);
+                Restoration::in_sandbox(program, None)
+            }
+            Launch::Bubblewrap { bubblewrap, .. } => {
+                let start = bubblewrap.start_mode(RESTORE_MODE)?;
+                let mut program = Command::new(bubblewrap.program());
+                program.args(start.arguments());
+                Restoration::in_sandbox(program, Some(start))
+            }
         }
     }
 
@@ -598,7 +632,7 @@ impl Shell {
             Launch::Seatbelt { seatbelt, .. } => {
                 let mut program = Command::new(SANDBOX_EXEC);
                 program
-                    .args(seatbelt.edit_arguments())
+                    .args(seatbelt.mode_arguments(EDIT_MODE))
                     .current_dir(&self.workspace);
                 sandboxed_edit::read_scripts(program, &request).await
             }

@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
+use crate::active_path::active_path;
 use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
+use crate::checkpoints::Checkpoints;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
-use crate::event::{EndReason, Entry, Line};
+use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
 use crate::gate_environment::GateEnvironment;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
@@ -24,9 +26,9 @@ use crate::reviewer::Reviewer;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
-    Asked, Parts, Review, SessionError, SessionHandle, StartingCall, boundary_with_sandbox,
-    checks_finish, end_after, gate_environment, granted_uses, hidden_keys, os_sandbox,
-    review_setup, spawn, workspace_folder,
+    Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, StartingCall,
+    boundary_with_sandbox, checks_finish, end_after, gate_environment, granted_uses, hidden_keys,
+    os_sandbox, review_setup, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::sha256::sha256_hex;
@@ -65,7 +67,12 @@ pub struct ResumeSetup<C> {
     /// The sandbox that runs the commands when line 0 records the `os` setting, already
     /// checked. The `outside` setting leaves it unused.
     pub os_sandbox: Option<SessionSandbox>,
-    /// The person's answer to the question the record waits on, if one was given.
+    /// Whether this process takes checkpoints of the workspace, for the `session_resumed` line,
+    /// or none when the record is not to say. The record of a session that an older Halter
+    /// started has no place for it, so there it is left out.
+    pub checkpoints: Option<Checkpoints>,
+    /// The person's answer to the question the record waits on, if one was given. Only `resume`
+    /// uses it.
     pub decision: Option<ResumeDecision>,
 }
 
@@ -134,14 +141,107 @@ where
     C: Clock + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
+    let decision = setup.decision.take();
+    let step = next_step(stopped.lines(), prompt).and_then(|mut step| {
+        answer_open_question(&mut step, decision, setup.when_asked)?;
+        let in_doubt = call_in_doubt(&step);
+        Ok((step, in_doubt))
+    });
+    let (parts, resumed, step) = take_over(stopped, setup, step, model, reviewer)?;
+    Ok(spawn(parts, move |mut session| async move {
+        session.resume(resumed, step).await
+    }))
+}
+
+/// Opens a stopped session again in a task of its own, so that it stays open for more prompts,
+/// with the model its manifest names.
+///
+/// A caller can rely on this:
+/// - The first line written is `session_resumed`. Nothing of the session's earlier prompts is
+///   sent as an event: `StoppedSession::lines` has it.
+/// - When the last prompt was cut off, nothing more happens until the client says what to do
+///   with it. `CarryOn` does what `resume` with no prompt does, and a `Message` does the same
+///   with one more message for the model. When only the prompt's last line was missing, that
+///   line is written and a message starts the next prompt. `Cancel` ends the prompt as
+///   cancelled and runs nothing more of it. `Close`, or every sender of commands going away,
+///   leaves it cut off.
+/// - A question about a command that was open when the session stopped is answered, under
+///   `ask`, with a `Decide` sent any time after the prompt is carried on. The setup's
+///   `decision` is not used, since the person is there to give one. A question about
+///   hosts is closed without an answer along with its command, and asked again when a later
+///   command reaches those hosts.
+/// - From then on the session is one that `session::open` started: the prompts keep counting
+///   from the record's last, and the hosts the person allowed, the reviewer's denials and the
+///   totals are the record's.
+/// - Anything wrong with the setup or the record is an `Err`, and the only line written then is
+///   a `session_resumed` that keeps the count of torn bytes `StoppedSession::open` cut, when it
+///   cut any.
+///
+/// # Panics
+///
+/// When called outside a Tokio runtime, as `tokio::spawn` does.
+pub fn reopen<C, M>(
+    stopped: StoppedSession,
+    setup: ResumeSetup<C>,
+    model: M,
+    reviewer: Option<Reviewer<M>>,
+) -> Result<OpenSessionHandle, SessionError>
+where
+    C: Clock + 'static,
+    M: ModelClient + Send + Sync + 'static,
+{
+    let cut_off = match next_step(stopped.lines(), None) {
+        Ok(step) => Ok(Some(step)),
+        Err(SessionError::NoPrompt | SessionError::NothingToResume { .. }) => Ok(None),
+        Err(error) => Err(error),
+    };
+    let cut_off = cut_off.and_then(|mut step| {
+        // Under `ask` the question stays open, and the person answers it in the open session.
+        if let Some(step) = &mut step
+            && setup.when_asked != WhenAsked::Ask
+        {
+            answer_open_question(step, None, setup.when_asked)?;
+        }
+        let in_doubt = step.as_ref().and_then(call_in_doubt);
+        Ok((step, in_doubt))
+    });
+    let (mut parts, resumed, cut_off) = take_over(stopped, setup, cut_off, model, reviewer)?;
+    parts.finish_check = false;
+    parts.asks_about_hosts = true;
+    Ok(spawn_open(parts, move |mut session| async move {
+        session.reopen(resumed, cut_off).await
+    }))
+}
+
+/// The id of the call that was running when the harness stopped, if one was.
+fn call_in_doubt(step: &Step) -> Option<String> {
+    match step {
+        Step::CloseCalls { in_doubt, .. } => {
+            in_doubt.as_ref().map(|in_doubt| in_doubt.call.id.clone())
+        }
+        Step::NewPrompt { .. } | Step::EndPrompt { .. } | Step::CallModel { .. } => None,
+    }
+}
+
+/// Makes a stopped session ready to run in this process: checks the setup against its record,
+/// and gives the parts of its task, set as for a session with nobody at the terminal, the
+/// `session_resumed` line to write first, and what was `planned` for it to do.
+///
+/// `planned` comes with the id of the call in doubt, if there is one. When it, or anything in
+/// the setup, is an error, the count of torn bytes is kept as `keep_cut_count` says.
+fn take_over<C: Clock, M, T>(
+    stopped: StoppedSession,
+    mut setup: ResumeSetup<C>,
+    planned: Result<(T, Option<String>), SessionError>,
+    model: M,
+    reviewer: Option<Reviewer<M>>,
+) -> Result<(Parts<C, M>, Entry, T), SessionError> {
     let StoppedSession {
         mut reopened,
         manifest,
     } = stopped;
     let given_sandbox = setup.os_sandbox.take();
-    let decision = setup.decision.take();
-    let checked = next_step(&reopened.lines, prompt).and_then(|mut step| {
-        answer_open_question(&mut step, decision, setup.when_asked)?;
+    let checked = planned.and_then(|(planned, in_doubt)| {
         check_cost_cap(&manifest.profile, &setup.limits)?;
         let workspace = workspace_folder(Path::new(&manifest.workspace))?;
         let setting = manifest
@@ -150,24 +250,14 @@ where
             .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
         let sandbox = os_sandbox(setting, given_sandbox)?;
         let review = review_setup(setup.when_asked, setting, &setup.policy, reviewer)?;
-        Ok((step, workspace, setting, sandbox, review))
+        Ok((planned, in_doubt, workspace, setting, sandbox, review))
     });
-    let (step, workspace, setting, sandbox, review) = match checked {
+    let (planned, in_doubt, workspace, setting, sandbox, review) = match checked {
         Ok(checked) => checked,
         Err(refused) => {
             keep_cut_count(&mut reopened, &setup)?;
             return Err(refused);
         }
-    };
-    let calls_in_doubt = match &step {
-        Step::CloseCalls {
-            in_doubt: Some(in_doubt),
-            ..
-        } => vec![in_doubt.call.id.clone()],
-        Step::NewPrompt { .. }
-        | Step::EndPrompt { .. }
-        | Step::CallModel { .. }
-        | Step::CloseCalls { in_doubt: None, .. } => Vec::new(),
     };
     let hidden_env = hidden_keys(&manifest.profile, review.as_ref());
     let boundary = changed_boundary(
@@ -190,9 +280,12 @@ where
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
-        calls_in_doubt,
+        calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
+        checkpoints: setup
+            .checkpoints
+            .filter(|_| manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS),
     };
     let started = reopened
         .lines
@@ -217,9 +310,7 @@ where
         // Nobody is at a terminal to answer a question about a host.
         asks_about_hosts: false,
     };
-    Ok(spawn(parts, move |mut session| async move {
-        session.resume(resumed, step).await
-    }))
+    Ok((parts, resumed, planned))
 }
 
 /// Answers the question the record waits on with `given`, or else with the `refuse` or
@@ -343,6 +434,7 @@ fn keep_cut_count<C: Clock>(
             calls_in_doubt: Vec::new(),
             limits: setup.limits,
             boundary: None,
+            checkpoints: None,
         };
         reopened.record.append(setup.clock.now(), entry)?;
     }
@@ -363,7 +455,7 @@ pub(crate) enum Step {
     CloseCalls {
         prompt: u32,
         turn: u32,
-        in_doubt: Option<InDoubt>,
+        in_doubt: Option<Box<InDoubt>>,
         not_started: Vec<StartingCall>,
     },
 }
@@ -376,22 +468,27 @@ pub(crate) struct InDoubt {
     pub(crate) before_sha256: Option<String>,
     /// The file's hash after the edit, from the intent line. None for a shell command.
     pub(crate) after_sha256: Option<String>,
+    /// When the question about the hosts it reached was asked, if that question is still open.
+    pub(crate) hosts_asked_at: Option<Timestamp>,
 }
 
 /// Works out the next step from a record's lines and the prompt given, if any.
 ///
 /// The record must hold line 0. A prompt is taken only once the last prompt has ended, and a
-/// resume with no prompt needs an unfinished prompt to carry on.
+/// resume with no prompt needs an unfinished prompt to carry on. The last prompt is the last on
+/// the active path, and a new one gets a number no prompt of the record has had.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
     let message_unseen = message_unseen(lines);
     let can_clear = can_clear_after_too_long(lines);
+    let new_number = last_prompt_number(lines) + 1;
     // A process that took over and stopped again leaves only its `session_resumed` line, which
     // changes nothing about where the session is. A user's message can sit anywhere in a
     // prompt, even between a call and its result, and moves the loop on only where a prompt
     // would end, so it is set aside here. So is a clear: it changes what the next request
-    // holds, not which step comes next.
-    let lines: Vec<Line> = lines
-        .iter()
+    // holds, not which step comes next. A failed snapshot leaves the step it was taken for as
+    // it is, and a rewind sits between two prompts.
+    let lines: Vec<Line> = active_path(lines)
+        .into_iter()
         .filter(|line| {
             !matches!(
                 line.entry,
@@ -399,6 +496,9 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::UserMessage { .. }
                     | Entry::GuardMessage { .. }
                     | Entry::ContextCleared { .. }
+                    | Entry::CheckpointFailed { .. }
+                    | Entry::RewindStarted { .. }
+                    | Entry::Rewound { .. }
             )
         })
         .cloned()
@@ -412,14 +512,17 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     });
     let Some((start, number)) = last_prompt else {
         return match prompt {
-            Some(text) => Ok(Step::NewPrompt { number: 1, text }),
+            Some(text) => Ok(Step::NewPrompt {
+                number: new_number,
+                text,
+            }),
             None => Err(SessionError::NoPrompt),
         };
     };
     if let Some(Entry::PromptEnded { end, .. }) = lines.last().map(|line| &line.entry) {
         return match prompt {
             Some(text) => Ok(Step::NewPrompt {
-                number: number + 1,
+                number: new_number,
                 text,
             }),
             None => Err(SessionError::NothingToResume { end: end.clone() }),
@@ -431,8 +534,24 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     step_in_prompt(number, &lines[start..], message_unseen, can_clear)
 }
 
+/// The highest number a prompt of the record has, on any branch, or 0 before the first prompt.
+/// A number is never used twice, so a prompt's number names it in the whole record.
+pub(crate) fn last_prompt_number(lines: &[Line]) -> u32 {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let Entry::PromptStarted { prompt, .. } = line.entry else {
+                return None;
+            };
+            Some(prompt)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Whether a user's or a guard's message was written after the last model call started, so the
-/// model has not seen it.
+/// model has not seen it. It counts only inside a prompt that has not ended, whose lines are
+/// the record's last ones.
 fn message_unseen(lines: &[Line]) -> bool {
     lines
         .iter()
@@ -526,6 +645,9 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::AssistantMessage { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
+        | Entry::CheckpointFailed { .. }
+        | Entry::RewindStarted { .. }
+        | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
@@ -584,15 +706,22 @@ fn pair_calls(
             {
                 // A question about the hosts the command reached changes nothing about whether
                 // the command ran.
-                take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
+                let hosts = take_approval(&mut rest, &call.id).map_err(&does_not_fit)?;
                 match rest.next().map(|line| &line.entry) {
                     Some(Entry::ToolCallFinished { call_id, .. }) if *call_id == call.id => {}
                     None => {
-                        in_doubt = Some(InDoubt {
+                        in_doubt = Some(Box::new(InDoubt {
                             call,
                             before_sha256: before_sha256.clone(),
                             after_sha256: after_sha256.clone(),
-                        });
+                            hosts_asked_at: match hosts {
+                                Asked::Open { asked_at, .. } => Some(asked_at),
+                                Asked::Nothing
+                                | Asked::Allowed { .. }
+                                | Asked::Refused { .. }
+                                | Asked::AnsweredOnResume { .. } => None,
+                            },
+                        }));
                     }
                     Some(_) => {
                         return Err(does_not_fit("an intent line is followed by another line"));
@@ -693,8 +822,8 @@ pub(crate) enum EditLanding {
 
 /// Finds out whether an interrupted edit reached the file, from the hashes on its intent line.
 ///
-/// A temporary file the interrupted call left behind is removed unless the edit is to be made
-/// again, which replaces it.
+/// A temporary file the interrupted call left behind is removed first. When that fails, the
+/// landing is unknown.
 pub(crate) fn edit_landing(
     edit: &EditInput,
     workspace: &Path,
@@ -703,15 +832,9 @@ pub(crate) fn edit_landing(
     before_sha256: Option<&str>,
     after_sha256: Option<&str>,
 ) -> EditLanding {
-    if let Ok(plan) = plan_edit(edit, workspace, session_id, call_id)
-        && plan.before_sha256.as_deref() == before_sha256
-        && Some(plan.after_sha256.as_str()) == after_sha256
-    {
-        return EditLanding::NotLanded;
-    }
     let given = workspace.join(&edit.path);
     if let Some(target) = real_target(&given) {
-        // The edit is not made again, so a temporary file it left is of no use.
+        // An edit that is made after all writes its own.
         match fs::remove_file(temporary_path(&target, session_id, call_id)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return EditLanding::Unknown(format!(
@@ -720,6 +843,12 @@ pub(crate) fn edit_landing(
             }
             Ok(()) | Err(_) => {}
         }
+    }
+    if let Ok(plan) = plan_edit(edit, workspace, session_id, call_id)
+        && plan.before_sha256.as_deref() == before_sha256
+        && Some(plan.after_sha256.as_str()) == after_sha256
+    {
+        return EditLanding::NotLanded;
     }
     match fs::read(&given) {
         Ok(bytes) if Some(sha256_hex(&bytes).as_str()) == after_sha256 => EditLanding::Landed,
@@ -749,15 +878,16 @@ mod tests {
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
 
-    /// A record's lines after line 0, numbered from 1. Without line 0 the session clears
-    /// nothing, and `next_step` reads line 0 for nothing else.
+    /// The lines of `entries` numbered from 0, each the child of the one before it. A record that
+    /// does not start with a `session_started` line clears nothing, and `next_step` reads line 0
+    /// for nothing else.
     fn lines(entries: Vec<Entry>) -> Vec<Line> {
         entries
             .into_iter()
-            .zip(1..)
-            .map(|(entry, seq)| Line {
+            .zip(0..)
+            .map(|(entry, seq): (Entry, u64)| Line {
                 seq,
-                parent: Some(seq - 1),
+                parent: seq.checked_sub(1),
                 ts: Timestamp::UNIX_EPOCH,
                 entry,
             })
@@ -823,6 +953,7 @@ mod tests {
             input: json!({"command": "ls"}),
             before_sha256: None,
             after_sha256: None,
+            workspace_before: None,
         }
     }
 
@@ -836,6 +967,8 @@ mod tests {
             bytes_left_out: 0,
             output_file: None,
             network: None,
+            workspace_after: None,
+            closed_late: false,
         }
     }
 
@@ -865,6 +998,7 @@ mod tests {
                 max_cost_usd: None,
             },
             boundary: None,
+            checkpoints: None,
         }
     }
 
@@ -889,6 +1023,83 @@ mod tests {
                 .map(|starting| starting.call.id)
                 .collect(),
         )
+    }
+
+    /// The checked-in record with two conversation rewinds, cut after `kept` lines: rewound to
+    /// before prompt 2 on line 19, and back to after it on line 25.
+    fn rewound_record_through(kept: usize) -> Vec<Line> {
+        include_str!("../tests/fixtures/rewound_record.jsonl")
+            .lines()
+            .take(kept)
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_new_prompt_after_a_rewind_gets_a_number_no_branch_has_used() {
+        // Rewound to before prompt 2, so the path ends with prompt 1, and prompts 1 and 2 are
+        // used. Then the end of prompt 3, and the rewind back to after prompt 2.
+        for (kept, expected) in [(20, 3), (24, 4), (26, 4), (35, 5)] {
+            let record = rewound_record_through(kept);
+            let step = next_step(&record, Some("go on".to_owned())).unwrap();
+            assert!(
+                matches!(step, Step::NewPrompt { number, .. } if number == expected),
+                "after {kept} lines: {step:?}"
+            );
+            assert!(
+                matches!(
+                    next_step(&record, None),
+                    Err(SessionError::NothingToResume {
+                        end: EndReason::Completed
+                    })
+                ),
+                "after {kept} lines"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_rewound_to_before_its_first_prompt_waits_for_one() {
+        let mut record = rewound_record_through(20);
+        record[19].parent = Some(0);
+        assert!(matches!(
+            next_step(&record, None),
+            Err(SessionError::NoPrompt)
+        ));
+        assert!(matches!(
+            next_step(&record, Some("start again".to_owned())),
+            Ok(Step::NewPrompt { number: 3, .. })
+        ));
+    }
+
+    #[test]
+    fn a_failed_snapshot_leaves_the_step_of_its_call_as_it_is() {
+        // The reply on line 28 asks for `call_1`, whose snapshot failed on line 29, and which
+        // started on line 30 and finished on line 31.
+        let step = next_step(&rewound_record_through(30), None).unwrap();
+        assert_eq!(open_calls(step), (None, vec!["call_1".to_owned()]));
+        let step = next_step(&rewound_record_through(31), None).unwrap();
+        assert_eq!(open_calls(step), (Some("call_1".to_owned()), Vec::new()));
+
+        // The snapshot after the call failed too.
+        let failed = rewound_record_through(30).pop().unwrap().entry;
+        let after = |mut entries: Vec<Entry>| {
+            entries.push(failed.clone());
+            next_step(&lines(entries), None).unwrap()
+        };
+        let started = vec![
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["call_1"]),
+            intent("call_1"),
+        ];
+        assert_eq!(
+            open_calls(after(started.clone())),
+            (Some("call_1".to_owned()), Vec::new())
+        );
+        let mut finished = started;
+        finished.push(result("call_1"));
+        assert_eq!(open_calls(after(finished)), (None, Vec::new()));
     }
 
     #[test]
@@ -1009,9 +1220,7 @@ mod tests {
             keep_results: 1,
             clear_at_least_tokens: 10_000,
         });
-        let mut record = vec![line_0];
-        record.extend(lines(entries));
-        record
+        lines(std::iter::once(line_0.entry).chain(entries).collect())
     }
 
     // The loop gives up on such a refusal only when a cap stops it, and a resume checks the
@@ -1384,6 +1593,20 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_that_did_not_land_leaves_no_temporary_file() {
+        let folder = Folder::new("not-landed-temporary");
+        let target = folder.0.join("dates.py");
+        fs::write(&target, BEFORE).unwrap();
+        let temporary = temporary_path(&target, "example-session", "call_2");
+        fs::write(&temporary, AFTER).unwrap();
+        assert!(matches!(
+            landing(&folder, &fix(), Some(BEFORE)),
+            EditLanding::NotLanded
+        ));
+        assert!(!temporary.exists());
+    }
+
+    #[test]
     fn an_edit_whose_file_holds_the_new_content_landed() {
         let folder = Folder::new("landed");
         fs::write(folder.0.join("dates.py"), AFTER).unwrap();
@@ -1652,6 +1875,7 @@ mod tests {
     fn a_question_followed_by_another_calls_line_does_not_fit() {
         let mut record = boundary_record_through(15);
         record.remove(14);
+        let record = lines(record.into_iter().map(|line| line.entry).collect());
         let refused = next_step(&record, None);
         assert!(
             matches!(refused, Err(SessionError::RecordDoesNotFit { .. })),

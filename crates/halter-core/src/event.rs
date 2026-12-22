@@ -9,19 +9,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
 use crate::boundary::Boundary;
+use crate::checkpoints::{CheckpointFailure, Checkpoints};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::network_use::NetworkUse;
+use crate::receipt::{Receipt, RewindKind};
 
 /// The version of the record format this build writes.
 ///
 /// Adding an optional field, a new kind of line or a new way a tool call can end keeps the
-/// version. Removing a field, renaming one or changing what one means raises it. A tool that only reads a record skips what it does
-/// not know. This crate's reader is stricter: it refuses a record in another format, a line it
-/// cannot parse and a field it does not know, because a resume that skipped one could repeat an
-/// action. Only a last line that is not JSON at all is cut off, as a write cut short.
-pub const SCHEMA_VERSION: u32 = 2;
+/// version. Removing a field, renaming one or changing what one means raises it, and so does a
+/// line that a reader can't skip and still read a true conversation. Version 3 is the first in
+/// which a line can follow one that is not just before it, so a reader has to follow each
+/// line's parent.
+///
+/// A tool that only reads a record skips what it does not know. This crate's reader is
+/// stricter: it refuses a record in a format it does not read, a line it cannot parse and a
+/// field it does not know, because a resume that skipped one could repeat an action. Only a
+/// last line that is not JSON at all is cut off, as a write cut short.
+pub const SCHEMA_VERSION: u32 = 3;
+
+/// The oldest version of the record format this build reads.
+///
+/// A session written in it keeps its version, and is carried on without the lines and fields
+/// that arrived later.
+pub const OLDEST_SCHEMA_VERSION: u32 = 2;
+
+/// The first version of the record format with a place for checkpoints and rewinds.
+pub const FIRST_VERSION_WITH_CHECKPOINTS: u32 = 3;
 
 /// A rule that Halter's code applies during a session, when its profile switches it on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -36,7 +52,8 @@ pub enum Guard {
 pub struct Line {
     /// The line's position in the record, counted from 0.
     pub seq: u64,
-    /// The `seq` of the line this one follows, or none for line 0.
+    /// The `seq` of the line this one follows, or none for line 0. It is the line just before,
+    /// except for a `rewound` line that took the conversation back, which follows its target.
     pub parent: Option<u64>,
     /// When the line was written, in UTC to the millisecond.
     #[serde(with = "millisecond_time")]
@@ -208,6 +225,11 @@ pub enum Entry {
         /// None when the tool is not an edit. With `before_sha256` it tells a resume whether an
         /// interrupted edit landed.
         after_sha256: Option<String>,
+        /// The snapshot of the workspace taken just before the call, or none when there is none.
+        // Left out of the line when absent, so a call without one writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_before: Option<String>,
     },
     /// A tool call ended. Every tool call in a complete reply gets exactly one of these.
     ToolCallFinished {
@@ -240,6 +262,54 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "NetworkUse")]
         network: Option<NetworkUse>,
+        /// The snapshot of the workspace taken just after the call, or none when there is none.
+        // Left out of the line when absent, so a call without one writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_after: Option<String>,
+        /// Whether a later process took that snapshot, because the one that ran the call
+        /// stopped. The two snapshots then differ by whatever anyone changed in between.
+        // Left out of the line when false, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "is_false")]
+        closed_late: bool,
+    },
+    /// A snapshot of the workspace could not be taken. The work goes on without it.
+    CheckpointFailed {
+        /// The id of the tool call the snapshot was for, or none when it was for no call.
+        call_id: Option<String>,
+        /// Why it could not be taken.
+        failure: CheckpointFailure,
+    },
+    /// A rewind is about to change files. Written before the first one is touched, so whatever
+    /// opens the session next can finish a rewind that was cut off.
+    RewindStarted {
+        /// The `seq` of the line the rewind goes back to. The line after it starts a prompt, or
+        /// it is the last line of a branch that an earlier rewind left.
+        target: u64,
+        /// What the rewind takes back.
+        kind: RewindKind,
+        /// Whether it also puts back what changed while a command was cut off.
+        include_interrupted: bool,
+        /// The snapshot of the workspace taken before the rewind, or none when there is none.
+        workspace_before: Option<String>,
+    },
+    /// A rewind is done. A rewind that took the conversation back has its target as its parent,
+    /// so what follows carries on from there. After any other rewind the conversation goes on.
+    Rewound {
+        /// The `seq` of the line the rewind went back to.
+        target: u64,
+        /// What the rewind took back.
+        kind: RewindKind,
+        /// What it did and what it could not do.
+        receipt: Box<Receipt>,
+        /// What the model is told about it, or none when there is nothing it has to know. The
+        /// model sees it as a user message.
+        message: Option<String>,
+        /// The snapshot of the workspace taken after the rewind, or none when there is none.
+        workspace_after: Option<String>,
+        /// Whether a later process finished the rewind, because the one that began it stopped.
+        /// The rewind's two snapshots then differ by whatever anyone changed in between.
+        closed_late: bool,
     },
     /// Old tool output was cleared to keep the requests inside the model's window. From here
     /// on, the output of every result up to `through_seq` is replaced in each request by a line
@@ -268,6 +338,12 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Boundary")]
         boundary: Option<Box<Boundary>>,
+        /// Whether this process takes checkpoints, or none for a session from before Halter
+        /// had them.
+        // Left out of the line when absent, so a resume without it writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Checkpoints")]
+        checkpoints: Option<Checkpoints>,
     },
     /// A prompt ended. The session can take another prompt after this.
     PromptEnded {
@@ -350,20 +426,29 @@ pub struct Totals {
     pub cost_usd: Option<f64>,
 }
 
+// Serde hands the field over by reference.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it with a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Writes a timestamp in UTC with exactly three digits of fraction, so every line has the same
 /// shape and the record sorts as text.
-mod millisecond_time {
+pub(crate) mod millisecond_time {
     use jiff::Timestamp;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(
+    pub(crate) fn serialize<S: Serializer>(
         time: &Timestamp,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&format_args!("{time:.3}"))
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Timestamp, D::Error> {
         let text = String::deserialize(deserializer)?;

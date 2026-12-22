@@ -4,15 +4,20 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::boundary::Boundary;
+use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
+use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::ProjectInstructions;
+use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::session::Event;
-use jiff::Timestamp;
+use halter_core::totals::session_totals;
+use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -21,10 +26,12 @@ use serde_json::Value;
 
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
+use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::rewind_receipt;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
@@ -92,6 +99,15 @@ pub(crate) enum Item {
         /// What it says.
         text: String,
     },
+    /// A rewind, where the conversation goes on after it.
+    Rewound {
+        /// Where it went back to, as a user would say it.
+        place: String,
+        /// What it took back.
+        kind: RewindKind,
+        /// What it did and what it could not do.
+        receipt: Box<Receipt>,
+    },
     /// A message the user added while the prompt ran, placed where Halter read it.
     Message {
         /// What the user wrote.
@@ -122,7 +138,7 @@ const WHEEL_ROWS: usize = 3;
 
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
-const QUICK_TURN: jiff::SignedDuration = jiff::SignedDuration::from_millis(500);
+const QUICK_TURN: SignedDuration = SignedDuration::from_millis(500);
 
 /// A message sent while Halter works, shown above the writing area until Halter reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,7 +167,9 @@ pub(crate) struct StepEnd {
 pub(crate) enum Action {
     /// Start a prompt with this text.
     Send(String),
-    /// Stop the running prompt.
+    /// Carry on a prompt that was cut off.
+    CarryOn,
+    /// Stop the running prompt, or end one that was cut off.
     Cancel,
     /// End the session and leave.
     Quit,
@@ -229,6 +247,9 @@ pub(crate) enum Activity {
     Waiting(Timestamp),
     /// A prompt runs, and text is coming back or a step runs.
     Working,
+    /// The session was opened again on a prompt that never ended, and nothing of it runs until
+    /// the user says what to do with it.
+    CutOff,
 }
 
 /// The note when a copy reached no clipboard.
@@ -309,7 +330,8 @@ pub(crate) struct State {
     pub(crate) clicks: bool,
     // The item to keep at the top after the view changed while scrolled up.
     keep_at_top: Option<usize>,
-    /// What the whole session had used at the end of its latest prompt.
+    /// What the whole session had used at the end of its latest prompt, or where that was cut
+    /// off.
     pub(crate) session_totals: Option<Totals>,
     /// What became of the project's AGENTS.md, once the session has started.
     pub(crate) instructions: Option<ProjectInstructions>,
@@ -317,6 +339,8 @@ pub(crate) struct State {
     streaming: bool,
     // Every recorded line, which the meter is worked out from.
     lines: Vec<Line>,
+    // The notices from before the session started, which no line of the record holds.
+    opening_notices: Vec<String>,
     // When the running prompt began, for its time at the end.
     prompt_started: Option<Timestamp>,
     // The folder the session works in, which an edit's path is relative to.
@@ -327,8 +351,15 @@ pub(crate) struct State {
     running_edit: Option<RunningEdit>,
     /// The gate's question shown in place of the writing area, until it is answered.
     pub(crate) question: Option<GateQuestion>,
-    // The session's boundary from line 0, which says what a stopped command could reach.
+    /// The prompt that was cut off, shown in place of the writing area until the user says what
+    /// happens to it.
+    pub(crate) cut_off: Option<CutOffPrompt>,
+    // The session's boundary from line 0, which each process that takes it over starts from.
+    first_boundary: Option<Boundary>,
+    // The boundary the session runs under now, which says what a stopped command could reach.
     boundary: Option<Boundary>,
+    // The hosts the user has allowed, which commands can reach along with the boundary's.
+    hosts_allowed: Vec<String>,
     // Every prompt and message sent from this screen, oldest first, for Up and Down.
     sent: Vec<String>,
     // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
@@ -373,7 +404,10 @@ impl State {
             quit_armed: false,
             stop_armed: false,
             question: None,
+            cut_off: None,
+            first_boundary: None,
             boundary: None,
+            hosts_allowed: Vec::new(),
             sent: Vec::new(),
             recall: None,
             waiting: Vec::new(),
@@ -405,6 +439,7 @@ impl State {
             instructions: None,
             streaming: false,
             lines: Vec::new(),
+            opening_notices: Vec::new(),
             prompt_started: None,
             workspace: PathBuf::new(),
             calls: Vec::new(),
@@ -415,9 +450,13 @@ impl State {
     /// Takes in one event from the session.
     pub(crate) fn take_event(&mut self, event: Event) {
         // A new line in the record is a new step, which the status line's hints follow. Line 0
-        // comes as the screen opens, so a note from opening stays until the first real step.
+        // or the line of a session opened again comes as the screen opens, so a note from opening
+        // stays until the first real step.
         if let Event::Recorded(line) = &event
-            && !matches!(line.entry, Entry::SessionStarted(_))
+            && !matches!(
+                line.entry,
+                Entry::SessionStarted(_) | Entry::SessionResumed { .. }
+            )
         {
             self.note = None;
         }
@@ -439,13 +478,218 @@ impl State {
         }
     }
 
-    fn take_line(&mut self, line: Line) {
-        match &line.entry {
-            Entry::SessionStarted(manifest) => {
-                self.workspace = PathBuf::from(&manifest.workspace);
-                self.instructions.clone_from(&manifest.project_instructions);
-                self.boundary.clone_from(&manifest.boundary);
+    /// Shows a session opened again as it was left, from its whole record.
+    ///
+    /// The conversation is the one the session is on, drawn as it was while it ran. The meter
+    /// and the session's totals take in every line, since those of a branch that a rewind left
+    /// were paid for too. A prompt with no end is cut off, and waits for the user.
+    pub(crate) fn show_earlier(&mut self, lines: &[Line]) {
+        self.show_path(lines);
+        for line in active_path(lines) {
+            if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
+            {
+                self.sent.push(text.clone());
             }
+        }
+        self.lines = lines.to_vec();
+        self.meter = meter_rows(&self.lines).pop();
+    }
+
+    /// Shows the conversation that the session `lines` is on, in a state that shows none of it
+    /// yet.
+    fn show_path(&mut self, lines: &[Line]) {
+        let mut before = None;
+        let path = active_path(lines);
+        for &line in &path {
+            self.show_line(lines, before, line);
+            before = Some(line);
+        }
+        if !lines.is_empty() {
+            self.session_totals = Some(session_totals(lines));
+        }
+        // The session asks about hosts again when a command reaches them, so only a question
+        // about a command is still open.
+        let question = self
+            .question
+            .take()
+            .filter(|question| question.asking == Asking::Command);
+        if self.activity != Activity::Idle {
+            self.cut_off = self.cut_off_prompt(&path, question.as_ref());
+            self.activity = Activity::CutOff;
+        }
+    }
+
+    /// The prompt that `path` ends in the middle of, waiting on `question` if that is open. The
+    /// state is the one its last line left.
+    fn cut_off_prompt(
+        &self,
+        path: &[&Line],
+        question: Option<&GateQuestion>,
+    ) -> Option<CutOffPrompt> {
+        let number = path.iter().rev().find_map(|line| match line.entry {
+            Entry::PromptStarted { prompt, .. } => Some(prompt),
+            _ => None,
+        })?;
+        // A process that opened the session and left the prompt as it was adds only its own line.
+        let last_line = path.iter().rfind(|line| {
+            !matches!(
+                line.entry,
+                Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+            )
+        })?;
+        // Only the prompt's own last line is missing after a call that is not tried again.
+        let gave_up = matches!(
+            last_line.entry,
+            Entry::ModelCallFailed {
+                retry_in_ms: None,
+                ..
+            }
+        );
+        let last_item = self
+            .items
+            .iter()
+            .rfind(|item| !matches!(item, Item::Rewound { .. }));
+        let doing = match (question, last_item, self.activity) {
+            (Some(question), _, _) => Some(Doing::Question(question.command.clone())),
+            (
+                None,
+                Some(Item::Command {
+                    command, end: None, ..
+                }),
+                _,
+            ) => Some(Doing::Command(command.clone())),
+            (
+                None,
+                Some(Item::Edit {
+                    path, end: None, ..
+                }),
+                _,
+            ) => Some(Doing::Edit(path.clone())),
+            (None, _, Activity::Waiting(_)) if !gave_up => Some(Doing::ModelCall),
+            (None, _, _) => None,
+        };
+        let asked = question.and(path.iter().rev().find_map(|line| match &line.entry {
+            Entry::ApprovalRequested {
+                call_id, question, ..
+            } => Some((call_id.clone(), question.clone())),
+            _ => None,
+        }));
+        Some(CutOffPrompt {
+            number,
+            last_line: last_line.ts,
+            doing,
+            question: asked,
+            open: false,
+            shown_at: None,
+            stop_armed: false,
+        })
+    }
+
+    /// How many seconds the session's prompts ran, those of the branches it left too. A prompt
+    /// that was cut off ran up to its last line.
+    pub(crate) fn seconds_run(&self) -> u64 {
+        let mut seconds = 0;
+        let mut started: Option<Timestamp> = None;
+        let mut before: Option<&Line> = None;
+        for line in &self.lines {
+            if let (Some(before), Some(start)) = (before, started) {
+                started = start.checked_add(time_away(before, line)).ok();
+            }
+            if let Entry::PromptStarted { .. } = line.entry {
+                // The prompt before it was cut off, and a rewind left it that way.
+                if let (Some(before), Some(start)) = (before, started) {
+                    seconds += seconds_between(start, before.ts);
+                }
+                started = Some(line.ts);
+            }
+            if let (Entry::PromptEnded { .. }, Some(start)) = (&line.entry, started) {
+                seconds += seconds_between(start, line.ts);
+                started = None;
+            }
+            before = Some(line);
+        }
+        match (before, started) {
+            (Some(last), Some(start)) => seconds + seconds_between(start, last.ts),
+            _ => seconds,
+        }
+    }
+
+    fn take_line(&mut self, line: Line) {
+        // Taken out so that the state can change while the line before is read.
+        let mut lines = std::mem::take(&mut self.lines);
+        if let Entry::Rewound {
+            target,
+            kind: RewindKind::FilesAndConversation | RewindKind::Conversation,
+            ..
+        } = line.entry
+        {
+            lines.push(line);
+            self.go_back_to(target, &lines);
+            self.lines = lines;
+            return;
+        }
+        self.show_line(&lines, lines.last(), &line);
+        if let (Entry::SessionResumed { .. }, Some(cut_off)) = (&line.entry, &mut self.cut_off) {
+            cut_off.open = true;
+        }
+        let ends_a_call = matches!(
+            line.entry,
+            Entry::AssistantMessage { .. }
+                | Entry::ModelCallFailed { .. }
+                | Entry::ModelCallStopped { .. }
+        );
+        lines.push(line);
+        self.lines = lines;
+        if ends_a_call {
+            self.meter = meter_rows(&self.lines).pop();
+        }
+    }
+
+    /// Shows the conversation as a rewind to the line `target` left it, which the last of the
+    /// session's `lines` says is done. The prompt that was taken back is ready to be changed and
+    /// sent again, unless something else is being written.
+    fn go_back_to(&mut self, target: u64, lines: &[Line]) {
+        self.items.clear();
+        let notices = std::mem::take(&mut self.opening_notices);
+        self.add_notices(notices);
+        self.activity = Activity::Idle;
+        self.cut_off = None;
+        self.prompt_started = None;
+        self.hosts_allowed.clear();
+        // The record holds these, so the ones on the path come back with it.
+        self.waiting.retain(|message| !message.recorded);
+        // Other text is about to stand where the user selected some.
+        self.selection = None;
+        self.dragging = false;
+        self.follow_the_newest();
+        // The process that runs now keeps its boundary, whichever branch names it.
+        let boundary = self.boundary.take();
+        self.show_path(lines);
+        self.boundary = boundary;
+        // A prompt that ended long ago has nothing to ring for.
+        self.screen_action = None;
+        if let Some(cut_off) = &mut self.cut_off {
+            cut_off.open = true;
+        }
+        let taken_back = lines.iter().find_map(|line| match &line.entry {
+            Entry::PromptStarted { text, .. } if line.parent == Some(target) => Some(text),
+            _ => None,
+        });
+        if let Some(text) = taken_back
+            && self.writing.is_empty()
+        {
+            self.set_text(text);
+        }
+    }
+
+    /// Shows what `line` of the session `record` says happened, where `before` is the line before
+    /// it in the conversation.
+    fn show_line(&mut self, record: &[Line], before: Option<&Line>, line: &Line) {
+        if let (Some(before), Some(started)) = (before, self.prompt_started) {
+            self.prompt_started = started.checked_add(time_away(before, line)).ok();
+        }
+        match &line.entry {
+            Entry::SessionStarted(manifest) => self.session_started(manifest),
             Entry::PromptStarted { text, .. } => {
                 self.message_became_a_prompt(text);
                 self.prompt_started = Some(line.ts);
@@ -472,15 +716,11 @@ impl State {
                 ..
             } => {
                 self.drop_streamed_reply();
-                self.items.push(Item::Notice {
-                    text: failed_call_words(*attempt, failure, *retry_in_ms),
-                });
+                self.notice(failed_call_words(*attempt, failure, *retry_in_ms));
             }
             Entry::ModelCallStopped { .. } => {
                 self.drop_streamed_reply();
-                self.items.push(Item::Notice {
-                    text: "The model call was stopped before its reply was whole.".to_owned(),
-                });
+                self.notice("The model call was stopped before its reply was whole.".to_owned());
             }
             Entry::ToolCallStarted {
                 call_id,
@@ -488,6 +728,7 @@ impl State {
                 input,
                 before_sha256,
                 after_sha256,
+                ..
             } => {
                 let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
                 self.start_step(line.seq, line.ts, call_id, name, input, hashes);
@@ -514,32 +755,64 @@ impl State {
                 session_totals,
                 ..
             } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
-            Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
-                text: cleared_words(*results),
-            }),
+            Entry::ContextCleared { results, .. } => self.notice(cleared_words(*results)),
+            Entry::CheckpointFailed { failure, .. } => {
+                self.notice(failed_checkpoint_words(failure));
+            }
             Entry::UserMessage { text, .. } => self.message_recorded(text),
             // A guard's message is Halter's, not the person's, so it shows as a notice.
-            Entry::GuardMessage { guard, .. } => self.items.push(Item::Notice {
-                text: guard_words(*guard),
-            }),
+            Entry::GuardMessage { guard, .. } => self.notice(guard_words(*guard)),
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => self.ask(call_id, question),
             // However the question was answered, it is no longer open. The call's result line
             // shows how it ended.
-            Entry::ApprovalDecided { .. } => self.question = None,
-            Entry::SessionResumed { .. } | Entry::ApprovalReviewed { .. } => {}
+            Entry::ApprovalDecided { decision, .. } => {
+                if let Some(question) = self.question.take() {
+                    self.answered(&question, *decision);
+                }
+            }
+            Entry::SessionResumed { boundary, .. } => self.taken_over(boundary.as_deref()),
+            Entry::Rewound {
+                target,
+                kind,
+                receipt,
+                ..
+            } => self.items.push(Item::Rewound {
+                place: rewind_receipt::place(record, *target),
+                kind: *kind,
+                receipt: receipt.clone(),
+            }),
+            Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
         }
-        let ends_a_call = matches!(
-            line.entry,
-            Entry::AssistantMessage { .. }
-                | Entry::ModelCallFailed { .. }
-                | Entry::ModelCallStopped { .. }
-        );
-        self.lines.push(line);
-        if ends_a_call {
-            self.meter = meter_rows(&self.lines).pop();
+    }
+
+    /// Takes in what line 0 says about the session.
+    fn session_started(&mut self, manifest: &Manifest) {
+        self.workspace = PathBuf::from(&manifest.workspace);
+        self.instructions.clone_from(&manifest.project_instructions);
+        self.first_boundary.clone_from(&manifest.boundary);
+        self.boundary.clone_from(&manifest.boundary);
+    }
+
+    /// Takes in the boundary of a process that took the session over, which its line names only
+    /// when it differs from line 0's.
+    fn taken_over(&mut self, boundary: Option<&Boundary>) {
+        self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
+    }
+
+    /// Keeps the hosts of `question` once the user has allowed them, since later questions say
+    /// what a command can reach.
+    fn answered(&mut self, question: &GateQuestion, decision: Decision) {
+        if question.asking == Asking::Hosts && decision == Decision::Allowed {
+            self.hosts_allowed
+                .extend(question.command.split('\n').map(str::to_owned));
         }
+    }
+
+    /// Adds a line of Halter's own to the conversation.
+    fn notice(&mut self, text: String) {
+        self.items.push(Item::Notice { text });
     }
 
     /// Closes the prompt that ended at `ts` with its end and totals.
@@ -691,13 +964,25 @@ impl State {
         self.items.push(item);
     }
 
-    /// Whether something on screen counts seconds, so the screen redraws each second.
+    /// Whether a prompt runs, so it can be stopped and takes messages.
+    fn runs(&self) -> bool {
+        match self.activity {
+            Activity::Idle | Activity::CutOff => false,
+            Activity::Waiting(_) | Activity::Working => true,
+        }
+    }
+
+    /// Whether something on screen tells the time that has passed, so the screen redraws each
+    /// second.
     pub(crate) fn counting(&self) -> bool {
-        matches!(self.activity, Activity::Waiting(_))
-            || matches!(
+        match self.activity {
+            Activity::Idle => false,
+            Activity::Waiting(_) | Activity::CutOff => true,
+            Activity::Working => matches!(
                 self.items.last(),
                 Some(Item::Command { end: None, .. } | Item::Edit { end: None, .. })
-            )
+            ),
+        }
     }
 
     /// Removes the reply that was streaming, if there is one. The reply line, if any, takes
@@ -724,6 +1009,25 @@ impl State {
         let quit_armed = std::mem::take(&mut self.quit_armed);
         let stop_armed = std::mem::take(&mut self.stop_armed);
         self.note = None;
+        if let Some(cut_off) = &mut self.cut_off {
+            let ends_armed = std::mem::take(&mut cut_off.stop_armed);
+            if !passes_the_cut_off_bar(key.code, control) {
+                return self.key_in_cut_off_bar(key.code, control, ends_armed);
+            }
+        }
+        self.key_in_writing(key, quit_armed, stop_armed)
+    }
+
+    /// Takes a key while the writing area is there, or one that does the same without it.
+    /// `quit_armed` and `stop_armed` say whether the key before asked for this one to quit or
+    /// to stop the prompt.
+    fn key_in_writing(
+        &mut self,
+        key: KeyEvent,
+        quit_armed: bool,
+        stop_armed: bool,
+    ) -> Option<Action> {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let text = self.text();
         let typed_command = slash_command::is_command(&text);
         let choices = slash_command::choices(&text);
@@ -801,8 +1105,7 @@ impl State {
             // End goes back to the newest line when scrolled up, and else to the end of the
             // line being written.
             KeyCode::End if self.scrolled_to.is_some() => {
-                self.scrolled_to = None;
-                self.keep_at_top = None;
+                self.follow_the_newest();
                 None
             }
             _ => {
@@ -828,22 +1131,92 @@ impl State {
             .map_or_else(String::new, |call| {
                 call.command.clone().unwrap_or_else(|| call.input.clone())
             });
+        let boundary = self.boundary.clone().map(|mut boundary| {
+            boundary
+                .allowed_hosts
+                .extend_from_slice(&self.hosts_allowed);
+            boundary
+        });
         self.question = Some(GateQuestion::new(
             call_id,
             question,
             &command,
-            self.boundary.as_ref(),
+            boundary.as_ref(),
         ));
         self.page = None;
     }
 
     /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
-    /// every key is dropped, so a key meant for the text being written can't answer it.
+    /// every key is dropped, so a key meant for the text being written can't answer it. The keys
+    /// that settle a cut-off prompt wait the same way.
     pub(crate) fn take_key_at(&mut self, key: KeyEvent, now: Timestamp) -> Option<Action> {
-        match &self.question {
-            Some(question) if !question.takes_keys_at(now) => None,
-            Some(_) | None => self.take_key(key),
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ends = !control && matches!(key.code, KeyCode::Char('s' | 'S'));
+        let early = match (&self.question, &self.cut_off) {
+            (Some(question), _) => !question.takes_keys_at(now),
+            (None, Some(cut_off)) => {
+                self.page.is_none()
+                    && (ends || key.code == KeyCode::Enter)
+                    && !cut_off.takes_keys_at(now)
+            }
+            (None, None) => false,
+        };
+        if !early {
+            return self.take_key(key);
         }
+        if let Some(cut_off) = &mut self.cut_off {
+            if ends {
+                // A key that is held down, or a word with two of the letter, never settles.
+                cut_off.shown_at = None;
+            } else {
+                cut_off.stop_armed = false;
+            }
+        }
+        None
+    }
+
+    /// Shows the newest lines, wherever the user had scrolled to.
+    fn follow_the_newest(&mut self) {
+        self.scrolled_to = None;
+        self.keep_at_top = None;
+    }
+
+    /// Takes a key while a cut-off prompt waits: the send key carries it on, up to the question
+    /// it was waiting on, and a second `s` in a row, which `ends_armed` says this would be, ends
+    /// it. Nothing can be written before the choice, so any other key is most likely text meant
+    /// for the writing area: it does nothing, and the bar's own keys have to settle again after
+    /// it.
+    fn key_in_cut_off_bar(
+        &mut self,
+        code: KeyCode,
+        control: bool,
+        ends_armed: bool,
+    ) -> Option<Action> {
+        let cut_off = self.cut_off.as_mut()?;
+        let action = match code {
+            KeyCode::Enter => Action::CarryOn,
+            KeyCode::Char('s' | 'S') if !control && ends_armed => Action::Cancel,
+            KeyCode::Char('s' | 'S') if !control => {
+                cut_off.stop_armed = true;
+                cut_off.shown_at = None;
+                return None;
+            }
+            _ => {
+                cut_off.shown_at = None;
+                return None;
+            }
+        };
+        let cut_off = self.cut_off.take()?;
+        self.follow_the_newest();
+        // The prompt counts as running from now, so the next key acts on it before the
+        // session's first line comes back.
+        self.activity = Activity::Working;
+        if action == Action::CarryOn
+            && let Some((call_id, question)) = cut_off.question
+        {
+            self.ask(&call_id, &question);
+        }
+        Some(action)
     }
 
     /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
@@ -886,15 +1259,7 @@ impl State {
             _ => return None,
         };
         let question = self.question.take()?;
-        // Later questions say what a command can reach, which now takes in these hosts.
-        if question.asking == Asking::Hosts
-            && decision == Decision::Allowed
-            && let Some(boundary) = &mut self.boundary
-        {
-            boundary
-                .allowed_hosts
-                .extend(question.command.split('\n').map(str::to_owned));
-        }
+        self.answered(&question, decision);
         Some(Action::Decide {
             call_id: question.call_id,
             decision,
@@ -1212,7 +1577,13 @@ impl State {
 
     /// Takes in pasted text as it is, line breaks included.
     pub(crate) fn take_paste(&mut self, text: &str) {
-        // Pasted text could hold a `y`, so it never reaches an open question.
+        // Pasted text could hold a `y`, so it never reaches an open question, and there is no
+        // writing area while a cut-off prompt waits.
+        if let Some(cut_off) = &mut self.cut_off {
+            cut_off.shown_at = None;
+            cut_off.stop_armed = false;
+            return;
+        }
         if self.question.is_some() {
             return;
         }
@@ -1225,7 +1596,7 @@ impl State {
     /// Ctrl+C stops a running prompt, else clears the text, else asks for a second press to
     /// quit.
     fn control_c(&mut self, quit_armed: bool) -> Option<Action> {
-        if self.activity != Activity::Idle {
+        if self.runs() {
             return Some(Action::Cancel);
         }
         if !self.writing.is_empty() {
@@ -1257,7 +1628,7 @@ impl State {
     /// Esc while Halter works asks for a second press, and the second press stops it. Esc at
     /// any other time does nothing.
     fn escape(&mut self, stop_armed: bool) -> Option<Action> {
-        if self.activity == Activity::Idle {
+        if !self.runs() {
             return None;
         }
         if stop_armed {
@@ -1368,11 +1739,12 @@ impl State {
                 text: text.clone(),
                 recorded: false,
             });
+        }
+        if self.runs() {
             return Some(Action::Send(text));
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
-        self.scrolled_to = None;
-        self.keep_at_top = None;
+        self.follow_the_newest();
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
@@ -1437,8 +1809,10 @@ impl State {
 
     /// Shows each of `notices`, such as a warning found before the session started.
     pub(crate) fn add_notices(&mut self, notices: Vec<String>) {
-        self.items
-            .extend(notices.into_iter().map(|text| Item::Notice { text }));
+        for text in &notices {
+            self.notice(text.clone());
+        }
+        self.opening_notices.extend(notices);
     }
 
     /// The meter's row for every model call so far.
@@ -1459,16 +1833,18 @@ impl State {
         self.colour_support.colours(self.theme, self.background)
     }
 
-    /// Whether the session has started a prompt yet.
-    pub(crate) fn has_prompts(&self) -> bool {
-        self.prompt_count() > 0
-    }
-
-    /// How many prompts the session has started.
-    pub(crate) fn prompt_count(&self) -> usize {
+    /// Whether there is a conversation to show: a prompt, or what a rewind to the first one did.
+    pub(crate) fn has_conversation(&self) -> bool {
         self.items
             .iter()
-            .filter(|item| matches!(item, Item::Prompt { .. }))
+            .any(|item| matches!(item, Item::Prompt { .. } | Item::Rewound { .. }))
+    }
+
+    /// How many prompts the session has started, those of the branches it left too.
+    pub(crate) fn prompt_count(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|line| matches!(line.entry, Entry::PromptStarted { .. }))
             .count()
     }
 }
@@ -1514,7 +1890,6 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
         .collect()
 }
 
-/// What a clear of old results says.
 /// What a guard's notice says it did.
 fn guard_words(guard: Guard) -> String {
     match guard {
@@ -1522,6 +1897,29 @@ fn guard_words(guard: Guard) -> String {
     }
 }
 
+/// What a snapshot that could not be taken says: why, and what is missing without it.
+fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
+    format!(
+        "No checkpoint was taken: {}.",
+        checkpoint_failure_words(failure)
+    )
+}
+
+/// Why a snapshot failed, in a few words.
+pub(crate) fn checkpoint_failure_words(failure: &CheckpointFailure) -> String {
+    match failure {
+        CheckpointFailure::DiskFull => "the disk is full".to_owned(),
+        CheckpointFailure::LockBusy => "another session kept the store busy".to_owned(),
+        CheckpointFailure::TimedOut => "it took too long".to_owned(),
+        CheckpointFailure::Stopped => "it was stopped".to_owned(),
+        CheckpointFailure::GitFailed { problem } => crate::text_log::shown(problem),
+        CheckpointFailure::OverLimit { files, .. } => {
+            format!("the project has {files} files, which is over the limit")
+        }
+    }
+}
+
+/// What a clear of old results says.
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
     format!("Cleared {results} old tool {noun} to make room.")
@@ -1568,6 +1966,33 @@ fn failure_words(failure: &ModelFailure) -> String {
         ModelFailure::BadReply { message } => {
             format!("the reply could not be understood ({message})")
         }
+    }
+}
+
+/// How much of the time between `before` and `line`, which follows it, was no time of the
+/// prompt they are in: all of it around the line a new process writes and the lines of a rewind,
+/// since nothing ran before they came and the user then said when to go on.
+fn time_away(before: &Line, line: &Line) -> SignedDuration {
+    let waits = |line: &Line| {
+        matches!(
+            line.entry,
+            Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+        )
+    };
+    if waits(before) || waits(line) {
+        line.ts.duration_since(before.ts).max(SignedDuration::ZERO)
+    } else {
+        SignedDuration::ZERO
+    }
+}
+
+/// Whether a key does what it always does while a cut-off prompt waits: the keys that leave,
+/// scroll, copy, redraw, and change or open a view.
+fn passes_the_cut_off_bar(code: KeyCode, control: bool) -> bool {
+    match code {
+        KeyCode::Char('c' | 'd' | 'l' | 'o' | 't' | 'y') => control,
+        KeyCode::Char('?') | KeyCode::PageUp | KeyCode::PageDown | KeyCode::End => true,
+        _ => false,
     }
 }
 
@@ -2711,6 +3136,42 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_that_failed_shows_as_a_notice_that_says_why() {
+        let cases = [
+            (serde_json::json!({"kind": "disk_full"}), "the disk is full"),
+            (
+                serde_json::json!({"kind": "lock_busy"}),
+                "another session kept the store busy",
+            ),
+            (serde_json::json!({"kind": "timed_out"}), "it took too long"),
+            (serde_json::json!({"kind": "stopped"}), "it was stopped"),
+            (
+                serde_json::json!({"kind": "git_failed", "problem": "bad\u{1b}[2J index"}),
+                "bad\\u{1b}[2J index",
+            ),
+            (
+                serde_json::json!({"kind": "over_limit", "files": 300_001, "bytes": 5}),
+                "the project has 300001 files, which is over the limit",
+            ),
+        ];
+        for (failure, why) in cases {
+            let mut state = working();
+            state.take_event(line(
+                3,
+                "00:02.000",
+                "checkpoint_failed",
+                serde_json::json!({"call_id": null, "failure": failure}),
+            ));
+            let expected = format!("No checkpoint was taken: {why}.");
+            assert!(
+                matches!(state.items.last(), Some(Item::Notice { text }) if *text == expected),
+                "got {:?}",
+                state.items.last()
+            );
+        }
+    }
+
+    #[test]
     fn a_guard_message_shows_as_halters_notice_and_never_as_the_persons_message() {
         let mut state = working();
         state.take_event(line(
@@ -3460,10 +3921,7 @@ mod tests {
                 decision: Decision::Allowed,
             })
         );
-        assert_eq!(
-            state.boundary.unwrap().allowed_hosts,
-            ["metrics.example.org"]
-        );
+        assert_eq!(state.hosts_allowed, ["metrics.example.org"]);
     }
 
     #[test]
@@ -3489,6 +3947,872 @@ mod tests {
                 decision: Decision::Refused,
             })
         );
-        assert_eq!(state.boundary.unwrap().allowed_hosts, Vec::<String>::new());
+        assert_eq!(state.hosts_allowed, Vec::<String>::new());
+    }
+    /// The recorded lines of a session, from the events that carry them.
+    fn record(events: Vec<Event>) -> Vec<Line> {
+        events
+            .into_iter()
+            .map(|event| match event {
+                Event::Recorded(line) => line,
+                Event::MessageDelta { .. } | Event::ToolOutput { .. } => {
+                    unreachable!("the made-up events are recorded lines")
+                }
+            })
+            .collect()
+    }
+
+    /// A session opened again on `events`, the lines of its record.
+    fn opened_again(events: Vec<Event>) -> State {
+        let mut state = State::new();
+        state.show_earlier(&record(events));
+        state
+    }
+
+    /// A finished prompt that ran a command.
+    fn a_prompt_with_a_command() -> Vec<Event> {
+        let command = serde_json::json!({"command": "python3 tests/test_dates.py"});
+        let mut events = vec![
+            session_started(),
+            prompt_started(1, "00:00.000", "fix the failing date test"),
+            turn_started(2, "00:00.010"),
+            crate::ui::sample::reply_with_calls(
+                3,
+                "00:01.000",
+                "I'll run it.",
+                &[("call_1", "shell", command)],
+            ),
+            crate::ui::sample::command_started(
+                4,
+                "00:01.010",
+                "call_1",
+                "python3 tests/test_dates.py",
+            ),
+            crate::ui::sample::call_finished(
+                5,
+                "00:02.000",
+                "call_1",
+                "completed",
+                "exit code 0\nok",
+                Some(0),
+                Some(990),
+            ),
+            turn_started(6, "00:02.010"),
+            reply(7, "00:03.000", "It passes.", 3000),
+        ];
+        let used = session_totals(&record(events.clone()));
+        let Event::Recorded(mut end) = prompt_ended(8, "00:42.000") else {
+            unreachable!("prompt_ended gives a recorded line");
+        };
+        if let Entry::PromptEnded { session_totals, .. } = &mut end.entry {
+            *session_totals = used;
+        }
+        events.push(Event::Recorded(end));
+        events
+    }
+
+    /// The first `count` lines of that prompt, so it is cut off there.
+    fn cut_after(count: usize) -> State {
+        let mut events = a_prompt_with_a_command();
+        events.truncate(count);
+        opened_again(events)
+    }
+
+    fn session_resumed(seq: u64, at: &str, more: &Value) -> Event {
+        let mut fields = serde_json::json!({
+            "halter": {"version": "0.1.0", "commit": "unknown", "dirty": false},
+            "bytes_cut": 0,
+            "calls_in_doubt": [],
+            "limits": {"max_turns": 400, "max_seconds": 7200, "max_cost_usd": null}
+        });
+        for (name, value) in more.as_object().expect("the fields are an object") {
+            fields[name] = value.clone();
+        }
+        line(seq, at, "session_resumed", fields)
+    }
+
+    #[test]
+    fn a_session_opened_again_shows_what_it_showed_while_it_ran() {
+        let mut live = State::new();
+        for event in a_prompt_with_a_command() {
+            live.take_event(event);
+        }
+
+        let mut state = opened_again(a_prompt_with_a_command());
+
+        assert_eq!(state.items, live.items);
+        assert_eq!(state.meter, live.meter);
+        assert_eq!(state.meter_rows().len(), 2);
+        assert_eq!(state.session_totals, live.session_totals);
+        assert_eq!(state.activity, Activity::Idle);
+        assert_eq!(state.waiting, []);
+        assert_eq!(state.take_key(press(KeyCode::Up)), None);
+        assert_eq!(state.text(), "fix the failing date test");
+    }
+
+    #[test]
+    fn a_rewound_session_opens_on_its_conversation_with_every_branchs_cost() {
+        let rewound: Vec<Line> =
+            include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+                .lines()
+                .take(24)
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        let mut state = State::new();
+
+        state.show_earlier(&rewound);
+
+        // Prompt 2 is on the branch that the rewind left.
+        let prompts: Vec<&str> = state
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Prompt { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            prompts,
+            [
+                "make the failing test in tests/test_dates.py pass",
+                "add a test for the first of March"
+            ]
+        );
+        assert_eq!(state.meter_rows(), meter_rows(&rewound));
+        let last_totals = rewound.iter().rev().find_map(|line| match line.entry {
+            Entry::PromptEnded { session_totals, .. } => Some(session_totals),
+            _ => None,
+        });
+        assert_eq!(state.session_totals, last_totals);
+    }
+
+    #[test]
+    fn a_rewound_session_with_no_prompt_since_keeps_the_left_branchs_totals() {
+        let rewound: Vec<Line> =
+            include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+                .lines()
+                .take(20)
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        let Entry::PromptEnded { session_totals, .. } = rewound[17].entry else {
+            panic!("line 17 ends prompt 2, which the rewind left");
+        };
+        let mut state = State::new();
+
+        state.show_earlier(&rewound);
+
+        assert_eq!(state.session_totals, Some(session_totals));
+        assert_eq!(state.activity, Activity::Idle);
+    }
+
+    /// The first `count` lines of a made-up session of three prompts, where line 19 is a rewind
+    /// to before prompt 2.
+    fn rewound_lines(count: usize) -> Vec<Line> {
+        include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
+            .lines()
+            .take(count)
+            .map(|line| serde_json::from_str(line).expect("the fixture's lines are record lines"))
+            .collect()
+    }
+
+    /// A session that ran up to its line 18, the start of the rewind, with `notices` from before
+    /// it started.
+    fn before_the_rewind(notices: &[&str]) -> State {
+        let mut state = State::new();
+        state.add_notices(notices.iter().map(|&text| text.to_owned()).collect());
+        for line in rewound_lines(19) {
+            state.take_event(Event::Recorded(line));
+        }
+        state
+    }
+
+    fn rewound_line() -> Line {
+        rewound_lines(20).remove(19)
+    }
+
+    #[test]
+    fn a_rewind_shows_the_conversation_up_to_its_target_and_gives_the_prompt_back() {
+        let mut state = before_the_rewind(&[]);
+        let seconds = state.seconds_run();
+        state.scrolled_to = Some(2);
+        state.focus = Focus::Out;
+        state.screen_action = None;
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        let mut opened = State::new();
+        opened.show_earlier(&rewound_lines(20));
+        assert_eq!(state.items, opened.items);
+        let Some(Item::Rewound { place, kind, .. }) = state.items.last() else {
+            panic!("the rewind is not shown last: {:?}", state.items.last());
+        };
+        assert_eq!(place, "before prompt 2");
+        assert_eq!(*kind, RewindKind::FilesAndConversation);
+        assert_eq!(written(&state), "also handle leap years");
+        assert_eq!(state.scrolled_to, None);
+        assert_eq!(state.activity, Activity::Idle);
+        assert_eq!(state.session_totals, opened.session_totals);
+        assert_eq!(state.meter_rows(), opened.meter_rows());
+        assert_eq!(state.screen_action, None);
+        assert_eq!(state.lines.len(), 20);
+        // The prompt that was taken back ran and was paid for all the same.
+        assert_eq!(state.prompt_count(), 2);
+        assert_eq!(state.seconds_run(), seconds);
+    }
+
+    #[test]
+    fn a_rewind_drops_what_the_branch_it_left_was_waiting_for_and_the_selection() {
+        let mut state = before_the_rewind(&[]);
+        let waits = |text: &str, recorded| Waiting {
+            text: text.to_owned(),
+            recorded,
+        };
+        state.waiting = vec![waits("use pytest", true), waits("and then", false)];
+        let spot = Spot { row: 9, column: 9 };
+        state.selection = Some(Selection {
+            anchor: spot,
+            head: spot,
+        });
+        state.dragging = true;
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(state.waiting, [waits("and then", false)]);
+        assert!(
+            !state
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Message { .. }))
+        );
+        assert_eq!(state.selection, None);
+        assert!(!state.dragging);
+    }
+
+    #[test]
+    fn a_rewind_of_the_files_leaves_a_cut_off_prompt_as_it_was() {
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        lines.drain(running + 1..18);
+        for (seq, line) in (13..).zip(&mut lines[running + 1..]) {
+            line.seq = seq;
+            line.parent = Some(seq - 1);
+        }
+        let Some(Entry::Rewound { kind, .. }) = lines.last_mut().map(|line| &mut line.entry) else {
+            panic!("the last line is a rewind");
+        };
+        *kind = RewindKind::Files;
+        let mut state = State::new();
+
+        state.show_earlier(&lines);
+
+        let cut_off = state.cut_off.as_ref().expect("the bar is there");
+        assert_eq!(cut_off.last_line, lines[running].ts);
+        assert!(matches!(cut_off.doing, Some(Doing::Command(_))));
+        // 11 seconds of the first prompt, and 5 of this one up to its last line.
+        assert_eq!(state.seconds_run(), 16);
+    }
+
+    #[test]
+    fn a_prompt_that_was_cut_off_and_rewound_counts_with_the_one_after_it() {
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        // Halter died while the command ran, and the prompt was rewound without being ended.
+        lines.drain(running + 1..18);
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let before = state.seconds_run();
+        let mut next = lines
+            .iter()
+            .find(|line| matches!(line.entry, Entry::PromptStarted { .. }))
+            .expect("the session has a prompt")
+            .clone();
+        next.ts = lines.last().expect("the rewind is there").ts;
+        lines.push(next);
+
+        let mut opened = State::new();
+        opened.show_earlier(&lines);
+
+        assert!(before > 11, "both prompts ran: {before}");
+        assert_eq!(opened.seconds_run(), before);
+    }
+
+    #[test]
+    fn a_rewind_keeps_what_is_being_written_and_the_notices_from_the_start() {
+        let mut state = before_the_rewind(&["The sandbox is off."]);
+        typed(&mut state, "and now");
+
+        state.take_event(Event::Recorded(rewound_line()));
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(written(&state), "and now");
+        let notices = state
+            .items
+            .iter()
+            .filter(|item| matches!(item, Item::Notice { text } if text == "The sandbox is off."));
+        assert_eq!(notices.count(), 1);
+    }
+
+    #[test]
+    fn a_rewind_of_the_files_alone_keeps_the_conversation() {
+        let mut state = before_the_rewind(&[]);
+        let shown = state.items.clone();
+        let mut line = rewound_line();
+        line.parent = Some(18);
+        let Entry::Rewound { kind, .. } = &mut line.entry else {
+            panic!("line 19 is a rewind");
+        };
+        *kind = RewindKind::Files;
+
+        state.take_event(Event::Recorded(line));
+
+        assert_eq!(state.items[..shown.len()], shown);
+        assert!(matches!(state.items[shown.len()..], [Item::Rewound { .. }]));
+        assert_eq!(written(&state), "");
+    }
+
+    #[test]
+    fn a_rewind_keeps_the_boundary_and_forgets_the_hosts_allowed_since() {
+        let mut state = before_the_rewind(&[]);
+        state.boundary = Some(os_boundary());
+        state.hosts_allowed = vec!["pypi.org".to_owned()];
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(state.boundary, Some(os_boundary()));
+        assert_eq!(state.hosts_allowed, [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_rewind_back_to_a_cut_off_prompt_asks_what_to_do_with_it() {
+        // The branch that the first rewind left ends while its command runs.
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        assert!(matches!(
+            lines[running].entry,
+            Entry::ToolCallStarted { .. }
+        ));
+        lines.drain(running + 1..19);
+        lines[running + 1].seq = 13;
+        let mut back = lines[running + 1].clone();
+        back.seq = 14;
+        back.parent = Some(12);
+        let Entry::Rewound { target, .. } = &mut back.entry else {
+            panic!("the last line is a rewind");
+        };
+        *target = 12;
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        assert_eq!(state.activity, Activity::Idle);
+
+        state.take_event(Event::Recorded(back));
+
+        assert_eq!(state.activity, Activity::CutOff);
+        let cut_off = state.cut_off.as_ref().expect("the bar is there");
+        assert!(cut_off.open);
+        assert_eq!(cut_off.last_line, lines[running].ts);
+        assert!(matches!(cut_off.doing, Some(Doing::Command(_))));
+        assert_eq!(written(&state), "");
+        // 11 seconds of the first prompt, and 5 of this one up to its last line.
+        assert_eq!(state.seconds_run(), 16);
+        let mut ended = rewound_lines(18).remove(17);
+        ended.seq = 15;
+        ended.parent = Some(14);
+        ended.ts = "2027-01-12T10:00:00Z".parse().expect("a made-up time");
+        state.take_event(Event::Recorded(ended));
+        let Some(Item::End { seconds, .. }) = state.items.last() else {
+            panic!("the prompt ended: {:?}", state.items.last());
+        };
+        assert_eq!(*seconds, 5);
+    }
+
+    #[test]
+    fn a_rewind_to_before_the_first_prompt_still_shows_what_it_did() {
+        let mut state = before_the_rewind(&[]);
+        let first = rewound_lines(20)
+            .iter()
+            .find(|line| matches!(line.entry, Entry::PromptStarted { .. }))
+            .and_then(|line| line.parent);
+        let mut line = rewound_line();
+        line.parent = first;
+        let Entry::Rewound { target, .. } = &mut line.entry else {
+            panic!("line 19 is a rewind");
+        };
+        *target = first.expect("the first prompt has a line before it");
+
+        state.take_event(Event::Recorded(line));
+
+        assert!(matches!(state.items[..], [Item::Rewound { .. }]));
+        assert!(state.has_conversation());
+        assert!(!State::new().has_conversation());
+    }
+
+    #[test]
+    fn a_prompt_that_never_ended_waits_for_the_user() {
+        // After the prompt's line, while a model call waits, and while the command runs.
+        for count in [2, 3, 5] {
+            let mut state = cut_after(count);
+
+            assert_eq!(state.activity, Activity::CutOff, "after {count} lines");
+            assert!(!state.runs(), "after {count} lines");
+            // The bar tells how long ago the prompt was cut off.
+            assert!(state.counting(), "after {count} lines");
+            assert_eq!(state.take_key(press(KeyCode::Esc)), None);
+            assert_eq!(state.take_key(press(KeyCode::Esc)), None);
+            assert_eq!(state.take_key(control('c')), None);
+            assert_eq!(state.take_key(control('c')), Some(Action::Quit));
+        }
+    }
+
+    #[test]
+    fn the_send_key_carries_a_cut_off_prompt_on_and_s_twice_ends_it() {
+        for (key, action) in [
+            (KeyCode::Enter, Action::CarryOn),
+            (KeyCode::Char('s'), Action::Cancel),
+            (KeyCode::Char('S'), Action::Cancel),
+        ] {
+            let mut state = cut_after(5);
+            state.scrolled_to = Some(3);
+            if action == Action::Cancel {
+                assert_eq!(state.take_key(press(KeyCode::Char('s'))), None);
+            }
+
+            assert_eq!(state.take_key(press(key)), Some(action));
+
+            assert_eq!(state.cut_off, None);
+            assert_eq!(state.activity, Activity::Working);
+            assert_eq!(state.scrolled_to, None);
+            // The next key acts on the running prompt.
+            assert_eq!(state.take_key(control('c')), Some(Action::Cancel));
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_while_a_cut_off_prompt_waits_but_views_and_leaving_work() {
+        let mut state = cut_after(5);
+        typed(&mut state, "/quit");
+        state.take_paste("s");
+        for key in [
+            press(KeyCode::Up),
+            press(KeyCode::Tab),
+            control('j'),
+            control('g'),
+            control('s'),
+        ] {
+            assert_eq!(state.take_key(key), None);
+        }
+        assert_eq!(state.text(), "");
+        assert_eq!(state.screen_action, None);
+        assert_ne!(state.cut_off, None);
+
+        state.take_key(control('o'));
+        assert_eq!(state.view, View::Full);
+        state.take_key(control('t'));
+        assert_eq!(state.screen_action, Some(ScreenAction::Pager));
+        state.take_key(press(KeyCode::Char('?')));
+        assert_eq!(state.page, Some(Page::Keys));
+        // The page's own keys work, and closing it chooses nothing.
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Enter), at("50:00.000")),
+            None
+        );
+        assert_eq!(state.page, None);
+        assert_ne!(state.cut_off, None);
+        assert_eq!(state.take_key(control('d')), Some(Action::Quit));
+    }
+
+    #[test]
+    fn the_choice_about_a_cut_off_prompt_waits_until_the_bar_has_been_seen() {
+        let mut state = cut_after(5);
+        let enter = || press(KeyCode::Enter);
+        assert_eq!(state.take_key_at(enter(), at("50:00.000")), None);
+        // Leaving needs no wait.
+        let quit = state.take_key_at(control('d'), at("50:00.000"));
+        assert_eq!(quit, Some(Action::Quit));
+
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
+        cut_off.drawn_at(at("50:01.000"));
+
+        assert_eq!(state.take_key_at(enter(), at("50:01.400")), None);
+        let carried_on = state.take_key_at(enter(), at("50:01.500"));
+        assert_eq!(carried_on, Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn text_typed_at_the_bar_chooses_nothing() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let seen_at = |state: &mut State, time: &str| {
+            state
+                .cut_off
+                .as_mut()
+                .expect("it still waits")
+                .drawn_at(at(time));
+        };
+        seen_at(&mut state, "50:00.000");
+
+        for (index, letter) in "ssh in, sort the class sss".chars().enumerate() {
+            let now = format!("50:1{}.{}00", index / 10, index % 10);
+            let key = press(KeyCode::Char(letter));
+            assert_eq!(state.take_key_at(key, at(&now)), None, "{letter} at {now}");
+            seen_at(&mut state, &now);
+        }
+
+        // Enter right after the text is the text's, and one after a pause is a choice.
+        let enter = || press(KeyCode::Enter);
+        assert_eq!(state.take_key_at(enter(), at("50:12.600")), None);
+        let chosen = state.take_key_at(enter(), at("50:13.100"));
+        assert_eq!(chosen, Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn the_stop_key_with_control_held_neither_asks_nor_ends() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let mut seconds = 0..;
+        let mut press_a_second_later = |key: KeyEvent| {
+            let now = format!("50:0{}.000", seconds.next().unwrap());
+            if let Some(cut_off) = &mut state.cut_off {
+                cut_off.drawn_at(at(&now));
+            }
+            let later = at(&now) + SignedDuration::from_millis(900);
+            let action = state.take_key_at(key, later);
+            let armed = state.cut_off.as_ref().is_some_and(|bar| bar.stop_armed);
+            (action, armed)
+        };
+
+        assert_eq!(press_a_second_later(control('s')), (None, false));
+        assert_eq!(
+            press_a_second_later(press(KeyCode::Char('s'))),
+            (None, true)
+        );
+        assert_eq!(press_a_second_later(control('s')), (None, false));
+    }
+
+    #[test]
+    fn a_second_stop_key_counts_once_the_bar_has_asked_for_it() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let press_at = |state: &mut State, time: &str| {
+            let ended = state.take_key_at(press(KeyCode::Char('s')), at(time));
+            if let Some(cut_off) = &mut state.cut_off {
+                cut_off.drawn_at(at(time));
+            }
+            ended
+        };
+        assert_eq!(press_at(&mut state, "50:00.000"), None);
+        assert_eq!(press_at(&mut state, "50:01.000"), None);
+        assert!(state.cut_off.as_ref().is_some_and(|bar| bar.stop_armed));
+        assert_eq!(press_at(&mut state, "50:01.400"), None);
+        assert_eq!(press_at(&mut state, "50:01.800"), None);
+        assert_eq!(press_at(&mut state, "50:02.300"), Some(Action::Cancel));
+    }
+
+    #[test]
+    fn a_paste_or_an_early_send_key_after_the_stop_key_chooses_nothing() {
+        let bar = |state: &State| state.cut_off.clone().expect("the prompt still waits");
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        state.cut_off.as_mut().unwrap().drawn_at(at("50:00.000"));
+        state.take_key_at(press(KeyCode::Char('s')), at("50:01.000"));
+        state.cut_off.as_mut().unwrap().drawn_at(at("50:01.000"));
+        assert!(bar(&state).stop_armed);
+
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Enter), at("50:01.100")),
+            None
+        );
+        assert!(!bar(&state).stop_armed);
+
+        state.take_key_at(press(KeyCode::Char('s')), at("50:02.000"));
+        state.cut_off.as_mut().unwrap().drawn_at(at("50:02.000"));
+        state.take_paste("use the standard library");
+        assert!(!bar(&state).stop_armed);
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Enter), at("50:10.000")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_key_between_two_stop_keys_keeps_the_cut_off_prompt() {
+        for between in [press(KeyCode::Esc), control('o'), press(KeyCode::PageUp)] {
+            let mut state = cut_after(5);
+            state.take_key(press(KeyCode::Char('s')));
+            state.take_key(between);
+            assert_eq!(state.take_key(press(KeyCode::Char('s'))), None);
+        }
+    }
+
+    #[test]
+    fn the_bar_knows_what_the_prompt_was_doing_when_it_was_cut_off() {
+        let command = || Doing::Command("python3 tests/test_dates.py".to_owned());
+        for (count, doing, last_line) in [
+            (2, None, "00:00.000"),
+            (3, Some(Doing::ModelCall), "00:00.010"),
+            (4, None, "00:01.000"),
+            (5, Some(command()), "00:01.010"),
+            (6, None, "00:02.000"),
+        ] {
+            let mut events = a_prompt_with_a_command();
+            events.truncate(count);
+            // Opened once before, and closed with nothing chosen.
+            events.push(session_resumed(
+                count as u64,
+                "30:00.000",
+                &serde_json::json!({}),
+            ));
+
+            let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
+
+            assert_eq!(cut_off.doing, doing, "after {count} lines");
+            assert_eq!(cut_off.number, 1);
+            assert_eq!(cut_off.last_line, at(last_line), "after {count} lines");
+        }
+        assert_eq!(opened_again(a_prompt_with_a_command()).cut_off, None);
+
+        for (retry_in_ms, doing) in [(Some(2000), Some(Doing::ModelCall)), (None, None)] {
+            let mut events = a_prompt_with_a_command();
+            events.truncate(3);
+            events.push(line(
+                3,
+                "00:02.000",
+                "model_call_failed",
+                serde_json::json!({
+                    "turn": 1,
+                    "attempt": 1,
+                    "failure": {"kind": "overloaded"},
+                    "retry_in_ms": retry_in_ms,
+                    "usage": null,
+                    "cost_usd": null
+                }),
+            ));
+            let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
+            assert_eq!(cut_off.doing, doing);
+        }
+
+        let edit = serde_json::json!({"path": "src/dates.py", "old_text": "31", "new_text": "30"});
+        let state = opened_again(vec![
+            session_started(),
+            prompt_started(1, "00:00.000", "fix the dates"),
+            crate::ui::sample::edit_started(2, "00:01.000", "call_1", &edit, (None, "0")),
+        ]);
+        let doing = state.cut_off.and_then(|cut_off| cut_off.doing);
+        assert_eq!(doing, Some(Doing::Edit("src/dates.py".to_owned())));
+    }
+
+    #[test]
+    fn a_message_after_a_cut_off_prompt_was_carried_on_joins_it() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "10:00.000", &serde_json::json!({})));
+        state.take_key(press(KeyCode::Enter));
+        typed(&mut state, "try again");
+
+        let sent = state.take_key(press(KeyCode::Enter));
+
+        assert_eq!(sent, Some(Action::Send("try again".to_owned())));
+        assert_eq!(state.waiting.len(), 1);
+        state.take_event(line(
+            6,
+            "10:01.000",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "try again"}),
+        ));
+        state.take_event(turn_started(7, "10:01.010"));
+        assert_eq!(state.waiting, []);
+        assert_eq!(
+            state.items.last(),
+            Some(&Item::Message {
+                text: "try again".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_message_not_read_before_the_cut_still_waits() {
+        let mut events = a_prompt_with_a_command();
+        events.truncate(5);
+        events.push(line(
+            5,
+            "00:01.500",
+            "user_message",
+            serde_json::json!({"prompt": 1, "text": "use python3"}),
+        ));
+
+        let state = opened_again(events);
+
+        assert_eq!(
+            state.waiting,
+            [Waiting {
+                text: "use python3".to_owned(),
+                recorded: true
+            }]
+        );
+        assert_eq!(state.sent, ["fix the failing date test", "use python3"]);
+    }
+
+    #[test]
+    fn the_time_a_session_was_closed_or_waited_for_the_user_is_not_the_prompts() {
+        let mut events = a_prompt_with_a_command();
+        events.truncate(3);
+        events.extend([
+            session_resumed(3, "30:00.010", &serde_json::json!({})),
+            turn_started(4, "40:00.010"),
+            reply(5, "40:01.010", "Done.", 0),
+            prompt_ended(6, "40:05.010"),
+        ]);
+
+        let state = opened_again(events);
+
+        let Some(Item::End { seconds, .. }) = state.items.last() else {
+            panic!("the prompt ended");
+        };
+        assert_eq!(*seconds, 5);
+    }
+
+    /// Carries on the cut-off prompt of a session that was opened again under a boundary that
+    /// lets commands reach `pypi.org`.
+    fn carry_on(state: &mut State) {
+        let mut boundary = os_boundary();
+        boundary.allowed_hosts = vec!["pypi.org".to_owned()];
+        state.take_event(session_resumed(
+            5,
+            "10:00.000",
+            &serde_json::json!({"boundary": boundary}),
+        ));
+        // The session takes no answer before the prompt is carried on.
+        assert_eq!(state.question, None);
+        assert_eq!(state.take_key(press(KeyCode::Enter)), Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn a_question_open_at_the_cut_comes_back_once_the_prompt_is_carried_on() {
+        let mut live = working();
+        stop_a_command(&mut live);
+        let mut lines = std::mem::take(&mut live.lines);
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let doing = state
+            .cut_off
+            .as_ref()
+            .and_then(|cut_off| cut_off.doing.clone());
+        let command = "terraform destroy -auto-approve".to_owned();
+        assert_eq!(doing, Some(Doing::Question(command)));
+
+        carry_on(&mut state);
+
+        let question = state.question.expect("the question is open again");
+        assert_eq!(question.call_id, "call_7");
+        assert_eq!(question.command, "terraform destroy -auto-approve");
+        assert!(question.finding.contains("terraform destroy"));
+        assert!(question.reach.contains("pypi.org"), "{}", question.reach);
+
+        // One about hosts closes with its command, so it does not come back.
+        let Some(Entry::ApprovalRequested { question, .. }) =
+            lines.last_mut().map(|line| &mut line.entry)
+        else {
+            panic!("the last line is the question");
+        };
+        *question =
+            serde_json::from_value(serde_json::json!({"kind": "hosts", "hosts": ["example.org"]}))
+                .unwrap();
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        carry_on(&mut state);
+        assert_eq!(state.question, None);
+    }
+
+    #[test]
+    fn a_cut_off_prompt_that_is_ended_asks_its_question_no_more() {
+        let mut live = working();
+        stop_a_command(&mut live);
+        let mut state = State::new();
+        state.show_earlier(&live.lines);
+
+        state.take_key(press(KeyCode::Char('s')));
+        let ended = state.take_key(press(KeyCode::Char('s')));
+
+        assert_eq!(ended, Some(Action::Cancel));
+        assert_eq!(state.question, None);
+    }
+
+    #[test]
+    fn a_cut_off_prompt_counts_in_the_sessions_totals_and_time() {
+        let ended = opened_again(a_prompt_with_a_command());
+        let Some(Item::End { seconds, .. }) = ended.items.last() else {
+            panic!("the prompt ended");
+        };
+        assert_eq!(ended.seconds_run(), *seconds);
+        assert_eq!(State::new().session_totals, None);
+
+        let mut state = cut_after(6);
+
+        let totals = state.session_totals.expect("the session used something");
+        assert_eq!(totals.turns, 1);
+        assert!(totals.usage.input_tokens > 0);
+        assert_eq!(state.seconds_run(), 2);
+        // The time no process had the session open is not the prompt's.
+        state.take_event(session_resumed(6, "50:00.000", &serde_json::json!({})));
+        assert_eq!(state.seconds_run(), 2);
+    }
+
+    #[test]
+    fn a_note_from_opening_stays_until_a_session_opened_again_takes_its_first_step() {
+        let mut state = cut_after(3);
+        state.use_settings(Settings::default(), Some("ui.toml is damaged".to_owned()));
+
+        state.take_event(session_resumed(3, "50:00.000", &serde_json::json!({})));
+        assert_eq!(state.note.as_deref(), Some("ui.toml is damaged"));
+
+        state.take_event(turn_started(4, "50:01.000"));
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn hosts_allowed_and_a_boundary_changed_before_are_named_in_later_questions() {
+        let mut boundary = os_boundary();
+        boundary.allowed_hosts = vec!["pypi.org".to_owned()];
+        let mut events = vec![
+            session_started(),
+            prompt_started(1, "00:00.000", "deploy"),
+            turn_started(2, "00:00.010"),
+            line(
+                3,
+                "00:02.000",
+                "approval_requested",
+                serde_json::json!({
+                    "call_id": "call_6",
+                    "input_sha256": "a".repeat(64),
+                    "question": {"kind": "hosts", "hosts": ["metrics.example.org"]}
+                }),
+            ),
+            line(
+                4,
+                "00:03.000",
+                "approval_decided",
+                serde_json::json!({
+                    "call_id": "call_6",
+                    "decision": "allowed",
+                    "decided_by": "person",
+                    "waited_ms": 1000
+                }),
+            ),
+            prompt_ended(5, "00:04.000"),
+            session_resumed(6, "10:00.000", &serde_json::json!({"boundary": boundary})),
+        ];
+
+        let mut state = opened_again(events.clone());
+        state.take_event(prompt_started(7, "10:01.000", "again"));
+        stop_a_command(&mut state);
+
+        let reach = state.question.expect("the gate asks").reach;
+        assert!(reach.contains("metrics.example.org"), "{reach}");
+        assert!(reach.contains("pypi.org"), "{reach}");
+
+        // A later process under line 0's own boundary names none in its line.
+        events.push(session_resumed(7, "20:00.000", &serde_json::json!({})));
+        let state = opened_again(events);
+        assert_eq!(state.boundary, state.first_boundary);
+        assert_eq!(state.hosts_allowed, ["metrics.example.org"]);
     }
 }

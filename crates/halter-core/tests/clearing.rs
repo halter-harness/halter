@@ -5,6 +5,7 @@ use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
 use halter_core::event::{Entry, Guard, Line, ToolStatus};
 use halter_core::model::{Block, ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::ContextSettings;
+use halter_core::receipt::RewindKind;
 use serde_json::json;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
@@ -91,6 +92,8 @@ impl Record {
             bytes_left_out: 0,
             output_file: None,
             network: None,
+            workspace_after: None,
+            closed_late: false,
         })
     }
 
@@ -194,6 +197,28 @@ fn the_estimate_counts_a_guard_message_added_since_the_last_call() {
         text: "z".repeat(4_000),
     });
     // 9,000 reported and 4,000 bytes since is 10,000 tokens, the threshold.
+    assert!(record.before_turn().is_some());
+}
+
+#[test]
+fn the_estimate_counts_what_a_rewind_told_the_model_since_the_last_call() {
+    let mut record = Record::new();
+    for _ in 0..4 {
+        record.result(4_000);
+    }
+    record.reply(Some(9_000));
+    let rewound = |message: Option<String>| Entry::Rewound {
+        target: 0,
+        kind: RewindKind::Files,
+        receipt: Box::default(),
+        message,
+        workspace_after: None,
+        closed_late: false,
+    };
+    record.push(rewound(None));
+    assert_eq!(record.before_turn(), None);
+
+    record.push(rewound(Some("x".repeat(4_000))));
     assert!(record.before_turn().is_some());
 }
 

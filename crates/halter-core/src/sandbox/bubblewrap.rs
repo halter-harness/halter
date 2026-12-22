@@ -2,13 +2,16 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::fd::RawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
+use crate::sandbox::stand_in::{
+    HeldStandIns, StandInLock, is_left_stand_in, open_parent_to_owner, remove_stand_in,
+};
 use crate::tool::edit_step::EDIT_MODE;
 
 /// Where the halter binary is bound inside the sandbox. `/run` is an empty folder there, so the
@@ -119,8 +122,7 @@ impl Mount {
 ///
 /// bubblewrap makes an empty file on the real disk where it binds over a path that does not
 /// exist. A blocked protected path leaves such a file in the workspace, so the shell removes
-/// the ones still empty after each command, and the next command's start removes any that a
-/// killed Halter left.
+/// the ones still empty after each command, unless another session's sandbox is using them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bubblewrap {
     program: PathBuf,
@@ -128,12 +130,15 @@ pub struct Bubblewrap {
     rules: FileRules,
     as_root: bool,
     proxy_socket: Option<PathBuf>,
+    stand_in_lock: Option<StandInLock>,
 }
 
 /// The arguments for one command's sandbox, and the empty files its blocked paths will leave.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct BubblewrapStart {
     arguments: Vec<OsString>,
+    /// None when the sandbox shares its workspace with no other session.
+    held: Option<HeldStandIns>,
     leftovers: Vec<PathBuf>,
     undone: Vec<PathBuf>,
 }
@@ -148,7 +153,16 @@ impl Bubblewrap {
             rules: rules.clone(),
             as_root: nix::unistd::geteuid().is_root(),
             proxy_socket: None,
+            stand_in_lock: None,
         }
+    }
+
+    /// The same sandbox for a workspace where other sessions may run commands too, which `lock`
+    /// keeps from removing each other's empty files.
+    #[must_use]
+    pub fn sharing_the_workspace(mut self, lock: StandInLock) -> Bubblewrap {
+        self.stand_in_lock = Some(lock);
+        self
     }
 
     /// The same sandbox with the proxy's Unix socket at `socket` bound inside, and a bridge
@@ -157,6 +171,12 @@ impl Bubblewrap {
     pub fn through_proxy(mut self, socket: PathBuf) -> Bubblewrap {
         self.proxy_socket = Some(socket);
         self
+    }
+
+    /// The same bubblewrap and halter binary under `rules`, with no way out to a proxy.
+    #[must_use]
+    pub fn under(&self, rules: &FileRules) -> Bubblewrap {
+        Bubblewrap::new(self.program.clone(), self.entry.clone(), rules)
     }
 
     /// The bubblewrap program.
@@ -173,10 +193,13 @@ impl Bubblewrap {
     /// Fails, saying why, when the workspace's `.git` folder holds a `commondir` file. Git
     /// never makes one there, and it would point Git outside the sandbox at another folder's
     /// settings and hooks, so it is left for the user to look at and remove. Fails in the same
-    /// way while the workspace looks like a bare Git repository.
+    /// way while the workspace looks like a bare Git repository. Fails too when a writable folder
+    /// or the workspace now leads somewhere else, when a command closed a folder above a hidden
+    /// path, and when the lock that other sessions in the workspace look at cannot be taken.
     ///
     /// bubblewrap and the halter binary inside are told the numbers of the `pipes`.
     pub fn start(&self, grace_ms: u128, pipes: PassedPipes) -> Result<BubblewrapStart, String> {
+        self.refuse_planted_repository()?;
         let mut start = self.start_with_rules()?;
         start.arguments.push("--info-fd".into());
         start.arguments.push(pipes.info.to_string().into());
@@ -208,17 +231,27 @@ impl Bubblewrap {
     }
 
     /// Every argument for a sandbox that makes one edit: as for a command, but running the
-    /// halter binary's edit mode, which reads its request on standard input. Fails as `start`
-    /// does.
+    /// halter binary's edit mode. Fails as `start` does.
     pub fn start_edit(&self) -> Result<BubblewrapStart, String> {
+        self.refuse_planted_repository()?;
+        self.start_mode(EDIT_MODE)
+    }
+
+    /// Every argument for a sandbox that runs `mode`, one of the halter binary's hidden modes
+    /// that read their requests on standard input, under the same file rules as a command.
+    ///
+    /// Unlike `start` it does not look for a planted repository, so it is for a mode that
+    /// starts no Git there. That lets a restore remove such a repository. It fails for every
+    /// other reason `start` does.
+    pub fn start_mode(&self, mode: &str) -> Result<BubblewrapStart, String> {
         let mut start = self.start_with_rules()?;
         start.push_entry(&self.entry);
-        start.arguments.push(EDIT_MODE.into());
+        start.arguments.push(mode.into());
         Ok(start)
     }
 
-    /// The isolation flags and the mounts, with what the blocked paths will leave.
-    fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
+    /// Fails while Git in the workspace could use settings and hooks a command made.
+    fn refuse_planted_repository(&self) -> Result<(), String> {
         let pointer = self.rules.workspace.join(GIT_COMMON_FOLDER_FILE);
         if fs::symlink_metadata(&pointer).is_ok() {
             return Err(format!(
@@ -227,9 +260,94 @@ impl Bubblewrap {
                 pointer.display()
             ));
         }
-        refuse_bare_repository(&self.rules.workspace)?;
+        refuse_bare_repository(&self.rules.workspace)
+    }
+
+    /// Fails while a folder commands may use, or one on the way to a protected or hidden path, leads
+    /// somewhere else than at the session's start or can't be looked at. bubblewrap follows links
+    /// for every command anew, and a session in a folder above can have put a link on the way.
+    ///
+    /// A session that does so between this look and bubblewrap's is not caught.
+    fn refuse_moved_folders(&self) -> Result<(), String> {
+        let rules = &self.rules;
+        let writable = rules.all_writable().map(Path::to_owned);
+        let above_protected = rules
+            .protected
+            .iter()
+            .flat_map(|path| rules.folders_between(path));
+        let above_hidden = rules
+            .hidden
+            .iter()
+            .flat_map(|path| path.ancestors().skip(1))
+            .filter(|folder| can_have_changed(rules, folder))
+            .map(Path::to_owned);
+        let mut folders: Vec<PathBuf> = writable
+            .chain([rules.workspace.clone()])
+            .chain(above_protected)
+            .chain(above_hidden)
+            .collect();
+        // Parents first, so that the link itself is named and not a folder below it.
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            match folder.canonicalize() {
+                Ok(real) if real == folder => {}
+                Ok(real) => {
+                    return Err(format!(
+                        "{} now leads to {}: a command may have put a link there, so no command \
+                         runs until the folder is back in its place",
+                        folder.display(),
+                        real.display()
+                    ));
+                }
+                // bubblewrap itself says so when one it needs is missing.
+                Err(error) if is_missing(&error) => {}
+                // bubblewrap can get past a folder that nobody may search, as root in there.
+                Err(error) => {
+                    return Err(format!("{} cannot be looked at: {error}", folder.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails while a hidden path can't be looked at because a command may have closed a folder
+    /// above it. Such a path looks as if it were missing, so nothing would hide it, and the next
+    /// command could open the folder again. bubblewrap can't be told to hide it all the same.
+    fn refuse_closed_folders(&self) -> Result<(), String> {
+        for path in &self.rules.hidden {
+            let Err(error) = fs::metadata(path) else {
+                continue;
+            };
+            let in_reach = path
+                .ancestors()
+                .skip(1)
+                .any(|folder| can_have_changed(&self.rules, folder));
+            if !is_missing(&error) && in_reach {
+                return Err(format!(
+                    "the hidden path {} cannot be looked at: {error}. A command may have closed a \
+                     folder above it, so no command runs until that folder can be opened again",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The isolation flags and the mounts, with what the blocked paths will leave.
+    fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
+        self.refuse_moved_folders()?;
+        self.refuse_closed_folders()?;
+        let cannot_lock =
+            |error: io::Error| format!("the lock on the workspace cannot be taken: {error}");
+        let held = self
+            .stand_in_lock
+            .as_ref()
+            .map(StandInLock::hold)
+            .transpose()
+            .map_err(cannot_lock)?;
         let mounts = mounts(&self.rules);
-        let leftovers = mounts
+        let leftovers: Vec<PathBuf> = mounts
             .iter()
             .filter_map(|mount| match mount {
                 Mount::Blocked(path) => Some(path.clone()),
@@ -239,12 +357,18 @@ impl Bubblewrap {
         let undone = mounts
             .iter()
             .filter_map(|mount| match mount {
-                Mount::Undone(path) => Some(path.clone()),
+                // One that is there now was not made in this sandbox.
+                Mount::Undone(path) if fs::symlink_metadata(path).is_err() => Some(path.clone()),
                 _ => None,
             })
             .collect();
+        let held = match held {
+            Some(held) => Some(held.list(&leftovers).map_err(cannot_lock)?),
+            None => None,
+        };
         Ok(BubblewrapStart {
             arguments: layout(&self.rules, &mounts, self.as_root),
+            held,
             leftovers,
             undone,
         })
@@ -271,19 +395,20 @@ impl BubblewrapStart {
     /// nothing may be made. Call it once the command and everything it started have ended.
     ///
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
-    /// file a person made at that path since is kept. Something the command made that cannot
-    /// be removed stays, and the next start refuses to run while it is there.
+    /// file a person made at that path since is kept. While another session's sandbox in the
+    /// workspace may need it, it stays, and the last of them to end removes it. Something the
+    /// command made that cannot be removed stays, and the next start refuses to run while it is
+    /// there.
     ///
     /// Returns whether the command had made anything where nothing may be made.
-    pub fn restore_protected(&self) -> bool {
-        for path in self.leftovers.iter().chain(&self.undone) {
-            open_parent_to_owner(path);
-        }
-        for path in &self.leftovers {
-            remove_if_left_over(path);
+    pub fn restore_protected(self) -> bool {
+        match self.held {
+            Some(held) => held.remove(),
+            None => self.leftovers.iter().for_each(|path| remove_stand_in(path)),
         }
         let mut made = false;
         for path in &self.undone {
+            open_parent_to_owner(path);
             made |= remove_made(path);
         }
         made
@@ -302,40 +427,12 @@ fn remove_made(path: &Path) -> bool {
     true
 }
 
-/// Gives the owner of the folder holding `path` read, write and search permission back.
-///
-/// A command can take them off a folder it may write, which it owns as Halter does, so that
-/// what it made there cannot be removed after it.
-fn open_parent_to_owner(path: &Path) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    let Ok(metadata) = fs::symlink_metadata(parent) else {
-        return;
-    };
-    let mode = metadata.permissions().mode();
-    if metadata.is_dir() && mode & 0o700 != 0o700 {
-        // A failure shows as the removal failing next.
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(mode | 0o700));
-    }
-}
-
-/// Removes `path` when it is a file bubblewrap left, and says whether it did.
-fn remove_if_left_over(path: &Path) -> bool {
-    // A file that cannot be removed stays as bubblewrap left it, and the next command blocks
-    // the same path again.
-    is_left_over(path) && fs::remove_file(path).is_ok()
-}
-
-/// Whether `path` looks like a file bubblewrap left: a plain empty file nobody may write.
-/// bubblewrap makes it with mode 0444, less whatever the user's umask takes away.
-fn is_left_over(path: &Path) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    metadata.file_type().is_file()
-        && metadata.size() == 0
-        && metadata.permissions().mode() & 0o222 == 0
+/// Whether `error` says that a path is not there, which it can't be below a file either.
+fn is_missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// Every flag before the binary that runs inside, in the order bubblewrap needs them.
@@ -375,13 +472,6 @@ fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
 /// top of it.
 fn mounts(rules: &FileRules) -> Vec<Mount> {
     let mut mounts = Vec::new();
-    for path in &rules.hidden {
-        match fs::metadata(path) {
-            Ok(metadata) if metadata.is_dir() => mounts.push(Mount::HiddenFolder(path.clone())),
-            Ok(_) => mounts.push(Mount::HiddenFile(path.clone())),
-            Err(_) => {}
-        }
-    }
     mounts.push(match rules.workspace_access {
         WorkspaceAccess::Writable => Mount::Writable(rules.workspace.clone()),
         WorkspaceAccess::ReadOnly => Mount::Readable(rules.workspace.clone()),
@@ -390,7 +480,27 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
     mounts.extend(rules.writable.iter().cloned().map(Mount::Writable));
     mounts.extend(rules.readable.iter().cloned().map(Mount::Readable));
     for path in &rules.protected {
-        mounts.extend(protected_mounts(rules, path));
+        // Binding a path in a hidden folder would show it again.
+        if !is_hidden(rules, path) {
+            mounts.extend(protected_mounts(rules, path));
+        }
+    }
+    for path in rules
+        .hidden
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(rules.all_writable())
+        .chain([rules.workspace.as_path()])
+    {
+        mounts.extend(pins_above(rules, path));
+    }
+    // After the others, so that a path under two rules is hidden.
+    for path in &rules.hidden {
+        match fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => mounts.push(Mount::HiddenFolder(path.clone())),
+            Ok(_) => mounts.push(Mount::HiddenFile(path.clone())),
+            Err(_) => {}
+        }
     }
     // Sorting by the number of parts puts a parent first, and keeps the order above between
     // paths of the same depth. The same folder may come twice, such as a pin shared by two
@@ -400,19 +510,6 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
     mounts
 }
 
-/// Removes a file that a run of Halter killed part way left at `.git` or `.halter`, where it
-/// would break Git and the project's rules. Elsewhere such a file could be the user's own, so
-/// it is left alone, and it only keeps a path from being made.
-fn remove_stale_leftover(rules: &FileRules, path: &Path) {
-    let at_top = path.parent() == Some(rules.workspace.as_path());
-    let named = path
-        .file_name()
-        .is_some_and(|name| name == ".git" || name == ".halter");
-    if at_top && named {
-        remove_if_left_over(path);
-    }
-}
-
 fn is_protected(rules: &FileRules, path: &Path) -> bool {
     rules
         .protected
@@ -420,15 +517,75 @@ fn is_protected(rules: &FileRules, path: &Path) -> bool {
         .any(|protected| path.starts_with(protected))
 }
 
+/// Whether commands see nothing at `path`, because the deepest folder around it that a rule names
+/// is a hidden one that exists. A folder that is hidden and writable is hidden.
+fn is_hidden(rules: &FileRules, path: &Path) -> bool {
+    let depth = |rule: &Path| path.starts_with(rule).then(|| rule.components().count());
+    let hidden = rules.hidden.iter().filter(|hidden| hidden.exists());
+    let shown = rules.all_writable().filter_map(depth).max();
+    hidden
+        .filter_map(|path| depth(path))
+        .max()
+        .is_some_and(|hidden| Some(hidden) >= shown)
+}
+
+/// The pins on the folders between `path` and the writable folder it lies in, if it lies in one.
+/// Each command's mounts go by name, so with one of these folders moved aside a hidden path
+/// would show under its new name, and a link in its place would lead a writable one elsewhere.
+fn pins_above(rules: &FileRules, path: &Path) -> Vec<Mount> {
+    path.ancestors()
+        .skip(1)
+        // A pin is writable, so there is none where the folder is closed.
+        .filter(|folder| is_open_for_writing(rules, folder))
+        .filter(|folder| rules.all_writable().all(|writable| writable != *folder))
+        // bubblewrap follows links, so a pin on one would open the folder it leads to.
+        .filter(|folder| {
+            folder.is_dir()
+                && folder
+                    .canonicalize()
+                    .is_ok_and(|real| real.as_path() == *folder)
+        })
+        .map(|folder| Mount::Pinned(folder.to_owned()))
+        .collect()
+}
+
+/// Whether a command of this session or another one can have changed `folder`. Another session
+/// may write a workspace that is read-only in this one.
+fn can_have_changed(rules: &FileRules, folder: &Path) -> bool {
+    folder.starts_with(&rules.workspace) || is_open_for_writing(rules, folder)
+}
+
+/// Whether commands may write in `folder`. The deepest rule above it decides, as the order of
+/// the mounts has it, and of two rules for the same folder the closed one.
+fn is_open_for_writing(rules: &FileRules, folder: &Path) -> bool {
+    let depth = |path: &Path| folder.starts_with(path).then(|| path.components().count());
+    let open = rules.all_writable().filter_map(depth).max();
+    let read_only_workspace =
+        (rules.workspace_access == WorkspaceAccess::ReadOnly).then_some(&rules.workspace);
+    let closed = rules
+        .hidden
+        .iter()
+        .chain(&rules.readable)
+        .chain(&rules.protected)
+        .chain(read_only_workspace)
+        .filter_map(|path| depth(path))
+        .max();
+    open > closed
+}
+
 /// The mounts that keep one protected path read-only: every folder on the way is pinned, and
 /// the path itself is bound read-only, or blocked at its first missing part.
 fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
     let mut mounts = Vec::new();
     for folder in rules.folders_between(path) {
-        remove_stale_leftover(rules, &folder);
-        let Ok(metadata) = fs::symlink_metadata(&folder) else {
-            mounts.push(Mount::Blocked(folder));
-            return mounts;
+        let metadata = match fs::symlink_metadata(&folder) {
+            Ok(metadata) if !is_left_stand_in(&rules.workspace, &folder) => metadata,
+            // Another session's stand-in is blocked again and not bound as it is, since Git
+            // stops at an empty `.git` file and passes over a blocked one.
+            _ => {
+                mounts.push(Mount::Blocked(folder));
+                return mounts;
+            }
         };
         // A file on the way, such as the `.git` file of a linked worktree, has nothing under
         // it. It names where Git finds its settings, so it is kept read-only itself.
@@ -436,17 +593,16 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
             mounts.push(Mount::Protected(folder));
             return mounts;
         }
-        // A folder that is itself protected, or lies in one, is read-only already, and a
+        // A folder that is itself protected or hidden, or lies in one, is closed already, and a
         // writable pin on it would open it again.
-        if !is_protected(rules, &folder) {
+        if !is_protected(rules, &folder) && !is_hidden(rules, &folder) {
             mounts.push(Mount::Pinned(folder));
         }
     }
-    remove_stale_leftover(rules, path);
     // `start` refuses to run while Git's pointer exists, so it is always undone after.
     if *path == rules.workspace.join(GIT_COMMON_FOLDER_FILE) {
         mounts.push(Mount::Undone(path.to_owned()));
-    } else if fs::symlink_metadata(path).is_ok() {
+    } else if fs::symlink_metadata(path).is_ok() && !is_left_stand_in(&rules.workspace, path) {
         mounts.push(Mount::Protected(path.to_owned()));
     } else {
         mounts.push(Mount::Blocked(path.to_owned()));
@@ -457,6 +613,7 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     /// Made-up file numbers for the pipes, as Halter would pass them.
     const PIPES: PassedPipes = PassedPipes {
@@ -501,7 +658,8 @@ mod tests {
             let path = std::env::temp_dir()
                 .join(format!("halter-bubblewrap-{}-{name}", std::process::id()));
             fs::create_dir_all(&path).unwrap();
-            Scratch(path)
+            // A Mac's temporary folder is reached through a link.
+            Scratch(path.canonicalize().unwrap())
         }
     }
 
@@ -521,6 +679,75 @@ mod tests {
             protected: Vec::new(),
             hidden: Vec::new(),
         }
+    }
+
+    fn pinned(rules: &FileRules) -> Vec<PathBuf> {
+        let mounts = mounts(rules).into_iter();
+        mounts
+            .filter_map(|mount| match mount {
+                Mount::Pinned(path) => Some(path),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_above_a_hidden_file_is_pinned_where_the_deepest_rule_lets_commands_write() {
+        let scratch = Scratch::new("above-hidden");
+        let notes = scratch.0.join("notes");
+        let config = notes.join("site/config");
+        fs::create_dir_all(&config).unwrap();
+        let mut rules = rules(&notes.join("site"));
+        rules.hidden = vec![notes.clone(), config.join("secret.env")];
+        assert_eq!(pinned(&rules), std::slice::from_ref(&config));
+
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+        rules.workspace_access = WorkspaceAccess::Writable;
+        rules.protected = vec![config.clone()];
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+        rules.protected.clear();
+        rules.hidden.push(config);
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn a_link_above_a_hidden_file_is_never_pinned() {
+        let scratch = Scratch::new("link-above-hidden");
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let workspace = scratch.0.join("shop");
+        fs::create_dir(&workspace).unwrap();
+        let link = workspace.join("config");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let mut rules = rules(&workspace);
+        rules.hidden = vec![link.join("secret.env")];
+        assert_eq!(pinned(&rules), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn a_link_that_no_command_can_have_made_stops_none() {
+        let scratch = Scratch::new("own-link");
+        let workspace = scratch.0.join("shop");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(scratch.0.join("real-home")).unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("real-home"), scratch.0.join("home")).unwrap();
+        let mut rules = rules(&workspace);
+        rules.hidden = vec![scratch.0.join("home/key")];
+        let bubblewrap = Bubblewrap::new("bwrap".into(), "halter".into(), &rules);
+        assert!(bubblewrap.start(1, PIPES).is_ok());
+    }
+
+    #[test]
+    fn a_folder_between_a_writable_one_and_a_read_only_workspace_is_pinned() {
+        let scratch = Scratch::new("above-read-only");
+        let workspace = scratch.0.join("team/shop");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut rules = rules(&workspace);
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        rules.writable = vec![scratch.0.clone()];
+        rules.temp = scratch.0.join("tmp");
+        assert!(pinned(&rules).contains(&scratch.0.join("team")));
     }
 
     #[test]
@@ -608,31 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn only_an_empty_read_only_file_is_taken_for_a_leftover() {
-        let scratch = Scratch::new("leftover");
-        let left = scratch.0.join("left");
-        let kept = scratch.0.join("kept");
-        for path in [&left, &kept] {
-            fs::write(path, "").unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
-        }
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(remove_if_left_over(&left));
-        assert!(!remove_if_left_over(&kept));
-        assert!(!left.exists());
-        assert!(kept.exists());
-    }
-
-    #[test]
-    fn a_leftover_made_under_a_strict_umask_is_taken_for_one_too() {
-        let scratch = Scratch::new("umask");
-        let left = scratch.0.join("left");
-        fs::write(&left, "").unwrap();
-        fs::set_permissions(&left, fs::Permissions::from_mode(0o400)).unwrap();
-        assert!(remove_if_left_over(&left));
-    }
-
-    #[test]
     fn a_frozen_path_inside_a_protected_folder_does_not_open_that_folder() {
         let scratch = Scratch::new("frozen-inside");
         fs::create_dir_all(scratch.0.join(".git/hooks")).unwrap();
@@ -648,16 +850,20 @@ mod tests {
     }
 
     #[test]
-    fn a_git_file_left_by_a_killed_run_is_removed_before_the_next_command() {
+    fn a_git_file_of_another_sessions_sandbox_is_blocked_as_if_it_were_missing() {
         let scratch = Scratch::new("stale");
         let git = scratch.0.join(".git");
-        fs::write(&git, "").unwrap();
-        fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
+        let halter = scratch.0.join(".halter");
+        for path in [&git, &halter] {
+            fs::write(path, "").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+        }
         let mut rules = rules(&scratch.0);
-        rules.protected = vec![git.join("hooks")];
+        rules.protected = vec![git.join("hooks"), halter.clone()];
         let mounts = mounts(&rules);
         assert!(mounts.contains(&Mount::Blocked(git.clone())));
-        assert!(!git.exists());
+        assert!(mounts.contains(&Mount::Blocked(halter)));
+        assert!(!mounts.contains(&Mount::Protected(git)));
     }
 
     #[test]

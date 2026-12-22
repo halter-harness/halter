@@ -10,13 +10,16 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::adapter::Adapter;
+use crate::checkpoint_choice::switched_off;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -47,6 +50,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         |provider| price_list::newest_in_home(provider, now),
     )?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
+    clear_left_stand_ins(&args.workspace);
     let policy = check_policy(&args.workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
@@ -78,6 +82,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     if let Some(sandbox) = &os_sandbox {
         warn_of_grants(sandbox.grants());
     }
+    let checkpoints = switched_off(args.no_checkpoints, &policy);
     let setup = SessionSetup {
         limits: args.common.caps.limits(&profile.model),
         profile,
@@ -94,13 +99,15 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         gate_environment: gate_environment(),
         os_sandbox,
         credential_files,
+        checkpoints,
     };
+    let folder = setup.sessions_dir.clone();
     let outcome = run_session(
         || start(setup, prompt, model, reviewer),
         args.common.output,
         Vec::new(),
     );
-    remove_session_temp(&session_id);
+    remove_session_temp(&folder, &session_id);
     Ok(outcome)
 }
 

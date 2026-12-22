@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 
 use crate::sandbox::entry_status::STATUS_FD_FLAG;
 use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
-use crate::tool::edit_step::EDIT_MODE;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -123,7 +122,9 @@ impl Seatbelt {
         // Reads are open everywhere but the hidden paths.
         profile.text.push_str("(allow file-read*)\n");
         profile.place_rules(rules);
+        profile.show_ways_in(rules);
         profile.pin_folders(rules);
+        profile.keep_writable_folders(rules);
         profile.allow_unix_sockets(rules);
         profile.allow_network(network);
         // The binary has to load even when it is installed in a hidden folder. Reading it
@@ -142,6 +143,12 @@ impl Seatbelt {
         }
     }
 
+    /// The profile for the same halter binary under `rules`, with no network.
+    #[must_use]
+    pub fn under(&self, rules: &FileRules) -> Seatbelt {
+        Seatbelt::new(rules, &self.entry, Network::NONE)
+    }
+
     /// The arguments to `sandbox-exec` before bash's own: the profile, its paths, and the
     /// halter binary's hidden mode, which starts bash and, once bash has ended, ends every
     /// process the command left. A stop gives the processes `grace_ms` between the polite
@@ -157,12 +164,12 @@ impl Seatbelt {
         arguments
     }
 
-    /// The arguments to `sandbox-exec` that run one step of an edit under the profile: the
-    /// halter binary's edit mode, which reads its request on standard input.
-    pub fn edit_arguments(&self) -> Vec<OsString> {
+    /// The arguments to `sandbox-exec` that run `mode` under the profile: one of the halter
+    /// binary's hidden modes that read their requests on standard input.
+    pub fn mode_arguments(&self, mode: &str) -> Vec<OsString> {
         let mut arguments = self.profile_arguments();
         arguments.push(self.entry.clone().into_os_string());
-        arguments.push(EDIT_MODE.into());
+        arguments.push(mode.into());
         arguments
     }
 
@@ -261,6 +268,31 @@ impl Profile {
         }
     }
 
+    /// Lets a program look at each hidden folder above an open path, but not list it. A program
+    /// that follows a path from the top, as git does with its store, looks at every folder on
+    /// the way.
+    fn show_ways_in(&mut self, rules: &FileRules) {
+        let mut folders: Vec<&Path> = rules
+            .all_writable()
+            // Every session reads its workspace, also one that may not write it.
+            .chain([rules.workspace.as_path()])
+            .chain(rules.readable.iter().map(PathBuf::as_path))
+            .flat_map(|path| path.ancestors().skip(1))
+            .filter(|folder| rules.hidden.iter().any(|hidden| folder.starts_with(hidden)))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            for name in names_of(folder) {
+                let parameter = format!("WAY_IN_{}", self.parameters.len());
+                self.add(&format!(
+                    "(allow file-read-metadata (literal (param \"{parameter}\")))"
+                ));
+                self.parameters.push((parameter, name));
+            }
+        }
+    }
+
     /// The filters that leave each protected path out of the writes. A protected path is left
     /// out with its own name too, so a missing one cannot be made, and so is the first missing
     /// folder on the way to it, so `mkdir -p .git/hooks` cannot leave a `.git`.
@@ -285,7 +317,8 @@ impl Profile {
         except.join(" ")
     }
 
-    /// The workspace and every folder above it, a protected path or a hidden path are pinned:
+    /// The workspace and every folder above it, a writable folder, a protected path or a hidden
+    /// path are pinned:
     /// they cannot be removed or renamed. Every rule here matches a path, so a folder moved
     /// aside would take what is under it out of reach of its rules: `mv .git x` and a new
     /// `.git` with a hook, or the workspace moved into the temporary folder, its hooks
@@ -297,6 +330,13 @@ impl Profile {
             folders.extend(path.ancestors().skip(1));
         }
         folders.extend(rules.workspace.ancestors().skip(1));
+        // One that is missing stays free to be made.
+        folders.extend(
+            rules
+                .all_writable()
+                .flat_map(|path| path.ancestors().skip(1))
+                .filter(|folder| folder.is_dir()),
+        );
         folders.sort();
         folders.dedup();
         for folder in folders {
@@ -304,6 +344,38 @@ impl Profile {
                 let parameter = format!("PINNED_{}", self.parameters.len());
                 self.add(&format!(
                     "(deny file-write-unlink file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type DIRECTORY)))"
+                ));
+                self.parameters.push((parameter, name));
+            }
+        }
+    }
+
+    /// What stands at a writable folder's path stays there, and no link can take its place. The
+    /// next session follows links to find its writable folders, so its commands could then
+    /// write whatever the link points at. The same holds for a folder above it that is still
+    /// missing and that a command may make. A link inside a folder that is moved into place
+    /// gets by, since only the folder is checked, and the next session refuses to start on it.
+    ///
+    /// Both rules are needed. A path with nothing at it has nothing to keep, so only the second
+    /// stops a link there. When a folder and a link swap places, macOS 15 checks what is made
+    /// by the kind of what arrives and macOS 26 by the kind of what leaves, so only the first
+    /// stops that on both.
+    fn keep_writable_folders(&mut self, rules: &FileRules) {
+        let mut folders: Vec<&Path> = rules.all_writable().collect();
+        folders.extend(
+            rules
+                .all_writable()
+                .flat_map(|path| path.ancestors().skip(1))
+                .filter(|folder| !folder.is_dir()),
+        );
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            for name in names_of(folder) {
+                let parameter = format!("KEPT_{}", self.parameters.len());
+                self.add(&format!(
+                    "(deny file-write-unlink (literal (param \"{parameter}\")))\n\
+                     (deny file-write-create (require-all (literal (param \"{parameter}\")) (vnode-type SYMLINK)))"
                 ));
                 self.parameters.push((parameter, name));
             }
@@ -466,14 +538,45 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_folder_can_be_looked_at_only_on_the_way_to_an_open_path() {
+        let mut rules = rules();
+        rules.hidden.push("/nonexistent/home/.halter".into());
+        rules.temp = "/nonexistent/home/.halter/tmp/1".into();
+        rules.hidden.push("/nonexistent/private".into());
+        rules.workspace = "/nonexistent/private/shop".into();
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        rules.protected.clear();
+        let seatbelt = Seatbelt::new(&rules, Path::new(ENTRY), Network::NONE);
+        let mut shown: Vec<&Path> = Vec::new();
+        for (name, path) in &seatbelt.parameters {
+            let rule = format!("(allow file-read-metadata (literal (param \"{name}\")))");
+            if let Some(at) = seatbelt.profile().find(&rule) {
+                let last_hidden = seatbelt
+                    .profile()
+                    .rfind("(deny file-read* file-write* (subpath");
+                assert!(Some(at) > last_hidden, "{}", seatbelt.profile());
+                shown.push(path);
+            }
+        }
+        assert_eq!(
+            shown,
+            [
+                Path::new("/nonexistent/home/.halter"),
+                Path::new("/nonexistent/home/.halter/tmp"),
+                Path::new("/nonexistent/private")
+            ]
+        );
+    }
+
+    #[test]
     fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
-        let arguments = seatbelt.edit_arguments();
+        let arguments = seatbelt.mode_arguments("made-up-mode");
         let command = seatbelt.arguments(2000, 9);
         let profile_part = &command[..command.len() - 5];
         assert_eq!(&arguments[..arguments.len() - 2], profile_part);
         assert_eq!(arguments[arguments.len() - 2], ENTRY);
-        assert_eq!(arguments[arguments.len() - 1], EDIT_MODE);
+        assert_eq!(arguments[arguments.len() - 1], "made-up-mode");
     }
 
     /// A workspace with `.git/hooks` in it, removed when dropped.
@@ -742,5 +845,51 @@ mod tests {
         assert!(pinned(&seatbelt, "/nonexistent/work/config"));
         assert!(pinned(&seatbelt, "/nonexistent"));
         assert!(!pinned(&seatbelt, "/nonexistent/work/config/secret.txt"));
+    }
+
+    #[test]
+    fn every_writable_folder_is_kept_in_place_after_it_is_opened() {
+        let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
+        for folder in ["/nonexistent/cache", "/nonexistent/temp"] {
+            let names = parameter_for(&seatbelt, folder);
+            let kept = names
+                .iter()
+                .find(|name| name.starts_with("KEPT"))
+                .expect("the folder has a rule that keeps it");
+            let opened = names
+                .iter()
+                .find(|name| name.starts_with("WRITABLE"))
+                .expect("the folder is writable");
+            let opened_at = seatbelt
+                .profile()
+                .find(&format!(
+                    "(allow file-write* (require-all (subpath (param \"{opened}\"))"
+                ))
+                .expect("the writes are opened");
+            for rule in [
+                format!("(deny file-write-unlink (literal (param \"{kept}\")))"),
+                format!(
+                    "(deny file-write-create (require-all (literal (param \"{kept}\")) (vnode-type SYMLINK)))"
+                ),
+            ] {
+                assert!(position(seatbelt.profile(), &rule) > opened_at, "{rule}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_above_a_writable_one_is_kept_and_one_that_exists_is_pinned() {
+        let above = std::env::temp_dir();
+        let mut open = rules();
+        open.writable = vec![above.join("halter-no-such-folder/cache")];
+        let seatbelt = Seatbelt::new(&open, Path::new(ENTRY), Network::NONE);
+        let kept = |path: &Path| {
+            parameter_for(&seatbelt, &path.to_string_lossy())
+                .iter()
+                .any(|name| name.starts_with("KEPT"))
+        };
+        assert!(kept(&above.join("halter-no-such-folder")));
+        assert!(!kept(&above));
+        assert!(pinned(&seatbelt, &above.to_string_lossy()));
     }
 }

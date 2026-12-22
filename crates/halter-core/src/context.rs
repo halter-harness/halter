@@ -4,6 +4,7 @@
 //! In a record with no branches, each request only adds to the end of the one before it, which
 //! keeps a provider's reasoning blocks valid and its prompt cache warm.
 
+use crate::active_path::active_path;
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::model::{Block, Message, ModelRequest, StopReason, ToolResult};
@@ -43,7 +44,7 @@ pub enum ContextError {
 /// Builds the request for the next model call from the record's lines.
 ///
 /// A caller can rely on this:
-/// - The history is the chain of lines found by walking `parent` back from the last line.
+/// - The history is the record's active path, so lines a rewind left behind are not in it.
 /// - `system`, `tools`, the output limit and the effort come from line 0, never from the build
 ///   that is running, so a resumed session sends what it sent before.
 /// - The project instructions line 0 holds, if it holds any, go in a labelled block at the top
@@ -54,6 +55,7 @@ pub enum ContextError {
 ///   keeps every result right after its call and each request still only adds to the end of
 ///   the last one. A message whose turn ended with no complete reply goes in before whatever
 ///   comes next.
+/// - What a `rewound` line tells the model becomes a user message where that line stands.
 /// - Each complete reply, one that stopped as `end_turn`
 ///   or `tool_use` with text or a tool call in it, becomes an assistant message, followed by
 ///   one message holding a result for every tool call it made, in the order of the calls. A
@@ -64,15 +66,18 @@ pub enum ContextError {
 ///   provider reuses in a later reply cannot pick up an earlier result.
 /// - A result is marked as an error unless its status is `completed`.
 /// - A result whose line is at or before the `through_seq` of a `context_cleared` line on the
-///   chain is marked as cleared, so the adapter has it cleared: by showing the cleared line in
+///   path is marked as cleared, so the adapter has it cleared: by showing the cleared line in
 ///   place of its output, or by asking the provider's server to clear it. A clear changes the
 ///   request once, at its first cleared result, and each later request only adds to the end
 ///   again.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
-    let chain = chain(lines)?;
-    let Some((first, rest)) = chain.split_first() else {
+    let path = active_path(lines);
+    let Some((first, rest)) = path.split_first() else {
         return Err(ContextError::NoManifest);
     };
+    if first.parent.is_some() {
+        return Err(ContextError::BrokenChain { seq: first.seq });
+    }
     let Entry::SessionStarted(manifest) = &first.entry else {
         return Err(ContextError::NoManifest);
     };
@@ -112,10 +117,9 @@ fn request(manifest: &Manifest, messages: Vec<Message>) -> ModelRequest {
     }
 }
 
-/// The newest line whose output a `context_cleared` line on the chain clears, if any.
-fn cleared_through(chain: &[&Line]) -> Option<u64> {
-    chain
-        .iter()
+/// The newest line whose output a `context_cleared` line on the path clears, if any.
+fn cleared_through(path: &[&Line]) -> Option<u64> {
+    path.iter()
         .filter_map(|line| {
             let Entry::ContextCleared { through_seq, .. } = line.entry else {
                 return None;
@@ -123,29 +127,6 @@ fn cleared_through(chain: &[&Line]) -> Option<u64> {
             Some(through_seq)
         })
         .max()
-}
-
-/// The lines from line 0 to the last line, following each line's parent.
-pub(crate) fn chain(lines: &[Line]) -> Result<Vec<&Line>, ContextError> {
-    let mut chain = Vec::new();
-    let mut next = lines.last();
-    while let Some(line) = next {
-        chain.push(line);
-        next = match line.parent {
-            None => None,
-            Some(parent) => {
-                // A parent too large for an index cannot be in the slice, and is reported as a
-                // broken chain below like any other missing parent.
-                let found = usize::try_from(parent)
-                    .ok()
-                    .and_then(|index| lines.get(index))
-                    .filter(|found| found.seq == parent && parent < line.seq);
-                Some(found.ok_or(ContextError::BrokenChain { seq: line.seq })?)
-            }
-        };
-    }
-    chain.reverse();
-    Ok(chain)
 }
 
 /// The messages built so far, with the calls of the last reply still waiting for results.
@@ -176,6 +157,14 @@ impl Messages {
                 self.close_reply()?;
                 self.end_turn();
                 self.push_user(text);
+            }
+            // A rewind runs between two prompts, so a turn still open when it came has ended.
+            Entry::Rewound { message, .. } => {
+                self.close_reply()?;
+                self.end_turn();
+                if let Some(text) = message {
+                    self.push_user(text);
+                }
             }
             // A guard's message reaches the model the way a user's message does.
             Entry::UserMessage { text, .. } | Entry::GuardMessage { text, .. } => {
@@ -223,6 +212,8 @@ impl Messages {
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
             | Entry::ToolCallStarted { .. }
+            | Entry::CheckpointFailed { .. }
+            | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }

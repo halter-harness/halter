@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::active_path::active_path;
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
 };
@@ -20,10 +21,12 @@ use crate::call_gate::{
     CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER,
     REFUSED_SCRIPTS_UNREAD, REFUSED_WITH_NOBODY_TO_ASK, findings_text, refusal, scripts_changed,
 };
+use crate::checkpoints::Checkpoints;
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
+use crate::cut_off_commands::cut_off_commands;
 use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -39,7 +42,7 @@ use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
-use crate::resume::{InDoubt, Step};
+use crate::resume::{InDoubt, Step, last_prompt_number};
 use crate::retry::{retry_wait, spread_permille};
 use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
@@ -106,6 +109,9 @@ pub struct SessionSetup<C> {
     pub os_sandbox: Option<SessionSandbox>,
     /// The credential files found in the workspace, which line 0 lists.
     pub credential_files: CredentialFiles,
+    /// Whether this process takes checkpoints of the workspace, for line 0, or none when the
+    /// record is not to say.
+    pub checkpoints: Option<Checkpoints>,
 }
 
 /// What a session tells its client.
@@ -151,14 +157,21 @@ pub enum Command {
     /// the model sees it at the prompt's next model call, after the results of the calls running
     /// when it came. A prompt that would end as completed with such a message unseen takes one
     /// more turn instead. A session that stays open starts its next prompt with a message that
-    /// comes while no prompt runs.
+    /// comes while no prompt runs. With a prompt that was cut off waiting, the message joins
+    /// that prompt and carries it on, or starts the next one when only the prompt's last line
+    /// was missing.
     Message(String),
     /// End the prompt now. A model call is dropped, a running command is stopped and its call
     /// ends as cancelled, the calls after it end as not run, and the prompt ends as cancelled.
-    /// A cancel that comes while no prompt runs is dropped.
+    /// A prompt that was cut off and waits for the person ends the same way, and nothing more of
+    /// it runs. A cancel that comes while no prompt runs or waits is dropped.
     Cancel,
+    /// Carry on the prompt that was cut off, which a session opened from its record waits with.
+    /// It is dropped when no such prompt waits.
+    CarryOn,
     /// End the session: a running prompt is cancelled first. For a one-prompt session this is
-    /// the same as a cancel.
+    /// the same as a cancel. A prompt that was cut off and still waits is left as it is, for the
+    /// next resume.
     Close,
     /// Answer the open question about the call with this id, which an `approval_requested`
     /// line asked. An answer for any other call, or while no question is open, is dropped, so
@@ -397,15 +410,10 @@ where
     M: ModelClient + Send + Sync + 'static,
 {
     let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer)?;
-    let (events, commands, task) = spawn_task(parts, move |mut session| async move {
+    Ok(spawn_open(parts, move |mut session| async move {
         session.announce(first_line).await;
         session.serve().await
-    });
-    Ok(OpenSessionHandle {
-        events,
-        commands,
-        task: Some(task),
-    })
+    }))
 }
 
 /// Checks a new session's setup and creates its folder and line 0, in the given mode.
@@ -442,6 +450,7 @@ fn create<C: Clock, M>(
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
+    manifest.checkpoints = setup.checkpoints;
     let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
     let gate = CallGate {
         sandbox: setup.sandbox,
@@ -616,6 +625,22 @@ where
     }
 }
 
+/// Starts the task of a session that stays open, which runs `body` on it, and returns its handle.
+pub(crate) fn spawn_open<C, M, F, Fut>(parts: Parts<C, M>, body: F) -> OpenSessionHandle
+where
+    C: Clock + 'static,
+    M: ModelClient + Send + Sync + 'static,
+    F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), SessionError>> + Send + 'static,
+{
+    let (events, commands, task) = spawn_task(parts, body);
+    OpenSessionHandle {
+        events,
+        commands,
+        task: Some(task),
+    }
+}
+
 /// Starts a session's task, which runs `body` on the session, and returns the two ends a
 /// client holds and the task.
 fn spawn_task<C, M, F, Fut, T>(
@@ -632,6 +657,7 @@ where
     let (events, events_receiver) = mpsc::channel(EVENT_BUFFER);
     let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let outputs = OutputFolder::new(parts.record.folder(), OutputLimits::DEFAULT);
+    let last_prompt = last_prompt_number(&parts.lines);
     let mut session = Session {
         log: Log {
             record: parts.record,
@@ -662,8 +688,9 @@ where
             open: true,
             cancel_waiting: false,
             closing: false,
+            open_question: None,
         },
-        prompt: 0,
+        prompt: last_prompt,
         prompt_started: Timestamp::UNIX_EPOCH,
         started: parts.started,
     };
@@ -674,12 +701,12 @@ where
 
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
-/// asked about.
+/// asked about. A host allowed on a branch the user rewound away from is asked about again.
 fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
     // The question a decision answers: the last one asked, which is about hosts or not.
     let mut open: Option<(&str, Option<&[String]>)> = None;
     let mut allowed = Vec::new();
-    for line in lines {
+    for line in active_path(lines) {
         if let Entry::ApprovalRequested {
             call_id, question, ..
         } = &line.entry
@@ -888,6 +915,65 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         step: Step,
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
+        self.carry_on(step).await
+    }
+
+    /// Writes the `session_resumed` line, waits for the person to say what happens to a prompt
+    /// that was cut off, if there is one, and then takes prompts until the session is closed.
+    pub(crate) async fn reopen(
+        &mut self,
+        resumed: Entry,
+        cut_off: Option<Step>,
+    ) -> Result<(), SessionError> {
+        self.write(resumed).await?;
+        if let Some(step) = cut_off {
+            let choice = self.inbox.next_choice().await;
+            self.inbox.open_question = open_question(&step).map(OpenQuestion::unanswered);
+            match choice {
+                None => return Ok(()),
+                Some(Choice::CarryOn) => match step {
+                    Step::EndPrompt { prompt, end } => self.end_at_last_line(prompt, end).await?,
+                    Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
+                        self.carry_on(step).await?
+                    }
+                },
+                Some(Choice::CarryOnWith(text)) => self.carry_on_with(step, text).await?,
+                Some(Choice::Stop) => self.stop_at(step).await?,
+            };
+        }
+        self.serve().await
+    }
+
+    /// Carries on from `step` with one more message from the person. A prompt with work left
+    /// takes the message in. One that had ended in all but its last line ends first, however it
+    /// ended, and the message starts the next prompt, so no message goes unanswered.
+    async fn carry_on_with(&mut self, step: Step, text: String) -> Result<EndReason, SessionError> {
+        match step {
+            Step::EndPrompt { prompt, end } => {
+                self.end_at_last_line(prompt, end).await?;
+                self.run_prompt(self.prompt + 1, text).await
+            }
+            Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
+                let prompt = self.prompt;
+                self.write(Entry::UserMessage { prompt, text }).await?;
+                self.carry_on(step).await
+            }
+        }
+    }
+
+    /// Writes the last line of a prompt that lacks nothing else. What the client sent meanwhile
+    /// is for the next prompt, so it stays in the inbox.
+    async fn end_at_last_line(
+        &mut self,
+        prompt: u32,
+        end: EndReason,
+    ) -> Result<EndReason, SessionError> {
+        self.prompt = prompt;
+        self.write_prompt_ended(self.end_or_checked(end)).await
+    }
+
+    /// Takes the step a resume worked out and carries the prompt on from there.
+    async fn carry_on(&mut self, step: Step) -> Result<EndReason, SessionError> {
         // The prompt's time starts again in each process.
         self.prompt_started = self.clock.now();
         match step {
@@ -912,8 +998,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 not_started,
             } => {
                 self.prompt = prompt;
-                if let Some(in_doubt) = in_doubt {
-                    self.close_in_doubt(in_doubt).await?;
+                if let Some(in_doubt) = in_doubt
+                    && let Some(NotLanded {
+                        call_id,
+                        edit,
+                        before_sha256,
+                        after_sha256,
+                    }) = self.close_in_doubt(*in_doubt).await?
+                {
+                    self.apply_planned(call_id, &edit, before_sha256, after_sha256)
+                        .await?;
                 }
                 match self.run_calls(not_started).await? {
                     Some(end) => self.end_prompt(end).await,
@@ -923,9 +1017,49 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Writes the result line of a call that was running when the harness stopped.
-    async fn close_in_doubt(&mut self, in_doubt: InDoubt) -> Result<(), SessionError> {
+    /// Ends the prompt a resume would carry on from `step`, and runs nothing more of it. Each
+    /// call left open gets its result: one that was running is closed as a resume closes it, but
+    /// an edit that was never made is not made, and the calls after it are not run. A prompt
+    /// whose last step was already written ends the way it would have been carried on to.
+    async fn stop_at(&mut self, step: Step) -> Result<EndReason, SessionError> {
+        let end = match step {
+            Step::EndPrompt { end, .. } => end,
+            Step::NewPrompt { .. } | Step::CallModel { .. } => EndReason::Cancelled,
+            Step::CloseCalls {
+                in_doubt,
+                not_started,
+                ..
+            } => {
+                if let Some(in_doubt) = in_doubt
+                    && let Some(NotLanded { call_id, .. }) = self.close_in_doubt(*in_doubt).await?
+                {
+                    let text = "the harness stopped before this edit was made, and the user then \
+                                stopped the prompt, so it was not made"
+                        .to_owned();
+                    self.write(finished(call_id, ToolStatus::Cancelled, text))
+                        .await?;
+                }
+                self.inbox.cancel_waiting = true;
+                self.run_calls(not_started).await?;
+                EndReason::Cancelled
+            }
+        };
+        self.end_unless_checked(end).await
+    }
+
+    /// Writes the result line of a call that was running when the harness stopped. An edit that
+    /// never reached its file gets no line here and is returned, for the caller to make it or to
+    /// say that it was not made. A question about hosts that was open is closed first: the
+    /// command that reached them is over, and the next one that does asks again.
+    async fn close_in_doubt(
+        &mut self,
+        in_doubt: InDoubt,
+    ) -> Result<Option<NotLanded>, SessionError> {
         let call_id = in_doubt.call.id;
+        if let Some(asked_at) = in_doubt.hosts_asked_at {
+            self.write(closed_question(call_id.clone(), self.since(asked_at)))
+                .await?;
+        }
         let line = match in_doubt.call.checked {
             Checked::Shell { .. } => finished(
                 call_id,
@@ -948,19 +1082,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         // Not landed means the file still plans to the intent line's hashes,
                         // and an intent line without the after hash never plans that way.
                         let Some(after_sha256) = in_doubt.after_sha256 else {
-                            return self
-                                .write(finished(
-                                    call_id,
-                                    ToolStatus::Unknown,
-                                    "the harness stopped during this edit, and its intent line \
-                                     has no hash to check, so it may or may not have been made"
-                                        .to_owned(),
-                                ))
-                                .await;
+                            self.write(finished(
+                                call_id,
+                                ToolStatus::Unknown,
+                                "the harness stopped during this edit, and its intent line has no \
+                                 hash to check, so it may or may not have been made"
+                                    .to_owned(),
+                            ))
+                            .await?;
+                            return Ok(None);
                         };
-                        return self
-                            .apply_planned(call_id, &edit, in_doubt.before_sha256, after_sha256)
-                            .await;
+                        return Ok(Some(NotLanded {
+                            call_id,
+                            edit,
+                            before_sha256: in_doubt.before_sha256,
+                            after_sha256,
+                        }));
                     }
                     EditReply::Landed => finished(
                         call_id,
@@ -984,7 +1121,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             // A rejected call writes no intent line, so it is never in doubt.
             Checked::Rejected(reason) => finished(call_id, ToolStatus::Rejected, reason),
         };
-        self.write(line).await
+        self.write(line).await?;
+        Ok(None)
     }
 
     /// Runs turns from `turn` on until something ends the prompt.
@@ -1022,10 +1160,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(true)
     }
 
-    /// Ends the prompt for `reason`, or as completed while it waits on the answer to the finish
-    /// check: the work stood finished before the check, so a failed call, a cap or a reply cut
-    /// short must not turn it into a lost try. A cancel still ends it as cancelled.
+    /// Ends the prompt for `reason`, or as completed where `end_or_checked` says so.
     async fn end_unless_checked(&mut self, reason: EndReason) -> Result<EndReason, SessionError> {
+        self.end_prompt(self.end_or_checked(reason)).await
+    }
+
+    /// The end of a prompt that `reason` ends: `reason`, or completed while the prompt waits on
+    /// the answer to the finish check. The work stood finished before the check, so a failed
+    /// call, a cap or a reply cut short must not turn it into a lost try. A cancel still ends it
+    /// as cancelled.
+    fn end_or_checked(&self, reason: EndReason) -> EndReason {
         let stands = match &reason {
             EndReason::Cancelled => true,
             EndReason::Completed
@@ -1040,8 +1184,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 !finish_check::awaiting_answer(&self.log.lines, self.prompt)
             }
         };
-        self.end_prompt(if stands { reason } else { EndReason::Completed })
-            .await
+        if stands { reason } else { EndReason::Completed }
     }
 
     /// Runs one turn: the request, the model's reply and the tools it asks for. Returns the
@@ -1140,6 +1283,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let mut ends = None;
         for StartingCall { call, asked } in calls {
             self.write_messages().await?;
+            let asked = self.answered_early(&call.id, asked);
             // A decision the resume carries is written before anything else, so a prompt that
             // ends here still records it.
             let asked = self.write_resume_decision(&call.id, asked).await?;
@@ -1153,13 +1297,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 // A question left open for the reviewer is closed first, so the record never
                 // holds a question its call's result does not answer.
                 if let Asked::Open { asked_at, .. } = asked {
-                    self.write(Entry::ApprovalDecided {
-                        call_id: call.id.clone(),
-                        decision: Decision::Refused,
-                        decided_by: DecidedBy::Cancel,
-                        waited_ms: millis(self.since(asked_at)),
-                    })
-                    .await?;
+                    self.write(closed_question(call.id.clone(), self.since(asked_at)))
+                        .await?;
                 }
                 self.write(not_run(call.id)).await?;
                 continue;
@@ -1169,11 +1308,40 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
+    /// Takes in the person's answer to a question left open before the session was opened again,
+    /// when it came before the call's turn.
+    fn answered_early(&mut self, call_id: &str, asked: Asked) -> Asked {
+        let answer = self
+            .inbox
+            .open_question
+            .take()
+            .filter(|question| question.call_id == call_id)
+            .and_then(|question| question.answer);
+        match (asked, answer) {
+            (
+                Asked::Open {
+                    findings,
+                    script_files,
+                    asked_at,
+                    reviewed: _,
+                },
+                Some(decision),
+            ) => Asked::AnsweredOnResume {
+                findings,
+                script_files,
+                asked_at,
+                decided: (decision, DecidedBy::Person),
+            },
+            (asked, _) => asked,
+        }
+    }
+
     /// Runs one call and writes its lines. Returns the reason the prompt ends, if the call was
     /// cut off by a cancel or by the prompt's time running out. What the call was `asked`
     /// before a resume comes first: a refused call gets its result, and a question a resume left
-    /// open for the reviewer goes to it, or to its fallback. A shell call then meets the gate; one allowed before is not
-    /// asked about again, but a refuse rule still stops it.
+    /// open for the reviewer goes to it, or to its fallback. One left open for the person waits
+    /// for the client's answer, as when it was first asked. A shell call then meets the gate; one
+    /// allowed before is not asked about again, but a refuse rule still stops it.
     async fn run_call(
         &mut self,
         call: Call,
@@ -1203,9 +1371,20 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                             });
                         }
                     };
-                    let decided = self
-                        .reviewed_or_fallback(&call.id, &input, &findings, &script_files, reviewed)
-                        .await?;
+                    let from = self.clock.now();
+                    let decided = if self.gate.when_asked == WhenAsked::Ask {
+                        self.wait_for_person(&call.id).await?
+                    } else {
+                        self.reviewed_or_fallback(
+                            &call.id,
+                            &input,
+                            &findings,
+                            &script_files,
+                            reviewed,
+                        )
+                        .await?
+                    };
+                    self.leave_out_of_prompt_time(self.since(from));
                     asked = Asked::AnsweredOnResume {
                         findings,
                         script_files,
@@ -1230,7 +1409,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 limit,
                 grants,
             } => {
-                let shown = match self.gate.check(&command, &grants) {
+                let cut_off = cut_off_commands(&self.log.lines);
+                let shown = match self.gate.check(&command, &grants, &cut_off) {
                     GateStep::Run => None,
                     GateStep::Refuse(text) => {
                         self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
@@ -1326,10 +1506,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
         };
         let waited = self.since(asked_at);
-        self.prompt_started = self
-            .prompt_started
-            .checked_add(waited)
-            .unwrap_or(self.prompt_started);
+        self.leave_out_of_prompt_time(waited);
         self.decide(call_id, &findings, script_files, decided, waited)
             .await
     }
@@ -1673,6 +1850,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             output: run.output,
             output_file: run.output_file,
             network: run.network,
+            workspace_after: None,
+            closed_late: false,
         })
         .await?;
         Ok(ends)
@@ -1699,10 +1878,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let asked_at = self.clock.now();
         let (decision, decided_by) = self.wait_for_person(call_id).await?;
         let waited = self.since(asked_at);
-        self.prompt_started = self
-            .prompt_started
-            .checked_add(waited)
-            .unwrap_or(self.prompt_started);
+        self.leave_out_of_prompt_time(waited);
         let allowed = match decision {
             Decision::Allowed => self.allow_hosts(hosts),
             Decision::Refused => Vec::new(),
@@ -1900,6 +2076,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             bytes_left_out: 0,
             output_file: None,
             network: None,
+            workspace_after: None,
+            closed_late: false,
         })
         .await
     }
@@ -2064,6 +2242,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// is not written yet is written first, so the next prompt reads it.
     async fn end_prompt(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
         self.write_messages().await?;
+        self.write_prompt_ended(end).await
+    }
+
+    /// Writes the prompt's last line, with what it and the session have used.
+    async fn write_prompt_ended(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
         let (prompt_totals, session_totals) =
             prompt_and_session_totals(&self.log.lines, self.prices.as_ref());
         self.write(Entry::PromptEnded {
@@ -2089,6 +2272,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     fn prompt_time(&self) -> Duration {
         self.since(self.prompt_started)
+    }
+
+    /// Moves the prompt's start on by `waited`, so time spent on a question does not count.
+    fn leave_out_of_prompt_time(&mut self, waited: Duration) {
+        self.prompt_started = self
+            .prompt_started
+            .checked_add(waited)
+            .unwrap_or(self.prompt_started);
     }
 
     /// The time since `then`. A clock stepped back counts as no time.
@@ -2131,6 +2322,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 }
 
 /// The number of the last turn started in the record, or 0 before any.
+///
+/// It is asked for only inside a prompt, whose lines are the record's last ones: a rewind runs
+/// only between prompts.
 fn last_turn(lines: &[Line]) -> u32 {
     lines
         .iter()
@@ -2146,6 +2340,9 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::AssistantMessage { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
+            | Entry::CheckpointFailed { .. }
+            | Entry::RewindStarted { .. }
+            | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
@@ -2172,6 +2369,37 @@ struct Inbox {
     cancel_waiting: bool,
     /// Whether a close has come, so the session ends once its prompt has.
     closing: bool,
+    /// The question a cut-off prompt was carried on with, until its call's turn comes.
+    open_question: Option<OpenQuestion>,
+}
+
+/// A question that was open when the session stopped, which the person can answer as soon as
+/// they carry the prompt on.
+struct OpenQuestion {
+    call_id: String,
+    // The first answer that came.
+    answer: Option<Decision>,
+}
+
+impl OpenQuestion {
+    fn unanswered(call_id: String) -> OpenQuestion {
+        OpenQuestion {
+            call_id,
+            answer: None,
+        }
+    }
+}
+
+/// The call whose question `step` waits on, if there is one. It is the first call left, since
+/// no call starts while a question is open.
+fn open_question(step: &Step) -> Option<String> {
+    match step {
+        Step::CloseCalls { not_started, .. } => not_started
+            .first()
+            .filter(|starting| matches!(starting.asked, Asked::Open { .. }))
+            .map(|starting| starting.call.id.clone()),
+        Step::NewPrompt { .. } | Step::EndPrompt { .. } | Step::CallModel { .. } => None,
+    }
 }
 
 /// What can come in while a prompt runs.
@@ -2181,11 +2409,27 @@ enum Arrival {
     Decide { call_id: String, decision: Decision },
 }
 
+/// What the person wants done with a prompt that was cut off.
+enum Choice {
+    CarryOn,
+    /// Carry on, with a message for the model.
+    CarryOnWith(String),
+    Stop,
+}
+
 /// A call about to run, and what the record shows it was asked before.
 #[derive(Debug)]
 pub(crate) struct StartingCall {
     pub(crate) call: Call,
     pub(crate) asked: Asked,
+}
+
+/// An edit whose intent line is on disk and which never reached its file.
+struct NotLanded {
+    call_id: String,
+    edit: EditInput,
+    before_sha256: Option<String>,
+    after_sha256: String,
 }
 
 /// What a call that has not started was asked before a resume, as the record shows it.
@@ -2270,7 +2514,11 @@ impl Inbox {
         }
         while self.open {
             match self.commands.recv().await {
-                Some(command) => return Some(self.arrival(command)),
+                Some(command) => {
+                    if let Some(arrival) = self.arrival(command) {
+                        return Some(arrival);
+                    }
+                }
                 None => self.open = false,
             }
         }
@@ -2283,10 +2531,17 @@ impl Inbox {
         let mut messages = Vec::new();
         while let Ok(command) = self.commands.try_recv() {
             match self.arrival(command) {
-                Arrival::Message(text) => messages.push(text),
-                Arrival::Cancel => self.cancel_waiting = true,
-                // No question is open between steps.
-                Arrival::Decide { .. } => {}
+                Some(Arrival::Message(text)) => messages.push(text),
+                Some(Arrival::Cancel) => self.cancel_waiting = true,
+                // No other question is open between steps.
+                Some(Arrival::Decide { call_id, decision }) => {
+                    if let Some(question) = &mut self.open_question
+                        && question.call_id == call_id
+                    {
+                        question.answer.get_or_insert(decision);
+                    }
+                }
+                None => {}
             }
         }
         messages
@@ -2303,22 +2558,40 @@ impl Inbox {
         while self.open && !self.closing {
             match self.commands.recv().await {
                 Some(Command::Message(text)) => return Some(text),
-                Some(Command::Cancel | Command::Decide { .. }) => {}
+                Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
             }
         }
         None
     }
 
-    fn arrival(&mut self, command: Command) -> Arrival {
+    /// Waits for the person to say what happens to a prompt that was cut off. Returns none once
+    /// the session is to end with nothing chosen: after a close, or once every sender is gone.
+    async fn next_choice(&mut self) -> Option<Choice> {
+        while self.open {
+            match self.commands.recv().await {
+                Some(Command::CarryOn) => return Some(Choice::CarryOn),
+                Some(Command::Message(text)) => return Some(Choice::CarryOnWith(text)),
+                Some(Command::Cancel) => return Some(Choice::Stop),
+                // No question is open before the prompt is carried on.
+                Some(Command::Decide { .. }) => {}
+                Some(Command::Close) | None => return None,
+            }
+        }
+        None
+    }
+
+    /// What a command means while a prompt runs, or none for one that means nothing then.
+    fn arrival(&mut self, command: Command) -> Option<Arrival> {
         match command {
-            Command::Message(text) => Arrival::Message(text),
-            Command::Cancel => Arrival::Cancel,
+            Command::Message(text) => Some(Arrival::Message(text)),
+            Command::Cancel => Some(Arrival::Cancel),
+            Command::CarryOn => None,
             Command::Close => {
                 self.closing = true;
-                Arrival::Cancel
+                Some(Arrival::Cancel)
             }
-            Command::Decide { call_id, decision } => Arrival::Decide { call_id, decision },
+            Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
         }
     }
 }
@@ -2357,11 +2630,12 @@ fn started(
         input,
         before_sha256,
         after_sha256,
+        workspace_before: None,
     }
 }
 
 /// The result line of a call that never ran a tool.
-fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
+pub(crate) fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
     Entry::ToolCallFinished {
         call_id,
         status,
@@ -2371,6 +2645,18 @@ fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
         bytes_left_out: 0,
         output_file: None,
         network: None,
+        workspace_after: None,
+        closed_late: false,
+    }
+}
+
+/// The line that closes a question nobody answered before its call was closed.
+fn closed_question(call_id: String, waited: Duration) -> Entry {
+    Entry::ApprovalDecided {
+        call_id,
+        decision: Decision::Refused,
+        decided_by: DecidedBy::Cancel,
+        waited_ms: millis(waited),
     }
 }
 
@@ -2498,9 +2784,9 @@ mod tests {
         entries
             .into_iter()
             .zip(0..)
-            .map(|(entry, seq)| Line {
+            .map(|(entry, seq): (Entry, u64)| Line {
                 seq,
-                parent: None,
+                parent: seq.checked_sub(1),
                 ts: Timestamp::UNIX_EPOCH,
                 entry,
             })
@@ -2550,6 +2836,27 @@ mod tests {
         assert_eq!(
             recorded_allowed_hosts(&lines),
             ["allowed.example", "also.example:8443"]
+        );
+    }
+
+    #[test]
+    fn a_host_allowed_on_a_branch_that_was_left_is_asked_about_again() {
+        let mut lines = recorded(vec![
+            asked_hosts("w", &["kept.example"]),
+            decided("w", Decision::Allowed),
+            asked_hosts("x", &["left.example"]),
+            decided("x", Decision::Allowed),
+            asked_hosts("y", &["after.example"]),
+            decided("y", Decision::Allowed),
+        ]);
+        assert_eq!(
+            recorded_allowed_hosts(&lines),
+            ["kept.example", "left.example", "after.example"]
+        );
+        lines[4].parent = Some(1);
+        assert_eq!(
+            recorded_allowed_hosts(&lines),
+            ["kept.example", "after.example"]
         );
     }
 }

@@ -3,9 +3,12 @@
 //! It depends on no HTTP client and on no other Halter crate, so no model provider's code can
 //! reach the loop. The provider adapters live in `halter-models`.
 
+pub mod active_path;
 pub mod approval;
 pub mod boundary;
 pub mod call_gate;
+pub mod checkpoint_store;
+pub mod checkpoints;
 pub mod clearing;
 pub mod clock;
 mod command_walk;
@@ -13,6 +16,7 @@ pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
 pub mod credential_files;
+mod cut_off_commands;
 mod database_wipe;
 mod destructive_list;
 pub mod event;
@@ -37,9 +41,12 @@ pub mod project_instructions;
 mod prompt;
 pub mod proxy;
 pub mod public_address;
+mod raw_text;
+pub mod receipt;
 pub mod record;
 mod refused_hosts;
 pub mod request_target;
+pub mod restore_files;
 pub mod resume;
 pub mod retry;
 pub mod review_reply;
@@ -50,13 +57,15 @@ mod script_file;
 pub mod scripted_model;
 pub mod session;
 mod session_boundary;
+pub mod session_list;
 pub mod sha256;
 mod shell_invocation;
 mod shell_word;
 pub mod tool;
 mod tool_arguments;
 mod tool_call;
-mod totals;
+pub mod totals;
 mod unknown_key;
 pub mod when_asked;
+pub mod workspace_path;
 mod wrapper_command;

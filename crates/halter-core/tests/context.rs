@@ -6,6 +6,7 @@ use halter_core::model::{
     Block, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
 use halter_core::project_instructions::ProjectInstructions;
+use halter_core::receipt::RewindKind;
 use serde_json::json;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
@@ -68,6 +69,8 @@ fn finished(call_id: &str, status: ToolStatus, output: &str) -> Entry {
         bytes_left_out: 0,
         output_file: None,
         network: None,
+        workspace_after: None,
+        closed_late: false,
     }
 }
 
@@ -454,6 +457,7 @@ fn started(call_id: &str) -> Entry {
         input: json!({"command": "ls"}),
         before_sha256: None,
         after_sha256: None,
+        workspace_before: None,
     }
 }
 
@@ -799,4 +803,121 @@ fn a_guard_message_reaches_the_model_as_a_user_message_after_the_reply_it_follow
             assert_eq!(&request_sha256(&rebuilt), recorded, "line {index}");
         }
     }
+}
+
+/// Rewound to line 8 at line 19, and back to line 17 at line 25.
+const REWOUND_RECORD: &str = include_str!("fixtures/rewound_record.jsonl");
+
+fn rewound_lines() -> Vec<Line> {
+    REWOUND_RECORD
+        .lines()
+        .map(|text| serde_json::from_str(text).expect("the fixture's lines are valid"))
+        .collect()
+}
+
+#[test]
+fn every_request_of_a_rewound_session_is_rebuilt_with_the_same_hash() {
+    let lines = rewound_lines();
+    let mut turns = 0;
+    for (index, line) in lines.iter().enumerate() {
+        if let Entry::TurnStarted {
+            request_sha256: recorded,
+            ..
+        } = &line.entry
+        {
+            let rebuilt = build_request(&lines[..index]).unwrap();
+            assert_eq!(&request_sha256(&rebuilt), recorded, "line {index}");
+            turns += 1;
+        }
+    }
+    assert_eq!(turns, 7);
+}
+
+#[test]
+fn after_a_rewind_the_request_is_the_lines_up_to_the_target_the_message_and_the_prompt() {
+    let lines = rewound_lines();
+    let at_the_target = build_request(&lines[..9]).unwrap().messages;
+
+    // Line 20 is the prompt after the rewind.
+    let messages = build_request(&lines[..21]).unwrap().messages;
+
+    assert_eq!(messages[..at_the_target.len()], at_the_target);
+    assert_eq!(
+        messages[at_the_target.len()..],
+        [
+            user(
+                "The user went back to this point. Not put back: \"README.md\", \"src/dates.py\"."
+            ),
+            user("add a test for the first of March"),
+        ]
+    );
+}
+
+#[test]
+fn a_rewind_with_nothing_to_tell_the_model_adds_no_message() {
+    let lines = rewound_lines();
+    let at_the_target = build_request(&lines[..18]).unwrap().messages;
+
+    // Line 26 is the prompt after the rewind that undoes the first one.
+    let messages = build_request(&lines[..27]).unwrap().messages;
+
+    assert_eq!(messages[..at_the_target.len()], at_the_target);
+    assert_eq!(
+        messages[at_the_target.len()..],
+        [user("run the tests once more")]
+    );
+}
+
+#[test]
+fn after_a_rewind_of_the_files_alone_the_conversation_goes_on_with_the_message() {
+    let mut lines = rewound_lines();
+    lines.truncate(18);
+    let before = build_request(&lines).unwrap().messages;
+    let mut rewound = rewound_lines().remove(19).entry;
+    if let Entry::Rewound { kind, .. } = &mut rewound {
+        *kind = RewindKind::Files;
+    }
+    push(&mut lines, rewound);
+
+    let messages = build_request(&lines).unwrap().messages;
+
+    assert_eq!(messages[..before.len()], before);
+    assert_eq!(messages.len(), before.len() + 1);
+}
+
+#[test]
+fn a_clear_on_a_branch_a_rewind_left_clears_nothing() {
+    let mut lines = rewound_lines();
+    lines.truncate(18);
+    push(&mut lines, cleared(5));
+    let mut rewound = rewound_lines().remove(19).entry;
+    if let Entry::Rewound { target, .. } = &mut rewound {
+        *target = 8;
+    }
+    push(&mut lines, rewound);
+    lines[19].parent = Some(8);
+
+    assert_eq!(
+        cleared_flags(&lines),
+        [("call_1".to_owned(), false)],
+        "the edit's result is on the path and the clear is not"
+    );
+}
+
+#[test]
+fn a_message_the_last_turn_never_answered_comes_before_a_rewinds_message() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, message("use pytest"));
+    let mut rewound = rewound_lines().remove(19).entry;
+    if let Entry::Rewound { kind, message, .. } = &mut rewound {
+        *kind = RewindKind::Files;
+        *message = Some("The files went back.".to_owned());
+    }
+    push(&mut lines, rewound);
+
+    assert_eq!(
+        messages_after_prompt(&lines),
+        [user("use pytest"), user("The files went back.")]
+    );
 }

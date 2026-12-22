@@ -6,6 +6,7 @@ use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer
 use halter_core::event::{EndReason, Entry, Guard, Line, Totals};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
+use halter_core::receipt::Receipt;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -72,6 +73,14 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
+        Entry::CheckpointFailed { failure, .. } => format!(
+            "no checkpoint: {}\n",
+            json_of(failure)["kind"].as_str().unwrap_or("unknown")
+        ),
+        Entry::RewindStarted { target, .. } => format!("rewinding to line {target}\n"),
+        Entry::Rewound {
+            target, receipt, ..
+        } => rewound(*target, receipt),
         Entry::SessionResumed {
             bytes_cut,
             calls_in_doubt,
@@ -88,6 +97,12 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+fn rewound(target: u64, receipt: &Receipt) -> String {
+    let restored = receipt.restored.len() as u64 + receipt.more_restored;
+    let left_alone = receipt.left_alone.len() as u64 + receipt.more_left_alone;
+    format!("rewound to line {target}: {restored} paths put back, {left_alone} left alone\n")
 }
 
 fn model_call_failed(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
@@ -190,6 +205,14 @@ fn finding_words(finding: &Finding) -> String {
             format!("{} ({})", wire_name(effect), shown(&words.join(" ")))
         }
         Finding::Unreadable { reason } => format!("unreadable, {}", wire_name(reason)),
+        Finding::RepeatsCutOff { held, .. } => format!(
+            "repeats a command that was cut off with {}",
+            shown(&held.join(" "))
+        ),
+        Finding::SharesCutOffGrant { names, .. } => format!(
+            "shares {} with a command that was cut off",
+            shown(&names.join(" "))
+        ),
     }
 }
 
@@ -304,6 +327,7 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
     use halter_core::model::ModelFailure;
+    use jiff::Timestamp;
 
     use super::*;
 
@@ -363,6 +387,15 @@ mod tests {
                 Finding::Unreadable {
                     reason: UnreadableReason::RunsBuiltText,
                 },
+                Finding::RepeatsCutOff {
+                    held: vec!["CI_TOKEN".to_owned(), "DEPLOY_TOKEN".to_owned()],
+                    started_at: Timestamp::UNIX_EPOCH,
+                },
+                Finding::SharesCutOffGrant {
+                    names: vec!["CI_TOKEN".to_owned()],
+                    started_at: Timestamp::UNIX_EPOCH,
+                    command: "./deploy.sh".to_owned(),
+                },
             ],
             script_files: vec![
                 ScriptFile {
@@ -388,7 +421,9 @@ mod tests {
         assert_eq!(
             approval_requested(&question),
             "  needs a decision: asks for DEPLOY_TOKEN; ask rule (npm publish); \
-             infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text\n\
+             infrastructure_teardown (terraform destroy\\u{1b}[2J); unreadable, runs_built_text; \
+             repeats a command that was cut off with CI_TOKEN DEPLOY_TOKEN; \
+             shares CI_TOKEN with a command that was cut off\n\
              \x20 runs scripts/clean.sh (120 bytes, changed in this session)\n\
              \x20 runs Makefile\\u{7} (4096 bytes)\n\
              \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x, 2 more\n\
@@ -537,5 +572,30 @@ mod tests {
             model_call_failed(5, &failure, None),
             "model call failed on attempt 5: overloaded; giving up\n"
         );
+    }
+
+    #[test]
+    fn a_rewind_says_where_it_went_and_how_many_paths_it_touched() {
+        let lines: Vec<Line> =
+            include_str!("../../halter-core/tests/fixtures/rewound_record.jsonl")
+                .lines()
+                .map(|text| serde_json::from_str(text).unwrap())
+                .collect();
+        assert_eq!(render(&lines[18]).unwrap(), "rewinding to line 8\n");
+        let mut rewound = lines[19].clone();
+        assert_eq!(
+            render(&rewound).unwrap(),
+            "rewound to line 8: 1 paths put back, 2 left alone\n"
+        );
+        let Entry::Rewound { receipt, .. } = &mut rewound.entry else {
+            panic!("line 19 is {:?}", rewound.entry);
+        };
+        receipt.more_restored = 40;
+        receipt.more_left_alone = 7;
+        assert_eq!(
+            render(&rewound).unwrap(),
+            "rewound to line 8: 41 paths put back, 9 left alone\n"
+        );
+        assert_eq!(render(&lines[29]).unwrap(), "no checkpoint: lock_busy\n");
     }
 }

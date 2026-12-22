@@ -51,7 +51,7 @@ pub(crate) struct Handover {
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
-const FRAME: Duration = Duration::from_millis(33);
+pub(crate) const FRAME: Duration = Duration::from_millis(33);
 
 /// How often the counter of a model call that has sent nothing back moves on.
 const TICK: Duration = Duration::from_secs(1);
@@ -252,7 +252,7 @@ fn redraw_everything(screen: &mut Screen) -> io::Result<()> {
 ///
 /// The terminal library reads a hung-up terminal over and over without returning, so this
 /// checks first, and the library is only asked once there is something to read.
-fn wait_for_the_terminal(input: BorrowedFd, most: Duration) -> io::Result<()> {
+pub(crate) fn wait_for_the_terminal(input: BorrowedFd, most: Duration) -> io::Result<()> {
     let mut watched = [PollFd::new(input, PollFlags::POLLIN)];
     let timeout = PollTimeout::try_from(most).unwrap_or(PollTimeout::MAX);
     match poll(&mut watched, timeout) {
