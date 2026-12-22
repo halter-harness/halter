@@ -17,10 +17,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Tells the client what the rewind `to` would do, or why it can't be done.
     pub(super) async fn preview_rewind(&mut self, to: RewindTo) -> Result<(), SessionError> {
         let event = match self.prepare_rewind(to).await? {
-            Ok((_, files)) => Event::RewindPreview {
-                to,
-                receipt: Box::new(self.rewound_session().preview(to, files)),
-            },
+            Ok((_, files)) => {
+                let session = self.rewound_session();
+                Event::RewindPreview {
+                    to,
+                    receipt: Box::new(session.preview(to, files, &self.grants.mask())),
+                }
+            }
             Err(why) => Event::RewindRefused { to, why },
         };
         send(&self.log.events, event).await;
@@ -103,7 +106,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         else {
             return Ok(());
         };
-        let (seq, began) = (line.seq, line.ts);
+        let began = line.ts;
         let to = RewindTo {
             target,
             kind,
@@ -116,13 +119,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
             (RewindKind::FilesAndConversation | RewindKind::Files, Some(before)) => {
                 self.wait_for_first_snapshot().await?;
+                // The record now also holds the line of the rewind itself. It adds no change to
+                // the plan, since its snapshot is the one the plan starts from.
                 let session = self.rewound_session();
-                let before_it = usize::try_from(seq).unwrap_or(usize::MAX);
-                let as_it_was = RewoundSession {
-                    lines: session.lines.get(..before_it).unwrap_or(session.lines),
-                    ..session
-                };
-                match as_it_was.plan(to, (&before, began), &self.clock).await {
+                match session.plan(to, (&before, began), &self.clock).await {
                     Ok(planned) => FilesPart::Planned(planned),
                     Err(reason) => FilesPart::Unfinished(reason),
                 }
@@ -174,7 +174,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
         };
         let session = self.rewound_session();
-        let (receipt, message) = session.conclude(to, receipt, &self.clock).await;
+        let mask = self.grants.mask();
+        let (receipt, message) = session.conclude(to, receipt, &mask, &self.clock).await;
         self.write(Entry::Rewound {
             target: to.target,
             kind: to.kind,
