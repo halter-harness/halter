@@ -124,18 +124,8 @@ pub async fn plan_rewind(
     jobs: &StoreJobs,
     clock: &impl Clock,
 ) -> Result<RewindPlan, FilesUntouched> {
-    let store_failed = |failure: CheckpointFailure| FilesUntouched::StoreFailed { failure };
     let history = DiskHistory::since(request.lines, request.target, request.now);
-    let pairs = pairs_to_compare(&history, others);
-    let mut changes = Changes::new();
-    for some in pairs.chunks(PAIRS_AT_ONCE) {
-        let compared = jobs.compare(some, clock).await.map_err(store_failed)?;
-        let some = some.iter().cloned().zip(compared);
-        changes.extend(some.filter_map(|(pair, changed)| Some((pair, changed?))));
-    }
-    if own_pairs(&history).any(|pair| !changes.contains_key(pair)) {
-        return Err(FilesUntouched::SnapshotGone);
-    }
+    let changes = compare_all(&history, others, jobs, clock).await?;
     let mut plan = sort_out(&history, others, &changes, request.include_interrupted);
 
     let removed: Vec<WorkspacePath> = plan
@@ -152,26 +142,99 @@ pub async fn plan_rewind(
         }
     }
 
-    let overall = &history.overall;
-    let notes = jobs
-        .notes(&[overall.before.clone(), overall.after.clone()], clock)
-        .await
-        .map_err(store_failed)?;
+    let restored = plan.restore.iter().map(|path| &path.path);
+    let told = restored.chain(plan.left_alone.iter().map(|(path, _)| path));
+    (plan.not_tracked, plan.repository) =
+        not_covered_between(&history.overall, &told.collect(), jobs, clock).await?;
+    Ok(plan)
+}
+
+/// What the snapshots of `pair` don't cover, without the paths that are `told` of elsewhere, and
+/// how the user's repository moved between the two.
+async fn not_covered_between(
+    pair: &SnapshotPair,
+    told: &BTreeSet<&WorkspacePath>,
+    jobs: &StoreJobs,
+    clock: &impl Clock,
+) -> Result<(NotTracked, Option<RepositoryChange>), FilesUntouched> {
+    let ids = [pair.before.clone(), pair.after.clone()];
+    let notes = jobs.notes(&ids, clock).await.map_err(store_failed)?;
     let [Some(then), Some(now)] = &notes[..] else {
         return Err(FilesUntouched::SnapshotGone);
     };
-    let restored = plan.restore.iter().map(|path| &path.path);
-    let told: BTreeSet<&WorkspacePath> = restored
-        .chain(plan.left_alone.iter().map(|(path, _)| path))
-        .collect();
-    plan.not_tracked = not_tracked(then, now, &told);
-    plan.repository = repository_change(then.repository.as_ref(), now.repository.as_ref());
-    Ok(plan)
+    let repository = repository_change(then.repository.as_ref(), now.repository.as_ref());
+    Ok((not_tracked(then, now, told), repository))
 }
 
 /// How many pairs of snapshots one job compares, so that a session of thousands of calls stays
 /// within a job's time limit.
 const PAIRS_AT_ONCE: usize = 200;
+
+fn store_failed(failure: CheckpointFailure) -> FilesUntouched {
+    FilesUntouched::StoreFailed { failure }
+}
+
+/// The paths that a session's calls and rewinds changed, as its snapshots tell.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChangedBySession {
+    /// The paths that the session's last snapshot holds other than its first one after the
+    /// line, sorted by path. Someone else may have changed them too.
+    pub(crate) paths: Vec<WorkspacePath>,
+    /// How many calls ran without a snapshot on both sides, so their changes are not in `paths`.
+    pub(crate) calls_without_checkpoint: u32,
+    /// What the snapshots don't cover. The folders outside the workspace are not in it.
+    pub(crate) not_tracked: NotTracked,
+    /// How the user's own repository moved, or none when it did not.
+    pub(crate) repository: Option<RepositoryChange>,
+}
+
+/// Works out which paths the session of `lines` changed after the line `target`, from the
+/// snapshots its record names. It takes none of its own, and fails when the record names none.
+pub(crate) async fn changed_by_session(
+    lines: &[Line],
+    target: u64,
+    jobs: &StoreJobs,
+    clock: &impl Clock,
+) -> Result<ChangedBySession, FilesUntouched> {
+    let latest =
+        disk_history::latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
+    let history = DiskHistory::since(lines, target, latest);
+    let changes = compare_all(&history, &[], jobs, clock).await?;
+    let plan = sort_out(&history, &[], &changes, true);
+    let put_back = plan.restore.into_iter().map(|path| path.path);
+    let left = plan.left_alone.into_iter().map(|(path, _)| path);
+    let mut paths: Vec<WorkspacePath> = put_back.chain(left).collect();
+    paths.sort();
+    let told = paths.iter().collect();
+    let (not_tracked, repository) =
+        not_covered_between(&history.overall, &told, jobs, clock).await?;
+    Ok(ChangedBySession {
+        paths,
+        not_tracked,
+        repository,
+        calls_without_checkpoint: plan.calls_without_checkpoint,
+    })
+}
+
+/// Compares every pair the rule needs. A pair of another session that the store no longer has is
+/// left out, and one of the session's own makes it fail.
+async fn compare_all(
+    history: &DiskHistory,
+    others: &[OtherCall],
+    jobs: &StoreJobs,
+    clock: &impl Clock,
+) -> Result<Changes, FilesUntouched> {
+    let mut changes = Changes::new();
+    for pairs in pairs_to_compare(history, others).chunks(PAIRS_AT_ONCE) {
+        let compared = jobs.compare(pairs, clock).await.map_err(store_failed)?;
+        let compared = pairs.iter().cloned().zip(compared);
+        changes.extend(compared.filter_map(|(pair, changed)| Some((pair, changed?))));
+    }
+    if own_pairs(history).any(|pair| !changes.contains_key(pair)) {
+        return Err(FilesUntouched::SnapshotGone);
+    }
+    Ok(changes)
+}
 
 /// What differs between two snapshots, for each pair that was compared.
 type Changes = HashMap<SnapshotPair, Vec<PathChange>>;
