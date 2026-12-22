@@ -6,6 +6,7 @@ use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer
 use halter_core::event::{EndReason, Entry, Guard, Line, Totals};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
+use halter_core::receipt::Receipt;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -72,6 +73,14 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
+        Entry::CheckpointFailed { failure, .. } => format!(
+            "no checkpoint: {}\n",
+            json_of(failure)["kind"].as_str().unwrap_or("unknown")
+        ),
+        Entry::RewindStarted { target, .. } => format!("rewinding to line {target}\n"),
+        Entry::Rewound {
+            target, receipt, ..
+        } => rewound(*target, receipt),
         Entry::SessionResumed {
             bytes_cut,
             calls_in_doubt,
@@ -88,6 +97,12 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+fn rewound(target: u64, receipt: &Receipt) -> String {
+    let restored = receipt.restored.len() as u64 + receipt.more_restored;
+    let left_alone = receipt.left_alone.len() as u64 + receipt.more_left_alone;
+    format!("rewound to line {target}: {restored} paths put back, {left_alone} left alone\n")
 }
 
 fn model_call_failed(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
@@ -537,5 +552,30 @@ mod tests {
             model_call_failed(5, &failure, None),
             "model call failed on attempt 5: overloaded; giving up\n"
         );
+    }
+
+    #[test]
+    fn a_rewind_says_where_it_went_and_how_many_paths_it_touched() {
+        let lines: Vec<Line> =
+            include_str!("../../halter-core/tests/fixtures/rewound_record.jsonl")
+                .lines()
+                .map(|text| serde_json::from_str(text).unwrap())
+                .collect();
+        assert_eq!(render(&lines[18]).unwrap(), "rewinding to line 8\n");
+        let mut rewound = lines[19].clone();
+        assert_eq!(
+            render(&rewound).unwrap(),
+            "rewound to line 8: 1 paths put back, 2 left alone\n"
+        );
+        let Entry::Rewound { receipt, .. } = &mut rewound.entry else {
+            panic!("line 19 is {:?}", rewound.entry);
+        };
+        receipt.more_restored = 40;
+        receipt.more_left_alone = 7;
+        assert_eq!(
+            render(&rewound).unwrap(),
+            "rewound to line 8: 41 paths put back, 9 left alone\n"
+        );
+        assert_eq!(render(&lines[29]).unwrap(), "no checkpoint: lock_busy\n");
     }
 }

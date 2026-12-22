@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use crate::event::{Entry, Line, SCHEMA_VERSION};
+use crate::event::{Entry, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION};
 use crate::manifest::Manifest;
+use crate::receipt::RewindKind;
 use crate::unknown_key::first_unknown_key;
 
 const RECORD_FILE: &str = "record.jsonl";
@@ -33,6 +34,8 @@ pub struct Record {
     file: File,
     path: PathBuf,
     next_seq: u64,
+    // The format line 0 names. Every line of the file keeps to it.
+    schema_version: u32,
     // Set while a line is being written and left set if the write fails, because the file may
     // then end in half a line, and a line written after it would land in the middle.
     stopped: bool,
@@ -146,9 +149,9 @@ pub enum RecordError {
         /// The field's path in the line, such as `blocks[0].extra`.
         field: String,
     },
-    /// The record was written in another format than this build's. No build migrates an older
-    /// record yet, and a newer one may hold lines this build would misread.
-    #[error("{} uses record format {found}, and this build reads only format {SCHEMA_VERSION}", .path.display())]
+    /// The record was written in a format this build does not read. A newer one may hold lines
+    /// this build would misread.
+    #[error("{} uses record format {found}, and this build reads formats {OLDEST_SCHEMA_VERSION} to {SCHEMA_VERSION}", .path.display())]
     OtherFormat {
         /// The record file.
         path: PathBuf,
@@ -206,6 +209,7 @@ impl Record {
             file,
             path,
             next_seq: 0,
+            schema_version: SCHEMA_VERSION,
             stopped: false,
             _lock: lock,
         };
@@ -249,7 +253,8 @@ impl Record {
 
         check_format_version(&bytes, &path)?;
         let (lines, good_len) = parse_lines(&bytes, &path)?;
-        check_session_id(&lines, session_id, &path)?;
+        let manifest = check_session_id(&lines, session_id, &path)?;
+        let schema_version = manifest.schema_version;
         let bytes_cut = (bytes.len() - good_len) as u64;
         if bytes_cut > 0 {
             file.set_len(good_len as u64)
@@ -261,6 +266,7 @@ impl Record {
             file,
             path,
             next_seq,
+            schema_version,
             stopped: false,
             _lock: lock,
         };
@@ -271,8 +277,6 @@ impl Record {
         })
     }
 
-    /// Writes one line and flushes it to disk, then returns it as written.
-    ///
     /// The session's folder, which holds the record.
     pub(crate) fn folder(&self) -> &Path {
         self.path
@@ -280,19 +284,37 @@ impl Record {
             .expect("the record file is always inside its session's folder")
     }
 
-    /// The line gets the next `seq`, the previous line as its `parent`, and `ts` cut to the
-    /// millisecond. When this returns, the line is on disk. A `session_started` line, or a line
-    /// that would not read back the same, such as one holding a cost that is not a number, is
-    /// refused and nothing is written. After a failed write every later append is refused: the
-    /// file may end in half a line, which the next `open` cuts off.
+    /// Writes one line and flushes it to disk, then returns it as written.
+    ///
+    /// The line gets the next `seq`, and `ts` cut to the millisecond. Its `parent` is the
+    /// previous line, or the target of a rewind that took the conversation back, so that what is
+    /// written next carries on from there. When this returns, the line is on disk.
+    ///
+    /// These are refused and nothing is written: a `session_started` line, a line that would not
+    /// read back the same, such as one holding a cost that is not a number, a rewind to a line
+    /// that is not in the record, and, in a session an older build started, a line that holds
+    /// anything the session's record format has no place for. After a failed write every later
+    /// append is refused: the file may end in half a line, which the next `open` cuts off.
     pub fn append(&mut self, ts: Timestamp, entry: Entry) -> Result<Line, RecordError> {
         if matches!(entry, Entry::SessionStarted(_)) {
             return Err(self.unwritable("session_started is written only as line 0"));
         }
-        self.write_line(ts, entry)
+        if self.schema_version < oldest_version_with(&entry) {
+            return Err(self.unwritable("the session's record format has no place for it"));
+        }
+        let parent = parent_of(&entry).or(self.next_seq.checked_sub(1));
+        if parent.is_some_and(|parent| parent >= self.next_seq) {
+            return Err(self.unwritable("its parent is not an earlier line"));
+        }
+        self.write_line(ts, parent, entry)
     }
 
-    fn write_line(&mut self, ts: Timestamp, entry: Entry) -> Result<Line, RecordError> {
+    fn write_line(
+        &mut self,
+        ts: Timestamp,
+        parent: Option<u64>,
+        entry: Entry,
+    ) -> Result<Line, RecordError> {
         if self.stopped {
             return Err(RecordError::Stopped {
                 path: self.path.clone(),
@@ -300,7 +322,7 @@ impl Record {
         }
         let line = Line {
             seq: self.next_seq,
-            parent: self.next_seq.checked_sub(1),
+            parent,
             ts: to_millisecond(ts),
             entry,
         };
@@ -363,6 +385,49 @@ pub fn read_lines(sessions_dir: &Path, session_id: &str) -> Result<Vec<Line>, Re
     let (lines, _) = parse_lines(&bytes, &path)?;
     check_session_id(&lines, session_id, &path)?;
     Ok(lines)
+}
+
+/// The line `entry` follows when that is not the line just before it.
+fn parent_of(entry: &Entry) -> Option<u64> {
+    let Entry::Rewound { target, kind, .. } = entry else {
+        return None;
+    };
+    match kind {
+        RewindKind::FilesAndConversation | RewindKind::Conversation => Some(*target),
+        RewindKind::Files => None,
+    }
+}
+
+/// The oldest record format that has a place for everything `entry` holds.
+fn oldest_version_with(entry: &Entry) -> u32 {
+    let needs_version_3 = match entry {
+        Entry::SessionStarted(manifest) => manifest.checkpoints.is_some(),
+        Entry::ToolCallStarted {
+            workspace_before, ..
+        } => workspace_before.is_some(),
+        Entry::ToolCallFinished {
+            workspace_after,
+            closed_late,
+            ..
+        } => workspace_after.is_some() || *closed_late,
+        Entry::SessionResumed { checkpoints, .. } => checkpoints.is_some(),
+        Entry::CheckpointFailed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. } => {
+            true
+        }
+        Entry::PromptStarted { .. }
+        | Entry::UserMessage { .. }
+        | Entry::GuardMessage { .. }
+        | Entry::TurnStarted { .. }
+        | Entry::ModelCallFailed { .. }
+        | Entry::ModelCallStopped { .. }
+        | Entry::AssistantMessage { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalReviewed { .. }
+        | Entry::ApprovalDecided { .. }
+        | Entry::ContextCleared { .. }
+        | Entry::PromptEnded { .. } => false,
+    };
+    if needs_version_3 { 3 } else { 2 }
 }
 
 /// Turns a line into its bytes, newline included, once it is known to read back the same.
@@ -436,8 +501,8 @@ fn take_lock(folder: &Path) -> Result<SessionLock, RecordError> {
     }
 }
 
-/// Refuses a record whose line 0 names another format, before any line is read by this
-/// build's rules.
+/// Refuses a record whose line 0 names a format this build does not read, before any line is
+/// read by this build's rules.
 fn check_format_version(bytes: &[u8], path: &Path) -> Result<(), RecordError> {
     let first_line = bytes
         .split(|&byte| byte == b'\n')
@@ -447,8 +512,9 @@ fn check_format_version(bytes: &[u8], path: &Path) -> Result<(), RecordError> {
     let Ok(first) = serde_json::from_slice::<serde_json::Value>(first_line) else {
         return Ok(());
     };
+    let readable = u64::from(OLDEST_SCHEMA_VERSION)..=u64::from(SCHEMA_VERSION);
     match first["schema_version"].as_u64() {
-        Some(found) if found != u64::from(SCHEMA_VERSION) => Err(RecordError::OtherFormat {
+        Some(found) if !readable.contains(&found) => Err(RecordError::OtherFormat {
             path: path.to_owned(),
             found,
         }),
@@ -547,10 +613,14 @@ fn parse_problem(error: &serde_json::Error) -> String {
     )
 }
 
-/// Refuses a record whose line 0 names a different session than its folder does.
-fn check_session_id(lines: &[Line], session_id: &str, path: &Path) -> Result<(), RecordError> {
+/// The manifest in line 0, once it names the same session as the record's folder does.
+fn check_session_id<'a>(
+    lines: &'a [Line],
+    session_id: &str,
+    path: &Path,
+) -> Result<&'a Manifest, RecordError> {
     match lines.first().map(|line| &line.entry) {
-        Some(Entry::SessionStarted(manifest)) if manifest.session_id == session_id => Ok(()),
+        Some(Entry::SessionStarted(manifest)) if manifest.session_id == session_id => Ok(manifest),
         _ => Err(RecordError::Damaged {
             path: path.to_owned(),
             line: 0,
@@ -620,6 +690,7 @@ mod tests {
             file: File::open(&path).unwrap(),
             path: path.clone(),
             next_seq: 5,
+            schema_version: SCHEMA_VERSION,
             stopped: false,
             _lock: take_lock(&folder).unwrap(),
         };

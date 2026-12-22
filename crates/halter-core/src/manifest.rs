@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::boundary::Boundary;
+use crate::checkpoints::Checkpoints;
 use crate::event::SCHEMA_VERSION;
 use crate::limits::Limits;
 use crate::profile::{Profile, ProfileError, is_amount};
@@ -61,6 +62,13 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Boundary")]
     pub boundary: Option<Boundary>,
+    /// Whether the process that started the session takes checkpoints of the workspace, or none
+    /// when it did not say, as in a session from before Halter had them.
+    // Left out of the line when absent, so a record written before the field existed reads and
+    // writes the same bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Checkpoints")]
+    pub checkpoints: Option<Checkpoints>,
 }
 
 /// Settings a profile left out, which Halter filled from a catalog of models.
@@ -135,6 +143,7 @@ impl Manifest {
             project_instructions: None,
             profile_defaults: None,
             boundary: None,
+            checkpoints: None,
         })
     }
 }

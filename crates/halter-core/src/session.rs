@@ -1673,6 +1673,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             output: run.output,
             output_file: run.output_file,
             network: run.network,
+            workspace_after: None,
+            closed_late: false,
         })
         .await?;
         Ok(ends)
@@ -1900,6 +1902,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             bytes_left_out: 0,
             output_file: None,
             network: None,
+            workspace_after: None,
+            closed_late: false,
         })
         .await
     }
@@ -2146,6 +2150,9 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::AssistantMessage { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
+            | Entry::CheckpointFailed { .. }
+            | Entry::RewindStarted { .. }
+            | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
@@ -2357,6 +2364,7 @@ fn started(
         input,
         before_sha256,
         after_sha256,
+        workspace_before: None,
     }
 }
 
@@ -2371,6 +2379,8 @@ fn finished(call_id: String, status: ToolStatus, output: String) -> Entry {
         bytes_left_out: 0,
         output_file: None,
         network: None,
+        workspace_after: None,
+        closed_late: false,
     }
 }
 

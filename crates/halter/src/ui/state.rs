@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::boundary::Boundary;
+use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
@@ -472,15 +473,11 @@ impl State {
                 ..
             } => {
                 self.drop_streamed_reply();
-                self.items.push(Item::Notice {
-                    text: failed_call_words(*attempt, failure, *retry_in_ms),
-                });
+                self.notice(failed_call_words(*attempt, failure, *retry_in_ms));
             }
             Entry::ModelCallStopped { .. } => {
                 self.drop_streamed_reply();
-                self.items.push(Item::Notice {
-                    text: "The model call was stopped before its reply was whole.".to_owned(),
-                });
+                self.notice("The model call was stopped before its reply was whole.".to_owned());
             }
             Entry::ToolCallStarted {
                 call_id,
@@ -488,6 +485,7 @@ impl State {
                 input,
                 before_sha256,
                 after_sha256,
+                ..
             } => {
                 let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
                 self.start_step(line.seq, line.ts, call_id, name, input, hashes);
@@ -514,21 +512,23 @@ impl State {
                 session_totals,
                 ..
             } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
-            Entry::ContextCleared { results, .. } => self.items.push(Item::Notice {
-                text: cleared_words(*results),
-            }),
+            Entry::ContextCleared { results, .. } => self.notice(cleared_words(*results)),
+            Entry::CheckpointFailed { failure, .. } => {
+                self.notice(failed_checkpoint_words(failure));
+            }
             Entry::UserMessage { text, .. } => self.message_recorded(text),
             // A guard's message is Halter's, not the person's, so it shows as a notice.
-            Entry::GuardMessage { guard, .. } => self.items.push(Item::Notice {
-                text: guard_words(*guard),
-            }),
+            Entry::GuardMessage { guard, .. } => self.notice(guard_words(*guard)),
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => self.ask(call_id, question),
             // However the question was answered, it is no longer open. The call's result line
             // shows how it ended.
             Entry::ApprovalDecided { .. } => self.question = None,
-            Entry::SessionResumed { .. } | Entry::ApprovalReviewed { .. } => {}
+            Entry::SessionResumed { .. }
+            | Entry::ApprovalReviewed { .. }
+            | Entry::RewindStarted { .. }
+            | Entry::Rewound { .. } => {}
         }
         let ends_a_call = matches!(
             line.entry,
@@ -540,6 +540,11 @@ impl State {
         if ends_a_call {
             self.meter = meter_rows(&self.lines).pop();
         }
+    }
+
+    /// Adds a line of Halter's own to the conversation.
+    fn notice(&mut self, text: String) {
+        self.items.push(Item::Notice { text });
     }
 
     /// Closes the prompt that ended at `ts` with its end and totals.
@@ -1514,7 +1519,6 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
         .collect()
 }
 
-/// What a clear of old results says.
 /// What a guard's notice says it did.
 fn guard_words(guard: Guard) -> String {
     match guard {
@@ -1522,6 +1526,22 @@ fn guard_words(guard: Guard) -> String {
     }
 }
 
+/// What a snapshot that could not be taken says: why, and what is missing without it.
+fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
+    let why = match failure {
+        CheckpointFailure::DiskFull => "the disk is full".to_owned(),
+        CheckpointFailure::LockBusy => "another session kept the store busy".to_owned(),
+        CheckpointFailure::TimedOut => "it took too long".to_owned(),
+        CheckpointFailure::Stopped => "it was stopped".to_owned(),
+        CheckpointFailure::GitFailed { problem } => crate::text_log::shown(problem),
+        CheckpointFailure::OverLimit { files, .. } => {
+            format!("the project has {files} files, which is over the limit")
+        }
+    };
+    format!("No checkpoint was taken: {why}.")
+}
+
+/// What a clear of old results says.
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
     format!("Cleared {results} old tool {noun} to make room.")
@@ -2708,6 +2728,42 @@ mod tests {
             state.items.last(),
             Some(Item::Notice { text }) if text == "Cleared 2 old tool results to make room."
         ));
+    }
+
+    #[test]
+    fn a_snapshot_that_failed_shows_as_a_notice_that_says_why() {
+        let cases = [
+            (serde_json::json!({"kind": "disk_full"}), "the disk is full"),
+            (
+                serde_json::json!({"kind": "lock_busy"}),
+                "another session kept the store busy",
+            ),
+            (serde_json::json!({"kind": "timed_out"}), "it took too long"),
+            (serde_json::json!({"kind": "stopped"}), "it was stopped"),
+            (
+                serde_json::json!({"kind": "git_failed", "problem": "bad\u{1b}[2J index"}),
+                "bad\\u{1b}[2J index",
+            ),
+            (
+                serde_json::json!({"kind": "over_limit", "files": 300_001, "bytes": 5}),
+                "the project has 300001 files, which is over the limit",
+            ),
+        ];
+        for (failure, why) in cases {
+            let mut state = working();
+            state.take_event(line(
+                3,
+                "00:02.000",
+                "checkpoint_failed",
+                serde_json::json!({"call_id": null, "failure": failure}),
+            ));
+            let expected = format!("No checkpoint was taken: {why}.");
+            assert!(
+                matches!(state.items.last(), Some(Item::Notice { text }) if *text == expected),
+                "got {:?}",
+                state.items.last()
+            );
+        }
     }
 
     #[test]
