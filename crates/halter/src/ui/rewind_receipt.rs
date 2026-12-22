@@ -222,9 +222,9 @@ fn repository_words(change: &RepositoryChange) -> Vec<String> {
     } = change;
     let mut said = Vec::new();
     if before.branch == now.branch && before.commit != now.commit {
+        let moved = now.branch.as_deref().unwrap_or("the checked-out commit");
         said.push(format!(
-            "{} moved from {} to {}",
-            branch_words(now),
+            "{moved} moved from {} to {}",
             commit_words(before),
             commit_words(now)
         ));
@@ -525,6 +525,12 @@ mod tests {
                 main.clone(),
                 false,
                 vec!["repository     main moved from no commit to 1111111"],
+            ),
+            (
+                place(None, Some('1')),
+                place(None, Some('2')),
+                false,
+                vec!["repository     the checked-out commit moved from 1111111 to 2222222"],
             ),
             (
                 main.clone(),

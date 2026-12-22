@@ -534,7 +534,7 @@ impl State {
         let last_line = path.iter().rfind(|line| {
             !matches!(
                 line.entry,
-                Entry::SessionResumed { .. } | Entry::Rewound { .. }
+                Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
             )
         })?;
         // Only the prompt's own last line is missing after a call that is not tried again.
@@ -585,11 +585,32 @@ impl State {
         })
     }
 
-    /// How long the prompt that was cut off had run, or 0 when none was.
-    pub(crate) fn cut_off_seconds(&self) -> u64 {
-        match (self.activity, self.prompt_started, self.lines.last()) {
-            (Activity::CutOff, Some(started), Some(last)) => seconds_between(started, last.ts),
-            _ => 0,
+    /// How many seconds the session's prompts ran, those of the branches it left too. A prompt
+    /// that was cut off ran up to its last line.
+    pub(crate) fn seconds_run(&self) -> u64 {
+        let mut seconds = 0;
+        let mut started: Option<Timestamp> = None;
+        let mut before: Option<&Line> = None;
+        for line in &self.lines {
+            if let (Some(before), Some(start)) = (before, started) {
+                started = start.checked_add(time_away(before, line)).ok();
+            }
+            if let Entry::PromptStarted { .. } = line.entry {
+                // The prompt before it was cut off, and a rewind left it that way.
+                if let (Some(before), Some(start)) = (before, started) {
+                    seconds += seconds_between(start, before.ts);
+                }
+                started = Some(line.ts);
+            }
+            if let (Entry::PromptEnded { .. }, Some(start)) = (&line.entry, started) {
+                seconds += seconds_between(start, line.ts);
+                started = None;
+            }
+            before = Some(line);
+        }
+        match (before, started) {
+            (Some(last), Some(start)) => seconds + seconds_between(start, last.ts),
+            _ => seconds,
         }
     }
 
@@ -635,6 +656,11 @@ impl State {
         self.cut_off = None;
         self.prompt_started = None;
         self.hosts_allowed.clear();
+        // The record holds these, so the ones on the path come back with it.
+        self.waiting.retain(|message| !message.recorded);
+        // Other text is about to stand where the user selected some.
+        self.selection = None;
+        self.dragging = false;
         self.follow_the_newest();
         // The process that runs now keeps its boundary, whichever branch names it.
         let boundary = self.boundary.take();
@@ -1814,11 +1840,11 @@ impl State {
             .any(|item| matches!(item, Item::Prompt { .. } | Item::Rewound { .. }))
     }
 
-    /// How many prompts the session has started.
+    /// How many prompts the session has started, those of the branches it left too.
     pub(crate) fn prompt_count(&self) -> usize {
-        self.items
+        self.lines
             .iter()
-            .filter(|item| matches!(item, Item::Prompt { .. }))
+            .filter(|line| matches!(line.entry, Entry::PromptStarted { .. }))
             .count()
     }
 }
@@ -1944,11 +1970,16 @@ fn failure_words(failure: &ModelFailure) -> String {
 }
 
 /// How much of the time between `before` and `line`, which follows it, was no time of the
-/// prompt they are in: all of it around the line a new process writes, since nothing ran before
-/// it came and the user then said when to go on.
+/// prompt they are in: all of it around the line a new process writes and the lines of a rewind,
+/// since nothing ran before they came and the user then said when to go on.
 fn time_away(before: &Line, line: &Line) -> SignedDuration {
-    let resumed = |line: &Line| matches!(line.entry, Entry::SessionResumed { .. });
-    if resumed(before) || resumed(line) {
+    let waits = |line: &Line| {
+        matches!(
+            line.entry,
+            Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+        )
+    };
+    if waits(before) || waits(line) {
         line.ts.duration_since(before.ts).max(SignedDuration::ZERO)
     } else {
         SignedDuration::ZERO
@@ -4102,6 +4133,7 @@ mod tests {
     #[test]
     fn a_rewind_shows_the_conversation_up_to_its_target_and_gives_the_prompt_back() {
         let mut state = before_the_rewind(&[]);
+        let seconds = state.seconds_run();
         state.scrolled_to = Some(2);
         state.focus = Focus::Out;
         state.screen_action = None;
@@ -4116,7 +4148,6 @@ mod tests {
         };
         assert_eq!(place, "before prompt 2");
         assert_eq!(*kind, RewindKind::FilesAndConversation);
-        assert_eq!(state.prompt_count(), 1);
         assert_eq!(written(&state), "also handle leap years");
         assert_eq!(state.scrolled_to, None);
         assert_eq!(state.activity, Activity::Idle);
@@ -4124,6 +4155,61 @@ mod tests {
         assert_eq!(state.meter_rows(), opened.meter_rows());
         assert_eq!(state.screen_action, None);
         assert_eq!(state.lines.len(), 20);
+        // The prompt that was taken back ran and was paid for all the same.
+        assert_eq!(state.prompt_count(), 2);
+        assert_eq!(state.seconds_run(), seconds);
+    }
+
+    #[test]
+    fn a_rewind_drops_what_the_branch_it_left_was_waiting_for_and_the_selection() {
+        let mut state = before_the_rewind(&[]);
+        let waits = |text: &str, recorded| Waiting {
+            text: text.to_owned(),
+            recorded,
+        };
+        state.waiting = vec![waits("use pytest", true), waits("and then", false)];
+        let spot = Spot { row: 9, column: 9 };
+        state.selection = Some(Selection {
+            anchor: spot,
+            head: spot,
+        });
+        state.dragging = true;
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(state.waiting, [waits("and then", false)]);
+        assert!(
+            !state
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Message { .. }))
+        );
+        assert_eq!(state.selection, None);
+        assert!(!state.dragging);
+    }
+
+    #[test]
+    fn a_rewind_of_the_files_leaves_a_cut_off_prompt_as_it_was() {
+        let mut lines = rewound_lines(20);
+        let running = 12;
+        lines.drain(running + 1..18);
+        for (seq, line) in (13..).zip(&mut lines[running + 1..]) {
+            line.seq = seq;
+            line.parent = Some(seq - 1);
+        }
+        let Some(Entry::Rewound { kind, .. }) = lines.last_mut().map(|line| &mut line.entry) else {
+            panic!("the last line is a rewind");
+        };
+        *kind = RewindKind::Files;
+        let mut state = State::new();
+
+        state.show_earlier(&lines);
+
+        let cut_off = state.cut_off.as_ref().expect("the bar is there");
+        assert_eq!(cut_off.last_line, lines[running].ts);
+        assert!(matches!(cut_off.doing, Some(Doing::Command(_))));
+        // 11 seconds of the first prompt, and 5 of this one up to its last line.
+        assert_eq!(state.seconds_run(), 16);
     }
 
     #[test]
@@ -4202,6 +4288,17 @@ mod tests {
         assert_eq!(cut_off.last_line, lines[running].ts);
         assert!(matches!(cut_off.doing, Some(Doing::Command(_))));
         assert_eq!(written(&state), "");
+        // 11 seconds of the first prompt, and 5 of this one up to its last line.
+        assert_eq!(state.seconds_run(), 16);
+        let mut ended = rewound_lines(18).remove(17);
+        ended.seq = 15;
+        ended.parent = Some(14);
+        ended.ts = "2027-01-12T10:00:00Z".parse().expect("a made-up time");
+        state.take_event(Event::Recorded(ended));
+        let Some(Item::End { seconds, .. }) = state.items.last() else {
+            panic!("the prompt ended: {:?}", state.items.last());
+        };
+        assert_eq!(*seconds, 5);
     }
 
     #[test]
@@ -4220,7 +4317,7 @@ mod tests {
 
         state.take_event(Event::Recorded(line));
 
-        assert_eq!(state.prompt_count(), 0);
+        assert!(matches!(state.items[..], [Item::Rewound { .. }]));
         assert!(state.has_conversation());
         assert!(!State::new().has_conversation());
     }
@@ -4618,7 +4715,10 @@ mod tests {
     #[test]
     fn a_cut_off_prompt_counts_in_the_sessions_totals_and_time() {
         let ended = opened_again(a_prompt_with_a_command());
-        assert_eq!(ended.cut_off_seconds(), 0);
+        let Some(Item::End { seconds, .. }) = ended.items.last() else {
+            panic!("the prompt ended");
+        };
+        assert_eq!(ended.seconds_run(), *seconds);
         assert_eq!(State::new().session_totals, None);
 
         let mut state = cut_after(6);
@@ -4626,10 +4726,10 @@ mod tests {
         let totals = state.session_totals.expect("the session used something");
         assert_eq!(totals.turns, 1);
         assert!(totals.usage.input_tokens > 0);
-        assert_eq!(state.cut_off_seconds(), 2);
+        assert_eq!(state.seconds_run(), 2);
         // The time no process had the session open is not the prompt's.
         state.take_event(session_resumed(6, "50:00.000", &serde_json::json!({})));
-        assert_eq!(state.cut_off_seconds(), 2);
+        assert_eq!(state.seconds_run(), 2);
     }
 
     #[test]
