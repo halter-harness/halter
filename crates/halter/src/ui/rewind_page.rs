@@ -8,7 +8,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::ui::gate_question::settled;
+use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
 use crate::ui::key_names::KeyNames;
 use crate::ui::rewind_menu::RewindMenu;
@@ -75,7 +75,10 @@ impl RewindPage {
     /// comes too early starts the wait again, so a key that is held down never counts.
     pub(crate) fn takes_key_at(&mut self, code: KeyCode, now: Timestamp) -> bool {
         match &mut self.preview {
-            Some(preview) if starts_a_rewind(code) && !settled(preview.shown_at, now) => {
+            Some(preview)
+                if starts_a_rewind(code)
+                    && !settled(preview.shown_at, SETTLE_AFTER_THE_SAME_KEY, now) =>
+            {
                 preview.shown_at = None;
                 false
             }

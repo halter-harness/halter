@@ -32,7 +32,7 @@ use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
-use crate::ui::gate_question::{Asking, GateQuestion, settled};
+use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::rewind_menu::RewindMenu;
@@ -1083,7 +1083,11 @@ impl State {
         if let Some(Page::Rewind(_)) = &self.page
             && !control
         {
-            return self.key_in_rewind(key.code);
+            // Some terminals send Option and an arrow as Alt and a letter.
+            if key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+                return self.key_in_rewind(key.code);
+            }
+            return None;
         }
         if self.page.is_some() && !self.key_in_page(key.code, control) {
             return None;
@@ -1314,7 +1318,9 @@ impl State {
             &self.cut_off,
             &mut self.after_rewind,
         ) {
-            if key.code == KeyCode::Enter && !settled(after.shown_at, now) {
+            if key.code == KeyCode::Enter
+                && !settled(after.shown_at, SETTLE_AFTER_THE_SAME_KEY, now)
+            {
                 // A key that is held down never settles.
                 after.shown_at = None;
                 return None;
@@ -4556,13 +4562,13 @@ mod tests {
             (_, Some(after)) => _ = after.shown_at.get_or_insert(at),
             _ => panic!("nothing waits"),
         };
-        for at in [0, 400, 800, 1200] {
+        for at in [0, 700, 1400] {
             seen(&mut state, after(at));
-            assert_eq!(state.take_key_at(enter(), after(at + 399)), None, "{at}");
+            assert_eq!(state.take_key_at(enter(), after(at + 699)), None, "{at}");
         }
-        seen(&mut state, after(2000));
+        seen(&mut state, after(2100));
         assert_eq!(
-            state.take_key_at(enter(), after(2500)),
+            state.take_key_at(enter(), after(3100)),
             Some(Action::Rewind(TO_PROMPT_2))
         );
 
@@ -4571,15 +4577,33 @@ mod tests {
         }
         let given_back = written(&state);
         assert_eq!(given_back, "also handle leap years");
-        assert_eq!(state.take_key_at(enter(), after(2600)), None);
-        for at in [3000, 3400, 3800] {
+        assert_eq!(state.take_key_at(enter(), after(3200)), None);
+        for at in [3300, 4000, 4700] {
             seen(&mut state, after(at));
-            assert_eq!(state.take_key_at(enter(), after(at + 399)), None, "{at}");
+            assert_eq!(state.take_key_at(enter(), after(at + 699)), None, "{at}");
         }
-        seen(&mut state, after(5000));
+        seen(&mut state, after(5400));
         assert_eq!(
-            state.take_key_at(enter(), after(5500)),
+            state.take_key_at(enter(), after(6400)),
             Some(Action::Send(given_back))
+        );
+    }
+
+    #[test]
+    fn a_letter_with_alt_never_starts_a_rewind() {
+        let mut state = choosing();
+        state.take_key(enter());
+        state.take_event(would(Receipt::default()));
+        for key in [KeyCode::Char('f'), KeyCode::Char('c'), KeyCode::Enter] {
+            let with_alt = KeyEvent::new(key, KeyModifiers::ALT);
+            assert_eq!(state.take_key(with_alt), None, "{key:?}");
+        }
+        assert_eq!(
+            state.take_key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT)),
+            Some(Action::Rewind(RewindTo {
+                kind: RewindKind::Conversation,
+                ..TO_PROMPT_2
+            }))
         );
     }
 

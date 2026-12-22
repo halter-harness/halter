@@ -4,7 +4,7 @@
 use halter_core::approval::Question;
 use jiff::Timestamp;
 
-use crate::ui::gate_question::settled;
+use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{display_width, plain};
 use crate::ui::key_names::KeyNames;
 use crate::ui::state::seconds_between;
@@ -55,7 +55,7 @@ impl CutOffPrompt {
     /// Whether a key pressed at `now` counts: once the bar has been on the screen a moment, so a
     /// second press of the key that opened the session can't carry the prompt on.
     pub(crate) fn takes_keys_at(&self, now: Timestamp) -> bool {
-        settled(self.shown_at, now)
+        settled(self.shown_at, SETTLE, now)
     }
 
     /// The bar's two lines at `now`: what was cut off, cut to `width` columns, and the keys.

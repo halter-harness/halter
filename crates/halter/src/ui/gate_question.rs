@@ -18,6 +18,10 @@ use crate::text_log::shown;
 /// word as the question arrives must not approve it.
 pub(crate) const SETTLE: SignedDuration = SignedDuration::from_millis(500);
 
+/// How long Return waits where the key that led there was Return too. A keyboard may take two
+/// thirds of a second to start repeating a key that is held down, and that repeat must not count.
+pub(crate) const SETTLE_AFTER_THE_SAME_KEY: SignedDuration = SignedDuration::from_secs(1);
+
 /// The first line, which says what Halter stopped in words that carry the meaning in a theme
 /// without colour.
 pub(crate) const STOPPED: &str = "Halter stopped this command before it ran:";
@@ -159,14 +163,14 @@ impl GateQuestion {
     /// Whether a key pressed at `now` answers: not before the question has been drawn, nor
     /// in the moment after.
     pub(crate) fn takes_keys_at(&self, now: Timestamp) -> bool {
-        settled(self.shown_at, now)
+        settled(self.shown_at, SETTLE, now)
     }
 }
 
-/// Whether something first drawn at `shown_at` has been on the screen a moment at `now`.
-pub(crate) fn settled(shown_at: Option<Timestamp>, now: Timestamp) -> bool {
+/// Whether something first drawn at `shown_at` has been on the screen for `wait` at `now`.
+pub(crate) fn settled(shown_at: Option<Timestamp>, wait: SignedDuration, now: Timestamp) -> bool {
     shown_at
-        .and_then(|shown| shown.checked_add(SETTLE).ok())
+        .and_then(|shown| shown.checked_add(wait).ok())
         .is_some_and(|from| now >= from)
 }
 

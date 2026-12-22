@@ -1207,8 +1207,8 @@ fn a_prompt_is_rewound_with_its_file_from_the_screen() {
     halter
         .written
         .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
-    // The page takes the key once the preview has been in sight half a second with no early press.
-    halter.press_every(550, "\r", || scratch.record().contains("rewind_started"));
+    // The page takes the key once the preview has been in sight a second with no early press.
+    halter.press_every(1050, "\r", || scratch.record().contains("rewind_started"));
     halter.written.wait_until("the rewind's end", || {
         scratch.record().contains("\"rewound\"")
     });
