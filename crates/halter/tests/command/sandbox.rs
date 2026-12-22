@@ -560,11 +560,15 @@ fn a_questioned_script_with_a_credential_in_its_name_is_refused_without_the_valu
 
 #[test]
 fn a_resume_warns_of_a_credential_it_cannot_look_for() {
-    let server = ModelServer::start(vec![text("Done."), text("Done."), text("Done.")]);
+    let server = ModelServer::start((0..4).map(|_| text("Done.")).collect());
     let scratch = scratch_with_key(&server.base_url);
     run_granted(&scratch, &[]);
 
-    for (value, warned) in [(None, true), (Some(TOKEN), false)] {
+    for (value, warned) in [
+        (None, true),
+        (Some("7 bytes"), true),
+        (Some("8 bytes."), false),
+    ] {
         let mut resume = scratch.resume(&["again"]);
         resume.envs(value.map(|value| ("CI_TOKEN", value)));
         let resumed = output(resume);
