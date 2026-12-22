@@ -7,7 +7,7 @@ use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use halter_core::sandbox::startup_check::StartupCheckError;
 use halter_core::tool::shell::Ending;
 
-use crate::support::{SECRET, Scratch, check, exit_code, run, without_and_with};
+use crate::support::{SECRET, Scratch, check, exit_code, run, swap_for_a_link, without_and_with};
 
 #[tokio::test]
 async fn output_and_exit_code_come_back() {
@@ -88,18 +88,13 @@ async fn a_writable_folder_cannot_become_a_link_to_another_folder() {
     let scratch = Scratch::new();
     fs::create_dir(scratch.path("cache")).unwrap();
     let mut rules = scratch.rules();
-    rules.writable = vec![scratch.path("cache"), scratch.path("missing")];
+    rules.writable = vec![scratch.path("cache")];
     let mut shell = scratch.sandboxed_with(&rules);
     // The next session follows links to find its writable folders.
-    for name in ["temp", "cache", "missing"] {
+    for name in ["temp", "cache"] {
         let folder = scratch.path(name);
-        let command = format!(
-            "mv '{folder}' aside; ln -s '{outside}' '{folder}'; \
-             ln -s '{outside}' made; mv made '{folder}'",
-            folder = folder.display(),
-            outside = scratch.path("outside").display(),
-        );
-        let run = run(&mut shell, &command).await;
+        let run = run(&mut shell, &swap_for_a_link(&scratch, name)).await;
+        assert!(run.output.contains("swap ended"), "{}", run.output);
         assert!(!folder.is_symlink(), "{name}: {}", run.output);
     }
 }

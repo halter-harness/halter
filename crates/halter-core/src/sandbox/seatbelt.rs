@@ -343,7 +343,8 @@ impl Profile {
     }
 
     /// No link can take the place of a writable folder. The next session follows links to find
-    /// its writable folders, so its commands could then write whatever the link points at.
+    /// its writable folders, so its commands could then write whatever the link points at. A
+    /// link in place of a folder on the way there is refused when that session starts.
     fn keep_links_out(&mut self, rules: &FileRules) {
         for folder in rules.all_writable() {
             for name in names_of(folder) {

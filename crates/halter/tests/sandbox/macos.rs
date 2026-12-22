@@ -16,7 +16,8 @@ use tokio::task::JoinHandle;
 use halter_core::sandbox::startup_check::LoopbackPorts;
 
 use crate::support::{
-    Scratch, check_with_loopback, clock, exit_code, run, run_letting_time_pass, without_and_with,
+    Scratch, check_with_loopback, clock, exit_code, run, run_letting_time_pass, swap_for_a_link,
+    without_and_with,
 };
 
 /// What the local test server sends back.
@@ -327,6 +328,20 @@ async fn the_git_folder_cannot_be_swapped_for_another() {
         run.output
     );
     assert!(scratch.path("work/evil/hooks/pre-commit").exists());
+}
+
+#[tokio::test]
+async fn a_writable_folder_that_is_missing_cannot_be_made_as_a_link() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("missing")];
+    let run = run(
+        &mut scratch.sandboxed_with(&rules),
+        &swap_for_a_link(&scratch, "missing"),
+    )
+    .await;
+    assert!(run.output.contains("swap ended"), "{}", run.output);
+    assert!(!scratch.path("missing").is_symlink(), "{}", run.output);
 }
 
 #[tokio::test]

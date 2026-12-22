@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::policy::{Policy, PolicyRule};
+use crate::sandbox::changeable_link::changeable_link;
 use crate::sandbox::hidden_paths::built_in_hidden;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
@@ -114,6 +115,19 @@ pub enum FileRulesError {
         /// The link.
         path: PathBuf,
     },
+    /// A writable folder of the policy is reached through a link that lies where commands can
+    /// write. One could swap the link, and the next session's commands could then write
+    /// whatever the new link points at.
+    #[error(
+        "the writable folder {path} goes through the link {link}, which a command can change; \
+         name the folder it leads to in the policy instead"
+    )]
+    LinkInWritablePath {
+        /// The folder, as the policy names it.
+        path: PathBuf,
+        /// The link.
+        link: PathBuf,
+    },
 }
 
 /// The paths a session's sandbox treats differently from the rest of the machine, which a
@@ -155,8 +169,9 @@ impl FileRules {
     /// the policy's writable folders inside it stay read-only. The cache stays writable.
     ///
     /// Fails when Halter's home folder, the sessions folder or the profile lies inside a
-    /// writable folder, since a command could then write a record line or a policy, and when a
-    /// protected path goes through a link.
+    /// writable folder, since a command could then write a record line or a policy, when a
+    /// protected path goes through a link, and when a writable folder of the policy goes through
+    /// a link that a command can change.
     pub fn for_session(
         given: &SessionPaths,
         policy: &PolicyPaths,
@@ -164,6 +179,7 @@ impl FileRules {
     ) -> Result<FileRules, FileRulesError> {
         let paths = &resolved_paths(given);
         let mut extras: Vec<PathBuf> = policy.writable.iter().map(|path| resolved(path)).collect();
+        check_no_links_to_writable(policy, paths, &extras)?;
         let protected = match workspace_access {
             WorkspaceAccess::Writable => protected_paths(&paths.workspace, &policy.frozen),
             WorkspaceAccess::ReadOnly => {
@@ -284,6 +300,31 @@ impl FileRules {
         }
         folders
     }
+}
+
+/// Fails when a writable folder of the policy goes through a link in a folder that commands can
+/// write in some session: the workspace, also while it is read-only, the cache, the temporary
+/// folder and the policy's `extras`.
+fn check_no_links_to_writable(
+    policy: &PolicyPaths,
+    paths: &SessionPaths,
+    extras: &[PathBuf],
+) -> Result<(), FileRulesError> {
+    let mut writable = vec![
+        paths.workspace.clone(),
+        paths.cache.clone(),
+        paths.temp.clone(),
+    ];
+    writable.extend_from_slice(extras);
+    for path in &policy.writable {
+        if let Some(link) = changeable_link(path, &writable) {
+            return Err(FileRulesError::LinkInWritablePath {
+                path: path.clone(),
+                link,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// `given` with every path resolved.
@@ -454,6 +495,48 @@ mod tests {
                 .hidden
                 .contains(&PathBuf::from("/no-such-data/sessions"))
         );
+    }
+
+    #[test]
+    fn a_writable_folder_through_a_link_a_command_made_is_refused() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-writable-link-{}", std::process::id()));
+        std::fs::create_dir_all(scratch.join("work")).unwrap();
+        std::fs::create_dir_all(scratch.join("extra")).unwrap();
+        std::fs::create_dir_all(scratch.join("private/out")).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        let extra = scratch.join("extra");
+        for link in ["work/build", "extra/build"] {
+            std::os::unix::fs::symlink(scratch.join("private"), scratch.join(link)).unwrap();
+        }
+        let paths = SessionPaths {
+            workspace: scratch.join("work"),
+            ..session_paths()
+        };
+        let refused = |named: &str, access| {
+            let policy = PolicyPaths {
+                writable: vec![extra.clone(), scratch.join(named)],
+                ..PolicyPaths::default()
+            };
+            FileRules::for_session(&paths, &policy, access)
+        };
+
+        let results = [
+            refused("work/build/out", WorkspaceAccess::Writable),
+            refused("work/build/out", WorkspaceAccess::ReadOnly),
+            refused("extra/build/out", WorkspaceAccess::Writable),
+        ];
+        let without_a_link = refused("private/out", WorkspaceAccess::Writable);
+
+        std::fs::remove_dir_all(&scratch).unwrap();
+        let links = ["work/build", "work/build", "extra/build"].map(|link| scratch.join(link));
+        for (result, expected) in results.into_iter().zip(links) {
+            match result {
+                Err(FileRulesError::LinkInWritablePath { link, .. }) => assert_eq!(link, expected),
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+        assert!(without_a_link.is_ok(), "{without_a_link:?}");
     }
 
     #[test]
