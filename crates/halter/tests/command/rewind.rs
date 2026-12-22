@@ -107,7 +107,16 @@ fn has(files: &BTreeMap<String, String>, path: &str) -> Option<String> {
     files.get(path).cloned()
 }
 
-fn rewind_goes_back_and_is_undone(flags: &[&str]) {
+/// What a receipt says after the files of commands that ran with no sandbox. Those that ran in one
+/// and reached no host have no row.
+const NO_SANDBOX: &str =
+    "outside      commands ran with no sandbox, so what they reached is not known\n";
+
+fn assert_receipt(said: &str, files: &str, outside: &str) {
+    assert_eq!(said, format!("{files}{outside}"));
+}
+
+fn rewind_goes_back_and_is_undone(flags: &[&str], outside: &str) {
     let server = ModelServer::start(two_prompts());
     let scratch = worked(&server, flags);
     let worked = files(&scratch);
@@ -115,15 +124,16 @@ fn rewind_goes_back_and_is_undone(flags: &[&str]) {
 
     let said = rewound(&scratch, &["--to", &target]);
 
-    assert_eq!(
-        said,
+    assert_receipt(
+        &said,
         "rewound to before prompt 2 · files and conversation\n\
          restored     3 files\n\
          \x20            kept.txt          contents put back\n\
          \x20            out/deep/new.txt  removed, created since\n\
          \x20            src/dates.py      brought back\n\
          left alone   1 file changed outside Halter\n\
-         \x20            shared.txt\n"
+         \x20            shared.txt\n",
+        outside,
     );
     let back = files(&scratch);
     assert_eq!(has(&back, "kept.txt").as_deref(), Some("one\n"));
@@ -146,18 +156,20 @@ fn rewind_goes_back_and_is_undone(flags: &[&str]) {
         listed.contains("undoes the rewind of files and conversation"),
         "{listed}"
     );
-    rewound(&scratch, &["--to", &left]);
+    let said = rewound(&scratch, &["--to", &left]);
     assert_eq!(files(&scratch), worked);
+    // No call ran after that line, so there is nothing to say of any.
+    assert!(!said.contains("outside "), "{said}");
 }
 
 #[test]
 fn a_rewind_goes_back_and_can_be_undone_in_the_sandbox() {
-    rewind_goes_back_and_is_undone(&[]);
+    rewind_goes_back_and_is_undone(&[], "");
 }
 
 #[test]
 fn a_rewind_goes_back_and_can_be_undone_with_no_sandbox() {
-    rewind_goes_back_and_is_undone(&["--sandbox", "outside"]);
+    rewind_goes_back_and_is_undone(&["--sandbox", "outside"], NO_SANDBOX);
 }
 
 #[test]
@@ -177,6 +189,8 @@ fn the_next_prompt_follows_the_line_the_session_went_back_to() {
     assert!(last.contains("Wrote both."), "{last}");
     assert!(last.contains("Another way."), "{last}");
     assert!(!last.contains("Second prompt."), "{last}");
+    let told = "they could not be put back: \\\"shared.txt\\\"";
+    assert!(last.contains(told), "{last}");
     let numbers: Vec<u32> = prompts(&scratch.lines());
     assert_eq!(numbers, [1, 2, 3]);
 }
@@ -201,15 +215,16 @@ fn a_preview_says_what_would_be_done_and_changes_nothing() {
         &["--to", &before_prompt(&scratch, 2), "--preview"],
     );
 
-    assert_eq!(
-        said,
+    assert_receipt(
+        &said,
         "rewind to before prompt 2 · files and conversation\n\
          restore      3 files\n\
          \x20            kept.txt          contents will be put back\n\
          \x20            out/deep/new.txt  created since, will be removed\n\
          \x20            src/dates.py      deleted since, comes back\n\
          leave alone  1 file changed outside Halter\n\
-         \x20            shared.txt\n"
+         \x20            shared.txt\n",
+        "",
     );
     assert_eq!(files(&scratch), before);
     assert_eq!(scratch.record(), record);
@@ -223,8 +238,22 @@ fn a_rewind_takes_back_the_files_or_the_conversation_alone() {
     let target = before_prompt(&scratch, 2);
 
     let said = rewound(&scratch, &["--to", &target, "--conversation"]);
-    assert_eq!(said, "rewound to before prompt 2 · conversation only\n");
+    assert_receipt(
+        &said,
+        "rewound to before prompt 2 · conversation only\n",
+        NO_SANDBOX,
+    );
     assert_eq!(files(&scratch), worked);
+    assert_eq!(
+        last_message(&scratch),
+        "The user took this session back to this point. The conversation that came after it is \
+         gone, but the files were not put back.\n\n\
+         Halter changed these files after this point, and they still hold those changes: \
+         \"kept.txt\", \"out/deep/new.txt\", \"shared.txt\", \"src/dates.py\"\n\n\
+         1 command ran after this point with no sandbox, so what was done outside the workspace \
+         isn't known.\n\n\
+         Look at a file again before you rely on what this conversation says about it."
+    );
     let last = scratch.lines().pop().expect("the record has lines");
     assert_eq!(last.parent.map(|line| line.to_string()), Some(target));
 
@@ -236,6 +265,46 @@ fn a_rewind_takes_back_the_files_or_the_conversation_alone() {
     assert_eq!(has(&back, "src/dates.py").as_deref(), Some(DATES));
     let last = scratch.lines().pop().expect("the record has lines");
     assert_eq!(last.parent, last.seq.checked_sub(1));
+    let message = last_message(&scratch);
+    assert!(
+        message.contains("These files were put back: \"kept.txt\", "),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_model_is_told_what_no_checkpoint_holds_when_only_the_conversation_goes_back() {
+    let server = ModelServer::start(two_prompts());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let workspace = scratch.workspace();
+    fs::write(workspace.join(".gitignore"), "build/\n").expect("the file is written");
+    fs::create_dir(workspace.join("build")).expect("the folder is made");
+    fs::write(workspace.join("build/out"), "").expect("the file is written");
+    run(&scratch, &[]);
+    resume(&scratch, &["Second prompt."]);
+
+    let target = before_prompt(&scratch, 2);
+    rewound(&scratch, &["--to", &target, "--conversation"]);
+
+    let message = last_message(&scratch);
+    assert!(
+        message.contains("No checkpoint holds these, so they may have changed: \"build\"\n"),
+        "{message}"
+    );
+}
+
+/// What the model is told after the last rewind.
+fn last_message(scratch: &Scratch) -> String {
+    let message = scratch
+        .lines()
+        .into_iter()
+        .rev()
+        .find_map(|line| match line.entry {
+            Entry::Rewound { message, .. } => Some(message),
+            _ => None,
+        });
+    let message = message.expect("the session was rewound");
+    message.expect("there is something to tell")
 }
 
 #[test]
@@ -315,10 +384,16 @@ fn without_checkpoints_only_the_conversation_goes_back() {
     );
     let said = rewound(&scratch, &["--to", &target]);
 
-    assert_eq!(
-        said,
+    assert_receipt(
+        &said,
         "rewound to before prompt 2 · files and conversation\n\
-         files        no file was touched: the session takes no checkpoints\n"
+         files        no file was touched: the session takes no checkpoints\n",
+        NO_SANDBOX,
+    );
+    let message = last_message(&scratch);
+    assert!(
+        message.contains("1 call ran after this point without a checkpoint, so"),
+        "{message}"
     );
     assert_eq!(files(&scratch), worked);
     let kinds: Vec<RewindKind> = scratch
@@ -375,6 +450,8 @@ fn a_cut_off_rewind_that_cannot_be_finished_says_so_and_can_be_undone() {
     assert_eq!(receipt.files_unfinished, Some(FilesUntouched::SnapshotGone));
     assert_eq!(receipt.files_untouched, None);
     assert!(workspace_after.is_some());
+    let message = last_message(&scratch);
+    assert!(message.contains("could not finish"), "{message}");
 }
 
 #[test]

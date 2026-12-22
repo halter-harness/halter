@@ -1,6 +1,7 @@
 //! Takes a session back to an earlier line: what a client asks for, what the files get, and the
 //! receipt that says what was done.
 
+pub(crate) mod message;
 mod restoring;
 
 use std::path::Path;
@@ -11,11 +12,14 @@ use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::event::Line;
+use crate::outside_actions::{OutsideReach, outside_reach};
 use crate::receipt::{
-    FilesUntouched, LeftAlonePath, LeftAloneReason, Receipt, RestoredPath, RewindKind,
+    FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, Receipt, RestoredPath, RewindKind,
 };
 use crate::rewind_plan::other_calls::calls_of_other_sessions;
-use crate::rewind_plan::{RewindPlan, RewindRequest, plan_rewind};
+use crate::rewind_plan::{
+    ChangedBySession, RewindPlan, RewindRequest, changed_by_session, plan_rewind,
+};
 use crate::rewind_targets::rewind_targets;
 use crate::workspace_path::WorkspacePath;
 
@@ -162,6 +166,76 @@ impl RewoundSession<'_> {
         let jobs = jobs.clone();
         Ok(Box::new(PlannedFiles { plan, jobs }))
     }
+
+    /// Finishes the receipt of the rewind `to`, which so far tells only of files, and writes what
+    /// the model is told, if there is anything it has to know.
+    pub(crate) async fn conclude(
+        self,
+        to: RewindTo,
+        receipt: Receipt,
+        clock: &impl Clock,
+    ) -> (Receipt, Option<String>) {
+        let reach = outside_reach(self.lines, to.target, self.workspace);
+        let (calls, commands) = (reach.calls, reach.commands);
+        let receipt = with_outside(receipt, reach);
+        if let Some(reason) = &receipt.files_unfinished {
+            let message = message::after_unfinished_files(reason, &receipt, commands);
+            return (receipt, message);
+        }
+        let message = match (to.kind, &receipt.files_untouched) {
+            (RewindKind::Files, _) => message::after_files(&receipt),
+            (RewindKind::FilesAndConversation, None) => {
+                message::after_files_and_conversation(&receipt, commands)
+            }
+            (RewindKind::FilesAndConversation, Some(_)) | (RewindKind::Conversation, _) => {
+                let mut changed = self.changed_since(to.target, calls, clock).await;
+                changed.not_tracked = by_calls(calls, changed.not_tracked);
+                let folders = &receipt.not_tracked.outside_folders;
+                changed.not_tracked.outside_folders.clone_from(folders);
+                message::after_conversation(&changed, &receipt, commands)
+            }
+        };
+        (receipt, message)
+    }
+
+    /// The receipt of the rewind `to`, which does `files`, as if every path goes as planned.
+    pub(crate) fn preview(self, to: RewindTo, files: FilesPart) -> Receipt {
+        let reach = outside_reach(self.lines, to.target, self.workspace);
+        with_outside(planned_receipt(files), reach)
+    }
+
+    /// What the session changed after the line `target`. When its snapshots can't tell, each of
+    /// its `calls` since counts as one without a checkpoint.
+    async fn changed_since(self, target: u64, calls: u32, clock: &impl Clock) -> ChangedBySession {
+        let unknown = ChangedBySession {
+            calls_without_checkpoint: calls,
+            ..ChangedBySession::default()
+        };
+        match self.jobs {
+            None => unknown,
+            Some(jobs) => changed_by_session(self.lines, target, jobs, clock)
+                .await
+                .unwrap_or(unknown),
+        }
+    }
+}
+
+/// The receipt with what commands did outside the workspace.
+fn with_outside(mut receipt: Receipt, reach: OutsideReach) -> Receipt {
+    receipt.not_tracked = by_calls(reach.calls, receipt.not_tracked);
+    receipt.not_tracked.outside_folders = reach.folders;
+    receipt.outside = reach.actions;
+    receipt.network_known = reach.network_known;
+    receipt
+}
+
+/// What no snapshot covers, as far as the `calls` since the target may have changed it. With
+/// none it is not Halter's doing, so nothing is named.
+fn by_calls(calls: u32, not_tracked: NotTracked) -> NotTracked {
+    match calls {
+        0 => NotTracked::default(),
+        _ => not_tracked,
+    }
 }
 
 /// Checks that `to` names a line that the session with these `lines` can go back to.
@@ -173,8 +247,8 @@ pub(crate) fn check_target(lines: &[Line], to: RewindTo) -> Result<(), RewindRef
         .ok_or(RewindRefused::NotATarget(to.target))
 }
 
-/// The receipt of a rewind that does `files`, as if every path goes as planned.
-pub(crate) fn planned_receipt(files: FilesPart) -> Receipt {
+/// What a receipt tells of `files` before a rewind does them.
+fn planned_receipt(files: FilesPart) -> Receipt {
     match files {
         FilesPart::NotAsked => Receipt::default(),
         FilesPart::Untouched(reason) => untouched_receipt(reason),
