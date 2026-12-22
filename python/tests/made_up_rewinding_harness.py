@@ -37,7 +37,9 @@ STEP = re.compile(
 
 
 def keep_copy(kept: Path) -> None:
-    shutil.copytree(".", kept, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    # Nobody may read the last one once the session has changed it.
+    left_out = shutil.ignore_patterns(".git", "unreadable.txt")
+    shutil.copytree(".", kept, symlinks=True, ignore=left_out)
 
 
 def put_back(kept: Path, name: str) -> None:
