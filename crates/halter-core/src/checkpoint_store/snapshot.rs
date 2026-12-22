@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::Stdio;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
@@ -26,6 +26,10 @@ const NAMED_LEFT_OUT: usize = 10_000;
 /// The store's file with the permission bits of what it holds.
 const MODES_FILE: &str = "modes.json";
 
+/// How long an unchanged workspace gives the same snapshot. Sessions are dropped by the age of
+/// their newest one, after days.
+const REUSED_FOR: SignedDuration = SignedDuration::from_hours(24);
+
 /// How far a long snapshot is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotProgress {
@@ -36,7 +40,8 @@ pub struct SnapshotProgress {
 }
 
 /// Takes a snapshot for the session `session` and returns its id, a commit in the store. The
-/// session's last snapshot is returned again when nothing changed since.
+/// session's last snapshot is returned again when nothing changed since and it is under a day
+/// old, so the age of a session's newest snapshot tells when the session last took one.
 ///
 /// The caller holds the store's lock. When the store holds nothing yet, or many files are new or
 /// changed, `progress` hears how far the snapshot is, the first time before any file is stored.
@@ -59,6 +64,7 @@ pub fn take_snapshot(
     if let Some(last) = &last
         && last.tree == tree
         && last.message == message
+        && now.duration_since(last.taken) < REUSED_FOR
     {
         return Ok(last.id.clone());
     }
@@ -194,10 +200,11 @@ fn session_reference(session: &str) -> Result<String, CheckpointFailure> {
 }
 
 /// A session's newest snapshot.
-struct LastSnapshot {
+pub(crate) struct LastSnapshot {
     id: String,
     tree: String,
     message: String,
+    pub(crate) taken: Timestamp,
 }
 
 /// The snapshot that `reference` names, or none when the session has none yet.
@@ -224,15 +231,23 @@ fn last_snapshot(
         }),
     )?;
     let commit = String::from_utf8_lossy(&commit);
-    let parts = commit
-        .strip_prefix("tree ")
-        .and_then(|rest| Some((rest.split_once('\n')?.0, rest.split_once("\n\n")?.1)));
-    let (tree, message) = parts.ok_or_else(|| failure(&format!("{job} failed: it is damaged")))?;
-    Ok(Some(LastSnapshot {
-        tree: tree.to_owned(),
+    let last = read_commit(id, &commit);
+    let last = last.ok_or_else(|| failure(&format!("{job} failed: it is damaged")))?;
+    Ok(Some(last))
+}
+
+/// Reads the text of the commit `id`, as [`write_commit`] had git write it.
+pub(crate) fn read_commit(id: String, commit: &str) -> Option<LastSnapshot> {
+    let (header, message) = commit.split_once("\n\n")?;
+    let field = |name: &str| header.lines().find_map(|line| line.strip_prefix(name));
+    // The time comes before the zone: `Halter <> 1700000000 +0000`.
+    let seconds = field("committer ")?.rsplit(' ').nth(1)?.parse().ok()?;
+    Some(LastSnapshot {
+        tree: field("tree ")?.to_owned(),
         message: message.to_owned(),
+        taken: Timestamp::from_second(seconds).ok()?,
         id,
-    }))
+    })
 }
 
 /// Writes the commit of a snapshot and returns its id.
