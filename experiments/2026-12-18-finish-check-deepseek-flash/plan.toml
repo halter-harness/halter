@@ -19,7 +19,9 @@ the share of those the check aims at.
 
 The check costs each candidate session at least one more model call, and more when the model finds
 something to fix. The run against itself made 44 calls a session on average, mostly read from the
-cache, so the run cap stays at $45 of peak prices, the same as the effort screen. The notes give
+cache, and cost $39.62 at peak prices. The cap of 150 calls ended 6 of its sessions, which cost
+$2.18, and running such sessions on to 400 calls may add up to $8, so the run cap is $55 of peak
+prices. The notes give
 each arm's cost per solve and, from halter-failure-mix, what the model did after the message:
 ended at once, read more, or changed files.
 
@@ -30,7 +32,7 @@ change = "The profile turns the finish check on, where the baseline has no guard
 claim = "score"
 tries_per_task = 3
 sandbox = "docker"
-cost_cap_usd = 45.0
+cost_cap_usd = 55.0
 trial_cost_cap_usd = 3.0
 
 [baseline]
