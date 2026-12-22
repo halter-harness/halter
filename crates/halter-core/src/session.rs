@@ -21,7 +21,8 @@ use crate::call_gate::{
     CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER,
     REFUSED_SCRIPTS_UNREAD, REFUSED_WITH_NOBODY_TO_ASK, findings_text, refusal, scripts_changed,
 };
-use crate::checkpoints::Checkpoints;
+use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoints::CheckpointFailure;
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
@@ -52,6 +53,7 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
 use crate::session_boundary::session_boundary;
+use crate::session_checkpoints::{CheckpointSetup, CheckpointStore, SessionCheckpoints};
 use crate::sha256::sha256_hex;
 use crate::tool::edit::EditInput;
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
@@ -61,6 +63,10 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::totals::{cost_usd, prompt_and_session_totals};
 use crate::when_asked::WhenAsked;
+
+/// How long the snapshot after a call may take when the prompt's time is over or nearly so. A
+/// command that ran out of time is one a user may well want undone.
+const SNAPSHOT_GRACE: Duration = Duration::from_secs(10);
 
 /// How many events wait for a slow client before the loop waits for it.
 const EVENT_BUFFER: usize = 64;
@@ -109,9 +115,8 @@ pub struct SessionSetup<C> {
     pub os_sandbox: Option<SessionSandbox>,
     /// The credential files found in the workspace, which line 0 lists.
     pub credential_files: CredentialFiles,
-    /// Whether this process takes checkpoints of the workspace, for line 0, or none when the
-    /// record is not to say.
-    pub checkpoints: Option<Checkpoints>,
+    /// Whether this process takes checkpoints of the workspace, which line 0 records.
+    pub checkpoints: CheckpointSetup,
 }
 
 /// What a session tells its client.
@@ -146,6 +151,9 @@ pub enum Event {
         /// How many bytes of output were dropped just before this piece.
         bytes_skipped: u64,
     },
+    /// How far a snapshot with many files to store is, such as a project's first one. A call
+    /// waits for it. When the client falls behind, some of these are dropped.
+    CheckpointProgress(SnapshotProgress),
 }
 
 /// What a client may ask of a session.
@@ -373,7 +381,7 @@ pub fn start<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<SessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
     let (parts, first_line) = create(setup, Mode::Headless, model, reviewer)?;
@@ -406,7 +414,7 @@ pub fn open<C, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<OpenSessionHandle, SessionError>
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
     let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer)?;
@@ -450,7 +458,7 @@ fn create<C: Clock, M>(
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
-    manifest.checkpoints = setup.checkpoints;
+    manifest.checkpoints = Some(setup.checkpoints.recorded());
     let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
     let gate = CallGate {
         sandbox: setup.sandbox,
@@ -491,6 +499,7 @@ fn create<C: Clock, M>(
         finish_check,
         asks_about_hosts: mode == Mode::Interactive,
         started: first_line.ts,
+        checkpoint_store: setup.checkpoints.into_store(),
     };
     Ok((parts, first_line))
 }
@@ -599,6 +608,8 @@ pub(crate) struct Parts<C, M> {
     pub(crate) asks_about_hosts: bool,
     /// When line 0 was written.
     pub(crate) started: Timestamp,
+    /// The store that snapshots of the workspace go to, or none when none are taken.
+    pub(crate) checkpoint_store: Option<CheckpointStore>,
 }
 
 /// A session's reviewer and what it is told a command can reach: the sandbox's hosts, or none
@@ -612,7 +623,7 @@ pub(crate) struct Review<M> {
 /// Starts a one-prompt session's task, which runs `body` on the session, and returns its handle.
 pub(crate) fn spawn<C, M, F, Fut>(parts: Parts<C, M>, body: F) -> SessionHandle
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<EndReason, SessionError>> + Send + 'static,
@@ -628,7 +639,7 @@ where
 /// Starts the task of a session that stays open, which runs `body` on it, and returns its handle.
 pub(crate) fn spawn_open<C, M, F, Fut>(parts: Parts<C, M>, body: F) -> OpenSessionHandle
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), SessionError>> + Send + 'static,
@@ -648,7 +659,7 @@ fn spawn_task<C, M, F, Fut, T>(
     body: F,
 ) -> (Receiver<Event>, Sender<Command>, JoinHandle<T>)
 where
-    C: Clock + 'static,
+    C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = T> + Send + 'static,
@@ -658,7 +669,14 @@ where
     let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let outputs = OutputFolder::new(parts.record.folder(), OutputLimits::DEFAULT);
     let last_prompt = last_prompt_number(&parts.lines);
+    let checkpoints = SessionCheckpoints::start(
+        parts.checkpoint_store,
+        parts.id.clone(),
+        &parts.clock,
+        events.clone(),
+    );
     let mut session = Session {
+        checkpoints,
         log: Log {
             record: parts.record,
             lines: parts.lines,
@@ -753,6 +771,7 @@ pub(crate) struct Session<C, M> {
     /// The credentials granted to the session, which a call gets when it lists them, and
     /// whose values are masked in every result.
     grants: Grants,
+    checkpoints: SessionCheckpoints,
     log: Log,
     id: String,
     shell: Shell,
@@ -1006,8 +1025,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         after_sha256,
                     }) = self.close_in_doubt(*in_doubt).await?
                 {
-                    self.apply_planned(call_id, &edit, before_sha256, after_sha256)
-                        .await?;
+                    // Its first snapshot is from before the harness stopped, so one taken now
+                    // would count everything since as the edit's.
+                    let made = self
+                        .apply_planned(&call_id, &edit, before_sha256, after_sha256)
+                        .await;
+                    self.write(edit_finished(call_id, made, None)).await?;
                 }
                 match self.run_calls(not_started).await? {
                     Some(end) => self.end_prompt(end).await,
@@ -1347,55 +1370,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         call: Call,
         asked: Asked,
     ) -> Result<Option<EndReason>, SessionError> {
-        let mut asked = asked;
-        let allowed = loop {
-            match asked {
-                Asked::Nothing => break None,
-                Asked::Allowed { script_files } => break Some(script_files),
-                Asked::Refused {
-                    findings,
-                    decided_by,
-                } => return self.write_refusal(call.id, &findings, decided_by).await,
-                Asked::Open {
-                    findings,
-                    script_files,
-                    asked_at,
-                    reviewed,
-                } => {
-                    let input = match &call.checked {
-                        Checked::Shell { input, .. } => input.clone(),
-                        Checked::Edit { .. } | Checked::Rejected(_) => {
-                            return Err(SessionError::WaitingForDecision {
-                                call_id: call.id,
-                                finding: findings_text(&findings),
-                            });
-                        }
-                    };
-                    let from = self.clock.now();
-                    let decided = if self.gate.when_asked == WhenAsked::Ask {
-                        self.wait_for_person(&call.id).await?
-                    } else {
-                        self.reviewed_or_fallback(
-                            &call.id,
-                            &input,
-                            &findings,
-                            &script_files,
-                            reviewed,
-                        )
-                        .await?
-                    };
-                    self.leave_out_of_prompt_time(self.since(from));
-                    asked = Asked::AnsweredOnResume {
-                        findings,
-                        script_files,
-                        asked_at,
-                        decided,
-                    };
-                }
-                Asked::AnsweredOnResume { .. } => {
-                    asked = self.write_resume_decision(&call.id, asked).await?;
-                }
-            }
+        let allowed = match self.answer_from_before(&call, asked).await? {
+            None => None,
+            Some(Answer::Allowed(shown)) => Some(shown),
+            Some(Answer::Refused(ends)) => return Ok(ends),
         };
         match call.checked {
             Checked::Rejected(reason) => {
@@ -1425,6 +1403,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         }
                     }
                 };
+                let before = match self.checkpoint_before(&call.id).await? {
+                    Before::Ready(snapshot) => snapshot,
+                    Before::Ended(end) => {
+                        self.write(not_run(call.id)).await?;
+                        return Ok(Some(end));
+                    }
+                };
                 // An answer covers the script files as the question showed them, so each is
                 // read again just before the call starts.
                 if let Some(shown) = shown
@@ -1437,14 +1422,74 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 let input_bytes =
                     serde_json::to_vec(&input).expect("a JSON value converts to JSON");
                 let input_sha256 = sha256_hex(&input_bytes);
-                self.write(started(&call.id, call.name, input, None, None))
+                self.write(started(&call.id, call.name, input, None, before))
                     .await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
                 self.run_shell(call.id, input_sha256, &command, limit).await
             }
-            Checked::Edit { input, edit } => {
-                self.run_edit(call.id, call.name, input, &edit).await?;
-                Ok(None)
+            Checked::Edit { input, edit } => self.run_edit(call.id, call.name, input, &edit).await,
+        }
+    }
+
+    /// What became of the question a call was `asked` before a resume, or none when it was asked
+    /// nothing. A refused call gets its result here.
+    async fn answer_from_before(
+        &mut self,
+        call: &Call,
+        mut asked: Asked,
+    ) -> Result<Option<Answer>, SessionError> {
+        loop {
+            match asked {
+                Asked::Nothing => return Ok(None),
+                Asked::Allowed { script_files } => return Ok(Some(Answer::Allowed(script_files))),
+                Asked::Refused {
+                    findings,
+                    decided_by,
+                } => {
+                    let ends = self
+                        .write_refusal(call.id.clone(), &findings, decided_by)
+                        .await?;
+                    return Ok(Some(Answer::Refused(ends)));
+                }
+                Asked::Open {
+                    findings,
+                    script_files,
+                    asked_at,
+                    reviewed,
+                } => {
+                    let input = match &call.checked {
+                        Checked::Shell { input, .. } => input.clone(),
+                        Checked::Edit { .. } | Checked::Rejected(_) => {
+                            return Err(SessionError::WaitingForDecision {
+                                call_id: call.id.clone(),
+                                finding: findings_text(&findings),
+                            });
+                        }
+                    };
+                    let from = self.clock.now();
+                    let decided = if self.gate.when_asked == WhenAsked::Ask {
+                        self.wait_for_person(&call.id).await?
+                    } else {
+                        self.reviewed_or_fallback(
+                            &call.id,
+                            &input,
+                            &findings,
+                            &script_files,
+                            reviewed,
+                        )
+                        .await?
+                    };
+                    self.leave_out_of_prompt_time(self.since(from));
+                    asked = Asked::AnsweredOnResume {
+                        findings,
+                        script_files,
+                        asked_at,
+                        decided,
+                    };
+                }
+                Asked::AnsweredOnResume { .. } => {
+                    asked = self.write_resume_decision(&call.id, asked).await?;
+                }
             }
         }
     }
@@ -1830,6 +1875,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_) => None,
         };
+        let after = self.checkpoint_after(&call_id).await?;
+        if after.stopped {
+            ends = Some(EndReason::Cancelled);
+        }
         let hosts = hosts_to_ask_about(run.network.as_ref());
         if self.asks_about_hosts && ends.is_none() && !hosts.is_empty() {
             let (allowed, cancelled) = self.ask_about_hosts(&call_id, input_sha256, hosts).await?;
@@ -1850,7 +1899,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             output: run.output,
             output_file: run.output_file,
             network: run.network,
-            workspace_after: None,
+            workspace_after: after.snapshot,
             closed_late: false,
         })
         .await?;
@@ -1987,14 +2036,15 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     }
 
     /// Plans an edit, writes its intent line with both hashes, then makes it. An edit that
-    /// cannot be planned changes nothing, so it gets only its result line.
+    /// cannot be planned changes nothing, so it gets only its result line. Returns the reason
+    /// the prompt ends, if it was stopped during a snapshot around the edit.
     async fn run_edit(
         &mut self,
         call_id: String,
         name: String,
         input: serde_json::Value,
         edit: &EditInput,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Option<EndReason>, SessionError> {
         let (before_sha256, after_sha256) = match self
             .shell
             .edit(&self.edit_request(edit, &call_id, EditStep::Plan))
@@ -2006,27 +2056,34 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             } => (before_sha256, after_sha256),
             EditReply::Refused { text } => {
                 let text = self.grants.mask().text(&text);
-                return self
-                    .write(finished(call_id, ToolStatus::Failed, text))
-                    .await;
+                self.write(finished(call_id, ToolStatus::Failed, text))
+                    .await?;
+                return Ok(None);
             }
             other => {
                 let text = self.grants.mask().text(&unexpected_reply(&other));
-                return self
-                    .write(finished(call_id, ToolStatus::Failed, text))
-                    .await;
+                self.write(finished(call_id, ToolStatus::Failed, text))
+                    .await?;
+                return Ok(None);
             }
         };
-        let intent = started(
-            &call_id,
-            name,
-            input,
-            before_sha256.clone(),
-            Some(after_sha256.clone()),
-        );
-        self.write(intent).await?;
-        self.apply_planned(call_id, edit, before_sha256, after_sha256)
-            .await
+        let before = match self.checkpoint_before(&call_id).await? {
+            Before::Ready(snapshot) => snapshot,
+            Before::Ended(end) => {
+                self.write(not_run(call_id)).await?;
+                return Ok(Some(end));
+            }
+        };
+        let hashes = Some((before_sha256.clone(), after_sha256.clone()));
+        self.write(started(&call_id, name, input, hashes, before))
+            .await?;
+        let made = self
+            .apply_planned(&call_id, edit, before_sha256, after_sha256)
+            .await;
+        let after = self.checkpoint_after(&call_id).await?;
+        self.write(edit_finished(call_id, made, after.snapshot))
+            .await?;
+        Ok(after.stopped.then_some(EndReason::Cancelled))
     }
 
     /// The request for one step of `edit`, for the call `call_id`.
@@ -2040,14 +2097,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Makes a planned edit whose intent line is on disk, and writes its result line.
+    /// Makes a planned edit whose intent line is on disk.
     async fn apply_planned(
         &mut self,
-        call_id: String,
+        call_id: &str,
         edit: &EditInput,
         before_sha256: Option<String>,
         after_sha256: String,
-    ) -> Result<(), SessionError> {
+    ) -> EditMade {
         let began = self.clock.now();
         let step = EditStep::Apply {
             before_sha256,
@@ -2055,7 +2112,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         let (status, output) = match self
             .shell
-            .edit(&self.edit_request(edit, &call_id, step))
+            .edit(&self.edit_request(edit, call_id, step))
             .await
         {
             EditReply::Made { text } => (ToolStatus::Completed, text),
@@ -2066,20 +2123,113 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             ),
             other => (ToolStatus::Unknown, unexpected_reply(&other)),
         };
-        let output = self.grants.mask().text(&output);
-        self.write(Entry::ToolCallFinished {
-            call_id,
+        EditMade {
             status,
-            output,
-            exit_code: None,
-            duration_ms: Some(millis(self.since(began))),
-            bytes_left_out: 0,
-            output_file: None,
-            network: None,
-            workspace_after: None,
-            closed_late: false,
+            output: self.grants.mask().text(&output),
+            took: self.since(began),
+        }
+    }
+
+    /// Takes the snapshot just before the call `call_id` starts, once the process's first one
+    /// has ended. Each failure gets its line, and the call goes on without a snapshot. The
+    /// prompt's time runs meanwhile.
+    async fn checkpoint_before(&mut self, call_id: &str) -> Result<Before, SessionError> {
+        let left = self.limits.time_left(self.prompt_time());
+        let Session {
+            checkpoints,
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        let waiting = in_time(checkpoints.first_failure(), left, &*clock);
+        let first_failure = match unless_cancelled(waiting, inbox, log, &*clock, *prompt).await? {
+            None => return Ok(Before::Ended(EndReason::Cancelled)),
+            Some(None) => return Ok(Before::Ended(EndReason::TimeCap)),
+            Some(Some(first_failure)) => first_failure,
+        };
+        // Written before the next snapshot starts, since a cancel then would lose it.
+        if let Some(failure) = first_failure {
+            self.write(Entry::CheckpointFailed {
+                call_id: None,
+                failure,
+            })
+            .await?;
+        }
+
+        let left = self.limits.time_left(self.prompt_time());
+        let Session {
+            checkpoints,
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        let taking = in_time(checkpoints.take(&*clock), left, &*clock);
+        let taken = match unless_cancelled(taking, inbox, log, &*clock, *prompt).await? {
+            None => return Ok(Before::Ended(EndReason::Cancelled)),
+            Some(None) => return Ok(Before::Ended(EndReason::TimeCap)),
+            Some(Some(taken)) => taken,
+        };
+        let snapshot = self.snapshot_or_line(call_id, taken).await?;
+        Ok(Before::Ready(snapshot))
+    }
+
+    /// Takes the snapshot just after the call `call_id` ended, whatever ended it, so a rewind
+    /// can undo a call that was stopped too. Only one more cancel stops it, or the end of the
+    /// prompt's time and of [`SNAPSHOT_GRACE`]. A failure gets its line.
+    async fn checkpoint_after(&mut self, call_id: &str) -> Result<After, SessionError> {
+        // A cancel that came while the call ran is not meant for its snapshot. It stays for the
+        // next step.
+        self.write_messages().await?;
+        let cancelled_before = self.inbox.take_cancel();
+        let left = self.limits.time_left(self.prompt_time());
+        let Session {
+            checkpoints,
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        let taking = in_time(checkpoints.take(&*clock), left.max(SNAPSHOT_GRACE), &*clock);
+        let ended = unless_cancelled(taking, inbox, log, &*clock, *prompt).await?;
+        if cancelled_before {
+            self.inbox.cancel_waiting = true;
+        }
+        let stopped = ended.is_none();
+        let taken = match ended {
+            None => Some(Err(CheckpointFailure::Stopped)),
+            Some(None) => Some(Err(CheckpointFailure::TimedOut)),
+            Some(Some(taken)) => taken,
+        };
+        Ok(After {
+            snapshot: self.snapshot_or_line(call_id, taken).await?,
+            stopped,
         })
-        .await
+    }
+
+    /// The id of the snapshot `taken` for the call `call_id`, once the line of a failed one is
+    /// written.
+    async fn snapshot_or_line(
+        &mut self,
+        call_id: &str,
+        taken: Option<Result<String, CheckpointFailure>>,
+    ) -> Result<Option<String>, SessionError> {
+        match taken {
+            None => Ok(None),
+            Some(Ok(snapshot)) => Ok(Some(snapshot)),
+            Some(Err(failure)) => {
+                self.write(Entry::CheckpointFailed {
+                    call_id: Some(call_id.to_owned()),
+                    failure,
+                })
+                .await?;
+                Ok(None)
+            }
+        }
     }
 
     /// Calls the model until it replies, the failure is not worth another try, the attempts run
@@ -2360,6 +2510,45 @@ async fn send(events: &Sender<Event>, event: Event) {
     let _ = events.send(event).await;
 }
 
+/// Waits for `work` until `left` has passed on `clock`, which drops it and returns none. When both
+/// happen at once, the time is over.
+async fn in_time<T>(
+    work: impl Future<Output = T>,
+    left: Duration,
+    clock: &impl Clock,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = clock.sleep(left) => None,
+        done = work => Some(done),
+    }
+}
+
+/// Waits for `work`, while each message that comes for the running prompt is written at once. A
+/// cancel drops `work` and returns none. One that comes as `work` ends is left for the next step.
+async fn unless_cancelled<T>(
+    work: impl Future<Output = T>,
+    inbox: &mut Inbox,
+    log: &mut Log,
+    clock: &impl Clock,
+    prompt: u32,
+) -> Result<Option<T>, SessionError> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return Ok(Some(done)),
+            arrival = inbox.next() => match arrival {
+                Arrival::Cancel => return Ok(None),
+                Arrival::Message(text) => log.write_now(clock, Entry::UserMessage { prompt, text })?,
+                // No question is open while a snapshot is taken.
+                Arrival::Decide { .. } => {}
+            },
+            () = log.send_one() => {}
+        }
+    }
+}
+
 /// The commands channel, as the loop reads it.
 struct Inbox {
     commands: Receiver<Command>,
@@ -2430,6 +2619,29 @@ struct NotLanded {
     edit: EditInput,
     before_sha256: Option<String>,
     after_sha256: String,
+}
+
+/// How making a planned edit went.
+struct EditMade {
+    status: ToolStatus,
+    /// What the model reads.
+    output: String,
+    took: Duration,
+}
+
+/// What came of the snapshot before a call.
+enum Before {
+    /// The call can start, with this snapshot before it, or none when none was taken.
+    Ready(Option<String>),
+    /// The prompt ends for this reason, and the call does not start.
+    Ended(EndReason),
+}
+
+/// What came of the snapshot after a call.
+struct After {
+    snapshot: Option<String>,
+    /// Whether the prompt was stopped while the snapshot ran.
+    stopped: bool,
 }
 
 /// What a call that has not started was asked before a resume, as the record shows it.
@@ -2617,20 +2829,42 @@ pub(crate) fn end_after(failure: &ModelFailure) -> EndReason {
     }
 }
 
+/// The intent line of a call. `edit_hashes` are those of the file an edit changes, before and
+/// after it.
 fn started(
     call_id: &str,
     name: String,
     input: serde_json::Value,
-    before_sha256: Option<String>,
-    after_sha256: Option<String>,
+    edit_hashes: Option<(Option<String>, String)>,
+    workspace_before: Option<String>,
 ) -> Entry {
+    let (before_sha256, after_sha256) = match edit_hashes {
+        Some((before, after)) => (before, Some(after)),
+        None => (None, None),
+    };
     Entry::ToolCallStarted {
         call_id: call_id.to_owned(),
         name,
         input,
         before_sha256,
         after_sha256,
-        workspace_before: None,
+        workspace_before,
+    }
+}
+
+/// The result line of an edit whose intent line is on disk.
+fn edit_finished(call_id: String, made: EditMade, workspace_after: Option<String>) -> Entry {
+    Entry::ToolCallFinished {
+        call_id,
+        status: made.status,
+        output: made.output,
+        exit_code: None,
+        duration_ms: Some(millis(made.took)),
+        bytes_left_out: 0,
+        output_file: None,
+        network: None,
+        workspace_after,
+        closed_late: false,
     }
 }
 

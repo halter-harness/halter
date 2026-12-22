@@ -11,6 +11,7 @@ use halter_core::approval::{
     Decision, Effect, Finding, NoAnswerReason, ReviewAnswer, UnreadableReason,
 };
 use halter_core::boundary::BoundaryReviewer;
+use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Line};
@@ -33,6 +34,7 @@ use halter_core::reviewer::{
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
+use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
@@ -157,7 +159,7 @@ fn setup(
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
-        checkpoints: None,
+        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
     }
 }
 
@@ -787,7 +789,7 @@ fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock>
         environment_names: Vec::new(),
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
-        checkpoints: None,
+        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision: None,
     }
 }
