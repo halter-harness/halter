@@ -36,7 +36,8 @@ pub const HEAD_TIME_LIMIT: Duration = Duration::from_secs(10);
 /// How long the proxy waits for a name to be looked up.
 pub const LOOKUP_TIME_LIMIT: Duration = Duration::from_secs(15);
 
-/// How long the proxy waits for a host to take a connection.
+/// How long the proxy waits for a host to take a connection. Each address of a name gets an
+/// equal part of it, so one that never answers leaves time for the next.
 pub const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long the proxy waits before it takes connections again after taking one failed, such
@@ -192,15 +193,23 @@ where
         let _ = copy_bidirectional(&mut client, &mut server).await;
     }
 
-    /// A connection to the first of `addresses` that takes one, or none when none does in time.
+    /// A connection to the first of `addresses` that takes one in its part of the time, or none
+    /// when none does.
     ///
     /// One name can lead to several, and a server may listen at only one of them: on a Mac
     /// `localhost` leads to `::1` first, and many servers listen on `127.0.0.1` alone.
     async fn connect(&self, addresses: &[SocketAddr]) -> Option<TcpStream> {
-        tokio::select! {
-            connected = TcpStream::connect(addresses) => connected.ok(),
-            () = self.clock.sleep(CONNECT_TIME_LIMIT) => None,
+        let count = u32::try_from(addresses.len()).unwrap_or(u32::MAX);
+        for address in addresses {
+            let connected = tokio::select! {
+                connected = TcpStream::connect(address) => connected.ok(),
+                () = self.clock.sleep(CONNECT_TIME_LIMIT / count) => None,
+            };
+            if connected.is_some() {
+                return connected;
+            }
         }
+        None
     }
 }
 
