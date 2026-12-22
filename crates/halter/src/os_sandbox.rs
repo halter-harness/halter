@@ -137,6 +137,14 @@ fn session_sandbox(
     for folder in [&temp, &cache] {
         private_folder(folder)
             .map_err(|error| cannot(format!("cannot make {}: {error}", folder.display())))?;
+        // Halter makes a real folder, so a command put the link there, and the sandbox would let
+        // this session's commands write what it points at.
+        if folder.is_symlink() {
+            return Err(cannot(format!(
+                "{} is a link and Halter needs a folder of its own there; remove the link",
+                folder.display()
+            )));
+        }
     }
     // The sandbox hides the sessions folder, which it can only do once the folder exists.
     private_folder(places.sessions_dir).map_err(|error| {

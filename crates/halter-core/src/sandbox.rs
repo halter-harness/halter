@@ -2,6 +2,7 @@
 
 pub(crate) mod bare_repository;
 pub mod bubblewrap;
+pub(crate) mod changeable_link;
 pub mod clean_environment;
 pub mod entry_status;
 pub mod file_rules;
