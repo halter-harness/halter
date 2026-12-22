@@ -164,11 +164,16 @@ impl SessionCheckpoints {
             let (session, clock, events) = (session.clone(), clock.clone(), events.clone());
             background.spawn(async move {
                 let taken = store.snapshot(&session, &clock, &events).await;
+                let first = taken.clone();
                 // The session may have ended meanwhile, and then nobody asks.
                 let _ = ended.send(taken);
+                store.tell(&first, &clock, &events).await;
                 // Old snapshots that could not be dropped, or a store left unpacked, cost only
                 // space, and the next session tries again.
                 let _ = store.jobs.tidy(store.keep_days, &clock).await;
+                if first.is_ok() {
+                    store.tell(&first, &clock, &events).await;
+                }
             });
             first
         });
@@ -236,6 +241,25 @@ impl SessionCheckpoints {
 }
 
 impl CheckpointStore {
+    /// Tells the client what the store holds after the snapshot `taken`, or why there is none.
+    /// A store that can't be looked at is not told of: its snapshots are none the worse for it.
+    async fn tell(
+        &self,
+        taken: &Result<String, CheckpointFailure>,
+        clock: &impl Clock,
+        events: &Sender<Event>,
+    ) {
+        let told = match taken {
+            Ok(snapshot) => match self.jobs.summary(snapshot, clock).await {
+                Ok(Some(summary)) => Ok(Box::new(summary)),
+                Ok(None) | Err(_) => return,
+            },
+            Err(failure) => Err(failure.clone()),
+        };
+        // It fails when the client has gone.
+        let _ = events.send(Event::CheckpointStore(told)).await;
+    }
+
     async fn snapshot(
         &self,
         session: &str,

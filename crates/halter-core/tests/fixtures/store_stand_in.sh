@@ -14,6 +14,9 @@ case $job in
 *'"job":"tidy"'*)
     echo '{"answer":{"Ok":{"dropped_sessions":0,"packed":false}}}'
     ;;
+*'"job":"summary"'*)
+    echo '{"answer":{"Ok":{"files":1,"left_out":[],"unnamed":0,"bytes":5,"oldest":"2027-01-10T12:00:00Z"}}}'
+    ;;
 *'"job":"snapshot"'*)
     cat ../workspace/state.txt >> seen
     number=$(($(wc -l < seen)))

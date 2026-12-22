@@ -25,6 +25,7 @@ use crate::call_gate::{
     refusal, scripts_changed,
 };
 use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
 use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
@@ -160,6 +161,9 @@ pub enum Event {
     /// How far a snapshot with many files to store is, such as a project's first one. A call
     /// waits for it. When the client falls behind, some of these are dropped.
     CheckpointProgress(SnapshotProgress),
+    /// What the project's checkpoint store holds, once the first snapshot of this process is
+    /// taken and again once the store is tidied, or why that snapshot could not be taken.
+    CheckpointStore(Result<Box<StoreSummary>, CheckpointFailure>),
     /// What a rewind would do, as `Command::PreviewRewind` asked.
     RewindPreview {
         /// The rewind.

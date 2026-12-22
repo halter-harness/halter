@@ -16,6 +16,7 @@ use halter_core::approval::{Decision, Effect, Finding, Question};
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
+use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::{CheckpointFailure, Checkpoints, CheckpointsOff};
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
@@ -280,6 +281,25 @@ impl Running {
                     Event::Recorded(line) => self.lines.push(line),
                     Event::MessageDelta { .. }
                     | Event::ToolOutput { .. }
+                    | Event::CheckpointStore(_)
+                    | Event::RewindPreview { .. }
+                    | Event::RewindRefused { .. } => {}
+                }
+            }
+        })
+        .await
+    }
+
+    /// Reads events up to one that tells of the store.
+    async fn until_store(&mut self) -> Result<Box<StoreSummary>, CheckpointFailure> {
+        within_3_seconds(async {
+            loop {
+                match self.handle.events.recv().await.unwrap() {
+                    Event::CheckpointStore(told) => return told,
+                    Event::Recorded(line) => self.lines.push(line),
+                    Event::MessageDelta { .. }
+                    | Event::ToolOutput { .. }
+                    | Event::CheckpointProgress(_)
                     | Event::RewindPreview { .. }
                     | Event::RewindRefused { .. } => {}
                 }
@@ -833,6 +853,50 @@ async fn the_users_settings_reach_the_store_which_is_tidied_after_the_first_snap
         let tidied: Vec<&Value> = jobs.iter().filter(|job| job["job"] == "tidy").collect();
         assert_eq!(tidied, [&json!({"job": "tidy", "keep_days": 7})]);
     }
+}
+
+#[tokio::test]
+async fn the_client_hears_of_the_store_after_the_first_snapshot_and_after_the_tidying() {
+    let scratch = Scratch::new();
+    let (pipe, wait) = hold(&scratch);
+    // The first call waits, so the session goes on until both were heard.
+    let answer = r#"echo '{"answer":{"Ok":"snapshot 2"}}'"#;
+    scratch.answer(2, &format!("{wait}\n{answer}"));
+    let script = vec![vec![shell("call_1", "true")]];
+    let mut running = scratch.start(&clock(), script).await;
+
+    let first = running.until_store().await.unwrap();
+    let second = running.until_store().await.unwrap();
+    assert_eq!((first.files, first.bytes), (1, 5));
+    assert_eq!(first, second);
+    let mut jobs = scratch.jobs();
+    // The first call's own snapshot comes at any time beside these.
+    jobs.retain(|job| job["job"] != "snapshot");
+    let summary = json!({"job": "summary", "snapshot": "snapshot 1"});
+    assert_eq!(
+        jobs,
+        [
+            summary.clone(),
+            json!({"job": "tidy", "keep_days": 30}),
+            summary
+        ]
+    );
+    fs::write(pipe, "go").unwrap();
+    assert_eq!(running.end().await.0, EndReason::Completed);
+}
+
+#[tokio::test]
+async fn the_client_hears_why_the_first_snapshot_failed() {
+    let scratch = Scratch::new();
+    scratch.fail(1, &CheckpointFailure::DiskFull);
+    let script = vec![vec![shell("call_1", "true")]];
+    let mut running = scratch.start(&clock(), script).await;
+
+    assert_eq!(
+        running.until_store().await,
+        Err(CheckpointFailure::DiskFull)
+    );
+    assert_eq!(running.end().await.0, EndReason::Completed);
 }
 
 /// Runs a session with one edit, cuts its record off just after the edit's intent line and puts
