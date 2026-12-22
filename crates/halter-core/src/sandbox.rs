@@ -8,4 +8,5 @@ pub mod file_rules;
 pub mod hidden_paths;
 pub mod seatbelt;
 pub mod session_sandbox;
+pub mod stand_in;
 pub mod startup_check;

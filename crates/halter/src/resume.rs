@@ -15,13 +15,17 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::reviewer::Reviewer;
 
 use crate::adapter::Adapter;
+use crate::checkpoint_choice::switched_off;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::warn_of_grants;
 use crate::halter_home::{profile_path, sessions_dir};
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, remove_session_temp, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, make_session_temp, remove_session_temp,
+    workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
@@ -52,6 +56,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         &args.grant,
         args.when_asked,
         Answering::Later,
+        args.no_checkpoints,
         &args.common.caps,
     )?;
     if let Some(sandbox) = &setup.os_sandbox {
@@ -66,7 +71,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         args.common.output,
         earlier,
     );
-    remove_session_temp(&session_id);
+    remove_session_temp(&sessions_dir, &session_id);
     Ok(outcome)
 }
 
@@ -83,7 +88,8 @@ pub(crate) struct ReadyToResume {
 }
 
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
-/// sandbox its first line names, credentials it started with and who answers.
+/// sandbox its first line names, credentials it started with and who answers. `no_checkpoints` is
+/// the flag of that name.
 ///
 /// Everything that can be refused is refused before the record is opened when it can be, since
 /// opening cuts a torn last line and a resume refused after that leaves no line that says so.
@@ -93,6 +99,7 @@ pub(crate) fn get_ready(
     granted: &[String],
     when_asked: Option<WhenAskedChoice>,
     answering: Answering,
+    no_checkpoints: bool,
     caps: &CapArgs,
 ) -> Result<ReadyToResume, Outcome> {
     let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
@@ -117,6 +124,11 @@ pub(crate) fn get_ready(
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), sessions_dir, granted)?,
     };
+    // A Halter that was closing the session can have removed the folder after the sandbox was
+    // checked and before the record was locked.
+    if os_sandbox.is_some() {
+        make_session_temp(session_id)?;
+    }
     let (when_asked, reviewer) = match who {
         Some(who) => who,
         None => who_answers(&policy)?,
@@ -129,6 +141,7 @@ pub(crate) fn get_ready(
     warn_of_allow(when_asked, sandbox);
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
+    let checkpoints = switched_off(no_checkpoints, &policy);
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -138,6 +151,7 @@ pub(crate) fn get_ready(
         environment_names: environment_names(),
         gate_environment: gate_environment(),
         os_sandbox,
+        checkpoints,
         decision: None,
     };
     Ok(ReadyToResume {
@@ -165,7 +179,9 @@ fn prepare(
     granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
     check_granted_at_start(manifest, granted)?;
-    let policy = check_policy(Path::new(&manifest.workspace))?;
+    let workspace = Path::new(&manifest.workspace);
+    clear_left_stand_ins(workspace);
+    let policy = check_policy(workspace)?;
     let setting = manifest
         .boundary
         .as_ref()

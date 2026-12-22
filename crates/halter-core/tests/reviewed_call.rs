@@ -157,6 +157,7 @@ fn setup(
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
+        checkpoints: None,
     }
 }
 
@@ -786,6 +787,7 @@ fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock>
         environment_names: Vec::new(),
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
+        checkpoints: None,
         decision: None,
     }
 }

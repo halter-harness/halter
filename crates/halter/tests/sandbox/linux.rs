@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::sandbox::bubblewrap::Bubblewrap;
+use halter_core::sandbox::file_rules::FileRules;
+use halter_core::sandbox::stand_in::{StandInLock, remove_left_stand_ins};
 use halter_core::tool::shell::{Ending, Shell};
+use nix::sys::stat::Mode;
+use nix::unistd::mkfifo;
 
 use crate::support::{
     LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
@@ -335,6 +339,96 @@ async fn a_command_cannot_keep_a_git_pointer_by_locking_the_git_folder() {
             assert!(fs::symlink_metadata(&path).is_err(), "{command}: {left}");
         }
     }
+}
+
+/// A shell for `rules` in a workspace that sessions share.
+fn sharing(scratch: &Scratch, rules: &FileRules) -> Shell {
+    let lock = StandInLock::new(&scratch.path("halter-home"), &rules.workspace);
+    let bubblewrap = Bubblewrap::new(
+        PathBuf::from("bwrap"),
+        PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+        rules,
+    )
+    .sharing_the_workspace(lock);
+    Shell::in_bubblewrap(bubblewrap, environment(), scratch.outputs())
+}
+
+#[tokio::test]
+async fn sessions_that_overlap_leave_nothing_behind_in_the_git_folder() {
+    let scratch = Scratch::new();
+    let rules = scratch.rules_with_git_pointers();
+    for pipe in ["work/started", "work/go-on", "work/second"] {
+        mkfifo(&scratch.path(pipe), Mode::S_IRWXU | Mode::S_IRWXO).unwrap();
+    }
+    let mut first = sharing(&scratch, &rules);
+    let mut second = sharing(&scratch, &rules);
+
+    // The second starts while the first runs, and ends after it.
+    let (first_run, second_run) = tokio::join!(
+        async {
+            let ran = run(&mut first, "echo > started; read -r _ < second").await;
+            let go_on = scratch.path("work/go-on");
+            tokio::task::spawn_blocking(move || fs::write(go_on, "\n"))
+                .await
+                .unwrap()
+                .unwrap();
+            ran
+        },
+        async {
+            let started = scratch.path("work/started");
+            tokio::task::spawn_blocking(move || fs::read(started))
+                .await
+                .unwrap()
+                .unwrap();
+            run(&mut second, "echo > second; read -r _ < go-on").await
+        }
+    );
+
+    assert_eq!(first_run.ending, Ending::Exited(0), "{}", first_run.output);
+    assert_eq!(
+        second_run.ending,
+        Ending::Exited(0),
+        "{}",
+        second_run.output
+    );
+    let left: Vec<_> = fs::read_dir(scratch.path("work/.git"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["hooks"]);
+}
+
+#[tokio::test]
+async fn a_command_of_one_session_does_not_open_a_missing_git_folder_to_anothers() {
+    let scratch = Scratch::new();
+    fs::remove_dir_all(scratch.path("work/.git")).unwrap();
+    let rules = scratch.rules();
+    for pipe in ["work/started", "work/go-on"] {
+        mkfifo(&scratch.path(pipe), Mode::S_IRWXU | Mode::S_IRWXO).unwrap();
+    }
+    let started = scratch.path("work/started");
+    let go_on = scratch.path("work/go-on");
+
+    let mut first = sharing(&scratch, &rules);
+    let waits = "echo > started; read -r _ < go-on; mkdir -p .git/hooks && echo made";
+    let second = async {
+        tokio::task::spawn_blocking(move || fs::read(started))
+            .await
+            .unwrap()
+            .unwrap();
+        remove_left_stand_ins(&scratch.path("halter-home"), &rules.workspace);
+        let ran = run(&mut sharing(&scratch, &rules), "echo ran").await;
+        tokio::task::spawn_blocking(move || fs::write(go_on, "\n"))
+            .await
+            .unwrap()
+            .unwrap();
+        ran
+    };
+    let (first, second) = tokio::join!(run(&mut first, waits), second);
+
+    assert!(second.output.contains("ran"), "{}", second.output);
+    assert_eq!(first.ending, Ending::Exited(1), "{}", first.output);
+    assert!(!scratch.path("work/.git").exists());
 }
 
 #[tokio::test]

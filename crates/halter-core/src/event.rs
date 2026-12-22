@@ -36,6 +36,9 @@ pub const SCHEMA_VERSION: u32 = 3;
 /// that arrived later.
 pub const OLDEST_SCHEMA_VERSION: u32 = 2;
 
+/// The first version of the record format with a place for checkpoints and rewinds.
+pub const FIRST_VERSION_WITH_CHECKPOINTS: u32 = 3;
+
 /// A rule that Halter's code applies during a session, when its profile switches it on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

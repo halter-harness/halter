@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::entry_process::EntryProcess;
@@ -52,11 +52,15 @@ impl Restoration {
         mut program: Command,
         start: Option<BubblewrapStart>,
     ) -> Result<Restoration, String> {
-        let mut process = EntryProcess::start(&mut program).inspect_err(|_| {
-            if let Some(start) = &start {
-                start.restore_protected();
+        let mut process = match EntryProcess::start(&mut program) {
+            Ok(process) => process,
+            Err(problem) => {
+                if let Some(start) = start {
+                    start.restore_protected();
+                }
+                return Err(problem);
             }
-        })?;
+        };
         let piped = "the restore mode was started with its input and output on pipes";
         let steps = process.child.stdin.take().expect(piped);
         let outcomes = BufReader::new(process.child.stdout.take().expect(piped));
@@ -140,33 +144,18 @@ impl SandboxedRestore {
     }
 
     async fn why_it_ended(&mut self) -> String {
-        // Once it has been waited for, its number can belong to another process.
-        if self.process.child.id().is_some() {
-            self.process.group.kill();
-        }
-        // A sandbox that is just starting can outlive that by leaving the group at the same
-        // moment. The mode in it ends when its input does.
         self.steps = None;
-        let mut said = Vec::new();
-        if let Some(mut errors) = self.process.child.stderr.take() {
-            // What was read before a failure is still worth showing.
-            let _ = errors.read_to_end(&mut said).await;
-        }
+        let why = self.process.why_it_ended().await;
         self.end().await;
-        match String::from_utf8_lossy(&said).trim() {
-            "" => "the sandbox ended before the restore was done".to_owned(),
-            said => said.to_owned(),
-        }
+        why
     }
 
     /// Waits for the sandbox, which has given its last answer or was killed, and cleans up after
     /// it. Returns whether a step had made something where nothing may be made.
     async fn end(&mut self) -> bool {
-        // The wait fails only for a process that has been waited for already.
-        let _ = self.process.child.wait().await;
-        self.process.group.stop_watchdog().await;
+        self.process.end().await;
         self.start
             .take()
-            .is_some_and(|start| start.restore_protected())
+            .is_some_and(BubblewrapStart::restore_protected)
     }
 }

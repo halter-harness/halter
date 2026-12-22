@@ -123,6 +123,7 @@ impl Scratch {
             environment_names: vec!["PATH".to_owned()],
             gate_environment: GateEnvironment::default(),
             credential_files: CredentialFiles::default(),
+            checkpoints: None,
         }
     }
 }
@@ -476,6 +477,7 @@ fn resume_setup(
         when_asked,
         environment_names: vec!["PATH".to_owned()],
         gate_environment: GateEnvironment::default(),
+        checkpoints: None,
         decision: None,
     }
 }

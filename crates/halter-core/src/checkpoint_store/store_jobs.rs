@@ -1,0 +1,206 @@
+//! Starts the process that works on a checkpoint store, and reads its answer.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use tokio::process::Command;
+
+use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
+use crate::checkpoint_store::snapshot::SnapshotProgress;
+use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
+use crate::checkpoints::CheckpointFailure;
+use crate::clock::Clock;
+use crate::sandbox::bubblewrap::Bubblewrap;
+use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
+use crate::tool::shell::entry_process::{NoAnswer, ask};
+use crate::workspace_path::WorkspacePath;
+
+/// How long opening a store may take, its wait for the lock included.
+pub const OPEN_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a snapshot may take, its wait for the lock included.
+pub const SNAPSHOT_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a snapshot may take that says it has many files to store, as a project's first one
+/// does.
+pub const LONG_SNAPSHOT_LIMIT: Duration = Duration::from_mins(10);
+
+/// Where the process that runs git on a store is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorePlace {
+    /// In a bubblewrap sandbox, on Linux.
+    Bubblewrap(Bubblewrap),
+    /// Under a Seatbelt profile, on macOS.
+    Seatbelt(Seatbelt),
+    /// As a plain child of Halter, from the halter binary at this path. For a session whose
+    /// commands run without a sandbox too.
+    Outside(PathBuf),
+}
+
+/// The jobs Halter has done on one store.
+///
+/// A caller can rely on this for every job:
+/// - It runs in a process of its own. Git never runs in this process's place, and in a sandbox
+///   it can write nothing but the store.
+/// - It ends within its time limit. Then, and when the future is dropped, the process and every
+///   git it started are killed, and the store is as a killed git leaves it, which the next job
+///   puts right.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreJobs {
+    place: StorePlace,
+    paths: StorePaths,
+    /// What the session's rules hide in the workspace.
+    hidden: Vec<WorkspacePath>,
+}
+
+/// Why a job has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JobFailure {
+    /// It ran past its time limit.
+    TimedOut,
+    /// The process could not start or ended without an answer.
+    NoAnswer { problem: String },
+}
+
+impl StoreJobs {
+    /// The jobs on the store in `paths`, run in `place`.
+    pub fn new(place: StorePlace, paths: StorePaths) -> StoreJobs {
+        StoreJobs {
+            place,
+            paths,
+            hidden: Vec::new(),
+        }
+    }
+
+    /// These jobs, with the `hidden` paths of the workspace left out of every snapshot.
+    #[must_use]
+    pub fn hiding(mut self, hidden: Vec<WorkspacePath>) -> StoreJobs {
+        self.hidden = hidden;
+        self
+    }
+
+    /// Makes the store in its folder, which exists, or opens the one that is there. Returns
+    /// the version of the git that keeps it.
+    pub async fn open(&self, clock: &impl Clock) -> Result<String, StoreError> {
+        let mut ignore = |_| ();
+        let answer: Result<Result<String, StoreError>, JobFailure> = tokio::select! {
+            biased;
+            answer = self.run(&StoreJob::Open, &mut ignore) => answer,
+            () = clock.sleep(OPEN_LIMIT) => Err(JobFailure::TimedOut),
+        };
+        answer.unwrap_or_else(|failure| {
+            Err(StoreError::Failed {
+                problem: match failure {
+                    JobFailure::TimedOut => format!(
+                        "opening the checkpoint store took longer than {} seconds",
+                        OPEN_LIMIT.as_secs()
+                    ),
+                    JobFailure::NoAnswer { problem } => {
+                        format!("the checkpoint store cannot be opened: {problem}")
+                    }
+                },
+            })
+        })
+    }
+
+    /// Takes a snapshot of the workspace for `session` and returns its id, or the last one's
+    /// when nothing changed since. The store has been opened before.
+    ///
+    /// It ends within [`SNAPSHOT_LIMIT`]. A project's first snapshot, and one with
+    /// thousands of files to store, has [`LONG_SNAPSHOT_LIMIT`], and `progress` hears how far it
+    /// is.
+    pub async fn snapshot(
+        &self,
+        session: &str,
+        limits: &SnapshotLimits,
+        clock: &impl Clock,
+        progress: &mut (impl FnMut(SnapshotProgress) + Send),
+    ) -> Result<String, CheckpointFailure> {
+        let job = StoreJob::Snapshot {
+            session: session.to_owned(),
+            coverage: Coverage {
+                limits: *limits,
+                hidden: self.hidden.clone(),
+            },
+        };
+        let is_long = AtomicBool::new(false);
+        let limit = async {
+            clock.sleep(SNAPSHOT_LIMIT).await;
+            if is_long.load(Ordering::Relaxed) {
+                clock
+                    .sleep(LONG_SNAPSHOT_LIMIT.saturating_sub(SNAPSHOT_LIMIT))
+                    .await;
+            }
+        };
+        let mut report = |done| {
+            // Only a long snapshot reports, and it does so before it stores anything.
+            is_long.store(true, Ordering::Relaxed);
+            progress(done);
+        };
+        let answer: Result<Result<String, CheckpointFailure>, JobFailure> = tokio::select! {
+            biased;
+            answer = self.run(&job, &mut report) => answer,
+            () = limit => Err(JobFailure::TimedOut),
+        };
+        answer.unwrap_or_else(|failure| {
+            Err(match failure {
+                JobFailure::TimedOut => CheckpointFailure::TimedOut,
+                JobFailure::NoAnswer { problem } => CheckpointFailure::GitFailed { problem },
+            })
+        })
+    }
+
+    async fn run<A: DeserializeOwned + Send>(
+        &self,
+        job: &StoreJob,
+        progress: &mut (impl FnMut(SnapshotProgress) + Send),
+    ) -> Result<A, JobFailure> {
+        let program = self
+            .program()
+            .map_err(|problem| JobFailure::NoAnswer { problem })?;
+        let mut read_line = |line: JobLine<A>| match line {
+            JobLine::Progress(done) => {
+                progress(done);
+                None
+            }
+            JobLine::Answer(answer) => Some(answer),
+        };
+        ask(program, job, &mut read_line).await.map_err(|failure| {
+            let (NoAnswer::NotStarted(problem) | NoAnswer::NoReply(problem)) = failure;
+            JobFailure::NoAnswer { problem }
+        })
+    }
+
+    /// The command that starts the snapshot mode in its place, or why there is none.
+    fn program(&self) -> Result<Command, String> {
+        let mut program = match &self.place {
+            StorePlace::Bubblewrap(bubblewrap) => {
+                let mut program = Command::new(bubblewrap.program());
+                program.args(bubblewrap.start_mode(SNAPSHOT_MODE)?.arguments());
+                program
+            }
+            StorePlace::Seatbelt(seatbelt) => {
+                let mut program = Command::new(SANDBOX_EXEC);
+                program.args(seatbelt.mode_arguments(SNAPSHOT_MODE));
+                program
+            }
+            StorePlace::Outside(entry) => {
+                let mut program = Command::new(entry);
+                program.arg(SNAPSHOT_MODE);
+                program
+            }
+        };
+        program
+            .arg("--git")
+            .arg(&self.paths.git)
+            .arg("--store")
+            .arg(&self.paths.store)
+            .arg("--workspace")
+            .arg(&self.paths.workspace)
+            .current_dir(&self.paths.store);
+        Ok(program)
+    }
+}

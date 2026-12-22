@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::policy::{Policy, PolicyRule};
 use crate::sandbox::hidden_paths::built_in_hidden;
+use crate::sandbox::stand_in::is_left_stand_in;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
 /// by a command would run outside the sandbox the next time the user runs Git, and `.halter`
@@ -22,6 +23,9 @@ const ALWAYS_PROTECTED: [&str; 6] = [
 /// has none, and Git stops working when it is there and empty, so a sandbox keeps it from
 /// being made rather than putting an empty file there.
 pub const GIT_COMMON_FOLDER_FILE: &str = ".git/commondir";
+
+/// The folder in a checkpoint store that the store's own sandbox has as its temporary folder.
+pub(crate) const STORE_TEMPORARY_FOLDER: &str = "temporary";
 
 /// Whether commands and edits may change the workspace.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -208,6 +212,24 @@ impl FileRules {
             .chain(self.writable.iter().map(PathBuf::as_path))
     }
 
+    /// The rules for the git that keeps the checkpoint store in the folder `store`, for a
+    /// session with these rules: it may read what a command may read, and the store besides,
+    /// and write the store alone.
+    #[must_use]
+    pub fn for_checkpoint_store(&self, store: &Path) -> FileRules {
+        FileRules {
+            workspace: self.workspace.clone(),
+            workspace_access: WorkspaceAccess::ReadOnly,
+            // Not the store itself: bubblewrap shows this folder as `/tmp`, and leaves folders in
+            // it when the workspace lies below the real one.
+            temp: store.join(STORE_TEMPORARY_FOLDER),
+            writable: vec![store.to_owned()],
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: self.hidden.clone(),
+        }
+    }
+
     /// Fails when a protected path, or a folder between it and the workspace, is a link.
     fn check_no_links_to_protected(&self) -> Result<(), FileRulesError> {
         for path in &self.protected {
@@ -308,10 +330,10 @@ fn resolved(path: &Path) -> PathBuf {
 ///
 /// When `.git` is a file, as in a worktree, it names the Git folder elsewhere, which lies
 /// outside the writable folders; the file itself is protected so it cannot be pointed at
-/// another folder.
+/// another folder. A `.git` file bubblewrap left counts as missing.
 fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
     let git = workspace.join(".git");
-    let mut protected = if git.is_file() {
+    let mut protected = if git.is_file() && !is_left_stand_in(workspace, &git) {
         vec![git, workspace.join(".halter")]
     } else {
         ALWAYS_PROTECTED
@@ -327,6 +349,7 @@ fn protected_paths(workspace: &Path, frozen: &[PathBuf]) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     fn rules() -> FileRules {
         FileRules {
@@ -540,6 +563,24 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_git_file_is_protected_whole_unless_a_sandbox_put_it_there() {
+        let workspace =
+            std::env::temp_dir().join(format!("halter-file-rules-{}", std::process::id()));
+        fs::create_dir_all(&workspace).unwrap();
+        let git = workspace.join(".git");
+        fs::write(&git, "gitdir: ../elsewhere\n").unwrap();
+        let of_a_worktree = protected_paths(&workspace, &[]);
+        fs::write(&git, "").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
+        let of_a_stand_in = protected_paths(&workspace, &[]);
+        fs::remove_dir_all(&workspace).unwrap();
+
+        assert_eq!(of_a_worktree, [git.clone(), workspace.join(".halter")]);
+        assert!(!of_a_stand_in.contains(&git));
+        assert!(of_a_stand_in.contains(&git.join("hooks")));
     }
 
     #[test]
