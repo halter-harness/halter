@@ -15,7 +15,7 @@ use super::{Group, STARTING, Watchdog, group_of};
 /// A hidden mode that has started and waits for its first request.
 pub(crate) struct EntryProcess {
     /// The process, with its input, output and error output on pipes.
-    pub(super) child: Child,
+    pub(crate) child: Child,
     /// Its process group, which is killed when this is dropped. Its watchdog ends the mode if
     /// Halter dies, so a later Halter never races a write that is still going on.
     pub(super) group: Group,
@@ -24,7 +24,7 @@ pub(crate) struct EntryProcess {
 impl EntryProcess {
     /// Starts `program`, a command that runs the mode, with an empty environment. Fails with
     /// the reason, and with nothing left running, when it or its watchdog cannot start.
-    pub(super) fn start(program: &mut Command) -> Result<EntryProcess, String> {
+    pub(crate) fn start(program: &mut Command) -> Result<EntryProcess, String> {
         program
             .env_clear()
             .stdin(Stdio::piped())
@@ -55,7 +55,7 @@ impl EntryProcess {
     }
 
     /// Sends the one `request` of a mode that is asked once, and closes its input.
-    async fn send(&mut self, request: &impl Serialize) -> io::Result<()> {
+    pub(crate) async fn send(&mut self, request: &impl Serialize) -> io::Result<()> {
         let bytes = serde_json::to_vec(request)?;
         let input = self.child.stdin.take();
         let mut input = input.expect("the mode was started with its input on a pipe");
@@ -63,7 +63,7 @@ impl EntryProcess {
     }
 
     /// Waits for the mode, which has given its last answer, to end.
-    pub(super) async fn end(&mut self) {
+    pub(crate) async fn end(&mut self) {
         // The wait fails only for a process that has been waited for already.
         let _ = self.child.wait().await;
         self.group.stop_watchdog().await;
@@ -72,7 +72,7 @@ impl EntryProcess {
     /// Ends the mode, which gave no answer, with everything it started, and says why it gave
     /// none. Its input is closed: a mode in a sandbox that is just starting can outlive the kill
     /// by leaving the group at the same moment, and ends when its input does.
-    pub(super) async fn why_it_ended(&mut self) -> String {
+    pub(crate) async fn why_it_ended(&mut self) -> String {
         // Once it has been waited for, its number can belong to another process.
         if self.child.id().is_some() {
             self.group.kill();

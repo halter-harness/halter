@@ -3,16 +3,18 @@
 
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use halter_core::checkpoint_store::StoreError;
+use halter_core::checkpoint_store::difference::{AtPath, SnapshotPair};
 use halter_core::checkpoint_store::git_program::{find_git, usable_version};
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{
-    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace,
+    LONG_SNAPSHOT_LIMIT, OPEN_LIMIT, READ_LIMIT, SNAPSHOT_LIMIT, StoreJobs, StorePlace,
 };
 use halter_core::checkpoints::CheckpointFailure;
 #[cfg(target_os = "linux")]
@@ -347,4 +349,266 @@ async fn a_snapshot_past_its_time_limit_is_stopped_and_the_first_has_longer() {
         let (taken, ()) = within_3_seconds(async { tokio::join!(taking, pass_time) }).await;
         assert_eq!(taken, Err(CheckpointFailure::TimedOut));
     }
+}
+
+/// Takes a snapshot of the session `s`.
+async fn snapshot(jobs: &StoreJobs) -> String {
+    let taken = within_3_seconds(jobs.snapshot("s", &LIMITS, &clock(), &mut |_| ())).await;
+    taken.expect("the snapshot is taken")
+}
+
+/// The changes between two snapshots, each as its path and what is said of both sides.
+async fn changes(jobs: &StoreJobs, before: &str, after: &str) -> Vec<(String, AtPath, AtPath)> {
+    let pairs = [SnapshotPair {
+        before: before.to_owned(),
+        after: after.to_owned(),
+    }];
+    let compared = within_3_seconds(jobs.compare(&pairs, &clock())).await;
+    let [Some(changes)] = &compared.expect("the snapshots are compared")[..] else {
+        panic!("the store has both snapshots");
+    };
+    let changes = changes.iter().cloned();
+    changes
+        .map(|change| (change.path.to_string(), change.before, change.after))
+        .collect()
+}
+
+/// The stored contents that a file or a link has.
+fn contents_id(at: &AtPath) -> String {
+    match at {
+        AtPath::File { contents, .. } => contents.clone(),
+        AtPath::Link { target } => target.clone(),
+        other => panic!("no contents at {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn each_change_between_two_snapshots_is_told_once_and_its_contents_read_back() {
+    let scratch = Scratch::new();
+    let work = scratch.path("work");
+    let write = |name: &str, contents: &[u8]| fs::write(work.join(name), contents).unwrap();
+    write("changed", b"old\n\n");
+    write("deleted", b"gone");
+    write("moved", b"same");
+    write("run", b"#!");
+    write("same", b"same");
+    fs::set_permissions(work.join("deleted"), fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink("same", work.join("link")).unwrap();
+    let [jobs, plain] = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(jobs.open(&clock())).await.unwrap();
+    let before = snapshot(&jobs).await;
+
+    let large: Vec<u8> = (0..300_000_u32).flat_map(u32::to_le_bytes).collect();
+    write("changed", &large);
+    fs::remove_file(work.join("deleted")).unwrap();
+    fs::rename(work.join("moved"), work.join("renamed")).unwrap();
+    fs::set_permissions(work.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(work.join("link")).unwrap();
+    write("link", b"");
+    let after = snapshot(&jobs).await;
+
+    let changes = changes(&jobs, &before, &after).await;
+    let kinds: Vec<(&str, String, String)> = changes
+        .iter()
+        .map(|(path, before, after)| (path.as_str(), kind(before), kind(after)))
+        .collect();
+    let expected = [
+        ("changed", "file 644", "file 644"),
+        ("deleted", "file 600", "nothing"),
+        ("link", "link", "file 644"),
+        ("moved", "file 644", "nothing"),
+        ("renamed", "nothing", "file 644"),
+        ("run", "file 644", "file 755"),
+    ];
+    assert_eq!(
+        kinds,
+        expected.map(|(path, before, after)| (path, before.to_owned(), after.to_owned()))
+    );
+
+    let wanted = vec![
+        contents_id(&changes[0].1),
+        contents_id(&changes[0].2),
+        contents_id(&changes[2].2),
+        "0".repeat(40),
+        "HEAD".to_owned(),
+        contents_id(&changes[2].1),
+    ];
+    let held = [
+        Some(b"old\n\n".to_vec()),
+        Some(large),
+        Some(Vec::new()),
+        None,
+        None,
+        Some(b"same".to_vec()),
+    ];
+    for jobs in [&jobs, &plain] {
+        let mut stored = jobs.read(wanted.clone(), &clock()).await.unwrap();
+        for contents in &held {
+            let read = within_3_seconds(stored.next(&clock())).await;
+            assert!(
+                read.as_ref() == Ok(contents),
+                "{:?}",
+                contents.as_ref().map(Vec::len)
+            );
+        }
+        let past_the_end = within_3_seconds(stored.next(&clock())).await;
+        assert!(past_the_end.is_err());
+    }
+}
+
+fn kind(at: &AtPath) -> String {
+    match at {
+        AtPath::File { mode, .. } => format!("file {mode:o}"),
+        AtPath::Link { .. } => "link".to_owned(),
+        AtPath::Repository => "repository".to_owned(),
+        AtPath::Nothing => "nothing".to_owned(),
+        AtPath::NotCovered => "not covered".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_path_whose_coverage_changed_is_not_called_created_or_deleted() {
+    let scratch = Scratch::new();
+    let work = scratch.path("work");
+    fs::create_dir_all(work.join("out/deep")).unwrap();
+    fs::write(work.join("out/deep/built"), "x").unwrap();
+    fs::write(work.join("out-2"), "x").unwrap();
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(jobs.open(&clock())).await.unwrap();
+    let covered = snapshot(&jobs).await;
+    fs::write(work.join(".gitignore"), "out/\n").unwrap();
+    fs::remove_file(work.join("out-2")).unwrap();
+    let ignored = snapshot(&jobs).await;
+    for (before, after, file, ignore) in [(&covered, &ignored, 1, 2), (&ignored, &covered, 2, 1)] {
+        let changes = changes(&jobs, before, after).await;
+        let side = |(path, before, after): &(String, AtPath, AtPath), side| {
+            (path.clone(), kind(if side == 1 { before } else { after }))
+        };
+        let at = |number: usize, which| side(&changes[number], which);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(at(0, file), (".gitignore".to_owned(), "nothing".to_owned()));
+        assert_eq!(at(1, ignore), ("out-2".to_owned(), "nothing".to_owned()));
+        assert_eq!(at(2, file).1, "file 644");
+        assert_eq!(
+            at(2, ignore),
+            ("out/deep/built".to_owned(), "not covered".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pair_with_a_snapshot_the_store_no_longer_has_gives_no_changes() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(jobs.open(&clock())).await.unwrap();
+    let kept = snapshot(&jobs).await;
+    let gone = "1".repeat(40);
+    let pair = |before: &String, after: &String| SnapshotPair {
+        before: before.clone(),
+        after: after.clone(),
+    };
+    let pairs = [
+        pair(&kept, &gone),
+        pair(&gone, &kept),
+        pair(&kept, &kept),
+        pair(&"--output=x".to_owned(), &kept),
+    ];
+    let compared = within_3_seconds(jobs.compare(&pairs, &clock())).await;
+    assert_eq!(compared, Ok(vec![None, None, Some(Vec::new()), None]));
+}
+
+#[tokio::test]
+async fn comparing_and_reading_end_at_their_time_limit() {
+    let scratch = Scratch::new();
+    let ready = store(&scratch).join("ready");
+    let git = scratch.path("outside/git");
+    hanging_git(&git, &ready, "cat-file");
+    let [jobs, _] = both_places(&scratch, &git, halter());
+    let clock = clock();
+    let pass_time = async || {
+        all_written_to(&ready).await;
+        clock.advance_through_sleep(READ_LIMIT).await;
+    };
+    let id = "1".repeat(40);
+    let pairs = [SnapshotPair {
+        before: id.clone(),
+        after: id.clone(),
+    }];
+    let comparing = jobs.compare(&pairs, &clock);
+    let (compared, ()) = within_3_seconds(async { tokio::join!(comparing, pass_time()) }).await;
+    assert_eq!(compared, Err(CheckpointFailure::TimedOut));
+    let mut stored = jobs.read(vec![id], &clock).await.unwrap();
+    let reading = stored.next(&clock);
+    let (read, ()) = within_3_seconds(async { tokio::join!(reading, pass_time()) }).await;
+    assert_eq!(read, Err(CheckpointFailure::TimedOut));
+}
+
+#[tokio::test]
+async fn a_request_that_is_never_read_ends_at_its_time_limit() {
+    let scratch = Scratch::new();
+    let ready = store(&scratch).join("ready");
+    let made = std::process::Command::new("mkfifo").arg(&ready).status();
+    assert!(made.unwrap().success());
+    let program = scratch.path("outside/reads-nothing");
+    let ready_name = ready.display();
+    write_program(
+        &program,
+        &format!("#!/bin/sh\necho x > '{ready_name}'\nexec sleep 60\n"),
+    );
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), &program);
+    let clock = clock();
+    // More than a pipe holds.
+    let contents = vec!["1".repeat(40); 5_000];
+    let pass_time = async {
+        all_written_to(&ready).await;
+        clock.advance_through_sleep(READ_LIMIT).await;
+    };
+    let reading = jobs.read(contents, &clock);
+    let (read, ()) = within_3_seconds(async { tokio::join!(reading, pass_time) }).await;
+    assert_eq!(read.err(), Some(CheckpointFailure::TimedOut));
+}
+
+#[tokio::test]
+async fn contents_that_are_damaged_are_not_called_gone() {
+    let scratch = Scratch::new();
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(jobs.open(&clock())).await.unwrap();
+    snapshot(&jobs).await;
+    // The id git gives a file that holds "a".
+    let id = "2e65efe2a145dda7ee51d1741299f848e5bf752e";
+    let object = store(&scratch)
+        .join("objects")
+        .join(&id[..2])
+        .join(&id[2..]);
+    fs::set_permissions(&object, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&object, "").unwrap();
+    let mut stored = jobs.read(vec![id.to_owned()], &clock()).await.unwrap();
+    let read = within_3_seconds(stored.next(&clock())).await;
+    assert!(
+        matches!(read, Err(CheckpointFailure::GitFailed { .. })),
+        "{read:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_store_that_cannot_be_read_says_why() {
+    let scratch = Scratch::new();
+    let program = program_without_modes(&scratch);
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), &program);
+    let mut stored = jobs.read(vec!["1".repeat(40)], &clock()).await.unwrap();
+    let read = within_3_seconds(stored.next(&clock())).await;
+    let Err(CheckpointFailure::GitFailed { problem }) = read else {
+        panic!("a program with no snapshot mode reads nothing: {read:?}");
+    };
+    assert_eq!(problem, "no mode snapshot-entry");
+    // This store was never made, so its git ends at once.
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+    let mut stored = jobs.read(vec!["1".repeat(40)], &clock()).await.unwrap();
+    let read = within_3_seconds(stored.next(&clock())).await;
+    assert!(
+        matches!(read, Err(CheckpointFailure::GitFailed { .. })),
+        "{read:?}"
+    );
 }

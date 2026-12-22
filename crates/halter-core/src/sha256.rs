@@ -29,7 +29,7 @@ pub(crate) fn sha256_hex_read(mut reader: impl Read) -> io::Result<(String, u64)
 }
 
 /// `digest` as lowercase hex digits.
-pub(crate) fn hex(digest: &[u8]) -> String {
+fn hex(digest: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(2 * digest.len());
     for byte in digest {
