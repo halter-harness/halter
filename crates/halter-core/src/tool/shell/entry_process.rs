@@ -6,7 +6,7 @@ use std::sync::PoisonError;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 use super::{Group, STARTING, Watchdog, group_of};
@@ -67,8 +67,18 @@ pub(crate) enum NoAnswer {
 ///
 /// Returns once the mode has ended. Dropping the future kills it and everything it started.
 pub(crate) async fn ask_once<R: DeserializeOwned>(
+    program: Command,
+    request: &impl Serialize,
+) -> Result<R, NoAnswer> {
+    ask(program, request, &mut Some).await
+}
+
+/// As [`ask_once`], for a mode that writes several lines of JSON. Each goes to `read_line` as
+/// it arrives, and the last one for which that returns something is the reply.
+pub(crate) async fn ask<L: DeserializeOwned, R>(
     mut program: Command,
     request: &impl Serialize,
+    read_line: &mut (impl FnMut(L) -> Option<R> + Send),
 ) -> Result<R, NoAnswer> {
     let EntryProcess {
         mut child,
@@ -84,20 +94,36 @@ pub(crate) async fn ask_once<R: DeserializeOwned>(
         },
         Err(error) => Err(error.to_string()),
     };
-    let ended = child.wait_with_output().await;
+    let mut reply = None;
+    let output = child.stdout.take();
+    let read = async {
+        let Some(output) = output else { return Ok(()) };
+        let mut output = BufReader::new(output);
+        let mut line = Vec::new();
+        while output.read_until(b'\n', &mut line).await? > 0 {
+            if let Ok(line) = serde_json::from_slice(&line) {
+                reply = read_line(line).or(reply.take());
+            }
+            line.clear();
+        }
+        std::io::Result::Ok(())
+    };
+    // The error output is read meanwhile, so that a mode with much to say there never waits.
+    let (read, ended) = tokio::join!(read, child.wait_with_output());
     group.stop_watchdog().await;
-    let output = ended.map_err(|error| NoAnswer::NoReply(error.to_string()))?;
+    let ended = ended.map_err(|error| NoAnswer::NoReply(error.to_string()))?;
+    let sent = sent.and(read.map_err(|error| error.to_string()));
     if sent.is_ok()
-        && let Ok(reply) = serde_json::from_slice::<R>(&output.stdout)
+        && let Some(reply) = reply
     {
         return Ok(reply);
     }
     // A mode that ended before it read its request says why better than the broken pipe does.
-    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let said = String::from_utf8_lossy(&ended.stderr).trim().to_owned();
     let problem = match sent {
         _ if !said.is_empty() => said,
         Err(problem) => problem,
-        Ok(()) => format!("it ended with {} and no reply", output.status),
+        Ok(()) => format!("it ended with {} and no reply", ended.status),
     };
     Err(NoAnswer::NoReply(problem))
 }
