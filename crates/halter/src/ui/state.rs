@@ -1292,9 +1292,9 @@ impl State {
 
     /// Takes a key while a cut-off prompt waits: the send key carries it on, up to the question
     /// it was waiting on, a second `s` in a row, which `ends_armed` says this would be, ends
-    /// it, and `r` shows the places to rewind to. Nothing can be written before the choice, so any other key is most likely text meant
-    /// for the writing area: it does nothing, and the bar's own keys have to settle again after
-    /// it.
+    /// it, and `r` shows the places to rewind to. Nothing can be written before the choice, so
+    /// any other key is most likely text meant for the writing area: it does nothing, and the
+    /// bar's own keys have to settle again after it.
     fn key_in_cut_off_bar(
         &mut self,
         code: KeyCode,
@@ -4636,6 +4636,27 @@ mod tests {
 
         assert!(state.cut_off.is_none());
         assert_eq!(state.activity, Activity::Idle);
+    }
+
+    #[test]
+    fn a_held_r_and_control_r_leave_the_cut_off_bar_as_it_is() {
+        let mut state = State::new();
+        state.show_earlier(&rewound_lines(13));
+        let shown: Timestamp = "2027-01-10T12:00:00Z".parse().expect("a time");
+        let after = |milliseconds| shown + jiff::SignedDuration::from_millis(milliseconds);
+        let bar = state.cut_off.as_mut().expect("a bar");
+        bar.open = true;
+        bar.drawn_at(shown);
+        let r = press(KeyCode::Char('r'));
+
+        assert_eq!(state.take_key_at(r, after(400)), None);
+        // The bar has been there long enough, but not since the last `r`.
+        assert_eq!(state.take_key_at(r, after(600)), None);
+        assert_eq!(state.page, None);
+
+        assert_eq!(state.take_key(control('r')), None);
+        assert_eq!(state.page, None);
+        assert!(state.cut_off.is_some());
     }
 
     #[test]
