@@ -750,7 +750,7 @@ fn draw_writing(
         let [said, keys] = cut_off.lines(now, usize::from(text.width), &look.keys);
         let said = Line::styled(said, fill.fg(theme.red).add_modifier(Modifier::BOLD));
         let keys = Line::styled(keys, fill.fg(theme.faint));
-        for (row, line) in (text.y..text.y + text.height).zip([said, keys]) {
+        for (row, line) in (text.y..text.bottom()).zip([said, keys]) {
             buffer.set_line(text.x, row, &line, text.width);
         }
         return;
@@ -1040,6 +1040,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::ui::cut_off_bar::CutOffPrompt;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::sample::{
@@ -2970,6 +2971,29 @@ mod tests {
 
         let question = state.question.as_ref().unwrap();
         assert_eq!(question.shown_at, Some(at("00:30.000")));
+    }
+
+    #[test]
+    fn a_compact_window_gives_the_cut_off_bar_its_two_rows_alone() {
+        let mut state = questioned("true");
+        state.question = None;
+        state.cut_off = Some(CutOffPrompt {
+            number: 1,
+            last_line: at("00:20.000"),
+            doing: None,
+            question: None,
+            open: false,
+            shown_at: None,
+            stop_armed: false,
+        });
+        for (spacing, rows) in [(Spacing::Roomy, 4), (Spacing::Compact, 2)] {
+            state.spacing = Some(spacing);
+            let buffer = drawn(&mut state, 100, 38, "00:30.000");
+            let filled = fills(&buffer);
+            let bar_rows = filled.lines().filter(|row| row.contains('w')).count();
+            assert_eq!(bar_rows, rows, "{spacing:?}");
+            assert!(text(&buffer).contains("return carry on"));
+        }
     }
 
     #[test]
