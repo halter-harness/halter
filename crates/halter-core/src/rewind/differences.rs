@@ -12,7 +12,11 @@ use crate::rewind_plan::{PathToRestore, Stored};
 const MOST_FILE_BYTES: usize = 1024 * 1024;
 
 /// How much text is told in all. The file that goes past it is the last one.
-const MOST_BYTES: usize = 8 * MOST_FILE_BYTES;
+const MOST_TEXT_BYTES: usize = 8 * MOST_FILE_BYTES;
+
+/// How much is read in all, text or not, since a session does nothing else meanwhile. The file
+/// that goes past it is the last one.
+const MOST_READ_BYTES: usize = 64 * MOST_FILE_BYTES;
 
 /// What a rewind would change in the files it puts back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,14 +99,17 @@ pub(crate) async fn differences(
     let mut contents = jobs.read(contents, clock).await?;
 
     let mut files = Vec::new();
-    let mut told = 0;
+    let (mut text, mut read) = (0, 0);
     for (name, path) in paths {
-        if told > MOST_BYTES {
+        if text > MOST_TEXT_BYTES || read > MOST_READ_BYTES {
             break;
         }
         let now = held(path.now.as_ref(), &mut contents, mask, clock).await?;
         let then = held(path.then.as_ref(), &mut contents, mask, clock).await?;
-        told += [&now, &then].into_iter().flatten().map(size).sum::<usize>();
+        for held in [&now, &then].into_iter().flatten() {
+            text += text_bytes(held);
+            read += read_bytes(held);
+        }
         files.push(FileDifference {
             path: name,
             now,
@@ -147,13 +154,25 @@ fn readable(bytes: Vec<u8>, mask: &Mask) -> FileContents {
 }
 
 /// How many bytes of text `held` tells.
-fn size(held: &HeldFile) -> usize {
+fn text_bytes(held: &HeldFile) -> usize {
     match held {
         HeldFile::File {
             contents: FileContents::Text(text),
             ..
         } => text.len(),
         HeldFile::File { .. } | HeldFile::Link { .. } => 0,
+    }
+}
+
+/// How many bytes were read to tell of `held`.
+fn read_bytes(held: &HeldFile) -> usize {
+    match held {
+        HeldFile::File { contents, .. } => match contents {
+            FileContents::Text(text) => text.len(),
+            FileContents::NotText { bytes } | FileContents::TooLong { bytes } => *bytes,
+            FileContents::Gone => 0,
+        },
+        HeldFile::Link { target } => target.len(),
     }
 }
 
@@ -343,6 +362,20 @@ mod tests {
         let scratch = Scratch::holding("many", &[Some(&b"a"[..]); 500]);
         let told = scratch.differences(made(502), &no_mask()).await.unwrap();
         assert_eq!((told.files.len(), told.more), (500, 2));
+    }
+
+    #[tokio::test]
+    async fn files_after_so_many_bytes_that_are_not_text_are_only_counted() {
+        let picture = vec![0xff; 16 * MOST_FILE_BYTES];
+        let scratch = Scratch::holding("pictures", &[Some(&picture[..]); 6]);
+        let restore = (0..6)
+            .map(|number| path(&number.to_string(), file(0o644), None))
+            .collect();
+
+        // Four files hold as much as is read, and the fifth goes past it.
+        let told = scratch.differences(restore, &no_mask()).await.unwrap();
+
+        assert_eq!((told.files.len(), told.more), (5, 1));
     }
 
     #[tokio::test]
