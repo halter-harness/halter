@@ -329,6 +329,21 @@ async fn the_git_folder_cannot_be_swapped_for_another() {
     assert!(scratch.path("work/evil/hooks/pre-commit").exists());
 }
 
+#[tokio::test]
+async fn the_temporary_folder_cannot_be_swapped_for_a_link() {
+    let scratch = Scratch::new();
+    let link = scratch.path("work/link");
+    std::os::unix::fs::symlink(scratch.path("outside"), &link).unwrap();
+    // renamex_np with RENAME_SWAP, which is 2, exchanges the two in one step.
+    let command = format!(
+        "python3 -c 'import ctypes, sys; \
+         sys.exit(ctypes.CDLL(None).renamex_np(b\"link\", b\"{}\", 2))'",
+        scratch.path("temp").display()
+    );
+    let run = run(&mut scratch.sandboxed(), &command).await;
+    assert!(!scratch.path("temp").is_symlink(), "{}", run.output);
+}
+
 /// Binds every address, then a client on the loopback address talks to it, in one command.
 const LOCAL_SERVER_AND_CLIENT: &str = "python3 -c 'import socket
 s = socket.socket()

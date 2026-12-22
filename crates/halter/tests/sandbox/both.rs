@@ -84,6 +84,27 @@ async fn renaming_git_aside_fails() {
 }
 
 #[tokio::test]
+async fn a_writable_folder_cannot_become_a_link_to_another_folder() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("cache")).unwrap();
+    let mut rules = scratch.rules();
+    rules.writable = vec![scratch.path("cache"), scratch.path("missing")];
+    let mut shell = scratch.sandboxed_with(&rules);
+    // The next session follows links to find its writable folders.
+    for name in ["temp", "cache", "missing"] {
+        let folder = scratch.path(name);
+        let command = format!(
+            "mv '{folder}' aside; ln -s '{outside}' '{folder}'; \
+             ln -s '{outside}' made; mv made '{folder}'",
+            folder = folder.display(),
+            outside = scratch.path("outside").display(),
+        );
+        let run = run(&mut shell, &command).await;
+        assert!(!folder.is_symlink(), "{name}: {}", run.output);
+    }
+}
+
+#[tokio::test]
 async fn renaming_the_folder_above_a_hidden_file_does_not_show_it() {
     let scratch = Scratch::new();
     fs::create_dir(scratch.path("work/config")).unwrap();
