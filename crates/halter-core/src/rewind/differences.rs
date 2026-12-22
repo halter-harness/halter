@@ -320,8 +320,8 @@ mod tests {
 
     #[tokio::test]
     async fn contents_no_person_can_read_are_only_counted() {
-        let longest = vec![b'a'; MOST_FILE_BYTES];
-        let longer = vec![b'a'; MOST_FILE_BYTES + 1];
+        let longest = vec![b'a'; 1 << 20];
+        let longer = vec![b'a'; (1 << 20) + 1];
         let held = [Some(&b"\xff\x00"[..]), Some(&longer), None, Some(&longest)];
         let scratch = Scratch::holding("unread", &held);
         let restore = vec![
@@ -341,7 +341,7 @@ mod tests {
         assert!(matches!(
             &b.then,
             Some(HeldFile::File { contents: FileContents::Text(text), .. })
-                if text.len() == MOST_FILE_BYTES
+                if text.len() == longest.len()
         ));
     }
 

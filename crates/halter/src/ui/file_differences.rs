@@ -248,6 +248,25 @@ mod tests {
     }
 
     #[test]
+    fn a_long_description_leaves_a_margin_on_both_sides() {
+        let link = HeldFile::Link {
+            target: Some("a".repeat(200)),
+        };
+        let file = FileDifference {
+            path: "a".to_owned(),
+            now: Some(link),
+            then: None,
+        };
+        let differences = FileDifferences {
+            files: vec![file],
+            more: 0,
+        };
+        let rows = difference_lines("before prompt 2", &differences, 40, &DARK);
+        let widest = rows.iter().map(Line::width).max().unwrap();
+        assert_eq!(widest, 40 - MARGIN);
+    }
+
+    #[test]
     fn files_that_are_not_shown_are_counted_at_the_end() {
         let differences = FileDifferences {
             files: Vec::new(),
