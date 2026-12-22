@@ -60,6 +60,14 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you carry it on with return or stop it with `s` twice. The model, the sandbox and the workspace stay the session's own.
 
+## Checkpoints
+
+Halter keeps a snapshot of the workspace before and after every command and edit, so the record says exactly which files each step changed. The snapshots live in a git store of Halter's own, one per project, under `~/.halter/checkpoints`. Your repository and its index are never touched, and a folder that is no git repository gets checkpoints too. Any git from 2.39.1 will do. An unchanged workspace of 15,000 files adds under a quarter of a second to a call. The first snapshot of a project stores every file. It runs in the background while the model starts to work, and the first command or edit waits for it.
+
+A snapshot leaves out ignored folders such as `node_modules/`, ignored files over 1 MB, files over 10 MB, files that can't be read, nested repositories and your own `.git`. When a snapshot fails the call still runs, and the record says what went wrong. A session in your home folder itself, or in a workspace of more than 300,000 files or 4 GB, takes none and says so.
+
+`--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
@@ -92,6 +100,12 @@ loopback = "open"                     # let commands reach the machine's own por
 refuse = [["terraform", "destroy"]]   # never run, whatever the answer setting
 ask = [["kubectl", "apply"]]          # always stop for a decision
 refused_hosts = ["uploads.example"]
+
+[checkpoints]
+enabled = true                        # keep a snapshot of the workspace before and after every call
+max_file_mb = 10                      # leave out larger files
+ignored_files = true                  # keep small files that git ignores, such as .env
+keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
 The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports set `loopback = "open"` for the project.

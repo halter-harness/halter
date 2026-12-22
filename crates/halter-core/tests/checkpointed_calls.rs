@@ -1,0 +1,790 @@
+//! Runs a session that takes snapshots of its workspace around every call, against a stand-in for
+//! the checkpoint store.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command as Program;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use halter_core::checkpoint_store::serve_job::StorePaths;
+use halter_core::checkpoint_store::snapshot::SnapshotProgress;
+use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
+use halter_core::checkpoints::{CheckpointFailure, Checkpoints};
+use halter_core::clock::ManualClock;
+use halter_core::credential_files::CredentialFiles;
+use halter_core::event::{EndReason, Entry, Line, ToolStatus};
+use halter_core::gate_environment::GateEnvironment;
+use halter_core::limits::Limits;
+use halter_core::manifest::BuildInfo;
+use halter_core::model::{
+    Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason, Usage,
+};
+use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
+use halter_core::profile::Profile;
+use halter_core::resume::{ResumeSetup, StoppedSession, resume};
+use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::scripted_model::ScriptedModel;
+use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
+use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
+use halter_core::when_asked::WhenAsked;
+use serde_json::{Value, json};
+
+const SESSION: &str = "example-session";
+
+const PROFILE: &str = r#"
+schema_version = 1
+[model]
+provider = "openai-compatible"
+id = "example-model-1"
+base_url = "http://localhost:8080/v1"
+api_key_env = "CARGO_PKG_NAME"
+"#;
+
+const MAX_SECONDS: u64 = 600;
+
+/// A folder with the workspace, the store and the sessions in it, removed when the test ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-checkpointed-calls-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir_all(path.join("workspace")).unwrap();
+        fs::create_dir_all(path.join("store/answers")).unwrap();
+        let scratch = Scratch(path.canonicalize().unwrap());
+        fs::write(scratch.path("workspace/state.txt"), "start\n").unwrap();
+        scratch
+    }
+
+    fn path(&self, below: &str) -> PathBuf {
+        self.0.join(below)
+    }
+
+    /// Runs `script` in place of the answer to the snapshot with this number, counted from 1.
+    fn answer(&self, number: u32, script: &str) {
+        fs::write(self.path(&format!("store/answers/{number}")), script).unwrap();
+    }
+
+    /// Makes the snapshot with this number fail.
+    fn fail(&self, number: u32, failure: &CheckpointFailure) {
+        let answer = json!({"answer": {"Err": failure}});
+        self.answer(number, &format!("echo '{answer}'"));
+    }
+
+    /// What each snapshot saw in the workspace's `state.txt`, in order.
+    fn seen(&self) -> Vec<String> {
+        let seen = fs::read_to_string(self.path("store/seen")).unwrap();
+        seen.lines().map(str::to_owned).collect()
+    }
+
+    /// The jobs the store was asked for, but for the one that opened it.
+    fn jobs(&self) -> Vec<Value> {
+        let jobs = fs::read_to_string(self.path("store/jobs")).unwrap();
+        jobs.lines()
+            .map(|job| serde_json::from_str(job).unwrap())
+            .filter(|job: &Value| job["job"] != "open")
+            .collect()
+    }
+
+    async fn store(&self, settings: &CheckpointSettings) -> CheckpointSetup {
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store_stand_in.sh");
+        let jobs = StoreJobs::new(
+            StorePlace::Outside(entry),
+            StorePaths {
+                git: "/usr/bin/git".into(),
+                store: self.path("store"),
+                workspace: self.path("workspace"),
+            },
+        );
+        let store = CheckpointStore::open(jobs, "workspace-1".to_owned(), settings, &clock())
+            .await
+            .unwrap();
+        CheckpointSetup::On(Box::new(store))
+    }
+
+    async fn start(&self, clock: &ManualClock, script: Vec<Vec<Block>>) -> Running {
+        self.start_with(clock, script, Policy::default()).await
+    }
+
+    async fn start_with(
+        &self,
+        clock: &ManualClock,
+        script: Vec<Vec<Block>>,
+        policy: Policy,
+    ) -> Running {
+        let setup = SessionSetup {
+            profile: Profile::from_toml(PROFILE).unwrap(),
+            workspace: self.path("workspace"),
+            limits: limits(),
+            sessions_dir: self.path("sessions"),
+            halter: build(),
+            session_id: SESSION.to_owned(),
+            clock: clock.clone(),
+            profile_defaults: None,
+            sandbox: SandboxSetting::Outside,
+            when_asked: WhenAsked::Refuse,
+            checkpoints: self.store(&policy.checkpoints).await,
+            policy,
+            environment_names: Vec::new(),
+            gate_environment: GateEnvironment::default(),
+            os_sandbox: None,
+            credential_files: CredentialFiles::default(),
+        };
+        let handle = start(setup, "change the state".to_owned(), model(script), None).unwrap();
+        Running {
+            handle,
+            lines: Vec::new(),
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn clock() -> ManualClock {
+    ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap())
+}
+
+fn limits() -> Limits {
+    Limits {
+        max_turns: 20,
+        max_seconds: MAX_SECONDS,
+        max_cost_usd: None,
+    }
+}
+
+fn build() -> BuildInfo {
+    BuildInfo {
+        version: "0.0.1".to_owned(),
+        commit: "2222222222222222222222222222222222222222".to_owned(),
+        dirty: false,
+    }
+}
+
+/// A model whose replies are these calls, and then one that ends the prompt.
+fn model(script: Vec<Vec<Block>>) -> ScriptedModel {
+    let last = vec![Block::Text {
+        text: "done".to_owned(),
+    }];
+    let calls = script
+        .into_iter()
+        .map(|blocks| reply(StopReason::ToolUse, blocks));
+    ScriptedModel::new(calls.chain([reply(StopReason::EndTurn, last)]).collect())
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a script holds replies and failures side by side, so a reply comes as a Result"
+)]
+fn reply(stop: StopReason, blocks: Vec<Block>) -> Result<ModelReply, ModelFailure> {
+    Ok(ModelReply {
+        provider_content: ProviderContent {
+            provider: Provider::OpenaiCompatible,
+            message: json!({"role": "assistant", "blocks": blocks.len()}),
+        },
+        blocks,
+        stop,
+        usage: Some(Usage {
+            input_tokens: 100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 10,
+        }),
+        model: "example-model-1".to_owned(),
+        backend: None,
+    })
+}
+
+fn call(id: &str, name: &str, input: Value) -> Block {
+    Block::ToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        input,
+    }
+}
+
+fn shell(id: &str, command: &str) -> Block {
+    call(id, "shell", json!({"command": command}))
+}
+
+fn edit(id: &str, old: &str, new: &str) -> Block {
+    let input = json!({"path": "state.txt", "old_text": old, "new_text": new});
+    call(id, "edit", input)
+}
+
+async fn within_3_seconds<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), work)
+        .await
+        .expect("it takes less than 3 seconds")
+}
+
+/// A session under test, with the lines it has written so far.
+struct Running {
+    handle: SessionHandle,
+    lines: Vec<Line>,
+}
+
+impl Running {
+    /// Reads events up to a line that is `wanted`.
+    async fn until(&mut self, wanted: impl Fn(&Entry) -> bool) {
+        within_3_seconds(async {
+            loop {
+                if let Event::Recorded(line) = self.handle.events.recv().await.unwrap() {
+                    self.lines.push(line);
+                    if self.lines.last().is_some_and(|line| wanted(&line.entry)) {
+                        return;
+                    }
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Reads events up to the first that says how far a snapshot is. No line but those before
+    /// a call may come first.
+    async fn until_progress(&mut self) -> SnapshotProgress {
+        within_3_seconds(async {
+            loop {
+                match self.handle.events.recv().await.unwrap() {
+                    Event::CheckpointProgress(progress) => return progress,
+                    Event::Recorded(line) => self.lines.push(line),
+                    Event::MessageDelta { .. } | Event::ToolOutput { .. } => {}
+                }
+            }
+        })
+        .await
+    }
+
+    async fn cancel(&self) {
+        self.handle.commands.send(Command::Cancel).await.unwrap();
+    }
+
+    /// Waits for the prompt's end, and returns why it ended and every line.
+    async fn end(mut self) -> (EndReason, Vec<Line>) {
+        within_3_seconds(async {
+            while let Some(event) = self.handle.events.recv().await {
+                if let Event::Recorded(line) = event {
+                    self.lines.push(line);
+                }
+            }
+            (self.handle.finish().await.unwrap(), self.lines)
+        })
+        .await
+    }
+}
+
+/// What the record says of one call, or of a snapshot that failed.
+#[derive(Debug, PartialEq)]
+enum Said {
+    Started(String, Option<String>),
+    Finished(String, ToolStatus, Option<String>),
+    NoCheckpoint(Option<String>, CheckpointFailure),
+}
+
+fn started(call: &str, before: Option<u32>) -> Said {
+    Said::Started(call.to_owned(), before.map(snapshot))
+}
+
+fn finished(call: &str, status: ToolStatus, after: Option<u32>) -> Said {
+    Said::Finished(call.to_owned(), status, after.map(snapshot))
+}
+
+fn no_checkpoint(call: Option<&str>, failure: CheckpointFailure) -> Said {
+    Said::NoCheckpoint(call.map(str::to_owned), failure)
+}
+
+fn snapshot(number: u32) -> String {
+    format!("snapshot {number}")
+}
+
+/// What `lines` say of calls and their snapshots, in order.
+fn said(lines: &[Line]) -> Vec<Said> {
+    lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::ToolCallStarted {
+                call_id,
+                workspace_before,
+                ..
+            } => Some(Said::Started(call_id.clone(), workspace_before.clone())),
+            Entry::ToolCallFinished {
+                call_id,
+                status,
+                workspace_after,
+                ..
+            } => Some(Said::Finished(
+                call_id.clone(),
+                *status,
+                workspace_after.clone(),
+            )),
+            Entry::CheckpointFailed { call_id, failure } => {
+                Some(Said::NoCheckpoint(call_id.clone(), failure.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn git_failed() -> CheckpointFailure {
+    CheckpointFailure::GitFailed {
+        problem: "a made-up failure".to_owned(),
+    }
+}
+
+/// A pipe that holds a snapshot up until the test writes to it, and the script that waits there.
+fn hold(scratch: &Scratch) -> (PathBuf, String) {
+    let pipe = scratch.path("store/hold");
+    assert!(
+        Program::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    (pipe, "cat hold > released".to_owned())
+}
+
+const DONE: ToolStatus = ToolStatus::Completed;
+
+#[tokio::test]
+async fn every_call_that_runs_has_a_snapshot_on_each_side() {
+    let scratch = Scratch::new();
+    let policy = Policy {
+        rules: vec![SourcedRule {
+            rule: PolicyRule::Refuse(vec!["make".to_owned()]),
+            from: "/home/dev/.halter/policy.toml".into(),
+        }],
+        ..Policy::default()
+    };
+    let script = vec![
+        vec![
+            shell("call_1", "echo one > state.txt"),
+            edit("call_2", "one", "two"),
+        ],
+        vec![
+            shell("call_3", "make"),
+            call("call_4", "shell", json!({})),
+            edit("call_5", "not there", "x"),
+            shell("call_6", "true"),
+        ],
+    ];
+
+    let running = scratch.start_with(&clock(), script, policy).await;
+    let (end, lines) = running.end().await;
+
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        said(&lines),
+        [
+            started("call_1", Some(2)),
+            finished("call_1", DONE, Some(3)),
+            started("call_2", Some(4)),
+            finished("call_2", DONE, Some(5)),
+            finished("call_3", ToolStatus::RefusedByBoundary, None),
+            finished("call_4", ToolStatus::Rejected, None),
+            finished("call_5", ToolStatus::Failed, None),
+            started("call_6", Some(6)),
+            finished("call_6", DONE, Some(7)),
+        ]
+    );
+    // The first is the one the session starts with.
+    assert_eq!(
+        scratch.seen(),
+        ["start", "start", "one", "one", "two", "two", "two"]
+    );
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is not the manifest");
+    };
+    assert_eq!(
+        manifest.checkpoints,
+        Some(Checkpoints::On {
+            store: "workspace-1".to_owned(),
+            git_version: "2.43.0".to_owned(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_first_call_waits_for_the_first_snapshot_and_the_client_hears_how_far_it_is() {
+    let scratch = Scratch::new();
+    let (pipe, wait) = hold(&scratch);
+    let progress = r#"echo '{"progress":{"stored":0,"files":9000}}'"#;
+    let answer = r#"echo '{"answer":{"Ok":"snapshot 1"}}'"#;
+    scratch.answer(1, &format!("{progress}\n{wait}\n{answer}"));
+    let script = vec![vec![shell("call_1", "true")]];
+    let mut running = scratch.start(&clock(), script).await;
+
+    let told = running.until_progress().await;
+    if !running
+        .lines
+        .iter()
+        .any(|line| matches!(line.entry, Entry::AssistantMessage { .. }))
+    {
+        running
+            .until(|entry| matches!(entry, Entry::AssistantMessage { .. }))
+            .await;
+    }
+
+    assert_eq!(
+        told,
+        SnapshotProgress {
+            stored: 0,
+            files: 9000
+        }
+    );
+    fs::write(pipe, "go").unwrap();
+    let (end, lines) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        said(&lines),
+        [
+            started("call_1", Some(2)),
+            finished("call_1", DONE, Some(3))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_snapshot_gets_its_line_and_the_next_call_tries_again() {
+    let scratch = Scratch::new();
+    scratch.fail(1, &CheckpointFailure::LockBusy);
+    scratch.fail(2, &git_failed());
+    scratch.fail(3, &CheckpointFailure::DiskFull);
+    scratch.fail(5, &CheckpointFailure::DiskFull);
+    let script = vec![vec![
+        shell("call_1", "echo one > state.txt"),
+        edit("call_2", "one", "two"),
+        shell("call_3", "true"),
+    ]];
+
+    let (end, lines) = scratch.start(&clock(), script).await.end().await;
+
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        said(&lines),
+        [
+            no_checkpoint(None, CheckpointFailure::LockBusy),
+            no_checkpoint(Some("call_1"), git_failed()),
+            started("call_1", None),
+            no_checkpoint(Some("call_1"), CheckpointFailure::DiskFull),
+            finished("call_1", DONE, None),
+            started("call_2", Some(4)),
+            no_checkpoint(Some("call_2"), CheckpointFailure::DiskFull),
+            finished("call_2", DONE, None),
+            started("call_3", Some(6)),
+            finished("call_3", DONE, Some(7)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_workspace_over_the_limit_is_said_once_and_ends_the_snapshots() {
+    let scratch = Scratch::new();
+    let over = CheckpointFailure::OverLimit {
+        files: 400_000,
+        bytes: 1,
+    };
+    scratch.fail(1, &over);
+    let script = vec![vec![shell("call_1", "true"), shell("call_2", "true")]];
+
+    let (end, lines) = scratch.start(&clock(), script).await.end().await;
+
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        said(&lines),
+        [
+            no_checkpoint(None, over),
+            started("call_1", None),
+            finished("call_1", DONE, None),
+            started("call_2", None),
+            finished("call_2", DONE, None),
+        ]
+    );
+    assert_eq!(scratch.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_snapshot_before_a_call_keeps_the_call_from_running() {
+    let progress = r#"echo '{"progress":{"stored":0,"files":9000}}'"#;
+    for (number, call) in [
+        (1, shell("call_1", "echo ran > state.txt")),
+        (2, shell("call_1", "echo ran > state.txt")),
+        (2, edit("call_1", "start", "ran")),
+    ] {
+        let scratch = Scratch::new();
+        scratch.answer(number, &format!("{progress}\nexec sleep 100"));
+        let mut running = scratch.start(&clock(), vec![vec![call]]).await;
+        running.until_progress().await;
+        running.cancel().await;
+
+        let (end, lines) = running.end().await;
+
+        assert_eq!(end, EndReason::Cancelled);
+        assert_eq!(said(&lines), [finished("call_1", ToolStatus::NotRun, None)]);
+        let state = fs::read_to_string(scratch.path("workspace/state.txt")).unwrap();
+        assert_eq!(state, "start\n");
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_snapshot_after_a_call_ends_the_prompt_and_keeps_the_result() {
+    let progress = r#"echo '{"progress":{"stored":0,"files":9000}}'"#;
+    for call in [
+        shell("call_1", "echo ran > state.txt"),
+        edit("call_1", "start", "ran"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.answer(3, &format!("{progress}\nexec sleep 100"));
+        let script = vec![vec![call, shell("call_2", "true")]];
+        let mut running = scratch.start(&clock(), script).await;
+        running.until_progress().await;
+        running.cancel().await;
+
+        let (end, lines) = running.end().await;
+
+        assert_eq!(end, EndReason::Cancelled);
+        assert_eq!(
+            said(&lines),
+            [
+                started("call_1", Some(2)),
+                no_checkpoint(Some("call_1"), CheckpointFailure::Stopped),
+                finished("call_1", DONE, None),
+                finished("call_2", ToolStatus::NotRun, None),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_command_still_has_its_snapshot_after() {
+    let scratch = Scratch::new();
+    let command = "echo half > state.txt; echo ready; exec sleep 100";
+    let mut running = scratch
+        .start(&clock(), vec![vec![shell("call_1", command)]])
+        .await;
+    within_3_seconds(async {
+        while !matches!(
+            running.handle.events.recv().await.unwrap(),
+            Event::ToolOutput { .. }
+        ) {}
+    })
+    .await;
+    running.cancel().await;
+
+    let (end, lines) = running.end().await;
+
+    assert_eq!(end, EndReason::Cancelled);
+    assert_eq!(
+        said(&lines),
+        [finished("call_1", ToolStatus::Cancelled, Some(3))]
+    );
+    assert_eq!(scratch.seen()[2], "half");
+}
+
+#[tokio::test]
+async fn a_message_that_comes_during_a_snapshot_is_recorded_at_once() {
+    let scratch = Scratch::new();
+    let (pipe, wait) = hold(&scratch);
+    let answer = r#"echo '{"answer":{"Ok":"snapshot 2"}}'"#;
+    let progress = r#"echo '{"progress":{"stored":0,"files":9000}}'"#;
+    scratch.answer(2, &format!("{progress}\n{wait}\n{answer}"));
+    let script = vec![vec![shell("call_1", "true")]];
+    let mut running = scratch.start(&clock(), script).await;
+    running.until_progress().await;
+
+    let message = Command::Message("and the other one".to_owned());
+    running.handle.commands.send(message).await.unwrap();
+    running
+        .until(|entry| matches!(entry, Entry::UserMessage { .. }))
+        .await;
+
+    assert_eq!(said(&running.lines), []);
+    fs::write(pipe, "go").unwrap();
+    let (end, lines) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(
+        said(&lines),
+        [
+            started("call_1", Some(2)),
+            finished("call_1", DONE, Some(3))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_whose_time_runs_out_during_a_snapshot_ends_without_the_call() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    scratch.answer(1, "exec sleep 100");
+    let script = vec![vec![shell("call_1", "echo ran > state.txt")]];
+    let running = scratch.start(&clock, script).await;
+
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
+    let (end, lines) = running.end().await;
+
+    assert_eq!(end, EndReason::TimeCap);
+    assert_eq!(said(&lines), [finished("call_1", ToolStatus::NotRun, None)]);
+}
+
+#[tokio::test]
+async fn the_users_settings_reach_the_store_which_is_tidied_after_the_first_snapshot() {
+    for (ignored_files, ignored_bytes) in [(true, json!(1024 * 1024)), (false, json!(null))] {
+        let scratch = Scratch::new();
+        let policy = Policy {
+            checkpoints: CheckpointSettings {
+                enabled: true,
+                max_file_mb: 3,
+                keep_days: 7,
+                ignored_files,
+            },
+            ..Policy::default()
+        };
+        let (pipe, wait) = hold(&scratch);
+        // The second snapshot is held until the store has been asked to tidy.
+        scratch.answer(
+            2,
+            &format!("{wait}\n{}", r#"echo '{"answer":{"Ok":"snapshot 2"}}'"#),
+        );
+        let script = vec![vec![shell("call_1", "true")]];
+        let running = scratch.start_with(&clock(), script, policy).await;
+        within_3_seconds(async {
+            while scratch.jobs().iter().all(|job| job["job"] != "tidy") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        fs::write(pipe, "go").unwrap();
+        let (end, _) = running.end().await;
+
+        assert_eq!(end, EndReason::Completed);
+        let jobs = scratch.jobs();
+        assert_eq!(jobs[0]["job"], "snapshot");
+        assert_eq!(jobs[0]["session"], SESSION);
+        let limits = &jobs[0]["coverage"]["limits"];
+        assert_eq!(limits["file_bytes"], 3 * 1024 * 1024);
+        assert_eq!(limits["ignored_file_bytes"], ignored_bytes);
+        assert_eq!(limits["files"], 300_000);
+        let tidied: Vec<&Value> = jobs.iter().filter(|job| job["job"] == "tidy").collect();
+        assert_eq!(tidied, [&json!({"job": "tidy", "keep_days": 7})]);
+    }
+}
+
+/// Runs a session with one edit, cuts its record off just after the edit's intent line and puts
+/// the file back, as when Halter was killed there. `keep` changes each line that is left.
+async fn cut_off_before_the_edit(scratch: &Scratch, keep: impl Fn(&mut Value)) {
+    let script = vec![vec![edit("call_1", "start", "changed")]];
+    let (end, _) = scratch.start(&clock(), script).await.end().await;
+    assert_eq!(end, EndReason::Completed);
+    fs::write(scratch.path("workspace/state.txt"), "start\n").unwrap();
+    fs::remove_file(scratch.path("store/seen")).unwrap();
+    let record = scratch.path(&format!("sessions/{SESSION}/record.jsonl"));
+    let mut left = String::new();
+    for line in fs::read_to_string(&record).unwrap().lines() {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        let is_the_intent = line["type"] == "tool_call_started";
+        keep(&mut line);
+        left.push_str(&line.to_string());
+        left.push('\n');
+        if is_the_intent {
+            break;
+        }
+    }
+    fs::write(record, left).unwrap();
+}
+
+/// Carries the session on, whose model then runs one command, and returns the new lines.
+async fn carry_on(scratch: &Scratch) -> Vec<Line> {
+    let stopped = StoppedSession::open(&scratch.path("sessions"), SESSION).unwrap();
+    let setup = ResumeSetup {
+        limits: limits(),
+        halter: build(),
+        clock: clock(),
+        policy: Policy::default(),
+        when_asked: WhenAsked::Refuse,
+        environment_names: Vec::new(),
+        gate_environment: GateEnvironment::default(),
+        os_sandbox: None,
+        checkpoints: scratch.store(&CheckpointSettings::default()).await,
+        decision: None,
+    };
+    let script = vec![vec![shell("call_2", "true")]];
+    let running = Running {
+        handle: resume(stopped, setup, None, model(script), None).unwrap(),
+        lines: Vec::new(),
+    };
+    let (end, lines) = running.end().await;
+    assert_eq!(end, EndReason::Completed);
+    lines
+}
+
+fn checkpoints_of_the_resume(lines: &[Line]) -> Option<&Checkpoints> {
+    let Entry::SessionResumed { checkpoints, .. } = &lines[0].entry else {
+        panic!("the first line of a resume says so: {:?}", lines[0].entry);
+    };
+    checkpoints.as_ref()
+}
+
+#[tokio::test]
+async fn a_resume_takes_snapshots_but_none_after_an_edit_that_began_before_it() {
+    let scratch = Scratch::new();
+    cut_off_before_the_edit(&scratch, |_| ()).await;
+
+    let lines = carry_on(&scratch).await;
+
+    assert!(matches!(
+        checkpoints_of_the_resume(&lines),
+        Some(Checkpoints::On { .. })
+    ));
+    assert_eq!(
+        said(&lines),
+        [
+            finished("call_1", DONE, None),
+            started("call_2", Some(2)),
+            finished("call_2", DONE, Some(3)),
+        ]
+    );
+    let state = fs::read_to_string(scratch.path("workspace/state.txt")).unwrap();
+    assert_eq!(state, "changed\n");
+}
+
+#[tokio::test]
+async fn a_session_from_an_older_record_format_takes_no_snapshots_when_it_is_carried_on() {
+    let scratch = Scratch::new();
+    cut_off_before_the_edit(&scratch, |line| {
+        let line = line.as_object_mut().unwrap();
+        line.remove("checkpoints");
+        line.remove("workspace_before");
+        if let Some(version) = line.get_mut("schema_version") {
+            *version = json!(2);
+        }
+    })
+    .await;
+
+    let lines = carry_on(&scratch).await;
+
+    assert_eq!(checkpoints_of_the_resume(&lines), None);
+    assert_eq!(
+        said(&lines),
+        [
+            finished("call_1", DONE, None),
+            started("call_2", None),
+            finished("call_2", DONE, None),
+        ]
+    );
+    assert!(!scratch.path("store/seen").exists());
+}
