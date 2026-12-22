@@ -752,10 +752,10 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             .sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
-        names_mask: parts
+        mask: parts
             .sandbox
             .as_ref()
-            .map_or_else(Mask::default, |sandbox| sandbox.names_mask().clone()),
+            .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
         shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
@@ -836,12 +836,12 @@ pub(crate) fn workspace_folder(given: &Path) -> Result<PathBuf, SessionError> {
 
 /// One session's state while its task runs.
 pub(crate) struct Session<C, M> {
-    /// The credentials granted to the session, which a call gets when it lists them, and
-    /// whose values are masked in every result.
+    /// The credentials granted to this process, which a call gets when it lists them.
     grants: Grants,
-    /// Hides the credentials the session was granted at its start in the names of files and
-    /// branches that a rewind or the result of a cut-off command tells of.
-    names_mask: Mask,
+    /// Hides the credentials the session was granted at its start in every result, in the names of
+    /// files and branches, and in what the reviewer reads. A process that was not granted one
+    /// again still finds it where an earlier command left it.
+    mask: Mask,
     checkpoints: SessionCheckpoints,
     log: Log,
     id: String,
@@ -1695,7 +1695,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             question: Question::Command {
                 findings: findings.clone(),
                 script_files: script_files.clone(),
-                changed_beside,
+                changed_beside: changed_beside
+                    .iter()
+                    .map(|name| self.mask.text(name))
+                    .collect(),
                 more_changed_beside,
                 runs_unshown_code,
             },
@@ -1840,7 +1843,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             &self.workspace,
             script_files,
             review.reviewer.send_files,
-            &self.grants.mask(),
+            &self.mask,
         );
         let reachable_hosts = review.reachable_hosts();
         let facts = ReviewFacts {
@@ -2223,13 +2226,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 after_sha256,
             } => (before_sha256, after_sha256),
             EditReply::Refused { text } => {
-                let text = self.grants.mask().text(&text);
+                let text = self.mask.text(&text);
                 self.write(finished(call_id, ToolStatus::Failed, text))
                     .await?;
                 return Ok(None);
             }
             other => {
-                let text = self.grants.mask().text(&unexpected_reply(&other));
+                let text = self.mask.text(&unexpected_reply(&other));
                 self.write(finished(call_id, ToolStatus::Failed, text))
                     .await?;
                 return Ok(None);
@@ -2290,7 +2293,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         EditMade {
             status,
-            output: self.grants.mask().text(&output),
+            output: self.mask.text(&output),
             took: self.since(began),
         }
     }
@@ -2452,7 +2455,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         // The list is a help and no more, so the result goes without one that can't be made.
         Ok(match found {
             Some(Some(Ok(Some(found)))) => {
-                cut_off_text::with_list(&found, started, self.clock.now(), &self.names_mask)
+                cut_off_text::with_list(&found, started, self.clock.now(), &self.mask)
             }
             Some(Some(Ok(None) | Err(_)) | None) | None => cut_off_text::without_list(),
         })
@@ -2483,7 +2486,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         call_id: Option<String>,
         failure: CheckpointFailure,
     ) -> Result<(), SessionError> {
-        let failure = masked_failure(failure, &self.names_mask);
+        let failure = masked_failure(failure, &self.mask);
         self.write(Entry::CheckpointFailed { call_id, failure })
             .await
     }

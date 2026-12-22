@@ -240,7 +240,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             sessions_dir: self.log.record.sessions_dir(),
             workspace: &self.workspace,
             jobs: self.checkpoints.jobs(),
-            mask: &self.names_mask,
+            mask: &self.mask,
         }
     }
 }
