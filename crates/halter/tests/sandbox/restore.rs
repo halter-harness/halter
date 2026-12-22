@@ -89,22 +89,23 @@ async fn a_protected_path_is_not_put_back() {
     let plain = Scratch::new();
     let steps = [
         (write_file(".git/hooks/pre-commit", Expected::Nothing), "x"),
+        (write_file(".git/hooks/new/run", Expected::Nothing), "x"),
         (write_file("notes.txt", Expected::Nothing), "x"),
     ];
     let outcomes = restore(&plain.unsandboxed(), &plain, &steps).await;
-    assert_eq!(outcomes, vec![StepOutcome::Done; 2], "without the sandbox");
+    assert_eq!(outcomes, vec![StepOutcome::Done; 3], "without the sandbox");
 
     let scratch = Scratch::new();
     let outcomes = restore(&scratch.sandboxed(), &scratch, &steps).await;
-    assert!(
-        matches!(
-            outcomes[0],
-            StepOutcome::LeftAlone(LeftAlone::Refused { .. })
-        ),
-        "{outcomes:?}"
-    );
-    assert_eq!(outcomes[1], StepOutcome::Done, "the restore goes on");
-    assert!(!scratch.path("work/.git/hooks/pre-commit").exists());
+    for outcome in &outcomes[..2] {
+        assert!(
+            matches!(outcome, StepOutcome::LeftAlone(LeftAlone::Refused { .. })),
+            "{outcomes:?}"
+        );
+    }
+    assert_eq!(outcomes[2], StepOutcome::Done, "the restore goes on");
+    let hooks = fs::read_dir(scratch.path("work/.git/hooks")).unwrap();
+    assert_eq!(hooks.count(), 0);
     // Nothing the sandbox blocked is left behind.
     assert!(!scratch.path("work/.git/config").exists());
 }
@@ -139,18 +140,19 @@ async fn a_workspace_that_is_gone_cannot_be_restored() {
 #[tokio::test]
 async fn a_restore_mode_that_goes_away_is_reported_with_its_last_words() {
     use halter_core::sandbox::bubblewrap::Bubblewrap;
-    use std::path::PathBuf;
 
     let scratch = Scratch::new();
-    // A program with no restore mode ends with a message of its own.
-    let bubblewrap = Bubblewrap::new("bwrap".into(), PathBuf::from("/bin/cat"), &scratch.rules());
+    let program = scratch.path("outside/no-modes");
+    let script = "#!/bin/sh\necho \"no mode $1\" >&2\nexit 1\n";
+    crate::support::write_program(&program, script);
+    let bubblewrap = Bubblewrap::new("bwrap".into(), program, &scratch.rules());
     let shell = Shell::in_bubblewrap(bubblewrap, crate::support::environment(), scratch.outputs());
     let mut restoration = shell.restore(&scratch.path("work")).unwrap();
     let step = write_file("a.txt", Expected::Nothing);
     let problem = within_3_seconds(restoration.take(&step, b"a"))
         .await
         .unwrap_err();
-    assert!(problem.contains("restore-entry"), "{problem}");
+    assert_eq!(problem, "no mode restore-entry");
     assert!(!scratch.path("work/a.txt").exists());
     assert!(within_3_seconds(restoration.finish()).await.is_err());
 }

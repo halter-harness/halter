@@ -42,6 +42,20 @@ fn scratch_parent() -> PathBuf {
     }
 }
 
+/// Makes the shell script `script` a program at `at`.
+///
+/// Another process writes it. A child that a test beside this one starts can hold a copy of a
+/// file this process is writing, and the system starts no program that is open for writing.
+#[cfg(target_os = "linux")]
+pub(crate) fn write_program(at: &Path, script: &str) {
+    let written = std::process::Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(at)
+        .arg(script)
+        .status();
+    assert!(written.expect("sh starts").success());
+}
+
 impl Scratch {
     pub(crate) fn new() -> Scratch {
         static COUNT: AtomicU32 = AtomicU32::new(0);
