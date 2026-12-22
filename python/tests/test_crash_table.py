@@ -59,6 +59,7 @@ def test_no_table_is_made_when_the_session_goes_wrong_with_no_kill(
     ("name", "call", "paid_at_kill", "unknown_and_paid", "unknown_and_not_paid"),
     [
         ("before:1", None, 0, 0, 0),
+        ("after:1", None, 0, 0, 0),
         ("after:3", None, 0, 0, 1),
         ("during:pay_p2", "pay_p2", 1, 1, 0),
         ("before:4", None, 1, 1, 0),
