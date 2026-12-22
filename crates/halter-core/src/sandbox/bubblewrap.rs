@@ -177,7 +177,8 @@ impl Bubblewrap {
     ///
     /// bubblewrap and the halter binary inside are told the numbers of the `pipes`.
     pub fn start(&self, grace_ms: u128, pipes: PassedPipes) -> Result<BubblewrapStart, String> {
-        let mut start = self.start_with_rules()?;
+        self.refuse_planted_repository()?;
+        let mut start = self.start_with_rules();
         start.arguments.push("--info-fd".into());
         start.arguments.push(pipes.info.to_string().into());
         if let Some(socket) = &self.proxy_socket {
@@ -208,17 +209,26 @@ impl Bubblewrap {
     }
 
     /// Every argument for a sandbox that makes one edit: as for a command, but running the
-    /// halter binary's edit mode, which reads its request on standard input. Fails as `start`
-    /// does.
+    /// halter binary's edit mode. Fails as `start` does.
     pub fn start_edit(&self) -> Result<BubblewrapStart, String> {
-        let mut start = self.start_with_rules()?;
-        start.push_entry(&self.entry);
-        start.arguments.push(EDIT_MODE.into());
-        Ok(start)
+        self.refuse_planted_repository()?;
+        Ok(self.start_mode(EDIT_MODE))
     }
 
-    /// The isolation flags and the mounts, with what the blocked paths will leave.
-    fn start_with_rules(&self) -> Result<BubblewrapStart, String> {
+    /// Every argument for a sandbox that runs `mode`, one of the halter binary's hidden modes
+    /// that read their requests on standard input, under the same file rules as a command.
+    ///
+    /// Unlike `start` it does not look for a planted repository, so it is for a mode that
+    /// starts no Git there. That lets a restore remove such a repository.
+    pub fn start_mode(&self, mode: &str) -> BubblewrapStart {
+        let mut start = self.start_with_rules();
+        start.push_entry(&self.entry);
+        start.arguments.push(mode.into());
+        start
+    }
+
+    /// Fails while Git in the workspace could use settings and hooks a command made.
+    fn refuse_planted_repository(&self) -> Result<(), String> {
         let pointer = self.rules.workspace.join(GIT_COMMON_FOLDER_FILE);
         if fs::symlink_metadata(&pointer).is_ok() {
             return Err(format!(
@@ -227,7 +237,11 @@ impl Bubblewrap {
                 pointer.display()
             ));
         }
-        refuse_bare_repository(&self.rules.workspace)?;
+        refuse_bare_repository(&self.rules.workspace)
+    }
+
+    /// The isolation flags and the mounts, with what the blocked paths will leave.
+    fn start_with_rules(&self) -> BubblewrapStart {
         let mounts = mounts(&self.rules);
         let leftovers = mounts
             .iter()
@@ -239,15 +253,16 @@ impl Bubblewrap {
         let undone = mounts
             .iter()
             .filter_map(|mount| match mount {
-                Mount::Undone(path) => Some(path.clone()),
+                // One that is there now was not made in this sandbox.
+                Mount::Undone(path) if fs::symlink_metadata(path).is_err() => Some(path.clone()),
                 _ => None,
             })
             .collect();
-        Ok(BubblewrapStart {
+        BubblewrapStart {
             arguments: layout(&self.rules, &mounts, self.as_root),
             leftovers,
             undone,
-        })
+        }
     }
 }
 

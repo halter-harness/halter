@@ -79,6 +79,15 @@ impl Scratch {
         }
     }
 
+    /// The scratch rules with the Git paths that point Git at other settings protected too.
+    pub(crate) fn rules_with_git_pointers(&self) -> FileRules {
+        let mut rules = self.rules();
+        for path in [".git/commondir", ".git/modules", ".git/worktrees"] {
+            rules.protected.push(self.path("work").join(path));
+        }
+        rules
+    }
+
     pub(crate) fn sandboxed(&self) -> Shell {
         self.sandboxed_with(&self.rules())
     }

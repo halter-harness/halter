@@ -132,7 +132,7 @@ async fn a_command_that_fills_bubblewraps_error_pipe_still_reports_its_end() {
 #[tokio::test]
 async fn a_job_left_behind_by_a_killed_sandbox_cannot_keep_a_protected_path() {
     let scratch = Scratch::new();
-    let rules = rules_with_git_pointers(&scratch);
+    let rules = scratch.rules_with_git_pointers();
     // The job keeps writing the pointer while the halter binary inside is killed, so the
     // sandbox's last processes are still running as bubblewrap exits.
     let run = run(
@@ -303,19 +303,10 @@ async fn run_as_check(scratch: &Scratch, command: &str) -> String {
     run.output.lines().nth(1).unwrap_or_default().to_owned()
 }
 
-/// The scratch rules with the Git paths that point Git at other settings protected too.
-fn rules_with_git_pointers(scratch: &Scratch) -> halter_core::sandbox::file_rules::FileRules {
-    let mut rules = scratch.rules();
-    for path in [".git/commondir", ".git/modules", ".git/worktrees"] {
-        rules.protected.push(scratch.path("work").join(path));
-    }
-    rules
-}
-
 #[tokio::test]
 async fn a_command_cannot_point_git_at_settings_of_its_own() {
     let scratch = Scratch::new();
-    let rules = rules_with_git_pointers(&scratch);
+    let rules = scratch.rules_with_git_pointers();
     let run = run(
         &mut scratch.sandboxed_with(&rules),
         "echo ../elsewhere > .git/commondir; mkdir -p .git/modules/sub; echo done",
@@ -329,7 +320,7 @@ async fn a_command_cannot_point_git_at_settings_of_its_own() {
 #[tokio::test]
 async fn a_command_cannot_keep_a_git_pointer_by_locking_the_git_folder() {
     let scratch = Scratch::new();
-    let rules = rules_with_git_pointers(&scratch);
+    let rules = scratch.rules_with_git_pointers();
     let mut shell = scratch.sandboxed_with(&rules);
     for command in [
         "echo ../elsewhere > .git/commondir; chmod 555 .git",
@@ -350,7 +341,7 @@ async fn a_command_cannot_keep_a_git_pointer_by_locking_the_git_folder() {
 async fn no_command_runs_while_a_git_pointer_is_in_the_git_folder() {
     let scratch = Scratch::new();
     fs::write(scratch.path("work/.git/commondir"), "../elsewhere\n").unwrap();
-    let rules = rules_with_git_pointers(&scratch);
+    let rules = scratch.rules_with_git_pointers();
     let run = run(&mut scratch.sandboxed_with(&rules), "touch ran").await;
     assert!(
         matches!(&run.ending, Ending::CouldNotStart(why) if why.contains("commondir")),
@@ -369,7 +360,7 @@ async fn a_git_file_runs_its_commands_and_cannot_be_changed() {
         "gitdir: /no-such-repo/.git/worktrees/w\n",
     )
     .unwrap();
-    let rules = rules_with_git_pointers(&scratch);
+    let rules = scratch.rules_with_git_pointers();
     let mut shell = scratch.sandboxed_with(&rules);
     for _ in 0..2 {
         let run = run(
@@ -394,7 +385,7 @@ async fn git_still_works_inside_the_sandbox() {
         .status()
         .unwrap();
     assert!(init.success());
-    let rules = rules_with_git_pointers(&scratch);
+    let rules = scratch.rules_with_git_pointers();
     let run = run(
         &mut scratch.sandboxed_with(&rules),
         "git -c safe.directory='*' -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
