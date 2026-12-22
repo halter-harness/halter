@@ -142,9 +142,7 @@ async fn a_restore_mode_that_goes_away_is_reported_with_its_last_words() {
     use halter_core::sandbox::bubblewrap::Bubblewrap;
 
     let scratch = Scratch::new();
-    let program = scratch.path("outside/no-modes");
-    let script = "#!/bin/sh\necho \"no mode $1\" >&2\nexit 1\n";
-    crate::support::write_program(&program, script);
+    let program = crate::support::program_without_modes(&scratch);
     let bubblewrap = Bubblewrap::new("bwrap".into(), program, &scratch.rules());
     let shell = Shell::in_bubblewrap(bubblewrap, crate::support::environment(), scratch.outputs());
     let mut restoration = shell.restore(&scratch.path("work")).unwrap();

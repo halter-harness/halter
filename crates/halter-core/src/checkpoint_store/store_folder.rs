@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::store_git::{StoreGit, output_of};
+use crate::sandbox::file_rules::STORE_TEMPORARY_FOLDER;
 
 /// The attributes every file in the store is read and written with. Git puts this file above
 /// every `.gitattributes`, so a rule in the workspace cannot change line endings, expand a
@@ -40,13 +41,13 @@ pub fn check_place(workspace: &Path, store: &Path, home: &Path) -> Result<PathBu
     Ok(store)
 }
 
-/// Makes the store's folder, and the folders above it that are missing, readable by the user
-/// alone. A folder that exists is closed to everyone else.
+/// Makes the store's folder with an empty temporary folder in it, and the folders above it that
+/// are missing, readable by the user alone. A folder that exists is closed to everyone else.
 pub fn make_store_folder(store: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(store)?;
+        .create(store.join(STORE_TEMPORARY_FOLDER))?;
     fs::set_permissions(store, fs::Permissions::from_mode(0o700))
 }
 
