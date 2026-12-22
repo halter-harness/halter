@@ -1234,6 +1234,49 @@ fn status_says_that_a_session_from_an_older_record_format_takes_no_checkpoints()
 }
 
 #[test]
+fn the_pager_shows_what_a_rewind_would_change_in_each_file() {
+    let command = json!({"command": "echo new > made.txt; echo '# checked' >> src/dates.py"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &command),
+        text("Both files are written."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let mut halter = start_with_saving_pager(&scratch);
+    halter.written.wait_for("Say what you want done");
+    halter.press("check the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press("/rewind\r");
+    halter.written.wait_for_row(PAGE_ROW, "before prompt 1");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
+
+    let before_the_pager = halter.written.seen.len();
+    halter.press("d");
+    halter.written.wait_for_after(PAGER_READY, before_the_pager);
+    let after_the_pager = halter.written.seen.len();
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_after(ENTER_ALTERNATE_SCREEN, after_the_pager);
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{1b}\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let shown = fs::read_to_string(scratch.path().join("shown.txt")).expect("it was shown");
+    let changes = shown.split_once("before prompt 1").expect("the title").1;
+    let at = |wanted: &str| {
+        let at = changes.find(wanted);
+        at.unwrap_or_else(|| panic!("{wanted:?} is not in {changes:?}"))
+    };
+    assert!(at("made.txt") < at("new"));
+    assert!(at("new") < at("src/dates.py"));
+    assert!(at("src/dates.py") < at("# checked"));
+    assert!(!scratch.record().contains("rewind_started"));
+    assert!(scratch.workspace().join("made.txt").exists());
+}
+
+#[test]
 fn a_prompt_is_rewound_with_its_file_from_the_screen() {
     let command = json!({"command": "echo new > made.txt"});
     let server = ModelServer::start(vec![

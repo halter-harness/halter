@@ -5,17 +5,25 @@ use std::ffi::OsString;
 use std::fs;
 
 use halter_core::approval::Question;
+use halter_core::checkpoint_store::git_program::find_git;
+use halter_core::checkpoint_store::serve_job::StorePaths;
+use halter_core::checkpoint_store::store_folder::make_store_folder;
+use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry};
 use halter_core::model::{Block, StopReason};
-use halter_core::policy::{Policy, PolicyRule, SourcedRule};
+use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
+use halter_core::receipt::RewindKind;
+use halter_core::rewind::RewindTo;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, open};
+use halter_core::session::{Command, Event, open};
+use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
 use crate::failed_snapshot::TOKEN;
 use crate::host_question::{Scratch, allowing_reviewer, done, prompt_end, reply, send};
+use crate::store::halter;
 use crate::support::within_3_seconds;
 
 #[tokio::test]
@@ -78,4 +86,64 @@ async fn a_credential_an_earlier_command_left_is_hidden_in_the_question_the_revi
         _ => None,
     });
     assert_eq!(result, Some("exit code 0\nkey [CI_TOKEN]\n"));
+}
+
+#[tokio::test]
+async fn a_credential_an_earlier_command_left_is_hidden_in_what_a_rewind_would_change() {
+    let scratch = Scratch::new();
+    let left = scratch.0.join("work/left.txt");
+    fs::write(left, format!("key {TOKEN}\n")).expect("the workspace is writable");
+    let mut setup = scratch.setup(Policy::default());
+    let current = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
+    setup.os_sandbox = setup
+        .os_sandbox
+        .map(|sandbox| sandbox.hiding(&["CI_TOKEN".to_owned()], current));
+    let store = scratch.0.join("store");
+    make_store_folder(&store).expect("the scratch folder is writable");
+    let paths = StorePaths {
+        git: find_git().expect("git is installed"),
+        store,
+        workspace: scratch.0.join("work"),
+    };
+    let jobs = StoreJobs::new(StorePlace::Outside(halter().to_owned()), paths);
+    let settings = CheckpointSettings::default();
+    let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &setup.clock).await;
+    setup.checkpoints = CheckpointSetup::On(Box::new(store.expect("the store opens")));
+    let call = Block::ToolCall {
+        id: "call_1".to_owned(),
+        name: "shell".to_owned(),
+        input: json!({"command": "cp left.txt copied.txt"}),
+    };
+    let model = ScriptedModel::new(vec![reply(StopReason::ToolUse, vec![call]), done()]);
+
+    let told = within_3_seconds(async {
+        let mut session = open(setup, model, None).expect("the session opens");
+        send(&session, Command::Message("copy the file".to_owned())).await;
+        prompt_end(&mut session.events).await;
+        let to = RewindTo {
+            target: 0,
+            kind: RewindKind::Files,
+            include_interrupted: false,
+        };
+        send(&session, Command::PreviewRewind(to)).await;
+        send(&session, Command::ReadDifferences(to)).await;
+        let told = loop {
+            match session.events.recv().await {
+                Some(Event::RewindDifferences { differences, .. }) => break differences,
+                Some(Event::RewindRefused { why, .. }) => panic!("the rewind is refused: {why:?}"),
+                Some(_) => {}
+                None => panic!("the session ended"),
+            }
+        };
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        told
+    });
+
+    let told = format!("{:?}", told.await.expect("the store has the files"));
+    assert!(
+        told.contains("copied.txt") && told.contains("key [CI_TOKEN]"),
+        "{told}"
+    );
+    assert!(!told.contains(TOKEN), "{told}");
 }

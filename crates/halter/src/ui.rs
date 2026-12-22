@@ -11,6 +11,7 @@ mod driver;
 mod edit_diff;
 mod editor;
 mod exit_print;
+mod file_differences;
 mod foreground;
 mod gate_question;
 mod git_branch;
@@ -884,6 +885,7 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::Cancel) => Command::Cancel,
         Some(Action::Decide { call_id, decision }) => Command::Decide { call_id, decision },
         Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
+        Some(Action::ReadDifferences(to)) => Command::ReadDifferences(to),
         Some(Action::Rewind(to)) => Command::Rewind(to),
         Some(Action::Quit) | None => Command::Close,
     }
@@ -896,6 +898,8 @@ mod tests {
     #[test]
     fn each_screen_action_asks_the_session_for_its_own_command() {
         use halter_core::approval::Decision;
+        use halter_core::receipt::RewindKind;
+        use halter_core::rewind::RewindTo;
 
         for decision in [Decision::Allowed, Decision::Refused] {
             assert_eq!(
@@ -913,6 +917,18 @@ mod tests {
             session_command(Some(Action::Send("more".to_owned()))),
             Command::Message("more".to_owned())
         );
+        let to = RewindTo {
+            target: 8,
+            kind: RewindKind::Files,
+            include_interrupted: true,
+        };
+        for (action, command) in [
+            (Action::PreviewRewind(to), Command::PreviewRewind(to)),
+            (Action::ReadDifferences(to), Command::ReadDifferences(to)),
+            (Action::Rewind(to), Command::Rewind(to)),
+        ] {
+            assert_eq!(session_command(Some(action)), command);
+        }
         assert_eq!(session_command(Some(Action::CarryOn)), Command::CarryOn);
         assert_eq!(session_command(Some(Action::Cancel)), Command::Cancel);
         assert_eq!(session_command(Some(Action::Quit)), Command::Close);

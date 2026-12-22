@@ -92,6 +92,7 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }
+                | Event::RewindDifferences { .. }
                 | Event::RewindRefused { .. },
             ) => return Ok(()),
         };

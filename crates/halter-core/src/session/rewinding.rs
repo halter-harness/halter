@@ -7,6 +7,7 @@ use crate::event::{Entry, Line};
 use crate::model::ModelClient;
 use crate::receipt::{FilesUntouched, Receipt, RewindKind};
 use crate::resume::Step;
+use crate::rewind::differences::differences;
 use crate::rewind::{
     FilesPart, RewindRefused, RewindTo, RewoundSession, check_target, receipt, restore,
     unfinished_receipt, untouched_receipt,
@@ -18,6 +19,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     pub(super) async fn preview_rewind(&mut self, to: RewindTo) -> Result<(), SessionError> {
         let event = match self.prepare_rewind(to).await? {
             Ok((_, files)) => {
+                self.previewed = match &files {
+                    FilesPart::Planned(planned) => Some((to, planned.clone())),
+                    FilesPart::NotAsked | FilesPart::Untouched(_) | FilesPart::Unfinished(_) => {
+                        None
+                    }
+                };
                 let session = self.rewound_session();
                 Event::RewindPreview {
                     to,
@@ -28,6 +35,19 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         send(&self.log.events, event).await;
         Ok(())
+    }
+
+    /// Tells the client what the rewind `to` would change in each file, when it is the one that
+    /// was last previewed.
+    pub(super) async fn tell_differences(&mut self, to: RewindTo) {
+        if let Some((previewed, files)) = &self.previewed
+            && *previewed == to
+        {
+            let told = differences(files, &self.mask, &self.clock).await;
+            let differences = told.map(Box::new);
+            let event = Event::RewindDifferences { to, differences };
+            send(&self.log.events, event).await;
+        }
     }
 
     /// Does the rewind `to` between two prompts, or tells the client why it can't be done.
