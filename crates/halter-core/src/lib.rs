@@ -7,6 +7,7 @@ pub mod active_path;
 pub mod approval;
 pub mod boundary;
 pub mod call_gate;
+pub mod checkpoint_store;
 pub mod checkpoints;
 pub mod clearing;
 pub mod clock;
