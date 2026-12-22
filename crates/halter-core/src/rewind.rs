@@ -24,7 +24,7 @@ use crate::rewind_plan::{
 };
 use crate::rewind_targets::rewind_targets;
 use crate::workspace_path::WorkspacePath;
-use masked_names::{masked_changes, masked_receipt};
+use masked_names::{masked_changes, masked_reason, masked_receipt};
 
 pub(crate) use crate::rewind::restoring::restore;
 
@@ -87,6 +87,8 @@ pub(crate) struct RewoundSession<'a> {
     pub(crate) workspace: &'a Path,
     /// What works on its checkpoint store, or none when it takes no checkpoints.
     pub(crate) jobs: Option<&'a StoreJobs>,
+    /// Hides the credentials it was granted in the names it tells of.
+    pub(crate) mask: &'a Mask,
 }
 
 /// What a rewind does to the files.
@@ -120,19 +122,20 @@ impl RewoundSession<'_> {
         now: Option<&Result<String, CheckpointFailure>>,
         clock: &impl Clock,
     ) -> Result<FilesPart, RewindRefused> {
-        match (to.kind, now) {
-            (RewindKind::Conversation, _) => Ok(FilesPart::NotAsked),
+        let planned = match (to.kind, now) {
+            (RewindKind::Conversation, _) => return Ok(FilesPart::NotAsked),
             (RewindKind::FilesAndConversation, None) => {
-                Ok(FilesPart::Untouched(FilesUntouched::CheckpointsOff))
+                return Ok(FilesPart::Untouched(FilesUntouched::CheckpointsOff));
             }
-            (RewindKind::Files, None) => Err(RewindRefused::Files(FilesUntouched::CheckpointsOff)),
-            (_, Some(Err(failure))) => Err(RewindRefused::Files(FilesUntouched::SnapshotFailed {
+            (RewindKind::Files, None) => Err(FilesUntouched::CheckpointsOff),
+            (_, Some(Err(failure))) => Err(FilesUntouched::SnapshotFailed {
                 failure: failure.clone(),
-            })),
-            (_, Some(Ok(now))) => {
-                let planned = self.plan(to, (now, clock.now()), clock).await;
-                Ok(FilesPart::Planned(planned.map_err(RewindRefused::Files)?))
-            }
+            }),
+            (_, Some(Ok(now))) => self.plan(to, (now, clock.now()), clock).await,
+        };
+        match planned {
+            Ok(planned) => Ok(FilesPart::Planned(planned)),
+            Err(reason) => Err(RewindRefused::Files(masked_reason(reason, self.mask))),
         }
     }
 
@@ -171,28 +174,27 @@ impl RewoundSession<'_> {
     }
 
     /// Finishes the receipt of the rewind `to`, which so far tells only of files, and writes what
-    /// the model is told, if there is anything it has to know. A credential that `mask` knows is
-    /// hidden in the names of both.
+    /// the model is told, if there is anything it has to know.
     pub(crate) async fn conclude(
         self,
         to: RewindTo,
         receipt: Receipt,
-        mask: &Mask,
         clock: &impl Clock,
     ) -> (Receipt, Option<String>) {
         let reach = outside_reach(self.lines, to.target, self.workspace);
         let (calls, commands) = (reach.calls, reach.commands);
         let own_folders = reach.own_folders.clone();
-        let receipt = masked_receipt(with_outside(receipt, reach), mask);
-        let own_folders: Vec<String> = own_folders.iter().map(|name| mask.text(name)).collect();
+        let receipt = masked_receipt(with_outside(receipt, reach), self.mask);
+        let own_folders: Vec<String> = own_folders
+            .iter()
+            .map(|name| self.mask.text(name))
+            .collect();
         // What Halter's own folders hold is no part of what the conversation says, so on their
         // own they are nothing to tell the model.
         let mut told = receipt.clone();
         let folders = &mut told.not_tracked.outside_folders;
         folders.retain(|folder| !own_folders.contains(folder));
-        let message = self
-            .message(to, &told, (calls, commands), mask, clock)
-            .await;
+        let message = self.message(to, &told, (calls, commands), clock).await;
         (receipt, message)
     }
 
@@ -203,7 +205,6 @@ impl RewoundSession<'_> {
         to: RewindTo,
         receipt: &Receipt,
         (calls, commands): (u32, u32),
-        mask: &Mask,
         clock: &impl Clock,
     ) -> Option<String> {
         if let Some(reason) = &receipt.files_unfinished {
@@ -216,7 +217,7 @@ impl RewoundSession<'_> {
             }
             (RewindKind::FilesAndConversation, Some(_)) | (RewindKind::Conversation, _) => {
                 let changed = self.changed_since(to.target, calls, clock).await;
-                let mut changed = masked_changes(changed, mask);
+                let mut changed = masked_changes(changed, self.mask);
                 changed.not_tracked = by_calls(calls, changed.not_tracked);
                 let folders = &receipt.not_tracked.outside_folders;
                 changed.not_tracked.outside_folders.clone_from(folders);
@@ -226,9 +227,9 @@ impl RewoundSession<'_> {
     }
 
     /// The receipt of the rewind `to`, which does `files`, as if every path goes as planned.
-    pub(crate) fn preview(self, to: RewindTo, files: FilesPart, mask: &Mask) -> Receipt {
+    pub(crate) fn preview(self, to: RewindTo, files: FilesPart) -> Receipt {
         let reach = outside_reach(self.lines, to.target, self.workspace);
-        masked_receipt(with_outside(planned_receipt(files), reach), mask)
+        masked_receipt(with_outside(planned_receipt(files), reach), self.mask)
     }
 
     /// What the session changed after the line `target`. When its snapshots can't tell, each of

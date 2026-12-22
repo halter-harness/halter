@@ -35,7 +35,7 @@ use crate::cut_off_commands::cut_off_commands;
 use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
-use crate::grant::Grants;
+use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
@@ -758,6 +758,10 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             .sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
+        names_mask: parts
+            .sandbox
+            .as_ref()
+            .map_or_else(Mask::default, |sandbox| sandbox.names_mask().clone()),
         shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
@@ -840,6 +844,8 @@ pub(crate) struct Session<C, M> {
     /// The credentials granted to the session, which a call gets when it lists them, and
     /// whose values are masked in every result.
     grants: Grants,
+    /// Hides the credentials the session was granted at its start in the names a rewind tells of.
+    names_mask: Mask,
     checkpoints: SessionCheckpoints,
     log: Log,
     id: String,

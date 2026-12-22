@@ -21,7 +21,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 let session = self.rewound_session();
                 Event::RewindPreview {
                     to,
-                    receipt: Box::new(session.preview(to, files, &self.grants.mask())),
+                    receipt: Box::new(session.preview(to, files)),
                 }
             }
             Err(why) => Event::RewindRefused { to, why },
@@ -174,8 +174,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
         };
         let session = self.rewound_session();
-        let mask = self.grants.mask();
-        let (receipt, message) = session.conclude(to, receipt, &mask, &self.clock).await;
+        let (receipt, message) = session.conclude(to, receipt, &self.clock).await;
         self.write(Entry::Rewound {
             target: to.target,
             kind: to.kind,
@@ -243,6 +242,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             sessions_dir: self.log.record.sessions_dir(),
             workspace: &self.workspace,
             jobs: self.checkpoints.jobs(),
+            mask: &self.names_mask,
         }
     }
 }
