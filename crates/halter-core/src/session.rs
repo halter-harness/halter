@@ -55,7 +55,7 @@ use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
     reviewer_retired, scripts_for_review,
 };
-use crate::rewind::{RewindRefused, RewindTo};
+use crate::rewind::{RewindRefused, RewindTo, masked_failure};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
@@ -2316,11 +2316,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         // Written before the next snapshot starts, since a cancel then would lose it.
         if let Some(failure) = first_failure {
-            self.write(Entry::CheckpointFailed {
-                call_id: None,
-                failure,
-            })
-            .await?;
+            self.write_failed_checkpoint(None, failure).await?;
         }
 
         let left = self.limits.time_left(self.prompt_time());
@@ -2477,14 +2473,23 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             None => Ok(None),
             Some(Ok(snapshot)) => Ok(Some(snapshot)),
             Some(Err(failure)) => {
-                self.write(Entry::CheckpointFailed {
-                    call_id: Some(call_id.to_owned()),
-                    failure,
-                })
-                .await?;
+                self.write_failed_checkpoint(Some(call_id.to_owned()), failure)
+                    .await?;
                 Ok(None)
             }
         }
+    }
+
+    /// Writes the line of a snapshot that failed. What git says of it can name a file, and a
+    /// command can have made one with a credential in its name.
+    async fn write_failed_checkpoint(
+        &mut self,
+        call_id: Option<String>,
+        failure: CheckpointFailure,
+    ) -> Result<(), SessionError> {
+        let failure = masked_failure(failure, &self.names_mask);
+        self.write(Entry::CheckpointFailed { call_id, failure })
+            .await
     }
 
     /// Calls the model until it replies, the failure is not worth another try, the attempts run
