@@ -58,7 +58,7 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter resume <session id>` carries on a session that was cut off, by a crash or a kill, from its record: a command that was running when Halter stopped is reported to the model as unknown, an interrupted edit is finished or reported by the file's hash, and nothing is run twice. `halter resume <session id> "<next prompt>"` gives a finished session its next prompt, with the whole history before it. A resume uses the model and endpoint the session began with, and takes new caps from its flags.
 
-`halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you send a message, which carries it on. The model, the sandbox and the workspace stay the session's own.
+`halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you carry it on with return or stop it with `s`. The model, the sandbox and the workspace stay the session's own.
 
 ## The boundary
 

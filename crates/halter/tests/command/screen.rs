@@ -118,23 +118,37 @@ impl Written {
     /// output instead of hanging, naming `wanted`.
     fn wait_for_seen(&mut self, wanted: &str, done: impl Fn(&[u8]) -> bool) {
         while !done(&self.seen) {
-            let mut ready = [PollFd::new(self.screen.as_fd(), PollFlags::POLLIN)];
-            let count = poll(&mut ready, PollTimeout::from(3_000_u16)).unwrap();
             assert!(
-                count > 0,
+                self.read_within(3_000),
                 "halter did not get to {wanted:?} within 3 seconds: {:?}",
                 self.text()
             );
-            let mut chunk = [0; 4096];
-            let read = self.screen.read(&mut chunk).unwrap();
-            self.seen.extend(&chunk[..read]);
-            if let Some(answer) = self.background
-                && String::from_utf8_lossy(&self.seen).contains(ASK_BACKGROUND)
-            {
-                self.screen.write_all(answer.as_bytes()).unwrap();
-                self.background = None;
-            }
         }
+    }
+
+    /// Reads what halter writes next. Says whether it wrote anything within `milliseconds`.
+    fn read_within(&mut self, milliseconds: u16) -> bool {
+        let mut ready = [PollFd::new(self.screen.as_fd(), PollFlags::POLLIN)];
+        if poll(&mut ready, PollTimeout::from(milliseconds)).expect("the terminal can be polled")
+            == 0
+        {
+            return false;
+        }
+        let mut chunk = [0; 4096];
+        let read = self
+            .screen
+            .read(&mut chunk)
+            .expect("the terminal can be read");
+        self.seen.extend(&chunk[..read]);
+        if let Some(answer) = self.background
+            && String::from_utf8_lossy(&self.seen).contains(ASK_BACKGROUND)
+        {
+            self.screen
+                .write_all(answer.as_bytes())
+                .expect("the terminal takes its answer");
+            self.background = None;
+        }
+        true
     }
 
     fn text(&self) -> String {
@@ -269,6 +283,22 @@ impl OnTerminal {
 
     fn press(&mut self, keys: &str) {
         self.keyboard.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Presses `keys` until `done` holds, since the bar about a cut-off prompt drops the keys
+    /// pressed in its first moment. Fails after 3 seconds.
+    fn press_until(&mut self, keys: &str, done: impl Fn() -> bool) {
+        for _ in 0..60 {
+            self.press(keys);
+            while self.written.read_within(50) {}
+            if done() {
+                return;
+            }
+        }
+        panic!(
+            "{keys:?} did nothing within 3 seconds: {:?}",
+            self.written.text()
+        );
     }
 
     /// Does `last`, which ends halter, and waits for halter to end while what it writes is
@@ -1008,7 +1038,7 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
     std::fs::write(&left, "left by a command").unwrap();
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
-    halter.written.wait_for("The last prompt was cut off.");
+    halter.written.wait_for("prompt 1 was cut off");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -1018,9 +1048,8 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
     assert!(left.exists());
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
-    halter.written.wait_for("The last prompt was cut off.");
-    halter.press("go on\r");
-    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.written.wait_for("prompt 1 was cut off");
+    halter.press_until("s", || scratch.record().contains("prompt_ended"));
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -1028,25 +1057,20 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
 }
 
 #[test]
-fn a_cut_off_session_opened_by_its_id_is_carried_on_by_a_message() {
+fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     let server = ModelServer::start(vec![text("Never seen."), text("The dates are fixed.")]);
     let scratch = with_one_session(&server);
     let id = cut_off_before_the_reply(&scratch);
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
 
-    halter.written.wait_for("The last prompt was cut off.");
-    halter.press("use the standard library\r");
+    halter.written.wait_for("prompt 1 was cut off");
+    halter.press_until("\r", || scratch.record().contains("prompt_ended"));
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let printed = printed_after_the_screen(&written);
-    for wanted in [
-        "fix the dates",
-        "use the standard library",
-        "The dates are fixed.",
-        "1 prompt · ",
-    ] {
+    for wanted in ["fix the dates", "The dates are fixed.", "1 prompt · "] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
     let started =

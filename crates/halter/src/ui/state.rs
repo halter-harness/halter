@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
+use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::glyphs::Glyphs;
@@ -154,7 +155,9 @@ pub(crate) struct StepEnd {
 pub(crate) enum Action {
     /// Start a prompt with this text.
     Send(String),
-    /// Stop the running prompt.
+    /// Carry on a prompt that was cut off.
+    CarryOn,
+    /// Stop the running prompt, or end one that was cut off.
     Cancel,
     /// End the session and leave.
     Quit,
@@ -334,9 +337,9 @@ pub(crate) struct State {
     running_edit: Option<RunningEdit>,
     /// The gate's question shown in place of the writing area, until it is answered.
     pub(crate) question: Option<GateQuestion>,
-    // The gate's question that a cut-off prompt was waiting on, with its call, until the prompt
-    // is carried on.
-    held_question: Option<(String, Question)>,
+    /// The prompt that was cut off, shown in place of the writing area until the user says what
+    /// happens to it.
+    pub(crate) cut_off: Option<CutOffPrompt>,
     // The session's boundary from line 0, which each process that takes it over starts from.
     first_boundary: Option<Boundary>,
     // The boundary the session runs under now, which says what a stopped command could reach.
@@ -387,7 +390,7 @@ impl State {
             quit_armed: false,
             stop_armed: false,
             question: None,
-            held_question: None,
+            cut_off: None,
             first_boundary: None,
             boundary: None,
             hosts_allowed: Vec::new(),
@@ -467,7 +470,9 @@ impl State {
     /// were paid for too. A prompt with no end is cut off, and waits for the user.
     pub(crate) fn show_earlier(&mut self, lines: &[Line]) {
         let mut before = None;
-        for line in active_path(lines) {
+        let path = active_path(lines);
+        for line in &path {
+            let line: &Line = line;
             self.show_line(before, line);
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
@@ -480,21 +485,66 @@ impl State {
         if !lines.is_empty() {
             self.session_totals = Some(session_totals(lines));
         }
-        if self.activity != Activity::Idle {
-            self.activity = Activity::CutOff;
-        }
         // The session asks about hosts again when a command reaches them, so only a question
         // about a command is still open.
-        let open = self
+        let question = self
             .question
             .take()
             .filter(|question| question.asking == Asking::Command);
-        self.held_question = open.and(lines.iter().rev().find_map(|line| match &line.entry {
+        if self.activity != Activity::Idle {
+            self.cut_off = self.cut_off_prompt(&path, question.as_ref());
+            self.activity = Activity::CutOff;
+        }
+    }
+
+    /// The prompt that `path` ends in the middle of, waiting on `question` if that is open. The
+    /// state is the one its last line left.
+    fn cut_off_prompt(
+        &self,
+        path: &[&Line],
+        question: Option<&GateQuestion>,
+    ) -> Option<CutOffPrompt> {
+        let number = path.iter().rev().find_map(|line| match line.entry {
+            Entry::PromptStarted { prompt, .. } => Some(prompt),
+            _ => None,
+        })?;
+        // A process that opened the session and left the prompt as it was adds only its own line.
+        let last_line = path
+            .iter()
+            .rfind(|line| !matches!(line.entry, Entry::SessionResumed { .. }))?;
+        let doing = match (question, self.items.last(), self.activity) {
+            (Some(question), _, _) => Some(Doing::Question(question.command.clone())),
+            (
+                None,
+                Some(Item::Command {
+                    command, end: None, ..
+                }),
+                _,
+            ) => Some(Doing::Command(command.clone())),
+            (
+                None,
+                Some(Item::Edit {
+                    path, end: None, ..
+                }),
+                _,
+            ) => Some(Doing::Edit(path.clone())),
+            (None, _, Activity::Waiting(_)) => Some(Doing::ModelCall),
+            (None, _, Activity::Idle | Activity::Working | Activity::CutOff) => None,
+        };
+        let asked = question.and(path.iter().rev().find_map(|line| match &line.entry {
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => Some((call_id.clone(), question.clone())),
             _ => None,
         }));
+        Some(CutOffPrompt {
+            number,
+            last_line: last_line.ts,
+            doing,
+            question: asked,
+            open: false,
+            shown_at: None,
+        })
     }
 
     /// How long the prompt that was cut off had run, or 0 when none was.
@@ -509,6 +559,9 @@ impl State {
         // Taken out so that the state can change while the line before is read.
         let mut lines = std::mem::take(&mut self.lines);
         self.show_line(lines.last(), &line);
+        if let (Entry::SessionResumed { .. }, Some(cut_off)) = (&line.entry, &mut self.cut_off) {
+            cut_off.open = true;
+        }
         let ends_a_call = matches!(
             line.entry,
             Entry::AssistantMessage { .. }
@@ -603,13 +656,7 @@ impl State {
             Entry::CheckpointFailed { failure, .. } => {
                 self.notice(failed_checkpoint_words(failure));
             }
-            Entry::UserMessage { text, .. } => {
-                self.message_recorded(text);
-                // The message carried a cut-off prompt on, up to the question it waited on.
-                if let Some((call_id, question)) = self.held_question.take() {
-                    self.ask(&call_id, &question);
-                }
-            }
+            Entry::UserMessage { text, .. } => self.message_recorded(text),
             // A guard's message is Halter's, not the person's, so it shows as a notice.
             Entry::GuardMessage { guard, .. } => self.notice(guard_words(*guard)),
             Entry::ApprovalRequested {
@@ -806,11 +853,12 @@ impl State {
         }
     }
 
-    /// Whether something on screen counts seconds, so the screen redraws each second.
+    /// Whether something on screen tells the time that has passed, so the screen redraws each
+    /// second.
     pub(crate) fn counting(&self) -> bool {
         match self.activity {
-            Activity::Idle | Activity::CutOff => false,
-            Activity::Waiting(_) => true,
+            Activity::Idle => false,
+            Activity::Waiting(_) | Activity::CutOff => true,
             Activity::Working => matches!(
                 self.items.last(),
                 Some(Item::Command { end: None, .. } | Item::Edit { end: None, .. })
@@ -842,6 +890,22 @@ impl State {
         let quit_armed = std::mem::take(&mut self.quit_armed);
         let stop_armed = std::mem::take(&mut self.stop_armed);
         self.note = None;
+        if self.cut_off.is_some() && !passes_the_cut_off_bar(key.code, control) {
+            return self.key_in_cut_off_bar(key.code, control);
+        }
+        self.key_in_writing(key, quit_armed, stop_armed)
+    }
+
+    /// Takes a key while the writing area is there, or one that does the same without it.
+    /// `quit_armed` and `stop_armed` say whether the key before asked for this one to quit or
+    /// to stop the prompt.
+    fn key_in_writing(
+        &mut self,
+        key: KeyEvent,
+        quit_armed: bool,
+        stop_armed: bool,
+    ) -> Option<Action> {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let text = self.text();
         let typed_command = slash_command::is_command(&text);
         let choices = slash_command::choices(&text);
@@ -919,8 +983,7 @@ impl State {
             // End goes back to the newest line when scrolled up, and else to the end of the
             // line being written.
             KeyCode::End if self.scrolled_to.is_some() => {
-                self.scrolled_to = None;
-                self.keep_at_top = None;
+                self.follow_the_newest();
                 None
             }
             _ => {
@@ -962,12 +1025,49 @@ impl State {
     }
 
     /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
-    /// every key is dropped, so a key meant for the text being written can't answer it.
+    /// every key is dropped, so a key meant for the text being written can't answer it. The keys
+    /// that settle a cut-off prompt wait the same way.
     pub(crate) fn take_key_at(&mut self, key: KeyEvent, now: Timestamp) -> Option<Action> {
-        match &self.question {
-            Some(question) if !question.takes_keys_at(now) => None,
-            Some(_) | None => self.take_key(key),
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match (&self.question, &self.cut_off) {
+            (Some(question), _) if !question.takes_keys_at(now) => None,
+            (None, Some(cut_off))
+                if self.page.is_none()
+                    && !cut_off.takes_keys_at(now)
+                    && !passes_the_cut_off_bar(key.code, control) =>
+            {
+                None
+            }
+            (Some(_) | None, _) => self.take_key(key),
         }
+    }
+
+    /// Shows the newest lines, wherever the user had scrolled to.
+    fn follow_the_newest(&mut self) {
+        self.scrolled_to = None;
+        self.keep_at_top = None;
+    }
+
+    /// Takes a key while a cut-off prompt waits: the send key carries it on, up to the question
+    /// it was waiting on, and `s` ends it. Other keys do nothing, since nothing can be written
+    /// before the choice.
+    fn key_in_cut_off_bar(&mut self, code: KeyCode, control: bool) -> Option<Action> {
+        let action = match code {
+            KeyCode::Enter => Action::CarryOn,
+            KeyCode::Char('s' | 'S') if !control => Action::Cancel,
+            _ => return None,
+        };
+        let cut_off = self.cut_off.take()?;
+        self.follow_the_newest();
+        // The prompt counts as running from now, so the next key acts on it before the
+        // session's first line comes back.
+        self.activity = Activity::Working;
+        if action == Action::CarryOn
+            && let Some((call_id, question)) = cut_off.question
+        {
+            self.ask(&call_id, &question);
+        }
+        Some(action)
     }
 
     /// Takes a key while the gate's question is open: `y`, once the whole command has been shown,
@@ -1328,8 +1428,9 @@ impl State {
 
     /// Takes in pasted text as it is, line breaks included.
     pub(crate) fn take_paste(&mut self, text: &str) {
-        // Pasted text could hold a `y`, so it never reaches an open question.
-        if self.question.is_some() {
+        // Pasted text could hold a `y`, so it never reaches an open question, and there is no
+        // writing area while a cut-off prompt waits.
+        if self.question.is_some() || self.cut_off.is_some() {
             return;
         }
         self.recall = None;
@@ -1489,8 +1590,7 @@ impl State {
             return Some(Action::Send(text));
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
-        self.scrolled_to = None;
-        self.keep_at_top = None;
+        self.follow_the_newest();
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
@@ -1713,6 +1813,16 @@ fn time_away(before: &Line, line: &Line) -> SignedDuration {
         line.ts.duration_since(before.ts).max(SignedDuration::ZERO)
     } else {
         SignedDuration::ZERO
+    }
+}
+
+/// Whether a key does what it always does while a cut-off prompt waits: the keys that leave,
+/// scroll, copy, redraw, and change or open a view.
+fn passes_the_cut_off_bar(code: KeyCode, control: bool) -> bool {
+    match code {
+        KeyCode::Char('c' | 'd' | 'l' | 'o' | 't' | 'y') => control,
+        KeyCode::Char('?') | KeyCode::PageUp | KeyCode::PageDown | KeyCode::End => true,
+        _ => false,
     }
 }
 
@@ -3826,13 +3936,15 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_that_never_ended_waits_for_the_user_and_counts_nothing() {
+    fn a_prompt_that_never_ended_waits_for_the_user() {
         // After the prompt's line, while a model call waits, and while the command runs.
         for count in [2, 3, 5] {
             let mut state = cut_after(count);
 
             assert_eq!(state.activity, Activity::CutOff, "after {count} lines");
-            assert!(!state.counting(), "after {count} lines");
+            assert!(!state.runs(), "after {count} lines");
+            // The bar tells how long ago the prompt was cut off.
+            assert!(state.counting(), "after {count} lines");
             assert_eq!(state.take_key(press(KeyCode::Esc)), None);
             assert_eq!(state.take_key(press(KeyCode::Esc)), None);
             assert_eq!(state.take_key(control('c')), None);
@@ -3841,16 +3953,125 @@ mod tests {
     }
 
     #[test]
-    fn a_message_carries_a_cut_off_prompt_on() {
+    fn the_send_key_carries_a_cut_off_prompt_on_and_s_ends_it() {
+        for (key, action) in [
+            (KeyCode::Enter, Action::CarryOn),
+            (KeyCode::Char('s'), Action::Cancel),
+            (KeyCode::Char('S'), Action::Cancel),
+        ] {
+            let mut state = cut_after(5);
+            state.scrolled_to = Some(3);
+
+            assert_eq!(state.take_key(press(key)), Some(action));
+
+            assert_eq!(state.cut_off, None);
+            assert_eq!(state.activity, Activity::Working);
+            assert_eq!(state.scrolled_to, None);
+            // The next key acts on the running prompt.
+            assert_eq!(state.take_key(control('c')), Some(Action::Cancel));
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_while_a_cut_off_prompt_waits_but_views_and_leaving_work() {
         let mut state = cut_after(5);
+        typed(&mut state, "/quit");
+        state.take_paste("s");
+        for key in [
+            press(KeyCode::Up),
+            press(KeyCode::Tab),
+            control('j'),
+            control('g'),
+            control('s'),
+        ] {
+            assert_eq!(state.take_key(key), None);
+        }
+        assert_eq!(state.text(), "");
+        assert_eq!(state.screen_action, None);
+        assert_ne!(state.cut_off, None);
+
+        state.take_key(control('o'));
+        assert_eq!(state.view, View::Full);
+        state.take_key(control('t'));
+        assert_eq!(state.screen_action, Some(ScreenAction::Pager));
+        state.take_key(press(KeyCode::Char('?')));
+        assert_eq!(state.page, Some(Page::Keys));
+        // The page's own keys work, and closing it chooses nothing.
+        assert_eq!(
+            state.take_key_at(press(KeyCode::Enter), at("50:00.000")),
+            None
+        );
+        assert_eq!(state.page, None);
+        assert_ne!(state.cut_off, None);
+        assert_eq!(state.take_key(control('d')), Some(Action::Quit));
+    }
+
+    #[test]
+    fn the_choice_about_a_cut_off_prompt_waits_until_the_bar_has_been_seen() {
+        let mut state = cut_after(5);
+        let enter = || press(KeyCode::Enter);
+        assert_eq!(state.take_key_at(enter(), at("50:00.000")), None);
+        // Leaving needs no wait.
+        let quit = state.take_key_at(control('d'), at("50:00.000"));
+        assert_eq!(quit, Some(Action::Quit));
+
+        state.take_event(session_resumed(5, "50:00.000", &serde_json::json!({})));
+        let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
+        cut_off.drawn_at(at("50:01.000"));
+
+        assert_eq!(state.take_key_at(enter(), at("50:01.400")), None);
+        let carried_on = state.take_key_at(enter(), at("50:01.500"));
+        assert_eq!(carried_on, Some(Action::CarryOn));
+    }
+
+    #[test]
+    fn the_bar_knows_what_the_prompt_was_doing_when_it_was_cut_off() {
+        let command = || Doing::Command("python3 tests/test_dates.py".to_owned());
+        for (count, doing, last_line) in [
+            (2, None, "00:00.000"),
+            (3, Some(Doing::ModelCall), "00:00.010"),
+            (4, None, "00:01.000"),
+            (5, Some(command()), "00:01.010"),
+            (6, None, "00:02.000"),
+        ] {
+            let mut events = a_prompt_with_a_command();
+            events.truncate(count);
+            // Opened once before, and closed with nothing chosen.
+            events.push(session_resumed(
+                count as u64,
+                "30:00.000",
+                &serde_json::json!({}),
+            ));
+
+            let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
+
+            assert_eq!(cut_off.doing, doing, "after {count} lines");
+            assert_eq!(cut_off.number, 1);
+            assert_eq!(cut_off.last_line, at(last_line), "after {count} lines");
+        }
+        assert_eq!(opened_again(a_prompt_with_a_command()).cut_off, None);
+
+        let edit = serde_json::json!({"path": "src/dates.py", "old_text": "31", "new_text": "30"});
+        let state = opened_again(vec![
+            session_started(),
+            prompt_started(1, "00:00.000", "fix the dates"),
+            crate::ui::sample::edit_started(2, "00:01.000", "call_1", &edit, (None, "0")),
+        ]);
+        let doing = state.cut_off.and_then(|cut_off| cut_off.doing);
+        assert_eq!(doing, Some(Doing::Edit("src/dates.py".to_owned())));
+    }
+
+    #[test]
+    fn a_message_after_a_cut_off_prompt_was_carried_on_joins_it() {
+        let mut state = cut_after(5);
+        state.take_event(session_resumed(5, "10:00.000", &serde_json::json!({})));
+        state.take_key(press(KeyCode::Enter));
         typed(&mut state, "try again");
 
         let sent = state.take_key(press(KeyCode::Enter));
 
         assert_eq!(sent, Some(Action::Send("try again".to_owned())));
-        assert_eq!(state.activity, Activity::Working);
         assert_eq!(state.waiting.len(), 1);
-        state.take_event(session_resumed(5, "10:00.000", &serde_json::json!({})));
         state.take_event(line(
             6,
             "10:01.000",
@@ -3909,9 +4130,9 @@ mod tests {
         assert_eq!(*seconds, 5);
     }
 
-    /// Sends a message to a session that was opened again on a cut-off prompt, under a boundary
-    /// that lets commands reach `pypi.org`, and records it.
-    fn carry_on_with_a_message(state: &mut State) {
+    /// Carries on the cut-off prompt of a session that was opened again under a boundary that
+    /// lets commands reach `pypi.org`.
+    fn carry_on(state: &mut State) {
         let mut boundary = os_boundary();
         boundary.allowed_hosts = vec!["pypi.org".to_owned()];
         state.take_event(session_resumed(
@@ -3919,17 +4140,9 @@ mod tests {
             "10:00.000",
             &serde_json::json!({"boundary": boundary}),
         ));
-        typed(state, "go on");
-        assert_eq!(state.text(), "go on");
-        state.take_key(press(KeyCode::Enter));
-        // The session takes no answer before it has carried the prompt on.
+        // The session takes no answer before the prompt is carried on.
         assert_eq!(state.question, None);
-        state.take_event(line(
-            6,
-            "10:05.000",
-            "user_message",
-            serde_json::json!({"prompt": 1, "text": "go on"}),
-        ));
+        assert_eq!(state.take_key(press(KeyCode::Enter)), Some(Action::CarryOn));
     }
 
     #[test]
@@ -3939,9 +4152,14 @@ mod tests {
         let mut lines = std::mem::take(&mut live.lines);
         let mut state = State::new();
         state.show_earlier(&lines);
-        assert_eq!(state.question, None);
+        let doing = state
+            .cut_off
+            .as_ref()
+            .and_then(|cut_off| cut_off.doing.clone());
+        let command = "terraform destroy -auto-approve".to_owned();
+        assert_eq!(doing, Some(Doing::Question(command)));
 
-        carry_on_with_a_message(&mut state);
+        carry_on(&mut state);
 
         let question = state.question.expect("the question is open again");
         assert_eq!(question.call_id, "call_7");
@@ -3960,7 +4178,22 @@ mod tests {
                 .unwrap();
         let mut state = State::new();
         state.show_earlier(&lines);
-        carry_on_with_a_message(&mut state);
+        carry_on(&mut state);
+        assert_eq!(state.question, None);
+    }
+
+    #[test]
+    fn a_cut_off_prompt_that_is_ended_asks_its_question_no_more() {
+        let mut live = working();
+        stop_a_command(&mut live);
+        let mut state = State::new();
+        state.show_earlier(&live.lines);
+
+        assert_eq!(
+            state.take_key(press(KeyCode::Char('s'))),
+            Some(Action::Cancel)
+        );
+
         assert_eq!(state.question, None);
     }
 

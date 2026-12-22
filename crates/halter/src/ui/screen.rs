@@ -207,7 +207,10 @@ fn draw_everything(
     if let Some(question) = &mut state.question {
         question.shown_at.get_or_insert(now);
     }
-    draw_writing(frame, state, writing_top, writing_rows, pad, look);
+    if let Some(cut_off) = &mut state.cut_off {
+        cut_off.drawn_at(now);
+    }
+    draw_writing(frame, state, writing_top, writing_rows, pad, now, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
@@ -531,6 +534,9 @@ fn cell(text: &str, width: usize) -> String {
     out + &" ".repeat(pad)
 }
 
+/// The rows of the bar about a prompt that was cut off: what was cut off and the keys.
+const CUT_OFF_ROWS: u16 = 2;
+
 /// How many rows the writing area takes: what is written plus an empty row above and below,
 /// up to a third of the window.
 fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
@@ -540,6 +546,9 @@ fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
             .lines
             .len();
         return u16::try_from(rows).unwrap_or(u16::MAX) + 2 * spacing.padding();
+    }
+    if state.cut_off.is_some() {
+        return CUT_OFF_ROWS + 2 * spacing.padding();
     }
     let wrapped: usize = state
         .writing
@@ -664,7 +673,15 @@ fn writing_text_width(width: usize) -> usize {
 }
 
 /// The writing area: a quiet panel with a bar on its left whose colour says whose turn it is.
-fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: u16, look: &Look) {
+fn draw_writing(
+    frame: &mut Frame,
+    state: &mut State,
+    top: u16,
+    rows: u16,
+    pad: u16,
+    now: Timestamp,
+    look: &Look,
+) {
     let theme = &look.theme;
     let area = frame.area();
     let fill = Style::new().bg(theme.writing_fill);
@@ -723,6 +740,15 @@ fn draw_writing(frame: &mut Frame, state: &mut State, top: u16, rows: u16, pad: 
         }
         return;
     }
+    if let Some(cut_off) = &state.cut_off {
+        let [said, keys] = cut_off.lines(now, usize::from(text.width), &look.keys);
+        let said = Line::styled(said, fill.fg(theme.red).add_modifier(Modifier::BOLD));
+        let keys = Line::styled(keys, fill.fg(theme.faint));
+        for (row, line) in (text.y..text.y + text.height).zip([said, keys]) {
+            buffer.set_line(text.x, row, &line, text.width);
+        }
+        return;
+    }
     let cursor = cursor_style(theme);
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
@@ -752,9 +778,8 @@ fn cursor_style(theme: &Theme) -> Style {
 /// What an empty writing area says Enter, or a second Esc, will do.
 fn placeholder(state: &State) -> &'static str {
     match (state.activity, state.has_prompts()) {
-        (Activity::Idle, false) => "Say what you want done",
-        (Activity::Idle, true) => "Say what you want done next",
-        (Activity::CutOff, _) => "The last prompt was cut off. A message carries it on.",
+        (Activity::Idle | Activity::CutOff, false) => "Say what you want done",
+        (Activity::Idle | Activity::CutOff, true) => "Say what you want done next",
         (Activity::Waiting(_) | Activity::Working, _) if state.stop_armed => "esc again to stop",
         (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
@@ -853,7 +878,8 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         )
     } else {
         match state.activity {
-            Activity::Idle | Activity::CutOff => format!(
+            Activity::CutOff => format!("{} scroll · ? keys", keys.page),
+            Activity::Idle => format!(
                 "{} send · {} new line · / commands · ? keys",
                 keys.send, keys.new_line
             ),
