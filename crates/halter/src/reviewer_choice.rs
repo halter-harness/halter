@@ -16,19 +16,19 @@ use crate::run::profile;
 use crate::when_asked_choice::{Answering, WhenAskedChoice};
 
 /// Said when the reviewer is the session's own model.
-pub(crate) const SAME_MODEL_WARNING: &str = "halter: the reviewer is the model the session \
+pub(crate) const SAME_MODEL_WARNING: &str = "the reviewer is the model the session \
 runs on; a reviewer at least as strong, from another family, catches more";
 
 /// The warning that the reviewer is sent script files, which may be at another provider.
-pub(crate) const FILES_SENT_WARNING: &str = "halter: the reviewer is sent the whole text of \
+pub(crate) const FILES_SENT_WARNING: &str = "the reviewer is sent the whole text of \
 the script files a questioned command runs, up to 64 KiB, at its own provider; send_files = \
 false under [review] in the policy file stops that";
 
 /// Who answers a question the reviewer gives no answer to: the refuse setting when the flag
-/// says `review,refuse`, else the person, at the terminal or later.
+/// says `review,refuse` or an editor runs the session, else the person, at the terminal or later.
 pub(crate) fn fallback(flag: Option<WhenAskedChoice>, answering: Answering) -> Fallback {
     match (flag, answering) {
-        (Some(WhenAskedChoice::ReviewRefuse), _) => Fallback::Refuse,
+        (Some(WhenAskedChoice::ReviewRefuse), _) | (_, Answering::InAnEditor) => Fallback::Refuse,
         (_, Answering::AtTheTerminal) => Fallback::Person,
         (_, Answering::Later) => Fallback::Wait,
     }
@@ -111,7 +111,7 @@ pub(crate) fn reviewer_warnings<M>(
 )]
 pub(crate) fn warn_about_reviewer<M>(reviewer: Option<&Reviewer<M>>, session_model: &str) {
     for warning in reviewer_warnings(reviewer, session_model) {
-        eprintln!("{warning}");
+        eprintln!("halter: {warning}");
     }
 }
 
@@ -227,6 +227,7 @@ mod tests {
             Fallback::Person
         );
         assert_eq!(fallback(None, Answering::Later), Fallback::Wait);
+        assert_eq!(fallback(None, Answering::InAnEditor), Fallback::Refuse);
     }
 
     #[test]

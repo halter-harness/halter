@@ -221,7 +221,7 @@ impl Messages<'_> {
                         .collect();
                     self.done.push(Message::Assistant {
                         blocks: blocks.clone(),
-                        provider_content: provider_content.clone(),
+                        provider_content: provider_content.as_ref().clone(),
                     });
                 }
                 if self.open.is_empty() {

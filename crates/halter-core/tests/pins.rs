@@ -250,3 +250,21 @@ fn the_hash_of_a_pin_changes_with_each_part_of_it() {
     let different: std::collections::BTreeSet<_> = hashes.iter().collect();
     assert_eq!(different.len(), hashes.len());
 }
+
+#[test]
+fn the_order_a_server_writes_a_tools_fields_in_changes_nothing() {
+    let pin = |schema: &str| {
+        let tool = PinnedTool {
+            description: "Read an issue.".to_owned(),
+            input_schema: serde_json::from_str(schema).unwrap(),
+        };
+        Pin {
+            tools: BTreeMap::from([("get_issue".to_owned(), tool)]),
+            ..Pin::default()
+        }
+    };
+    let approved = pin(r#"{"type": "object", "properties": {"b": {}, "a": {}}}"#);
+    let now = pin(r#"{"properties": {"a": {}, "b": {}}, "type": "object"}"#);
+    assert_eq!(now.changes_since(&approved), Vec::new());
+    assert_eq!(now.sha256(), approved.sha256());
+}

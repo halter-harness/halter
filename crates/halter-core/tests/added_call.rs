@@ -165,6 +165,7 @@ impl Scratch {
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
             extensions: None,
             added_tools,
+            asks_about_hosts: true,
         }
     }
 
@@ -509,7 +510,7 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
         Entry::ToolCallStarted {
             call_id: "call_1".to_owned(),
             name: ISSUE.to_owned(),
-            input: json!({"number": 413}),
+            input: Box::new(json!({"number": 413})),
             before_sha256: None,
             after_sha256: None,
             workspace_before: None,
@@ -1051,6 +1052,7 @@ async fn with_a_container_as_the_boundary_nothing_that_is_set_up_is_offered() {
     let setup = SessionSetup {
         extensions: Some(everything),
         added_tools: vec![issue_tool(&runner)],
+        asks_about_hosts: true,
         ..outside(&scratch)
     };
 

@@ -20,6 +20,8 @@ mod item_lines;
 mod key_list;
 mod key_names;
 mod layout;
+pub(crate) mod note_words;
+mod notes_page;
 mod outline_lines;
 mod pager;
 mod reply_text;
@@ -55,38 +57,25 @@ use std::time::Duration;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::Line;
 use halter_core::profile::Profile;
-use halter_core::record::{RecordError, in_use, read_lines};
+use halter_core::record::in_use;
 use halter_core::resume::reopen;
-use halter_core::session::{
-    Command, Event, OpenSessionHandle, SessionError, SessionSetup, open as open_session,
-};
+use halter_core::session::{Command, Event, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
-use halter_core::session_list::{SessionList, cut_off, sessions_of};
+use halter_core::session_list::{SessionList, sessions_of};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
-use crate::adapter::Adapter;
-use crate::checkpoint_setup::checkpoint_setup;
-use crate::environment_names::environment_names;
+use crate::OpenArgs;
+use crate::closed_session::tidy_closed_session;
 use crate::exit::{CANCELLED, Outcome};
-use crate::gate_environment::gate_environment;
-use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
-use crate::mcp_servers::{servers_for_a_new_session, with_servers};
-use crate::notes_setup::notes_setup;
-use crate::os_sandbox::{
-    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
-};
-use crate::policy_file::check_policy;
-use crate::price_list;
-use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
-use crate::run::{profile, utc_day};
-use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
-
-use crate::credential_warning::credential_warning;
 use crate::grant_warning::{grant_warning, unhidden_warning};
-use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
-use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
+use crate::halter_home::{sessions_dir, ui_settings_path};
+use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
+use crate::notes_setup::granted_values;
+use crate::project_notes::ProjectNotes;
+use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
+use crate::reviewer_choice::reviewer_warnings;
+use crate::sandbox_choice::unapplied_settings_warnings;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
@@ -96,8 +85,7 @@ use crate::ui::session_picker::Picker;
 use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
-use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
-use crate::{OpenArgs, build_info};
+use crate::when_asked_choice::{Answering, warn_of_allow};
 
 /// How long to wait for each piece of the terminal's answer about its background. A terminal
 /// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
@@ -148,6 +136,8 @@ struct Opening {
     session_dir: Option<PathBuf>,
     /// Who gets the mouse.
     mouse: Mouse,
+    /// The user's notes about the project, or why there is nowhere to keep them.
+    notes: Result<ProjectNotes, String>,
 }
 
 /// What a screen before the session's found out and took hold of, which the session's screen
@@ -204,7 +194,8 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
     let workspace = absolute_workspace(&args.workspace);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let folder = with_home_as_tilde(&workspace, home.as_deref());
-    let sessions_folder = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let sessions_folder =
+        sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
     let list = sessions_of(&sessions_folder, &workspace).map_err(|error| {
         Outcome::CannotRun(format!(
             "cannot list the sessions in {}: {error}",
@@ -288,14 +279,6 @@ fn no_sessions(folder: &str, list: &SessionList) -> String {
     }
 }
 
-/// The workspace with its links followed, as a session's first line has it. One that can't be
-/// followed stays as given, and starting the session then says what is wrong with it.
-fn absolute_workspace(workspace: &Path) -> PathBuf {
-    workspace
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.to_path_buf())
-}
-
 /// Takes the terminal over for a screen, or says why it can't.
 fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
     terminal::take_over(mouse)
@@ -304,7 +287,8 @@ fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
 
 /// Gets the earlier session `session_id` ready to open again, with its record so far.
 fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
-    let sessions_folder = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let sessions_folder =
+        sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
     let ReadyToResume {
         stopped,
         setup,
@@ -315,11 +299,11 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
     } = get_ready(
         &sessions_folder,
         session_id,
-        &args.grant,
+        &args.session.grant,
         args.when_asked,
         Answering::AtTheTerminal,
-        args.no_checkpoints,
-        &args.caps,
+        args.session.no_checkpoints,
+        &args.session.caps,
     )?;
     let manifest = stopped.manifest();
     let mut start_notices = unapplied_settings_warnings(recorded_sandbox(manifest), &setup.policy);
@@ -338,17 +322,20 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         "the session's own".to_owned(),
         Path::new(&manifest.workspace),
         session_id,
-        args.session_dir.as_deref(),
+        args.session.session_dir.as_deref(),
         &setup.checkpoints,
     );
+    let granted = granted_values(setup.os_sandbox.as_ref());
+    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
     let earlier = stopped.lines().to_vec();
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
         facts,
         start_notices,
         earlier,
-        session_dir: args.session_dir,
+        session_dir: args.session.session_dir,
         mouse: mouse(args.no_mouse),
+        notes,
     })
 }
 
@@ -378,104 +365,46 @@ fn facts(
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
+        time_zone: jiff::tz::TimeZone::system(),
     }
 }
 
 /// Gets a new session ready to start.
 fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
-    let profile_file = profile_path(args.profile).map_err(Outcome::CannotRun)?;
-    let now = SystemClock.now();
-    let (profile, profile_defaults) = profile(
-        &profile_file,
-        args.model,
-        args.base_url,
-        &utc_day(now),
-        |provider| price_list::newest_in_home(provider, now),
+    let ReadyToStart {
+        setup,
+        model,
+        reviewer,
+        notices,
+        profile_file,
+    } = ready_to_start(
+        &args.session,
+        &args.workspace,
+        args.when_asked,
+        Answering::AtTheTerminal,
     )?;
-    let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
+    warn_of_allow(setup.when_asked, setup.sandbox);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let workspace = absolute_workspace(&args.workspace);
-    clear_left_stand_ins(&workspace);
-    let policy = check_policy(&workspace)?;
-    let sandbox = sandbox_setting(args.sandbox, &policy)?;
-    let when_asked = when_asked_setting(args.when_asked, &policy, Answering::AtTheTerminal)?;
-    warn_of_allow(when_asked, sandbox);
-    let reviewer = reviewer(
-        when_asked,
-        &policy,
-        fallback(args.when_asked, Answering::AtTheTerminal),
-        &utc_day(now),
-        |provider| price_list::newest_in_home(provider, now),
-    )?;
-    // A version 7 id starts with the time, so session folders list in the order they began.
-    let session_id = Uuid::now_v7().to_string();
-    let session_dir = args.session_dir;
-    let sessions_folder = sessions_dir(session_dir.clone()).map_err(Outcome::CannotRun)?;
-    let places = SandboxPlaces {
-        workspace: &workspace,
-        sessions_dir: &sessions_folder,
-        session_id: &session_id,
-        profile: &profile_file,
-        workspace_access: workspace_access(args.read_only),
-    };
-    let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
-    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
-    let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
-    let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    // Printed before the screen is taken over, a warning would be hidden at once, so the
-    // session shows it as its first notice.
-    let mut start_notices =
-        credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
-    start_notices.extend(unapplied_settings_warnings(sandbox, &policy));
-    start_notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
-    if let Some(sandbox) = &os_sandbox {
-        start_notices.extend(grant_warning(sandbox.grants()));
-    }
-    let (checkpoints, no_checkpoints) = checkpoint_setup(
-        args.no_checkpoints,
-        &policy,
-        &workspace,
-        os_sandbox.as_ref(),
-    );
+    let session_dir = args.session.session_dir;
     let facts = facts(
-        &profile,
+        &setup.profile,
         with_home_as_tilde(&profile_file, home.as_deref()),
-        &workspace,
-        &session_id,
+        &setup.workspace,
+        &setup.session_id,
         session_dir.as_deref(),
-        &checkpoints,
+        &setup.checkpoints,
     );
-    start_notices.extend(no_checkpoints);
-    let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
-    start_notices.extend(notes_warnings);
-    start_notices.extend(servers.notices);
-    let setup = SessionSetup {
-        limits: args.caps.limits(&profile.model),
-        profile,
-        workspace,
-        sessions_dir: sessions_folder,
-        halter: build_info(),
-        session_id,
-        clock: SystemClock,
-        profile_defaults,
-        sandbox,
-        when_asked,
-        policy,
-        environment_names: environment_names(),
-        gate_environment: gate_environment(),
-        os_sandbox,
-        credential_files,
-        checkpoints,
-        extensions: with_servers(extensions, servers.offered),
-        added_tools: servers.tools,
-    };
+    let notes = ProjectNotes::new(&setup.workspace, granted_values(setup.os_sandbox.as_ref()));
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         facts,
-        start_notices,
+        // Printed before the screen is taken over, they would be hidden at once, so the
+        // session shows them as its first notices.
+        start_notices: notices,
         earlier: Vec::new(),
         session_dir,
         mouse: mouse(args.no_mouse),
+        notes,
     })
 }
 
@@ -489,6 +418,7 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         earlier,
         session_dir,
         mouse,
+        notes,
     } = opening;
     let session_id = facts.session_id.clone();
     let closed_session = session_id.clone();
@@ -507,34 +437,21 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         };
         let handle = start().map_err(Outcome::from)?;
         let looks = looks.unwrap_or_else(Looks::ask);
-        let first = First {
+        let given = Given {
             notices: start_notices,
             earlier,
+            mouse,
+            notes,
         };
-        Ok::<_, Outcome>(run_both(handle, signals, facts, first, looks, mouse, print).await)
+        Ok::<_, Outcome>(run_both(handle, signals, facts, given, looks, print).await)
     });
     runtime.shutdown_background();
-    if let Ok(folder) = sessions_dir(closed_in)
-        && !left_cut_off(&folder, &closed_session)
-    {
-        remove_session_temp(&folder, &closed_session);
+    if let Ok(folder) = sessions_dir(closed_in) {
+        tidy_closed_session(&folder, &closed_session);
     }
     let outcome = outcome?;
     leave_on_any_signal(&outcome);
     Ok(outcome)
-}
-
-/// Whether the session closed with a prompt still cut off, whose commands may need the files
-/// they left in the session's temporary folder. A record that can't be read may hold one, but a
-/// session that never got as far as its first line does not.
-fn left_cut_off(sessions_dir: &Path, session_id: &str) -> bool {
-    match read_lines(sessions_dir, session_id) {
-        Ok(lines) => cut_off(&lines),
-        Err(error) => !matches!(
-            error,
-            RecordError::NotFound { .. } | RecordError::NotStarted { .. }
-        ),
-    }
 }
 
 /// Prints the conversation into the normal terminal, with the session's totals and the command
@@ -737,11 +654,12 @@ fn outcome_of(closed: &Result<State, Outcome>) -> Outcome {
 }
 
 /// What the screen needs from this machine to hand the terminal to other programs, keep
-/// settings and copy text.
+/// settings and `notes`, and copy text.
 fn handover(
     mouse: Mouse,
     open_program: Arc<foreground::OpenProgram>,
     editor_file: PathBuf,
+    notes: Result<ProjectNotes, String>,
 ) -> driver::Handover {
     driver::Handover {
         open_program,
@@ -753,15 +671,21 @@ fn handover(
         clipboard: Clipboard::for_this_machine(std::env::consts::OS, |name| {
             std::env::var(name).ok()
         }),
+        notes,
     }
 }
 
-/// What the screen shows before anything the session does.
-struct First {
+/// What the screen gets beside the session: what it shows before anything the session does, the
+/// mouse and the notes.
+struct Given {
     /// Warnings found before the session started.
     notices: Vec<String>,
     /// The record so far of a session opened again.
     earlier: Vec<Line>,
+    /// Who gets the mouse.
+    mouse: Mouse,
+    /// The user's notes about the project, or why there is nowhere to keep them.
+    notes: Result<ProjectNotes, String>,
 }
 
 /// Runs the screen on a thread of its own and the session on this one, until the session has
@@ -775,11 +699,16 @@ async fn run_both(
     mut handle: OpenSessionHandle,
     mut signals: Signals,
     facts: Facts,
-    first: First,
+    given: Given,
     looks: Looks,
-    mouse: Mouse,
     print: impl FnOnce(&State) + Send + 'static,
 ) -> Outcome {
+    let Given {
+        notices,
+        earlier,
+        mouse,
+        notes,
+    } = given;
     let mut screen = match take_the_screen(mouse) {
         Ok(screen) => screen,
         Err(outcome) => return outcome,
@@ -789,7 +718,7 @@ async fn run_both(
     let keys = key_names::this_machine();
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = editor_file(&std::env::temp_dir(), &facts.session_id);
-    let handover = handover(mouse, Arc::clone(&open_program), editor_file.clone());
+    let handover = handover(mouse, Arc::clone(&open_program), editor_file.clone(), notes);
     let (settings, settings_problem) = match &handover.settings_file {
         Ok(path) => settings::read(path),
         Err(_) => (settings::Settings::default(), None),
@@ -797,8 +726,8 @@ async fn run_both(
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
-        state.show_earlier(&first.earlier);
-        state.add_notices(first.notices);
+        state.show_earlier(&earlier);
+        state.add_notices(notices);
         state.colour_support = looks.colour_support;
         state.background = looks.background;
         state.glyphs = looks.glyphs;
@@ -1004,22 +933,6 @@ mod tests {
             carry_on_command(Activity::CutOff, "0193f2a1", Some(Path::new("runs"))),
             "halter --resume 0193f2a1 --session-dir runs"
         );
-    }
-
-    #[test]
-    fn a_session_that_never_started_was_not_cut_off_and_a_damaged_one_may_be() {
-        let sessions =
-            std::env::temp_dir().join(format!("halter-left-cut-off-{}", std::process::id()));
-        for id in ["empty", "damaged"] {
-            std::fs::create_dir_all(sessions.join(id)).unwrap();
-        }
-        std::fs::write(sessions.join("empty/record.jsonl"), "").unwrap();
-        std::fs::write(sessions.join("damaged/record.jsonl"), "{}\n").unwrap();
-
-        let left = ["missing", "empty", "damaged"].map(|id| left_cut_off(&sessions, id));
-
-        std::fs::remove_dir_all(&sessions).unwrap();
-        assert_eq!(left, [false, false, true]);
     }
 
     #[test]

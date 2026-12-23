@@ -72,7 +72,7 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
     let started = Entry::ToolCallStarted {
         call_id: "call_1".to_owned(),
         name: "shell".to_owned(),
-        input: reply["blocks"][0]["input"].clone(),
+        input: Box::new(reply["blocks"][0]["input"].clone()),
         before_sha256: None,
         after_sha256: None,
         workspace_before: Some(before),

@@ -6,6 +6,7 @@
 pub mod active_path;
 pub mod added_tool;
 pub mod approval;
+pub mod attached_files;
 pub mod boundary;
 pub mod call_gate;
 pub mod checkpoint_store;

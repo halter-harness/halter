@@ -10,10 +10,11 @@ use std::thread;
 
 use crate::checkpoints_off::{off, recorded};
 use crate::model_server::{ModelServer, text, tool_call};
-use crate::notes::{keep, user_texts};
+use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, output};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
+use halter_core::notes::Note;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::pty::{Winsize, openpty};
@@ -986,6 +987,9 @@ const STATUS_ROW: usize = 38;
 /// The row of the screen a page starts on, below its heading.
 const PAGE_ROW: usize = 7;
 
+/// The row of the screen that the first line being written is on.
+const WRITING_ROW: usize = 35;
+
 /// The row of the first screen that tells of checkpoints.
 const CHECKPOINTS_ROW: usize = 12;
 
@@ -1285,6 +1289,161 @@ fn a_session_on_the_screen_sends_the_notes_counts_them_and_says_which_are_left_o
     let sent = user_texts(&server.requests()[0].body);
     assert_eq!(sent.len(), 1);
     assert!(sent[0].ends_with("since.\n- 2027-01-10: Use tabs.\n</project_notes>\n\nsay hello"));
+}
+
+#[test]
+fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_refused() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    keep(&scratch, "2027-01-10T09:00:00Z", "Use tabs.");
+    propose(
+        &scratch,
+        "2027-01-11T09:00:00Z",
+        "The tests need a data base.",
+    );
+    propose(&scratch, "2027-01-12T09:00:00Z", "Nobody answered this.");
+    let texts = || {
+        let notes = notes_file(&scratch).read().unwrap();
+        let of = |notes: Vec<Note>| -> Vec<String> {
+            notes.into_iter().map(|note| note.text.into()).collect()
+        };
+        (of(notes.waiting), of(notes.kept))
+    };
+    let unanswered = || vec!["Nobody answered this.".to_owned()];
+    let kept = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+    let profile = scratch.path().join("profile.toml");
+    // The editor checks it was given the note, then writes the new text.
+    let editor = "test \"$(cat \"$1\")\" = 'The tests need a data base.' && \
+        printf 'The tests need a database.\\n' >";
+    let mut halter = OnTerminal::start_with_env(
+        &scratch,
+        &[
+            "--profile",
+            profile.to_str().unwrap(),
+            "--grant",
+            "CI_TOKEN",
+        ],
+        &[("VISUAL", editor), ("CI_TOKEN", "made-up-token-01")],
+    );
+    halter.written.wait_for("Say what you want done");
+
+    halter.press("/notes\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
+    halter.press("y");
+    halter.written.wait_until("the yes", || {
+        texts()
+            == (
+                unanswered(),
+                kept(&["Use tabs.", "The tests need a data base."]),
+            )
+    });
+    // The note just kept is now under the one that still waits.
+    halter.press("\u{1b}[Be");
+    halter.written.wait_until("the edited note", || {
+        texts()
+            == (
+                unanswered(),
+                kept(&["Use tabs.", "The tests need a database."]),
+            )
+    });
+    halter.press("\u{1b}[Bx");
+    halter.written.wait_until("the deleted note", || {
+        texts() == (unanswered(), kept(&["The tests need a database."]))
+    });
+    halter.press("q/remember Log in with made-up-token-01.\r");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "The note was not kept: it holds a credential");
+    // Esc empties the writing area, which had the refused note back.
+    halter.press("\u{1b}");
+    halter
+        .written
+        .wait_for_row(WRITING_ROW, "Say what you want done");
+    halter.press("/remember  Run make before a commit. \r");
+    halter
+        .written
+        .wait_until("the typed note", || texts().1.len() == 2);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let last = ["The tests need a database.", "Run make before a commit."];
+    assert_eq!(texts(), (unanswered(), kept(&last)));
+    assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn an_editor_that_is_not_there_changes_nothing_and_says_so() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    propose(
+        &scratch,
+        "2027-01-11T09:00:00Z",
+        "The tests need a data base.",
+    );
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", "no-such-editor")]);
+    halter.written.wait_for("Say what you want done");
+    halter.press("/notes\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
+    halter.press("e");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "The note was not changed: ");
+    halter.press("qFix the dates.\u{7}");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "Your prompt was not changed: ");
+    halter.written.wait_for_row(WRITING_ROW, "Fix the dates.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(notes_file(&scratch).read().unwrap().waiting.len(), 1);
+}
+
+#[test]
+fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    propose(
+        &scratch,
+        "2027-01-11T09:00:00Z",
+        "The tests need a data base.",
+    );
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let editor = "printf 'Two lines.\\nNot one.\\n' >";
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", editor)]);
+    halter.written.wait_for("Say what you want done");
+    halter.press("/notes\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
+    halter.press("e");
+    let why = "The note was not changed: a note is one line, and this has more";
+    halter.written.wait_for_row(STATUS_ROW, why);
+    halter.written.wait_for_row(WRITING_ROW, "Not one.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(notes_file(&scratch).read().unwrap().waiting.len(), 1);
+
+    // With no home folder there is nowhere to keep a note, and its text stays too.
+    let nowhere = [("HOME", ""), ("HALTER_HOME", "")];
+    let flags = [&flags[..], &["--sandbox", "outside"]].concat();
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &nowhere);
+    halter.written.wait_for("Say what you want done");
+    halter.press("/remember Use tabs.\r");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "The note was not kept: ");
+    halter
+        .written
+        .wait_for_row(WRITING_ROW, "/remember Use tabs.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]

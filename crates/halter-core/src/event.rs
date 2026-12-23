@@ -158,7 +158,8 @@ pub enum Entry {
         #[schemars(with = "String")]
         backend: Option<String>,
         /// The reply as the provider sent it, to be sent back on later turns.
-        provider_content: ProviderContent,
+        // Boxed, so a line is not many times the size of the other events a client reads.
+        provider_content: Box<ProviderContent>,
     },
     /// A call needs a decision before it runs, or before its result is written.
     ///
@@ -216,7 +217,8 @@ pub enum Entry {
         /// The tool.
         name: String,
         /// The tool's input.
-        input: serde_json::Value,
+        // Boxed, so a line is not many times the size of the other events a client reads.
+        input: Box<serde_json::Value>,
         /// For an edit, the file's SHA-256 before it.
         ///
         /// None when the file does not exist yet, or when the tool is not an edit.

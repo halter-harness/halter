@@ -115,6 +115,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         checkpoints,
         extensions: with_servers(extensions, servers.offered),
         added_tools: servers.tools,
+        asks_about_hosts: false,
     };
     let folder = setup.sessions_dir.clone();
     let outcome = run_session(
