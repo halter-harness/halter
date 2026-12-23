@@ -3249,12 +3249,40 @@ mod tests {
                     layout,
                     &DARK,
                 );
+                let copied = shown.copies.last().unwrap();
+                assert_eq!(copied.what, "the call");
+                assert_eq!(copied.text, "tracker look {\"issue\":12}");
                 let shown: Vec<_> = shown.lines.iter().map(ToString::to_string).collect();
                 let shown = shown.join("\n");
                 assert!(shown.contains("◇  tracker look {\"issue\":12}"), "{shown}");
                 assert!(shown.contains(result), "{shown}");
             }
         }
+    }
+
+    #[test]
+    fn the_end_of_another_call_leaves_a_running_one_running() {
+        let mut state = working();
+        state.take_event(crate::ui::sample::command_started(
+            3,
+            "00:01.000",
+            "call-1",
+            "make",
+        ));
+        state.take_event(crate::ui::sample::call_finished(
+            4,
+            "00:01.010",
+            "call-2",
+            "rejected",
+            "there is no tool called read_file",
+            None,
+            None,
+        ));
+        let make = state
+            .items
+            .iter()
+            .find(|item| matches!(item, Item::Command { .. }));
+        assert!(matches!(make, Some(Item::Command { end: None, .. })));
     }
 
     #[test]
