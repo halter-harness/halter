@@ -16,7 +16,7 @@ use crate::checkpoint_store::repository_state::repository_state;
 use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, sort_paths};
 use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
-use crate::checkpoint_store::store_git::{StoreGit, output_of};
+use crate::checkpoint_store::store_git::{StoreGit, output_of, why_it_failed};
 use crate::checkpoint_store::tidying::{cannot_pack, remove_half_packs};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
@@ -286,8 +286,8 @@ fn write_commit(
         .map_or(Ok(()), |mut input| input.write_all(message.as_bytes()));
     let ended = child.wait_with_output().map_err(cannot)?;
     if !ended.status.success() {
-        let said = String::from_utf8_lossy(&ended.stderr);
-        return Err(failure(&format!("{job} failed: {}", said.trim())));
+        let why = why_it_failed(&ended);
+        return Err(failure(&format!("{job} failed: {why}")));
     }
     sent.map_err(cannot)?;
     Ok(id_from(&ended.stdout))
