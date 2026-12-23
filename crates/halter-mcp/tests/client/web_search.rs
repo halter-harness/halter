@@ -6,6 +6,7 @@ use std::time::Duration;
 use halter_core::added_tool::{CallEnding, RunTool, ToolAnswer};
 use halter_core::clock::ManualClock;
 use halter_core::extensions::SearchService;
+use halter_core::host_rule::HostRule;
 use halter_mcp::{HostedServer, HostedServerError, WebSearch, search_server};
 use serde_json::{Value, json};
 
@@ -16,7 +17,9 @@ use crate::server::Speaks;
 fn web(front: &Front) -> Arc<WebSearch<ManualClock>> {
     let server = HostedServer::new(&front.url(), None, &[]).expect("a server at an address");
     let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().expect("a time"));
-    Arc::new(WebSearch::new(SearchService::Parallel, server, clock))
+    let refused = HostRule::new(&[], &["uploads.example".to_owned()]).expect("a host");
+    let service = SearchService::Parallel;
+    Arc::new(WebSearch::new(service, server, refused, clock))
 }
 
 async fn front() -> Front {
@@ -76,7 +79,8 @@ async fn a_search_returns_pages_with_their_addresses() {
                     "excerpts": ["Run it.", "See https://linked.example/"],
                 },
                 {"url": "javascript:alert(1)", "title": "Not a page", "excerpts": []},
-                {"url": "https://long.example/", "title": null, "excerpts": ["ä".repeat(1_001)]},
+                {"url": 3},
+                {"url": "https://bare.example/", "title": null, "excerpts": null},
             ],
             "warnings": null,
         }),
@@ -84,17 +88,14 @@ async fn a_search_returns_pages_with_their_addresses() {
 
     let answer = search(&web).await;
 
-    let expected = format!(
-        "Pages from the web, best match first:\n\n\
+    let expected = "Pages from the web, best match first:\n\n\
          1. The guide https://fake.example/\nhttps://docs.example/guide\n\
          Published 2026-12-01\nRun it.\nSee https://linked.example/\n\n\
-         2. (no title)\nhttps://long.example/\n{}…\n",
-        "ä".repeat(1_000)
-    );
-    assert_eq!(answer.ending, answered(&expected));
+         2. (no title)\nhttps://bare.example/\n\n";
+    assert_eq!(answer.ending, answered(expected));
     assert_eq!(
         answer.addresses,
-        ["https://docs.example/guide", "https://long.example/"]
+        ["https://docs.example/guide", "https://bare.example/"]
     );
     assert!(answer.outside_text);
 }
@@ -103,13 +104,27 @@ async fn a_search_returns_pages_with_their_addresses() {
 async fn a_search_returns_ten_pages_at_most_and_says_when_there_are_none() {
     let front = front().await;
     let web = web(&front);
-    let pages: Vec<Value> = (0..12)
-        .map(|number| json!({"url": format!("https://docs.example/{number}")}))
-        .collect();
-    will_find(&front, &json!({ "results": pages }));
+    // Each page is as long as a page can be here, in letters of three bytes.
+    let long = "語".repeat(5_000);
+    let page = |number: usize| {
+        let address = format!("https://docs.example/{}{number}", "x".repeat(777));
+        json!({"url": address, "title": long, "publish_date": long, "excerpts": [long]})
+    };
+    let mut pages: Vec<Value> = (0..12).map(page).collect();
+    pages[0]["url"] = json!(format!("https://docs.example/{}", "x".repeat(780)));
+    will_find(&front, &json!({ "results": pages, "errors": null }));
     let answer = search(&web).await;
     assert_eq!(answer.addresses.len(), 10);
-    assert_eq!(answer.addresses[9], "https://docs.example/9");
+    assert!(answer.addresses[0].ends_with("x1") && answer.addresses[9].ends_with("x10"));
+    let CallEnding::Answered { text, .. } = answer.ending else {
+        panic!("{:?}", answer.ending);
+    };
+    assert!(
+        text.len() < 16 * 1024,
+        "{} bytes, and the model reads only the ends of more",
+        text.len()
+    );
+    assert_eq!(text.matches("語…\n").count(), 30, "{text}");
 
     will_find(&front, &json!({ "results": [] }));
     let none = search(&web).await;
@@ -222,6 +237,11 @@ async fn what_can_not_be_asked_is_never_sent() {
             "web_fetch",
             json!({"address": "http://localhost/"}),
             "public web",
+        ),
+        (
+            "web_fetch",
+            json!({"address": "https://uploads.example/a"}),
+            "refused_hosts",
         ),
         ("web_sort", json!({}), "no web tool named \"web_sort\""),
     ] {

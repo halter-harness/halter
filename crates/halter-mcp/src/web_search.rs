@@ -8,6 +8,7 @@ use std::time::Duration;
 use halter_core::added_tool::{CallEnding, EndingTool, RunTool, RunningCall, StopCall, ToolAnswer};
 use halter_core::clock::Clock;
 use halter_core::extensions::SearchService;
+use halter_core::host_rule::HostRule;
 use halter_core::web_address::WebAddress;
 use halter_core::web_tools::{FetchInput, SearchInput, WebTool};
 use serde::Deserialize;
@@ -21,12 +22,16 @@ use crate::server_life::ServerLife;
 /// The most pages of one search that the model gets.
 const MOST_PAGES: usize = 10;
 
-/// The most characters of a page's extract in a search's result. With ten pages the whole result
-/// still fits in what the model gets of an output.
-const MOST_EXTRACT_CHARACTERS: usize = 1_000;
+/// The most bytes one page takes in a search's result. Ten of them fit in what the model gets of
+/// an output, which would leave out the pages in the middle of a longer one.
+const MOST_PAGE_BYTES: usize = 1_600;
 
-/// The most characters of a page's title.
-const MOST_TITLE_CHARACTERS: usize = 200;
+/// The most bytes of a page's address in a search's result. One that is longer is left out, since
+/// a cut address leads nowhere.
+const MOST_ADDRESS_BYTES: usize = 800;
+
+/// The most bytes of a page's title.
+const MOST_TITLE_BYTES: usize = 300;
 
 /// The server of `service`, reached with `key` when the user has one. It fails when the key can't
 /// be sent or one of `refused_hosts` is the service.
@@ -47,11 +52,19 @@ pub fn search_server(
 #[derive(Debug)]
 pub struct WebSearch<C> {
     service: ServerLife<C>,
+    /// The hosts whose pages the user refuses.
+    refused_hosts: HostRule,
 }
 
 impl<C: Clock> WebSearch<C> {
-    /// The web tools over the server of `service`.
-    pub fn new(service: SearchService, server: HostedServer, clock: C) -> Self {
+    /// The web tools over the server of `service`, which is asked for no page on a host that
+    /// `refused_hosts` refuses.
+    pub fn new(
+        service: SearchService,
+        server: HostedServer,
+        refused_hosts: HostRule,
+        clock: C,
+    ) -> Self {
         let name = match service {
             SearchService::Parallel => "Parallel",
         };
@@ -59,6 +72,7 @@ impl<C: Clock> WebSearch<C> {
         let no_tools = BTreeMap::new();
         Self {
             service: ServerLife::new(name.to_owned(), no_tools, None, Box::new(server), clock),
+            refused_hosts,
         }
     }
 
@@ -77,6 +91,7 @@ impl<C: Clock> WebSearch<C> {
             .results
             .into_iter()
             .filter_map(|page| Some((WebAddress::read(&page.url).ok()?, page)))
+            .filter(|(address, _)| address.as_str().len() <= MOST_ADDRESS_BYTES)
             .take(MOST_PAGES)
             .collect();
         let addresses = pages.iter().map(|(address, _)| address.as_str().to_owned());
@@ -95,6 +110,10 @@ impl<C: Clock> WebSearch<C> {
     ) -> Result<ToolAnswer, CallEnding> {
         let FetchInput { address } = read_input(input)?;
         let address = WebAddress::read(&address).map_err(not_sent)?;
+        if address.is_refused_by(&self.refused_hosts) {
+            let why = "the user's refused_hosts names the site, so go on without this page";
+            return Err(not_sent(why));
+        }
         let asked = json!({"urls": [address.as_str()], "full_content": true});
         let found = self.ask("web_fetch", &asked, limit, stop).await?;
         if let Some(page) = found.results.first() {
@@ -125,7 +144,7 @@ impl<C: Clock> WebSearch<C> {
             let why = format!("The search service failed: {}", why.join("\n"));
             return Err(failed(why));
         }
-        let found = texts(&answer).find_map(|text| serde_json::from_str(text).ok());
+        let found = texts(&answer).find_map(Found::read);
         found.ok_or_else(|| {
             let why = "The search service answered in a form that Halter can't read.";
             failed(why.to_owned())
@@ -157,11 +176,31 @@ impl<C: Clock + Debug> RunTool for WebSearch<C> {
 }
 
 /// What the service sends for a search or for a page, as far as Halter reads it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 struct Found {
     results: Vec<Page>,
-    #[serde(default)]
     errors: Vec<Problem>,
+}
+
+impl Found {
+    /// Reads the service's JSON `text`. A page or an error that can't be read is left out, so it
+    /// doesn't take the others with it.
+    fn read(text: &str) -> Option<Found> {
+        #[derive(Deserialize)]
+        struct Lists {
+            results: Vec<Value>,
+            errors: Option<Vec<Value>>,
+        }
+        fn readable<T: DeserializeOwned>(list: Vec<Value>) -> Vec<T> {
+            let read = list.into_iter().map(serde_json::from_value);
+            read.filter_map(Result::ok).collect()
+        }
+        let lists: Lists = serde_json::from_str(text).ok()?;
+        Some(Found {
+            results: readable(lists.results),
+            errors: readable(lists.errors.unwrap_or_default()),
+        })
+    }
 }
 
 /// A page in the service's words.
@@ -170,11 +209,17 @@ struct Page {
     url: String,
     title: Option<String>,
     publish_date: Option<String>,
-    #[serde(default)]
-    excerpts: Vec<String>,
+    excerpts: Option<Vec<String>>,
     full_content: Option<String>,
     /// Where the page's text came from, when that is not `url`.
     final_url: Option<String>,
+}
+
+impl Page {
+    /// The parts of the page that fit the search, with `between` between them.
+    fn extract(&self, between: &str) -> String {
+        self.excerpts.as_deref().unwrap_or_default().join(between)
+    }
 }
 
 /// Why the service could not read a page.
@@ -202,9 +247,10 @@ fn search_text(pages: &[(WebAddress, Page)]) -> String {
     let mut text = "Pages from the web, best match first:\n".to_owned();
     for (number, (address, page)) in (1..).zip(pages) {
         // Writing to a String never fails.
-        let _ = write!(text, "\n{number}. {}", heading(address, page));
-        let extract = page.excerpts.join("\n");
-        let _ = writeln!(text, "{}", cut(extract.trim(), MOST_EXTRACT_CHARACTERS));
+        let heading = heading(address, page);
+        let extract = page.extract("\n");
+        let extract = cut(extract.trim(), MOST_PAGE_BYTES - heading.len());
+        let _ = writeln!(text, "\n{number}. {heading}{extract}");
     }
     text
 }
@@ -213,7 +259,7 @@ fn search_text(pages: &[(WebAddress, Page)]) -> String {
 fn page_text(address: &WebAddress, page: &Page) -> String {
     let content = match &page.full_content {
         Some(content) => content.clone(),
-        None => page.excerpts.join("\n\n"),
+        None => page.extract("\n\n"),
     };
     let moved = match &page.final_url {
         Some(end) => format!("It led to {}\n", one_line(end)),
@@ -241,15 +287,15 @@ fn heading(address: &WebAddress, page: &Page) -> String {
 /// `text` on one line, and short, so that it can't pass for a line of Halter's own.
 fn one_line(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
-    cut(&words.join(" "), MOST_TITLE_CHARACTERS)
+    cut(&words.join(" "), MOST_TITLE_BYTES)
 }
 
-/// The first `most` characters of `text`, with a mark when there are more.
+/// The start of `text` that fits in `most` bytes, with a mark when there is more.
 fn cut(text: &str, most: usize) -> String {
-    match text.char_indices().nth(most) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
+    if text.len() <= most {
+        return text.to_owned();
     }
+    format!("{}…", &text[..text.floor_char_boundary(most)])
 }
 
 fn texts(answer: &Answer) -> impl Iterator<Item = &str> {

@@ -24,6 +24,7 @@ use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::Event;
 use halter_core::totals::session_totals;
+use halter_core::web_tools::{WHAT_IS_SENT, is_first_web_call};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -50,7 +51,6 @@ use crate::ui::settings::{Setting, Settings};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
-use crate::web_search_setup::{WHAT_IS_SENT, is_first_web_call};
 
 /// The rows a page key scrolls a page shown in place of the conversation by.
 const PAGE_ROWS: usize = 10;

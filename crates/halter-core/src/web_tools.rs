@@ -8,6 +8,10 @@ use crate::event::{Entry, Line, ToolStatus};
 use crate::tool::ToolSpec;
 use crate::web_address::{WebAddress, may_open};
 
+/// What the user is told the first time a session uses a web tool.
+pub const WHAT_IS_SENT: &str = "Searches and page addresses go to Parallel, which may keep them \
+    and train models on them.";
+
 /// The most characters a search's query may have. A question fits, and a file does not.
 pub const MOST_QUERY_CHARACTERS: usize = 200;
 
@@ -169,6 +173,17 @@ fn calls_made(lines: &[Line]) -> (usize, usize) {
     let in_the_prompt = in_the_prompt.iter().filter(is_web_call).count();
     let in_all = in_the_prompt + earlier.iter().filter(is_web_call).count();
     (in_the_prompt, in_all)
+}
+
+/// Whether `line` is the first call to a web tool in the session `record`, which can hold later
+/// lines too.
+pub fn is_first_web_call(record: &[Line], line: &Line) -> bool {
+    let is_web_call = |line: &Line| match &line.entry {
+        Entry::ToolCallStarted { name, .. } => WebTool::named(name).is_some(),
+        _ => false,
+    };
+    let mut earlier = record.iter().filter(|other| other.seq < line.seq);
+    is_web_call(line) && !earlier.any(is_web_call)
 }
 
 #[cfg(test)]

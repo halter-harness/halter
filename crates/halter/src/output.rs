@@ -6,12 +6,12 @@ use clap::ValueEnum;
 use halter_core::event::Line;
 use halter_core::meter::meter_rows;
 use halter_core::session::Event;
+use halter_core::web_tools::{WHAT_IS_SENT, is_first_web_call};
 use serde::Serialize;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::meter_line::meter_line;
 use crate::text_log;
-use crate::web_search_setup::{WHAT_IS_SENT, is_first_web_call};
 
 /// How events are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -36,7 +36,7 @@ struct MessageDelta<'a> {
 pub(crate) struct Printer<W> {
     form: OutputForm,
     out: W,
-    // The session's lines so far, which the plain log's meter line is worked out from.
+    // The session's lines so far, which the meter line and the first web call are told by.
     lines: Vec<Line>,
 }
 
@@ -55,7 +55,14 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
     /// cannot take more, such as a closed pipe.
     pub(crate) async fn print(&mut self, event: &Event) -> io::Result<()> {
         let bytes = match (self.form, event) {
-            (OutputForm::Json, Event::Recorded(line)) => json_line(line)?,
+            (OutputForm::Json, Event::Recorded(line)) => {
+                self.lines.push(line.clone());
+                if is_first_web_call(&self.lines, line) {
+                    // Standard output holds nothing but JSON.
+                    say_what_is_sent();
+                }
+                json_line(line)?
+            }
             (
                 OutputForm::Json,
                 Event::MessageDelta {
@@ -115,6 +122,14 @@ impl<W> Printer<W> {
             _ => String::new(),
         }
     }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "standard output holds the session's events, so a sentence for the user goes here"
+)]
+fn say_what_is_sent() {
+    eprintln!("halter: {WHAT_IS_SENT}");
 }
 
 /// A recorded line as the record holds it, newline included.

@@ -139,22 +139,32 @@ fn a_search_whose_service_the_user_refuses_is_left_out_with_a_warning() {
 }
 
 #[test]
-fn a_key_that_is_not_set_stops_the_session_before_it_starts() {
+fn a_key_that_can_not_be_used_stops_the_session_before_it_starts() {
     let model = ModelServer::start(vec![text("Never asked.")]);
     let scratch = Scratch::on_disk(&model.base_url);
     set_policy(&scratch, &format!("[search]\nkey = \"{KEY_NAME}\""));
 
-    let done = output(run(&scratch));
+    for (key, problem) in [
+        (String::new(), format!("{KEY_NAME} is not set or empty")),
+        (
+            format!("{KEY} "),
+            format!("the value of {KEY_NAME} starts or ends with a space"),
+        ),
+    ] {
+        let mut run = run(&scratch);
+        run.env(KEY_NAME, key);
+        let done = output(run);
 
-    assert_eq!(done.status.code(), Some(2));
-    assert_eq!(
-        last_error_line(&done),
-        format!(
-            "halter: the web search cannot get its key: {KEY_NAME} is not set or empty; set it \
-             to the key on one line, or take key out of [search] in the policy file to search \
-             without an account"
-        )
-    );
+        assert_eq!(done.status.code(), Some(2));
+        assert_eq!(
+            last_error_line(&done),
+            format!(
+                "halter: the web search cannot get its key: {problem}; set it to the key on one \
+                 line, or take key out of [search] in the policy file to search without an \
+                 account"
+            )
+        );
+    }
     assert_eq!(model.requests().len(), 0);
 }
 

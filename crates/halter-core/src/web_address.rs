@@ -7,8 +7,9 @@ use url::{Host, Url};
 use crate::active_path::active_path;
 use crate::attached_files::own_words;
 use crate::event::{Entry, Line};
+use crate::host_rule::HostRule;
 use crate::public_address::is_public;
-use crate::request_target::{TargetHost, read_host};
+use crate::request_target::{CONNECT_PORT, TargetHost, connect_target, read_host};
 
 /// The ends of names that only a machine or a local network knows.
 const LOCAL_NAMES: [&str; 4] = [".localhost", ".local", ".internal", ".home.arpa"];
@@ -23,6 +24,12 @@ const AFTER_AN_ADDRESS: &[char] = &[
 
 /// What no address holds as it is, so an address in a text ends before it.
 const NEVER_IN_AN_ADDRESS: &[char] = &['<', '>', '"', '`', '|', '\\', '^', '{', '}'];
+
+/// The longest address that is looked for in the user's words.
+const MOST_ADDRESS_BYTES: usize = 8 * 1024;
+
+/// How many of the marks at the end of an address are taken off one by one.
+const MOST_MARKS_TRIED: usize = 8;
 
 /// Why a text is no address that Halter opens on the web.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -70,6 +77,14 @@ impl WebAddress {
         self.0.as_str()
     }
 
+    /// Whether `rule` refuses the site by its name or address. Where the name leads is not looked
+    /// up.
+    pub fn is_refused_by(&self, rule: &HostRule) -> bool {
+        let host = self.0.host_str().unwrap_or_default();
+        let port = self.0.port_or_known_default().unwrap_or(CONNECT_PORT);
+        connect_target(&format!("{host}:{port}")).is_ok_and(|target| rule.refuses(&target))
+    }
+
     /// Whether this and `other` are one page to a person: `http` or `https`, and a slash at the
     /// end or none, make no difference.
     ///
@@ -110,25 +125,35 @@ pub(crate) fn may_open(address: &WebAddress, lines: &[Line]) -> bool {
 fn addresses_in(text: &str) -> impl Iterator<Item = WebAddress> {
     text.split_whitespace().flat_map(|word| {
         let starts = starts_in(word);
-        let mut readings: Vec<String> = Vec::new();
+        let mut addresses = Vec::new();
         for (number, &start) in starts.iter().enumerate() {
-            let written = &word[start..];
             let next = starts.get(number + 1).map_or(word.len(), |next| *next);
-            for end in ends_of(written, next - start) {
-                readings.extend(ends_without_marks(&written[..end]).map(str::to_owned));
-            }
+            let readings = readings_of(&word[start..], next - start);
+            addresses.extend(readings.filter_map(|reading| WebAddress::read(reading).ok()));
         }
         if starts.is_empty() {
             let bare = word.trim_start_matches(BEFORE_AN_ADDRESS);
-            for end in ends_of(bare, bare.len()) {
-                let forms = ends_without_marks(&bare[..end]);
-                readings.extend(forms.map(|bare| format!("https://{bare}")));
-            }
+            let readings = readings_of(bare, bare.len());
+            addresses.extend(
+                readings.filter_map(|bare| WebAddress::read(&format!("https://{bare}")).ok()),
+            );
         }
-        readings
-            .into_iter()
-            .filter_map(|reading| WebAddress::read(&reading).ok())
+        addresses
     })
+}
+
+/// Every address that `text` can start with, as it is written there, where the next address of
+/// the same word starts at `next`.
+fn readings_of(text: &str, next: usize) -> impl Iterator<Item = &str> {
+    // A long word can hold thousands of starts, so none of them is read to the word's end.
+    let near = &text[..text.floor_char_boundary(MOST_ADDRESS_BYTES)];
+    let mut ends = ends_of(near, next).to_vec();
+    ends.sort_unstable();
+    ends.dedup();
+    let is_cut = near.len() < text.len();
+    ends.into_iter()
+        .filter(move |end| !is_cut || *end < near.len())
+        .flat_map(|end| ends_without_marks(&near[..end]))
 }
 
 /// Where `https://` and `http://` stand in `word`.
@@ -156,9 +181,12 @@ fn ends_of(text: &str, next: usize) -> [usize; 4] {
     ]
 }
 
-/// `text`, and `text` without the last of the marks at its end, without the last two and so on.
+/// `text`, `text` without the last of the marks at its end, without the last two and so on for a
+/// few, and without all of them.
 fn ends_without_marks(text: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(text), |text| text.strip_suffix(AFTER_AN_ADDRESS))
+        .take(MOST_MARKS_TRIED)
+        .chain(std::iter::once(text.trim_end_matches(AFTER_AN_ADDRESS)))
 }
 
 #[cfg(test)]
@@ -169,6 +197,39 @@ mod tests {
     fn named(words: &str, address: &str) -> bool {
         let address = WebAddress::read(address).unwrap();
         addresses_in(words).any(|known| address.is_the_page_of(&known))
+    }
+
+    #[test]
+    fn a_site_is_refused_by_its_name_its_domain_or_its_address() {
+        let refused = ["uploads.example", "*.bad.example", "93.184.216.34"].map(str::to_owned);
+        let rule = HostRule::new(&[], &refused).unwrap();
+        for (address, is_refused) in [
+            ("https://uploads.example/x", true),
+            ("http://uploads.example/x", true),
+            ("https://a.bad.example/", true),
+            ("https://93.184.216.34/", true),
+            ("https://docs.example/uploads.example", false),
+        ] {
+            let read = WebAddress::read(address).unwrap();
+            assert_eq!(read.is_refused_by(&rule), is_refused, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_word_with_no_end_costs_little_and_a_long_address_still_counts() {
+        let dots = format!("https://a.example/x{}", ".".repeat(1_000_000));
+        assert_eq!(addresses_in(&dots).count(), 0);
+        let starts = "https://".repeat(100_000);
+        assert_eq!(addresses_in(&starts).count(), 0);
+
+        let long = format!("https://a.example/{}", "x".repeat(8 * 1024 - 18));
+        assert!(named(&long, &long));
+        assert!(
+            !named(&format!("{long}y"), &long),
+            "no part of a longer one"
+        );
+        let marked = format!("https://a.example/x{}", "!".repeat(50));
+        assert!(named(&marked, "https://a.example/x"));
     }
 
     #[test]

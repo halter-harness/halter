@@ -5,25 +5,21 @@ use std::time::Duration;
 
 use halter_core::added_tool::{AddedTool, RunTool};
 use halter_core::clock::SystemClock;
-use halter_core::event::{Entry, Line};
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
+use halter_core::host_rule::HostRule;
 use halter_core::manifest::Manifest;
 use halter_core::policy::{Policy, PolicyRule, SearchSettings};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
 use halter_core::web_tools::WebTool;
-use halter_mcp::{HostedServer, HostedServerError, WebSearch, search_server};
+use halter_mcp::{HostedServerError, WebSearch, search_server};
 
 use crate::exit::Outcome;
 use crate::mcp_servers::credential_problem;
 
 /// How long one search or one page may take.
 const CALL_LIMIT: Duration = Duration::from_secs(60);
-
-/// What the user is told the first time a session uses a web tool.
-pub(crate) const WHAT_IS_SENT: &str = "Searches and page addresses go to Parallel, which may keep \
-    them and train models on them.";
 
 /// The web tools of one session.
 #[derive(Debug, Default)]
@@ -55,8 +51,8 @@ pub(crate) fn web_tools_for_a_new_session(
     let (Some(_), Some(settings)) = (sandbox, turned_on(policy)) else {
         return Ok(WebTools::default());
     };
-    match server(settings, policy) {
-        Ok(server) => Ok(web_tools(settings, server)),
+    match web_tools(settings, policy) {
+        Ok(tools) => Ok(tools),
         Err(Unusable::Key(why)) => Err(Outcome::CannotRun(format!(
             "the web search cannot get its key: {why}; set it to the key on one line, or take key \
              out of [search] in the policy file to search without an account"
@@ -80,8 +76,8 @@ pub(crate) fn web_tools_for_a_resume(
     let Some(settings) = turned_on(policy) else {
         return none_used("the policy file doesn't turn it on any more");
     };
-    match server(settings, policy) {
-        Ok(server) => web_tools(settings, server),
+    match web_tools(settings, policy) {
+        Ok(tools) => tools,
         Err(Unusable::Key(why) | Unusable::Other(why)) => none_used(&why),
     }
 }
@@ -100,56 +96,28 @@ pub(crate) fn with_search(
     })
 }
 
-/// Whether `line` is the first call to a web tool in the session `record`, which can hold later
-/// lines too.
-pub(crate) fn is_first_web_call(record: &[Line], line: &Line) -> bool {
-    let is_web_call = |line: &Line| match &line.entry {
-        Entry::ToolCallStarted { name, .. } => WebTool::named(name).is_some(),
-        _ => false,
-    };
-    let mut earlier = record.iter().filter(|other| other.seq < line.seq);
-    is_web_call(line) && !earlier.any(is_web_call)
-}
-
 fn turned_on(policy: &Policy) -> Option<&SearchSettings> {
     let search = policy.extensions.search.as_ref();
     search.filter(|search| search.enabled)
 }
 
-/// The search service's server, with the user's key when the policy names one.
-fn server(settings: &SearchSettings, policy: &Policy) -> Result<HostedServer, Unusable> {
+/// Halter's two tools over the search service, which gets the user's key when the policy names one.
+fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, Unusable> {
     let key = settings.key.as_deref().map(key_in).transpose()?;
-    let rules = policy.rules.iter();
-    let refused_hosts: Vec<String> = rules
-        .filter_map(|sourced| match &sourced.rule {
-            PolicyRule::RefusedHost(host) => Some(host.clone()),
-            PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
-        })
-        .collect();
-    let server = search_server(settings.provider, key.as_deref(), &refused_hosts);
-    server.map_err(|error| match error {
-        HostedServerError::Key => Unusable::Key(error.to_string()),
-        HostedServerError::Address
-        | HostedServerError::AddressRefused(_)
-        | HostedServerError::HostRefused(_)
-        | HostedServerError::BadHost(_)
-        | HostedServerError::Setup(_) => Unusable::Other(error.to_string()),
-    })
-}
-
-/// The key in the variable `name`.
-fn key_in(name: &str) -> Result<String, Unusable> {
-    let value = std::env::var_os(name).unwrap_or_default();
-    if let Some(problem) = credential_problem(name, &value) {
-        return Err(Unusable::Key(problem.to_string()));
-    }
-    let not_text = |_| Unusable::Key(format!("the value of {name} is not text"));
-    value.into_string().map_err(not_text)
-}
-
-fn web_tools(settings: &SearchSettings, server: HostedServer) -> WebTools {
+    let refused_hosts = refused_hosts(policy);
     let service = settings.provider;
-    let runner: Arc<dyn RunTool> = Arc::new(WebSearch::new(service, server, SystemClock));
+    let server =
+        search_server(service, key.as_deref(), &refused_hosts).map_err(|error| match error {
+            HostedServerError::Key => Unusable::Key(error.to_string()),
+            HostedServerError::Address
+            | HostedServerError::AddressRefused(_)
+            | HostedServerError::HostRefused(_)
+            | HostedServerError::BadHost(_)
+            | HostedServerError::Setup(_) => Unusable::Other(error.to_string()),
+        })?;
+    let rule =
+        HostRule::new(&[], &refused_hosts).map_err(|error| Unusable::Other(error.to_string()))?;
+    let runner: Arc<dyn RunTool> = Arc::new(WebSearch::new(service, server, rule, SystemClock));
     let tools = WebTool::ALL.into_iter().map(|web| AddedTool {
         spec: web.spec(),
         server: None,
@@ -159,7 +127,7 @@ fn web_tools(settings: &SearchSettings, server: HostedServer) -> WebTools {
         limit: CALL_LIMIT,
         runner: Arc::clone(&runner),
     });
-    WebTools {
+    Ok(WebTools {
         service: Some(service),
         tools: tools.collect(),
         notices: settings
@@ -167,7 +135,32 @@ fn web_tools(settings: &SearchSettings, server: HostedServer) -> WebTools {
             .iter()
             .filter_map(|key| unmasked(key))
             .collect(),
+    })
+}
+
+/// The hosts that the user or the project refuses.
+fn refused_hosts(policy: &Policy) -> Vec<String> {
+    let rules = policy.rules.iter();
+    let hosts = rules.filter_map(|sourced| match &sourced.rule {
+        PolicyRule::RefusedHost(host) => Some(host.clone()),
+        PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
+    });
+    hosts.collect()
+}
+
+/// The key in the variable `name`.
+fn key_in(name: &str) -> Result<String, Unusable> {
+    let value = std::env::var_os(name).unwrap_or_default();
+    if let Some(problem) = credential_problem(name, &value) {
+        return Err(Unusable::Key(problem.to_string()));
     }
+    let unusable = |problem| Unusable::Key(format!("the value of {name} {problem}"));
+    let key = value.into_string().map_err(|_| unusable("is not text"))?;
+    // The service would get it without the space, and what hides it looks for it with the space.
+    if key.trim() != key {
+        return Err(unusable("starts or ends with a space"));
+    }
+    Ok(key)
 }
 
 /// A sentence that says so when the key in the variable `name` is too short to look for in what
