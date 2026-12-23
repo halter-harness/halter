@@ -142,7 +142,7 @@ impl Place {
         let mut folders = vec![self.path("work/bin")];
         folders.extend(std::env::split_paths(&search_path));
         let search_path = std::env::join_paths(folders).expect("no folder has a colon");
-        let install_path = session.server_search_path(&search_path);
+        let install_path = session.server_search_path(&search_path, &self.policy, &self.name);
         let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
             .expect("the install can be read");
         let current: Vec<(OsString, OsString)> = vec![

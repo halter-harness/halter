@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -364,13 +365,35 @@ impl SessionSandbox {
         Ok(StoreJobs::new(place, paths).hiding(hidden.collect()))
     }
 
-    /// The `PATH` a server gets when Halter's own is `search_path`: without the folders that
-    /// commands may write, where one could put a program that the server then starts. Read the
-    /// server's install with this one.
-    pub fn server_search_path(&self, search_path: &OsStr) -> OsString {
-        paths_that(search_path, |path| {
-            self.rules.is_out_of_commands_reach(path)
-        })
+    /// The `PATH` that the server `name` gets when Halter's own is `search_path`: without the
+    /// folders that commands may write, where one could put a program that the server then starts.
+    /// Read the server's install with this one.
+    ///
+    /// Those are the folders of every session that has the server by `policy`, so the server is
+    /// made of the same programs in each of them.
+    pub fn server_search_path(&self, search_path: &OsStr, policy: &Policy, name: &str) -> OsString {
+        let written = self.written_beside(policy, name);
+        paths_that(search_path, |path| self.is_out_of_reach(path, &written))
+    }
+
+    /// The real paths of the folders that commands may write in some session that has the server
+    /// `name` by `policy`. The files of the server have to lie outside them.
+    pub fn written_beside(&self, policy: &Policy, name: &str) -> Vec<PathBuf> {
+        let halter_home = fs::canonicalize(&self.halter_home);
+        let halter_home = halter_home.as_ref().unwrap_or(&self.halter_home);
+        let mut written = policy.extensions.written_beside(name);
+        // No session opens in a folder that holds Halter's own, such as the home folder. Its table
+        // is there for the projects below it.
+        written.retain(|folder| !halter_home.starts_with(folder));
+        written
+    }
+
+    /// Whether `path` lies outside what this session's commands may write and outside `written`.
+    fn is_out_of_reach(&self, path: &Path, written: &[PathBuf]) -> bool {
+        let real = fs::canonicalize(path);
+        let real = real.as_deref().unwrap_or(path);
+        self.rules.is_out_of_commands_reach(path)
+            && !written.iter().any(|folder| real.starts_with(folder))
     }
 
     /// A sandbox for the program of `server`, which stays up for many calls. The program sees the
@@ -398,10 +421,11 @@ impl SessionSandbox {
         let password = server.password;
         let mask = mask_for(&settings.credentials, &current)
             .also_hiding(&password.forms(), "[proxy password]");
+        let written = self.written_beside(policy, server.name);
         let mut environment =
             clean_environment(current, &settings.credentials, &temp.join("cache"), &temp)
                 .with_paths_that(
-                    |path| self.rules.is_out_of_commands_reach(path),
+                    |path| self.is_out_of_reach(path, &written),
                     &settings.credentials,
                 );
         for name in &settings.credentials {
@@ -577,7 +601,7 @@ fn path_text(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::network_use::HostRefusal;
-    use crate::policy::{ServerWorkspace, SourcedRule};
+    use crate::policy::{ProjectServers, ServerWorkspace, SourcedRule};
     use crate::request_target::connect_target;
 
     fn paths() -> SessionPaths {
@@ -648,9 +672,51 @@ mod tests {
         let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], [], access).unwrap();
         let path = OsStr::new("/no-such-root/work/bin:/usr/bin:/no-such-root/tools");
         assert_eq!(
-            sandbox.server_search_path(path),
+            sandbox.server_search_path(path, &policy, "tracker"),
             "/usr/bin:/no-such-root/tools"
         );
+    }
+
+    #[test]
+    fn a_server_finds_the_same_programs_in_every_session_that_has_it() {
+        let scratch = std::env::temp_dir().join(format!("halter-same-path-{}", std::process::id()));
+        for folder in ["code/bin", "other/bin", "extra", "free/bin", "home/.halter"] {
+            fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        let table = |folder: &str, server: &str, writable: &[&str]| ProjectServers {
+            folder: scratch.join(folder),
+            on: vec![server.to_owned()],
+            off: Vec::new(),
+            writable: writable.iter().map(|path| scratch.join(path)).collect(),
+        };
+        let mut policy = Policy::default();
+        policy.extensions.projects = vec![
+            table("code", "tracker", &["extra"]),
+            table("home", "tracker", &[]),
+            table("other", "wiki", &[]),
+        ];
+        let paths = SessionPaths {
+            halter_home: scratch.join("home/.halter"),
+            ..paths()
+        };
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let access = WorkspaceAccess::Writable;
+        // Its own workspace is none of these.
+        let sandbox = SessionSandbox::new(program, &paths, &policy, &[], [], access).unwrap();
+        let found = |server: &str| {
+            let folders = ["code/bin", "other/bin", "extra", "free/bin", "home"];
+            let path = std::env::join_paths(folders.map(|folder| scratch.join(folder))).unwrap();
+            let kept = sandbox.server_search_path(&path, &policy, server);
+            let kept: Vec<_> = std::env::split_paths(&kept).collect();
+            let inside = kept.iter().map(|path| path.strip_prefix(&scratch).unwrap());
+            let inside = inside.map(|path| path.display().to_string());
+            inside.collect::<Vec<_>>()
+        };
+        assert_eq!(found("tracker"), ["other/bin", "free/bin", "home"]);
+        assert_eq!(found("wiki"), ["code/bin", "extra", "free/bin", "home"]);
+        fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
