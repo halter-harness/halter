@@ -574,6 +574,44 @@ async fn a_server_gets_its_own_credential_and_no_command_can_see_it_or_use_its_p
 }
 
 #[tokio::test]
+async fn the_secrets_of_a_server_are_hidden_in_what_it_wrote() {
+    let (listed, _listed) = local_server().await;
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    settings.hosts = vec![listed.to_string()];
+    let mut server = place.start(&settings);
+    let line = format!(
+        "echo ${TOKEN_NAME} $HTTP_PROXY; curl -sv http://{listed}/ 2>&1 | grep -i 'authorization: basic'"
+    );
+    let written = server.does(&line).await;
+    let password = "07".repeat(16);
+    let in_header = "aGFsdGVyOjA3";
+    for secret in [TOKEN, &password, in_header] {
+        assert!(written.contains(secret), "{written}");
+    }
+
+    let hidden = server.running.hide_secrets(written.as_bytes());
+    let hidden = String::from_utf8(hidden).unwrap();
+    for secret in [TOKEN, &password, in_header] {
+        assert!(!hidden.contains(secret), "{hidden}");
+    }
+    assert!(hidden.contains(&format!("[{TOKEN_NAME}]")), "{hidden}");
+    assert!(hidden.contains("[proxy password]"), "{hidden}");
+    let image = [b"\x89PNG\xff".as_slice(), TOKEN.as_bytes(), b"\xfe"].concat();
+    let expected = [b"\x89PNG\xff[".as_slice(), TOKEN_NAME.as_bytes(), b"]\xfe"].concat();
+    assert_eq!(server.running.hide_secrets(&image), expected);
+    server.running.take_network_use();
+    server
+        .does(&fetch(&format!("http://{TOKEN}.example/")))
+        .await;
+    let used = server.running.take_network_use();
+    let refused: Vec<_> = used.refused.iter().map(|refused| &refused.host).collect();
+    assert_eq!(refused, [&format!("[{TOKEN_NAME}].example")]);
+    server.end().await;
+}
+
+#[tokio::test]
 async fn a_credential_is_on_no_command_line_of_the_machine() {
     let place = Place::new();
     let mut settings = place.settings();
@@ -645,6 +683,21 @@ async fn the_last_words_of_a_server_say_why_it_ended() {
     assert!(said.contains("cannot find the package example"), "{said}");
     assert!(said.ends_with("ended with exit status: 3"), "{said}");
     assert!((3000..=4 * 1024).contains(&said.len()), "{}", said.len());
+}
+
+#[tokio::test]
+async fn the_last_words_of_a_server_hold_no_part_of_its_credential() {
+    let place = Place::new();
+    let script = format!(
+        "#!/bin/bash\nfor i in {{1..600}}; do printf %s \"${TOKEN_NAME}\"; done >&2\nexit 3\n"
+    );
+    write_program(&place.path("home/server/serve"), &script);
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    let said = place.start(&settings).end().await;
+    // The start of what it wrote is dropped, in the middle of one of them.
+    assert!(!said.contains("token"), "{said}");
+    assert!(said.contains(&format!("[{TOKEN_NAME}]")), "{said}");
 }
 
 #[tokio::test]

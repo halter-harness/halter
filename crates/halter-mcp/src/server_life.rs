@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -12,14 +13,14 @@ use halter_core::added_tool::{
 };
 use halter_core::clock::Clock;
 use halter_core::network_use::NetworkUse;
-use halter_core::pins::{Changed, PinChange, PinnedPart, PinnedTool};
+use halter_core::pins::{Changed, Opening, PinChange, PinnedPart, PinnedTool};
 use halter_core::policy::offered_tool_name;
 use serde_json::Value;
 
 use crate::answer::{Answer, AnswerPart};
-use crate::client::{CallEnd, Client, Opening, ServerTool};
-use crate::fault::Fault;
-use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer};
+use crate::client::{CallEnd, Client, ServerTool};
+use crate::fault::{Fault, ServerError};
+use crate::server_start::{NotStarted, ServerProgram, StartServer, StartedServer};
 
 /// How long a server gets from its start until it has listed its tools.
 const START_LIMIT: Duration = Duration::from_secs(30);
@@ -27,14 +28,16 @@ const START_LIMIT: Duration = Duration::from_secs(30);
 /// How long a server gets to answer a question after a call it did not finish in time.
 const STILL_THERE_LIMIT: Duration = Duration::from_secs(5);
 
-/// How often a server may fail in a session, by not starting or by dying. It gets one more start
-/// after the first time and none after the second.
+/// How often a server's program may fail in a session, by not starting or by dying. It gets one
+/// more start after the first time and none after the second. A hosted server's failures are not
+/// counted: one can come from the user's own network, and opening a connection starts nothing.
 const MOST_FAILURES: u32 = 2;
 
-/// Carries out the calls to one MCP server's tools, and owns the server's program.
+/// Carries out the calls to one MCP server's tools, and owns the server's program or the
+/// connection to a hosted server.
 ///
-/// The program starts at the first call, not before, and runs until [`RunTool::end`] or until
-/// this is dropped. No call goes to a server whose tools, when it started, were not those the user
+/// Either starts at the first call, not before, and stays until [`RunTool::end`] or until this
+/// is dropped. No call goes to a server whose tools, when it started, were not those the user
 /// approved, and no call is sent twice.
 #[derive(Debug)]
 pub struct ServerLife<C> {
@@ -68,7 +71,20 @@ struct State {
 struct Running {
     // The field order matters on a drop: the server's input closes before the program is killed.
     client: Client,
-    program: Box<dyn ServerProgram>,
+    /// None for a hosted server.
+    program: Option<Box<dyn ServerProgram>>,
+}
+
+impl Running {
+    /// The first path that may be open to the program and must not be.
+    fn first_opened_path(&self) -> Option<&Path> {
+        self.program.as_ref()?.first_opened_path()
+    }
+
+    fn take_network_use(&self) -> NetworkUse {
+        let program = self.program.as_ref();
+        program.map_or_else(NetworkUse::default, |program| program.take_network_use())
+    }
 }
 
 /// What can cut a call short.
@@ -97,10 +113,13 @@ impl Patience<'_> {
     }
 }
 
+/// The opening of a connection under way.
+type Opened = Pin<Box<dyn Future<Output = Result<Client, ServerError>> + Send>>;
+
 /// Why a server is not ready for a call.
 enum NotReady {
-    /// The call was cut short, as the sentence says. That says nothing about the server.
-    CutShort(String),
+    /// It could not be tried, as the sentence says. That says nothing about the server.
+    NotTried(String),
     /// It is not what the user approved.
     Changed(String),
     /// It did not start, for the reason in the sentence.
@@ -148,6 +167,7 @@ impl<C: Clock> ServerLife<C> {
         input: &Value,
         mut patience: Patience<'_>,
     ) -> (CallEnding, Vec<AnsweredFile>) {
+        let mut opened_again = false;
         loop {
             let running = match self.ready(state, &mut patience).await {
                 Ok(running) => running,
@@ -160,10 +180,17 @@ impl<C: Clock> ServerLife<C> {
                 cut = patience.run_out() => Err(cut),
             };
             let why = match sent {
-                Ok(CallEnd::Answered(answer)) => return self.read(answer),
-                // It died since the last call. Each time counts, so this comes to an end.
+                Ok(CallEnd::Answered(answer)) => {
+                    return self.read(answer, running.program.as_deref());
+                }
+                // It is gone since the last call, or has forgotten it.
                 Ok(CallEnd::NeverSent(fault)) => {
-                    let _ = self.give_up(state, fault).await;
+                    let why = self.give_up(state, fault).await;
+                    if opened_again {
+                        let why = format!("{why} The call was never sent.");
+                        return (CallEnding::NotSent { why }, Vec::new());
+                    }
+                    opened_again = true;
                     continue;
                 }
                 Ok(CallEnd::Unanswered(fault)) => self.give_up(state, fault).await,
@@ -187,7 +214,7 @@ impl<C: Clock> ServerLife<C> {
         // A file that was hidden from it may be open to it now, and a new start hides it again.
         let opened = state
             .running
-            .take_if(|running| running.program.first_opened_path().is_some());
+            .take_if(|running| running.first_opened_path().is_some());
         if let Some(running) = opened {
             end(running, &mut state.network).await;
         }
@@ -195,7 +222,7 @@ impl<C: Clock> ServerLife<C> {
             Some(running) => running,
             None => match self.start(&mut state.network, patience).await {
                 Ok(running) => running,
-                Err(NotReady::CutShort(why)) => {
+                Err(NotReady::NotTried(why)) => {
                     return Err(format!("{why} The call was never sent."));
                 }
                 Err(NotReady::Changed(change)) => {
@@ -237,14 +264,38 @@ impl<C: Clock> ServerLife<C> {
                 NotReady::Failed(format!("{server} could not be started: {why}."))
             }
         })?;
+        let known = Some(self.opening);
+        // Each is boxed as a plain type, since the compiler cannot see through the library's
+        // future that it is `Send`.
+        let (opening, program): (Opened, _) = match started {
+            StartedServer::Program {
+                output,
+                input,
+                program,
+            } => (Box::pin(Client::open(output, input, known)), Some(program)),
+            StartedServer::Hosted(server) => {
+                let opening = async move { Client::open_hosted(&server, known).await };
+                (Box::pin(opening), None)
+            }
+        };
         let opened = tokio::select! {
             biased;
-            opened = self.open(started.output, started.input) => opened,
+            opened = self.open(opening) => opened,
             cut = patience.run_out() => Err(self.cut_short(cut)),
             () = &mut too_slow => Err(NotReady::Failed(self.not_started_in(START_LIMIT))),
         };
+        let Some(program) = program else {
+            return match opened {
+                Ok(client) => Ok(Running {
+                    client,
+                    program: None,
+                }),
+                Err(NotReady::Failed(why)) => Err(NotReady::NotTried(why)),
+                Err(problem) => Err(problem),
+            };
+        };
         // A file can have been replaced while it started.
-        let opened = opened.and_then(|client| match started.program.first_opened_path() {
+        let opened = opened.and_then(|client| match program.first_opened_path() {
             None => Ok(client),
             Some(path) => Err(NotReady::Failed(format!(
                 "{} was replaced while {server} started, which can open it to the server.",
@@ -254,21 +305,28 @@ impl<C: Clock> ServerLife<C> {
         match opened {
             Ok(client) => Ok(Running {
                 client,
-                program: started.program,
+                program: Some(program),
             }),
             Err(problem) => {
-                network.add(started.program.take_network_use());
-                let words = started.program.end().await;
+                // It can repeat what the server said.
+                let problem = match problem {
+                    NotReady::Failed(why) => {
+                        NotReady::Failed(without_secrets(program.as_ref(), &why))
+                    }
+                    NotReady::NotTried(_) | NotReady::Changed(_) => problem,
+                };
+                network.add(program.take_network_use());
+                let words = program.end().await;
                 Err(match problem {
                     NotReady::Failed(why) => NotReady::Failed(with_last_words(&why, &words)),
-                    NotReady::CutShort(_) | NotReady::Changed(_) => problem,
+                    NotReady::NotTried(_) | NotReady::Changed(_) => problem,
                 })
             }
         }
     }
 
     fn cut_short(&self, cut: Cut) -> NotReady {
-        NotReady::CutShort(match cut {
+        NotReady::NotTried(match cut {
             Cut::Stopped => format!("The call was stopped before {} was ready.", self.server),
             Cut::TimeUp(limit) => self.not_started_in(limit),
         })
@@ -282,18 +340,10 @@ impl<C: Clock> ServerLife<C> {
         )
     }
 
-    /// Opens the connection and compares the server's tools with those the user approved.
-    async fn open(
-        &self,
-        output: Box<dyn Output>,
-        input: Box<dyn Input>,
-    ) -> Result<Client, NotReady> {
+    /// Waits for the connection and compares the server's tools with those the user approved.
+    async fn open(&self, opening: Opened) -> Result<Client, NotReady> {
         let failed =
             |error| NotReady::Failed(format!("{} could not be opened: {error}.", self.server));
-        // Boxed as a plain type, since the compiler cannot see through the library's future that
-        // it is `Send`.
-        let opening: Pin<Box<dyn Future<Output = _> + Send>> =
-            Box::pin(Client::open(output, input, Some(self.opening)));
         let client = opening.await.map_err(failed)?;
         let offered = client.tools().await.map_err(failed)?;
         match self.first_change(&offered) {
@@ -324,14 +374,14 @@ impl<C: Clock> ServerLife<C> {
 
     /// Ends a server whose connection broke, and says so with its last words.
     async fn give_up(&self, state: &mut State, fault: Fault) -> String {
-        let server = &self.server;
         let mut words = String::new();
         if let Some(running) = state.running.take() {
+            if running.program.is_some() {
+                self.count_a_failure(state);
+            }
             words = end(running, &mut state.network).await;
         }
-        self.count_a_failure(state);
-        let why = format!("{server} was ended before it answered: {fault}.");
-        with_last_words(&why, &words)
+        with_last_words(&format!("{} did not answer: {fault}.", self.server), &words)
     }
 
     /// Ends a server that is stuck after a call was cut short, and leaves one that still answers
@@ -359,6 +409,10 @@ impl<C: Clock> ServerLife<C> {
             state.running = Some(running);
             return why;
         }
+        if running.program.is_none() {
+            end(running, &mut state.network).await;
+            return format!("{why} Halter closed the connection, and opens a new one next time.");
+        }
         let words = end(running, &mut state.network).await;
         // A server that does one thing at a time is no failure when the user stops a slow call.
         if cut != Cut::Stopped {
@@ -372,22 +426,37 @@ impl<C: Clock> ServerLife<C> {
         if state.failures >= MOST_FAILURES {
             let server = &self.server;
             state.left_out = Some(format!(
-                "{server} failed {MOST_FAILURES} times in this session, so Halter does not start \
-                 it again. The call was never sent."
+                "{server} failed {MOST_FAILURES} times in this session, so Halter does not use it \
+                 again. The call was never sent."
             ));
         }
     }
 
     /// The server's answer as the model reads it, under a line that names the server, and the
-    /// files that came with it.
-    fn read(&self, answer: Answer) -> (CallEnding, Vec<AnsweredFile>) {
+    /// files that came with it. The secrets that `program` was given are hidden in both. A hosted
+    /// server has no program here, and what it says stays as it is.
+    fn read(
+        &self,
+        answer: Answer,
+        program: Option<&dyn ServerProgram>,
+    ) -> (CallEnding, Vec<AnsweredFile>) {
+        let text = |text: String| match program {
+            Some(program) => without_secrets(program, &text),
+            None => text,
+        };
         let mut texts = Vec::new();
         let mut files = Vec::new();
         for part in answer.parts {
             match part {
-                AnswerPart::Text(text) => texts.push(text),
+                AnswerPart::Text(said) => texts.push(text(said)),
                 AnswerPart::Binary { mime_type, bytes } => {
-                    files.push(AnsweredFile { mime_type, bytes });
+                    files.push(AnsweredFile {
+                        mime_type: text(mime_type),
+                        bytes: match program {
+                            Some(program) => program.hide_secrets(&bytes),
+                            None => bytes,
+                        },
+                    });
                 }
             }
         }
@@ -402,12 +471,21 @@ impl<C: Clock> ServerLife<C> {
     }
 }
 
+/// `text` from `program`, with the secrets that it was given hidden.
+fn without_secrets(program: &dyn ServerProgram, text: &str) -> String {
+    String::from_utf8_lossy(&program.hide_secrets(text.as_bytes())).into_owned()
+}
+
 /// Ends a server and returns its last words. The hosts it asked for go to `network`.
 async fn end(running: Running, network: &mut NetworkUse) -> String {
-    network.add(running.program.take_network_use());
+    network.add(running.take_network_use());
+    let Some(program) = running.program else {
+        running.client.close().await;
+        return String::new();
+    };
     // Closes the server's input, which tells it to end.
     drop(running.client);
-    running.program.end().await
+    program.end().await
 }
 
 /// `why` with the last a server wrote to its error output, when it wrote anything.
@@ -443,7 +521,7 @@ impl<C: Clock + Debug> RunTool for ServerLife<C> {
                     };
                     let ended = self.call(&mut state, tool, input, patience).await;
                     if let Some(running) = &state.running {
-                        state.network.add(running.program.take_network_use());
+                        state.network.add(running.take_network_use());
                     }
                     let used = std::mem::take(&mut state.network);
                     network = (used != NetworkUse::default()).then_some(used);

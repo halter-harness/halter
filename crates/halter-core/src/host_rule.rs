@@ -115,6 +115,21 @@ impl HostRule {
         self.allowed_in_session.clear();
     }
 
+    /// Whether a refused host names `target` itself, or the IPv4 address that an IPv6 form of
+    /// it reaches. The addresses a name leads to are not looked up, which `check` does.
+    pub fn refuses(&self, target: &Target) -> bool {
+        let reached = match &target.host {
+            TargetHost::Address(address) => TargetHost::Address(reached_address(*address)),
+            TargetHost::Name(name) => TargetHost::Name(name.clone()),
+        };
+        let reached = Target {
+            host: reached,
+            ..target.clone()
+        };
+        let named = |entry: &HostEntry| entry.refuses(target) || entry.refuses(&reached);
+        self.refused.iter().any(named)
+    }
+
     /// The addresses to connect to for `target`, or why the proxy refuses it.
     ///
     /// A refused host is checked first, then the allowed ones. A name must be on an allowed
@@ -138,7 +153,7 @@ impl HostRule {
         F: FnOnce(String, u16) -> Fut,
         Fut: Future<Output = io::Result<Vec<IpAddr>>>,
     {
-        if self.refused.iter().any(|entry| entry.refuses(target)) {
+        if self.refuses(target) {
             return Err(HostRefusal::Rule);
         }
         let named: Vec<&HostEntry> = self
@@ -179,12 +194,9 @@ impl HostRule {
             return Err(HostRefusal::PrivateAddress);
         }
         let refused_address = |&address: &IpAddr| {
-            [address, reached_address(address)].into_iter().any(|form| {
-                let resolved = Target {
-                    host: TargetHost::Address(form),
-                    ..target.clone()
-                };
-                self.refused.iter().any(|entry| entry.refuses(&resolved))
+            self.refuses(&Target {
+                host: TargetHost::Address(address),
+                ..target.clone()
             })
         };
         if addresses.iter().any(refused_address) {

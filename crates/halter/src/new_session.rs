@@ -18,6 +18,7 @@ use crate::extensions_setup::extensions_setup;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::grant_warning;
 use crate::halter_home::{profile_path, sessions_dir};
+use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, clear_left_stand_ins, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
@@ -89,6 +90,7 @@ pub(crate) fn ready_to_start(
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
+    let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
     notices.extend(unapplied_settings_warnings(sandbox, &policy));
@@ -111,6 +113,7 @@ pub(crate) fn ready_to_start(
         &session_id,
     );
     notices.extend(about_extensions);
+    notices.extend(servers.notices);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -128,8 +131,8 @@ pub(crate) fn ready_to_start(
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions,
-        added_tools: Vec::new(),
+        extensions: with_servers(extensions, servers.offered),
+        added_tools: servers.tools,
         asks_about_hosts: match answering {
             Answering::AtTheTerminal => true,
             Answering::Later | Answering::InAnEditor => false,

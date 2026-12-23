@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Settings
+
+      All projects   Now
+   ❯  Checkpoints    On, kept for 30 days
+      Approvals      Ask me. New sessions refuse the call.
+      Appearance     Auto theme, spacing by window height
+
+
+      Halter saves your files before each command and edit, so /rewind can undo it.
+
+
+
+
+
+
+
+
+
+
+
+
+      ↑ ↓      choose a row
+      return   open checkpoints
+      e        open policy.toml in your editor
+
+   esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

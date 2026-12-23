@@ -8,7 +8,6 @@ use halter_core::notes::{MOST_NOTE_BYTES_SENT, MOST_NOTES_SENT, NotesToSend};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 
 use crate::project_notes::ProjectNotes;
-use crate::text_log::shown;
 
 /// The notes a new session in `workspace` is sent, and a sentence for each thing
 /// the user should know about it. A session with no sandbox of Halter's is sent no note, as it
@@ -70,17 +69,6 @@ fn left_out_warnings(chosen: &NotesToSend) -> Vec<String> {
         ));
     }
     warnings
-}
-
-/// Prints `warnings`, about notes or skills, on standard error before the session starts.
-#[expect(
-    clippy::print_stderr,
-    reason = "the warning goes to the terminal before the session starts"
-)]
-pub(crate) fn warn_before_the_start(warnings: &[String]) {
-    for warning in warnings {
-        eprintln!("halter: {}", shown(warning));
-    }
 }
 
 #[cfg(test)]
