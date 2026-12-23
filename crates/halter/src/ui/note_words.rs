@@ -1,45 +1,68 @@
-//! What is said beside a note: when it was written and by whom, and what it is about.
+//! What is said about a note: who wrote it and when, what it is about and whether it is sent.
 
-use halter_core::notes::{Note, Writer};
+use halter_core::notes::Writer;
 use halter_core::workspace_path::WorkspacePath;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use crate::project_notes::{ListedNote, Standing};
 use crate::ui::gate_question::shown_in_order;
 use crate::ui::session_picker::time_words;
 
-/// When a note that waits was proposed, as seen from `now` in the user's time zone, and what it
-/// is about.
-pub(crate) fn proposal_words(note: &Note, now: Timestamp, time_zone: &TimeZone) -> String {
-    let proposed = format!("proposed {}", time_words(note.at, now, time_zone));
-    if note.about.is_empty() {
-        return proposed;
-    }
-    let paths: Vec<String> = note.about.iter().map(path_words).collect();
-    format!("{proposed}, about {}", paths.join(", "))
-}
-
-/// The day a kept note was written, as seen from `now` in the user's time zone: `today`,
-/// `20 Dec`, or `20 Dec 2025` in another year.
-pub(crate) fn day_words(note: &Note, now: Timestamp, time_zone: &TimeZone) -> String {
-    let words = time_words(note.at, now, time_zone);
-    match words.rsplit_once(' ') {
-        Some((day, time)) if time.contains(':') => day.to_owned(),
-        _ => words,
+/// What Halter does with the notes of one kind, which stands over them in a list.
+pub(crate) fn group_words(standing: &Standing) -> &'static str {
+    match standing {
+        Standing::Waiting => "Halter won't send these until you keep them.",
+        Standing::Kept | Standing::OutOfDate(_) => "Halter sends these to every new session.",
     }
 }
 
-/// Who wrote a kept note, when that was the user.
-pub(crate) fn writer_words(note: &Note) -> &'static str {
+/// Who wrote a note and when, as seen from `now` in the user's time zone, and for one that waits
+/// what it is about.
+pub(crate) fn origin_words(listed: &ListedNote, now: Timestamp, time_zone: &TimeZone) -> String {
+    let note = &listed.note;
+    let day = day_words(note.at, now, time_zone);
+    let kept = match listed.standing {
+        Standing::Waiting => false,
+        Standing::Kept | Standing::OutOfDate(_) => true,
+    };
     match note.writer {
-        Writer::User => "by you",
-        Writer::Model { .. } => "",
+        Writer::User => format!("You wrote this {day}."),
+        Writer::Model { .. } if kept => format!("The model proposed this {day}, and you kept it."),
+        Writer::Model { .. } if note.about.is_empty() => format!("The model proposed this {day}."),
+        Writer::Model { .. } => {
+            let paths: Vec<String> = note.about.iter().map(path_words).collect();
+            format!(
+                "The model proposed this {day}. It is about {}.",
+                paths.join(" and ")
+            )
+        }
     }
 }
 
-/// Why a kept note is sent to no session, when `path` is gone.
-pub(crate) fn gone_words(path: &WorkspacePath) -> String {
-    format!("not sent, because {} no longer exists", path_words(path))
+/// Why no session is sent a kept note, or none for one that is sent or waits.
+pub(crate) fn unsent_words(standing: &Standing) -> Option<String> {
+    match standing {
+        Standing::Waiting | Standing::Kept => None,
+        Standing::OutOfDate(path) => Some(format!(
+            "Halter leaves this one out, because {} no longer exists.",
+            path_words(path)
+        )),
+    }
+}
+
+/// The day of `then` as a sentence has it: `today`, `on 20 Dec`, or `on 20 Dec 2025` in another
+/// year.
+fn day_words(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
+    let words = time_words(then, now, time_zone);
+    let day = match words.rsplit_once(' ') {
+        Some((day, time)) if time.contains(':') => day,
+        _ => &words,
+    };
+    match day {
+        "today" => day.to_owned(),
+        _ => format!("on {day}"),
+    }
 }
 
 /// A path that a model may have named, with what would hide or reorder its characters escaped.
@@ -49,9 +72,8 @@ fn path_words(path: &WorkspacePath) -> String {
 
 /// Two notes that wait and two that are kept, the last one out of date.
 #[cfg(test)]
-pub(crate) fn made_up_notes() -> Vec<crate::project_notes::ListedNote> {
-    use crate::project_notes::{ListedNote, Standing};
-    use halter_core::notes::NoteText;
+pub(crate) fn made_up_notes() -> Vec<ListedNote> {
+    use halter_core::notes::{Note, NoteText};
 
     let path = |text: &str| WorkspacePath::new(text).expect("the path is a plain one");
     let note = |number, at: &str, text, by_user, about: &[&str]| Note {
@@ -110,4 +132,47 @@ pub(crate) fn made_up_notes() -> Vec<crate::project_notes::ListedNote> {
             Standing::OutOfDate(path("src/legacy")),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_a_note_comes_from_is_said_in_full_sentences() {
+        let said = |at: &str, about: &[&str], writer: Writer, standing| {
+            let mut listed = made_up_notes().remove(0);
+            listed.note.at = at.parse().unwrap();
+            listed.note.writer = writer;
+            let paths = about.iter().map(|path| WorkspacePath::new(*path).unwrap());
+            listed.note.about = paths.collect();
+            listed.standing = standing;
+            let now = "2026-12-22T14:05:00Z".parse().unwrap();
+            origin_words(&listed, now, &TimeZone::UTC)
+        };
+        let model = || Writer::Model {
+            session: "example-session".to_owned(),
+        };
+        let today = "2026-12-22T14:02:00Z";
+        for (words, expected) in [
+            (
+                said(today, &[], model(), Standing::Waiting),
+                "The model proposed this today.",
+            ),
+            (
+                said(today, &["a.py", "b.py"], model(), Standing::Waiting),
+                "The model proposed this today. It is about a.py and b.py.",
+            ),
+            (
+                said("2026-12-20T09:00:00Z", &["a.py"], model(), Standing::Kept),
+                "The model proposed this on 20 Dec, and you kept it.",
+            ),
+            (
+                said("2025-12-20T09:00:00Z", &[], Writer::User, Standing::Kept),
+                "You wrote this on 20 Dec 2025.",
+            ),
+        ] {
+            assert_eq!(words, expected);
+        }
+    }
 }

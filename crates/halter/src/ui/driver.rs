@@ -211,7 +211,7 @@ fn do_screen_action(
             Err(why) => match ask {
                 NotesAsk::Remember(text) => state.not_kept(text.as_str(), why),
                 NotesAsk::Show | NotesAsk::Answer(..) | NotesAsk::Edit(_) => {
-                    state.note = Some(format!("there are no notes: {why}"));
+                    state.note = Some(format!("Halter can't keep notes here: {why}."));
                 }
             },
         },
@@ -238,7 +238,7 @@ fn do_with_notes(
         NotesAsk::Remember(text) => {
             match notes.remember(&text, now) {
                 Ok(()) => {
-                    state.note = Some("the note is kept, and /notes shows them all".to_owned());
+                    state.note = Some("The note is kept. /notes shows them all.".to_owned());
                 }
                 Err(why) => state.not_kept(text.as_str(), &why),
             }
@@ -246,9 +246,9 @@ fn do_with_notes(
         }
         NotesAsk::Answer(note, answer) => notes.answer(&note, answer, now).map(|()| {
             Some(match answer {
-                NoteAnswer::Keep => "the note is kept",
-                NoteAnswer::Drop => "the note is discarded",
-                NoteAnswer::Delete => "the note is deleted",
+                NoteAnswer::Keep => "The note is kept.",
+                NoteAnswer::Drop => "The note is discarded.",
+                NoteAnswer::Delete => "The note is deleted.",
             })
         }),
         NotesAsk::Edit(note) => {
@@ -256,8 +256,8 @@ fn do_with_notes(
                 return Ok(());
             };
             match notes.reword(&note, &text, now) {
-                Ok(true) => Ok(Some("the note is kept as you wrote it")),
-                Ok(false) => Ok(Some("the note was not changed")),
+                Ok(true) => Ok(Some("The note is kept as you wrote it.")),
+                Ok(false) => Ok(Some("The note was not changed.")),
                 Err(why) => {
                     state.not_kept(&text, &why);
                     return Ok(());
@@ -267,11 +267,11 @@ fn do_with_notes(
     };
     state.note = match done {
         Ok(said) => said.map(str::to_owned),
-        Err(why) => Some(why),
+        Err(why) => Some(format!("The note was not changed: {why}.")),
     };
     match notes.list() {
         Ok(listed) => state.show_notes(listed),
-        Err(why) => state.note = Some(why),
+        Err(why) => state.note = Some(format!("Halter can't show your notes: {why}.")),
     }
     Ok(())
 }
@@ -297,7 +297,7 @@ fn edited(
     match edited {
         Ok(edited) => Ok(Some(edited)),
         Err(error) => {
-            state.note = Some(format!("the note was not changed: {error}"));
+            state.note = Some(format!("The note was not changed: {error}."));
             Ok(None)
         }
     }

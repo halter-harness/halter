@@ -1,10 +1,10 @@
 //! The page of the user's notes about the project, where a note is kept, discarded, edited or
 //! deleted.
 
+use std::iter;
 use std::ops::Range;
 
 use halter_core::notes::{Note, NoteAnswer};
-use halter_core::workspace_path::WorkspacePath;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::crossterm::event::KeyCode;
@@ -13,25 +13,16 @@ use ratatui::text::{Line, Span};
 
 use crate::project_notes::{ListedNote, Standing};
 use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
-use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, wrap};
-use crate::ui::note_words::{day_words, gone_words, proposal_words, writer_words};
+use crate::ui::item_lines::{MARGIN, TEXT_START, wrap};
+use crate::ui::note_words::{group_words, origin_words, unsent_words};
 use crate::ui::theme::{Theme, marks};
 
 /// The lines above the first note: the page's name, an empty line, what Halter does with the
 /// notes under it and another empty line.
 pub(crate) const HEADING: usize = 4;
 
-/// The columns between two columns of the page.
-const GAP: usize = 3;
-
-/// How far the row under a note that waits starts right of its text.
+/// How far the rows under a note's text start right of it.
 const DETAILS_INDENT: usize = 2;
-
-/// The columns that say who wrote a kept note.
-const WRITER_WIDTH: usize = 6;
-
-/// What stands over the kept notes.
-const SENT: &str = "Halter sends these to every new session";
 
 /// The notes and the one the user is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,53 +169,30 @@ impl NotesPage {
         width: usize,
         theme: &Theme,
     ) -> (Vec<Line<'static>>, Range<usize>) {
-        let day = |listed: &ListedNote| day_words(&listed.note, now, time_zone);
-        let day_width = self
-            .notes
-            .iter()
-            .filter(|listed| listed.standing != Standing::Waiting)
-            .map(|listed| display_width(&day(listed)))
-            .max()
-            .unwrap_or(0);
-        let mut lines = vec![self.heading(width, theme)];
+        let mut lines = vec![Line::from(vec![
+            Span::raw(" ".repeat(TEXT_START)),
+            Span::styled(
+                "Notes on this project",
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+        ])];
         let mut chosen_lines = 0..0;
         let mut under = "";
         for (index, listed) in self.notes.iter().enumerate() {
-            let (heading, rows) = match &listed.standing {
-                Standing::Waiting => (
-                    "Halter won't send these until you keep them",
-                    waiting_rows(&listed.note, now, time_zone, width, theme),
-                ),
-                Standing::Kept => (
-                    SENT,
-                    kept_rows(&listed.note, &day(listed), day_width, None, width, theme),
-                ),
-                Standing::OutOfDate(path) => (
-                    SENT,
-                    kept_rows(
-                        &listed.note,
-                        &day(listed),
-                        day_width,
-                        Some(path),
-                        width,
-                        theme,
-                    ),
-                ),
-            };
-            if under != heading {
+            let heading = group_words(&listed.standing);
+            if under == heading {
+                lines.push(Line::default());
+            } else {
                 // Two empty lines part the two kinds of notes.
-                lines.resize(
-                    lines.len() + if under.is_empty() { 1 } else { 2 },
-                    Line::default(),
-                );
+                let before = if under.is_empty() { 1 } else { 2 };
+                lines.resize(lines.len() + before, Line::default());
                 under = heading;
                 lines.extend(sentence(heading, width, theme));
-                lines.push(Line::default());
-            } else if listed.standing == Standing::Waiting {
                 lines.push(Line::default());
             }
             let chosen = index == self.chosen;
             let start = lines.len();
+            let rows = note_rows(listed, now, time_zone, width, theme);
             lines.extend(marked(rows, chosen, width, theme));
             if chosen {
                 chosen_lines = start..lines.len();
@@ -237,27 +205,6 @@ impl NotesPage {
             lines.extend(sentence(none, width, theme));
         }
         (lines, chosen_lines)
-    }
-
-    /// The page's name, and how many notes wait at the right.
-    fn heading(&self, width: usize, theme: &Theme) -> Line<'static> {
-        let title = "Notes on this project";
-        let waiting = self
-            .notes
-            .iter()
-            .filter(|listed| listed.standing == Standing::Waiting)
-            .count();
-        let count = match waiting {
-            0 => String::new(),
-            count => format!("{count} to answer"),
-        };
-        let used = TEXT_START + title.len() + count.len() + MARGIN;
-        Line::from(vec![
-            Span::raw(" ".repeat(TEXT_START)),
-            Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
-            Span::raw(" ".repeat(width.saturating_sub(used))),
-            Span::styled(count, Style::new().fg(theme.amber)),
-        ])
     }
 }
 
@@ -279,61 +226,26 @@ fn leaves(code: KeyCode) -> bool {
     matches!(code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q'))
 }
 
-/// The rows of a note that waits: all of its text, and when it was proposed and what it is about.
-fn waiting_rows(
-    note: &Note,
+/// The rows of a note: all of its text, and under it where it comes from and, for a kept one that
+/// no session is sent, why.
+fn note_rows(
+    listed: &ListedNote,
     now: Timestamp,
     time_zone: &TimeZone,
     width: usize,
     theme: &Theme,
 ) -> Vec<Vec<Span<'static>>> {
     let room = text_room(width);
-    let mut rows = text_rows(note, room, theme);
-    let details = proposal_words(note, now, time_zone);
-    for row in wrap(&details, room.saturating_sub(DETAILS_INDENT).max(1)) {
-        rows.push(vec![
-            Span::raw(" ".repeat(DETAILS_INDENT)),
-            Span::styled(row, Style::new().fg(theme.quiet)),
-        ]);
-    }
-    rows
-}
-
-/// The rows of a kept note: its day in a column of `day_width`, all of its text and who wrote it,
-/// and under that why no session is sent it, when `gone` is the path that is no longer there.
-fn kept_rows(
-    note: &Note,
-    day: &str,
-    day_width: usize,
-    gone: Option<&WorkspacePath>,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Vec<Span<'static>>> {
-    let start = day_width + GAP;
-    let room = text_room(width)
-        .saturating_sub(start + GAP + WRITER_WIDTH)
-        .max(1);
-    let mut rows = text_rows(note, room, theme);
-    for (index, row) in rows.iter_mut().enumerate() {
-        let before = if index == 0 { day } else { "" };
-        row.insert(
-            0,
-            Span::styled(format!("{before:<start$}"), Style::new().fg(theme.quiet)),
-        );
-    }
-    if let Some(first) = rows.first_mut() {
-        let used: usize = first.iter().skip(1).map(Span::width).sum();
-        first.push(Span::raw(" ".repeat(room.saturating_sub(used) + GAP)));
-        first.push(Span::styled(
-            writer_words(note),
-            Style::new().fg(theme.quiet),
-        ));
-    }
-    for row in gone.map_or_else(Vec::new, |path| wrap(&gone_words(path), room)) {
-        rows.push(vec![
-            Span::raw(" ".repeat(start)),
-            Span::styled(row, Style::new().fg(theme.amber)),
-        ]);
+    let mut rows = text_rows(&listed.note, room, theme);
+    let origin = origin_words(listed, now, time_zone);
+    let unsent = unsent_words(&listed.standing).map(|words| (words, theme.amber));
+    for (words, colour) in iter::once((origin, theme.quiet)).chain(unsent) {
+        for row in wrap(&words, room.saturating_sub(DETAILS_INDENT).max(1)) {
+            rows.push(vec![
+                Span::raw(" ".repeat(DETAILS_INDENT)),
+                Span::styled(row, Style::new().fg(colour)),
+            ]);
+        }
     }
     rows
 }
@@ -539,30 +451,5 @@ mod tests {
             assert_eq!(words(&lines[chosen]), (59, 1), "{width}");
             assert!(lines.iter().all(|line| line.width() <= width), "{width}");
         }
-    }
-
-    #[test]
-    fn only_a_note_that_waits_is_counted_as_waiting() {
-        let mut notes = made_up_notes();
-        notes.remove(0);
-        for (notes, count) in [
-            (notes, "1 to answer"),
-            (made_up_notes().split_off(2), "project"),
-        ] {
-            let (lines, _) = NotesPage::new(notes).lines(at(0), &TimeZone::UTC, 60, &DARK);
-            let heading = lines.first().unwrap().to_string();
-            assert!(heading.trim_end().ends_with(count), "{heading}");
-        }
-    }
-
-    #[test]
-    fn the_day_of_a_note_that_waits_takes_no_room_from_the_kept_ones() {
-        let mut notes = made_up_notes();
-        notes.truncate(3);
-        let day_after = at(24 * 60 * 60);
-        notes.last_mut().unwrap().note.at = day_after;
-        let (lines, _) = NotesPage::new(notes).lines(day_after, &TimeZone::UTC, 100, &DARK);
-        let kept = lines.last().unwrap().to_string();
-        assert!(kept.starts_with("      today   The API client"), "{kept}");
     }
 }

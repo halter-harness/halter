@@ -1353,9 +1353,10 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
         texts() == (unanswered(), kept(&["The tests need a database."]))
     });
     halter.press("q/remember Log in with made-up-token-01.\r");
-    halter
-        .written
-        .wait_for_row(STATUS_ROW, "not kept: the note holds a credential");
+    halter.written.wait_for_row(
+        STATUS_ROW,
+        "The note was not kept: the note holds a credential",
+    );
     // Esc empties the writing area, which had the refused note back.
     halter.press("\u{1b}");
     halter
@@ -1392,7 +1393,7 @@ fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
         .written
         .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
     halter.press("e");
-    let why = "not kept: a note is one line, and this has more";
+    let why = "The note was not kept: a note is one line, and this has more";
     halter.written.wait_for_row(STATUS_ROW, why);
     halter.written.wait_for_row(WRITING_ROW, "Not one.");
     let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
@@ -1405,7 +1406,9 @@ fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &nowhere);
     halter.written.wait_for("Say what you want done");
     halter.press("/remember Use tabs.\r");
-    halter.written.wait_for_row(STATUS_ROW, "not kept: ");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "The note was not kept: ");
     halter
         .written
         .wait_for_row(WRITING_ROW, "/remember Use tabs.");

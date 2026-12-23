@@ -194,16 +194,16 @@ fn halter_notes_lists_the_notes_of_the_project_it_is_pointed_at() {
     assert_eq!(
         texts,
         [
-            "Halter won't send these until you keep them:",
+            "Halter won't send these until you keep them.",
             "- Nobody said yes.",
-            "Halter sends these to every new session:",
+            "Halter sends these to every new session.",
             "- The API client is generated.",
             "- Use tabs."
         ]
     );
     assert_eq!(
         last_error_line(&listed),
-        "halter: 1 to answer, 2 kept; to answer or change them, start halter and type /notes"
+        "halter: 1 waiting for your answer, 2 kept. Start halter and type /notes to answer or change them."
     );
     assert_eq!(elsewhere.status.code(), Some(0), "{elsewhere:?}");
     assert!(elsewhere.stdout.is_empty(), "{elsewhere:?}");
