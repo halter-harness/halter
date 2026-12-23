@@ -88,6 +88,7 @@ mod tests {
         REFUSED_NOT_SET_UP,
     };
     use crate::approval::{Effect, Finding, UnreadableReason};
+    use crate::attached_files::{ATTACHED_CLOSE, ATTACHED_OPEN};
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
         REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
@@ -207,11 +208,24 @@ mod tests {
             ),
         ]);
         texts.extend(added_tool_texts());
-        texts.extend([
+        texts.extend(texts_around_words());
+        texts
+    }
+
+    /// The texts around what is sent with the user's words.
+    fn texts_around_words() -> [(&'static str, Vec<u8>); 4] {
+        [
             ("Opening lines of the notes", NOTES_OPEN.as_bytes().to_vec()),
             ("Closing line of the notes", NOTES_CLOSE.as_bytes().to_vec()),
-        ]);
-        texts
+            (
+                "Opening line of attached files",
+                ATTACHED_OPEN.as_bytes().to_vec(),
+            ),
+            (
+                "Closing line of attached files",
+                ATTACHED_CLOSE.as_bytes().to_vec(),
+            ),
+        ]
     }
 
     /// The texts about calls to tools beyond the shell and the edit tool.

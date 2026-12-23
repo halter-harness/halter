@@ -3,9 +3,12 @@
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use agent_client_protocol::Lines;
 use futures_util::{Sink, Stream, StreamExt as _, sink, stream};
+use halter_core::clock::Clock;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::Semaphore;
 
@@ -17,31 +20,47 @@ const MOST_WAITING: usize = 64;
 /// The protocol library queues without a limit. So a session takes a place before it hands an
 /// update over, and each line written to the editor gives one back.
 #[derive(Debug, Clone)]
-pub(crate) struct Room(Arc<Semaphore>);
+pub(crate) struct Room {
+    places: Arc<Semaphore>,
+    /// How many times a write to the editor began or ended, so an odd number means that one
+    /// waits for the editor to read.
+    writes: Arc<AtomicU64>,
+}
 
 impl Room {
     pub(crate) fn new() -> Room {
-        Room(Arc::new(Semaphore::new(MOST_WAITING)))
+        Room {
+            places: Arc::new(Semaphore::new(MOST_WAITING)),
+            writes: Arc::default(),
+        }
     }
 
     /// Waits until there is a place and takes it. Returns at once when the editor has gone,
     /// since nothing it is sent waits any more.
     pub(crate) async fn take(&self) {
-        if let Ok(place) = self.0.acquire().await {
+        if let Ok(place) = self.places.acquire().await {
             place.forget();
         }
     }
 
     fn give_back(&self) {
         // An answer to a request takes no place, so its line has none to give back.
-        if self.0.available_permits() < MOST_WAITING {
-            self.0.add_permits(1);
+        if self.places.available_permits() < MOST_WAITING {
+            self.places.add_permits(1);
         }
     }
 
     /// Ends every wait, now and later: the editor has gone.
     pub(crate) fn close(&self) {
-        self.0.close();
+        self.places.close();
+    }
+
+    /// Lets `time` pass on `clock`, and says whether the editor is still there: it had nothing
+    /// to read, or it read some of it.
+    pub(crate) async fn moves_within(&self, time: Duration, clock: &impl Clock) -> bool {
+        let before = self.writes.load(Ordering::Relaxed);
+        clock.sleep(time).await;
+        before.is_multiple_of(2) || self.writes.load(Ordering::Relaxed) != before
     }
 }
 
@@ -69,10 +88,12 @@ pub(crate) fn editor_lines(
         (output, room),
         |(mut output, room), mut line: String| async move {
             line.push('\n');
+            room.writes.fetch_add(1, Ordering::Relaxed);
             let written = match output.write_all(line.as_bytes()).await {
                 Ok(()) => output.flush().await,
                 Err(error) => Err(error),
             };
+            room.writes.fetch_add(1, Ordering::Relaxed);
             match written {
                 Ok(()) => room.give_back(),
                 Err(_) => room.close(),
@@ -111,6 +132,6 @@ mod tests {
     fn an_answer_that_took_no_place_makes_no_more_room() {
         let room = Room::new();
         room.give_back();
-        assert_eq!(room.0.available_permits(), MOST_WAITING);
+        assert_eq!(room.places.available_permits(), MOST_WAITING);
     }
 }

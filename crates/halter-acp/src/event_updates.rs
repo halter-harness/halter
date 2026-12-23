@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use agent_client_protocol::v1::schema::{ContentChunk, MessageId, SessionUpdate, StopReason};
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line};
-use halter_core::model::{Block, ModelFailure};
+use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::session::Event;
 use serde_json::Value;
 
@@ -37,8 +37,11 @@ pub(crate) struct EventUpdates {
     workspace: PathBuf,
     /// The prompt that runs, or that ran last.
     prompt: u32,
-    /// The turn and the attempt whose text the editor has begun to show.
-    streamed: Option<(u32, u32)>,
+    /// The turn that runs, and the attempt at its model call.
+    turn: u32,
+    attempt: u32,
+    /// What the editor was shown of the reply that is on its way.
+    streamed: String,
     /// The call that runs.
     running: Option<RunningCall>,
 }
@@ -60,7 +63,9 @@ impl EventUpdates {
         EventUpdates {
             workspace,
             prompt: 0,
-            streamed: None,
+            turn: 0,
+            attempt: 0,
+            streamed: String::new(),
             running: None,
         }
     }
@@ -69,13 +74,9 @@ impl EventUpdates {
     pub(crate) fn of(&mut self, event: Event) -> Vec<Told> {
         match event {
             Event::Recorded(line) => self.of_line(line),
-            Event::MessageDelta {
-                turn,
-                attempt,
-                text,
-            } => {
-                self.streamed = Some((turn, attempt));
-                vec![self.message(turn, attempt, text)]
+            Event::MessageDelta { text, .. } => {
+                self.streamed.push_str(&text);
+                vec![self.message(text)]
             }
             Event::ToolOutput {
                 call_seq,
@@ -96,13 +97,24 @@ impl EventUpdates {
                 self.prompt = prompt;
                 Vec::new()
             }
-            Entry::AssistantMessage { turn, blocks, .. } => self.reply(turn, blocks),
+            Entry::TurnStarted { turn, .. } => {
+                self.turn = turn;
+                self.attempt = 1;
+                Vec::new()
+            }
+            Entry::AssistantMessage { stop, blocks, .. } => self.reply(stop, blocks),
+            Entry::ModelCallStopped { .. } => {
+                self.streamed.clear();
+                Vec::new()
+            }
             Entry::ModelCallFailed {
+                attempt,
                 failure,
                 retry_in_ms,
                 ..
             } => {
-                let cut_off = self.streamed.take().is_some();
+                let cut_off = !std::mem::take(&mut self.streamed).is_empty();
+                self.attempt = attempt + 1;
                 // A failure with no retry ends the prompt, and the prompt's answer says so.
                 retry_in_ms
                     .map(|wait| Told::Notice(retry_words(&failure, wait, cut_off)))
@@ -110,10 +122,10 @@ impl EventUpdates {
                     .collect()
             }
             Entry::ToolCallStarted { call_id, name, .. } => {
-                let update = started(&call_id);
+                let update = started(&self.shown_id(&call_id));
                 self.running = Some(RunningCall {
                     seq: line.seq,
-                    id: call_id,
+                    id: self.shown_id(&call_id),
                     edit: name == "edit",
                     output: String::new(),
                     cut: false,
@@ -127,7 +139,7 @@ impl EventUpdates {
                 ..
             } => {
                 let edit = self.running.take().is_some_and(|call| call.edit);
-                let update = finished(&call_id, status, &output, edit);
+                let update = finished(&self.shown_id(&call_id), status, &output, edit);
                 vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
             }
             // The rest is what the editor sent, what shows in a call's own result, or a checkpoint
@@ -139,8 +151,6 @@ impl EventUpdates {
             | Entry::SessionStarted(_)
             | Entry::UserMessage { .. }
             | Entry::GuardMessage { .. }
-            | Entry::TurnStarted { .. }
-            | Entry::ModelCallStopped { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
             | Entry::ApprovalDecided { .. }
@@ -157,35 +167,55 @@ impl EventUpdates {
         }
     }
 
-    /// The reply's tool calls, after its text when none of it was shown as it arrived.
-    fn reply(&mut self, turn: u32, blocks: Vec<Block>) -> Vec<Told> {
-        let shown = self.streamed.take().is_some();
-        let mut told = Vec::new();
+    /// The reply's tool calls, after the part of its text that did not come as it was written.
+    /// The calls of a reply that was cut short never run, so the editor is not told of them.
+    fn reply(&mut self, stop: ReplyStop, blocks: Vec<Block>) -> Vec<Told> {
+        let shown = std::mem::take(&mut self.streamed);
+        let runs = match stop {
+            ReplyStop::EndTurn | ReplyStop::ToolUse => true,
+            ReplyStop::OutputLimit | ReplyStop::ContextFull | ReplyStop::Refused => false,
+        };
+        let mut words = String::new();
+        let mut calls = Vec::new();
         for block in blocks {
             let call = match block {
                 Block::Text { text } => {
-                    if !shown {
-                        told.push(self.message(turn, 1, text));
-                    }
+                    words.push_str(&text);
                     continue;
                 }
-                Block::ToolCall { id, name, input } => asked(&id, &name, &input, &self.workspace),
+                Block::ToolCall { id, name, input } => {
+                    asked(&self.shown_id(&id), &name, &input, &self.workspace)
+                }
                 Block::MalformedToolCall {
                     id,
                     name,
                     arguments,
                     ..
-                } => asked(&id, &name, &Value::String(arguments), &self.workspace),
+                } => {
+                    let arguments = Value::String(arguments);
+                    asked(&self.shown_id(&id), &name, &arguments, &self.workspace)
+                }
             };
-            told.push(Told::update(SessionUpdate::ToolCall(call)));
+            if runs {
+                calls.push(Told::update(SessionUpdate::ToolCall(call)));
+            }
         }
-        told
+        // Text that differs from what was shown is sent whole, since a repeat loses nothing.
+        let rest = words.strip_prefix(&shown).unwrap_or(&words);
+        let rest = (!rest.is_empty()).then(|| self.message(rest.to_owned()));
+        rest.into_iter().chain(calls).collect()
     }
 
-    /// Text of the reply to one attempt at a model call. Its id differs from any other's, so the
+    /// The id the editor knows a call of this turn by. A model may give a call of a later
+    /// reply the same id again, and the editor would then take the two for one.
+    fn shown_id(&self, call_id: &str) -> String {
+        format!("{}.{}.{call_id}", self.prompt, self.turn)
+    }
+
+    /// Text of the reply on its way. Each attempt at a model call has an id of its own, so the
     /// editor starts a new message with it.
-    fn message(&self, turn: u32, attempt: u32, text: String) -> Told {
-        let id = MessageId::new(format!("{}.{turn}.{attempt}", self.prompt));
+    fn message(&self, text: String) -> Told {
+        let id = MessageId::new(format!("{}.{}.{}", self.prompt, self.turn, self.attempt));
         let chunk = ContentChunk::new(text.into()).message_id(id);
         Told::update(SessionUpdate::AgentMessageChunk(chunk))
     }
@@ -261,4 +291,176 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
             return Err(format!("the model call failed: {failure}"));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_client_protocol::v1::schema::ContentBlock;
+    use halter_core::model::{Provider, ProviderContent};
+    use serde_json::json;
+
+    use super::*;
+
+    fn recorded(entry: Entry) -> Event {
+        Event::Recorded(Line {
+            seq: 1,
+            parent: Some(0),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry,
+        })
+    }
+
+    fn turn(turn: u32) -> Event {
+        recorded(Entry::TurnStarted {
+            turn,
+            request_sha256: "0".repeat(64),
+        })
+    }
+
+    fn delta(text: &str) -> Event {
+        Event::MessageDelta {
+            turn: 1,
+            attempt: 1,
+            text: text.to_owned(),
+        }
+    }
+
+    fn text(text: &str) -> Block {
+        Block::Text {
+            text: text.to_owned(),
+        }
+    }
+
+    fn replied(stop: ReplyStop, blocks: Vec<Block>) -> Event {
+        recorded(Entry::AssistantMessage {
+            turn: 1,
+            stop,
+            blocks,
+            usage: None,
+            cost_usd: None,
+            model: "example-model-1".to_owned(),
+            backend: None,
+            provider_content: Box::new(ProviderContent {
+                provider: Provider::OpenaiResponses,
+                message: json!([]),
+            }),
+        })
+    }
+
+    /// The text of each message `events` add to the conversation, with its id, and how many
+    /// other things the editor is told.
+    fn messages(updates: &mut EventUpdates, events: Vec<Event>) -> (Vec<(String, String)>, usize) {
+        let mut messages = Vec::new();
+        let mut others = 0;
+        for told in events.into_iter().flat_map(|event| updates.of(event)) {
+            if let Told::Update(update) = &told
+                && let SessionUpdate::AgentMessageChunk(chunk) = update.as_ref()
+                && let (Some(id), ContentBlock::Text(text)) = (&chunk.message_id, &chunk.content)
+            {
+                messages.push((id.to_string(), text.text.clone()));
+            } else {
+                others += 1;
+            }
+        }
+        (messages, others)
+    }
+
+    fn said(id: &str, text: &str) -> (String, String) {
+        (id.to_owned(), text.to_owned())
+    }
+
+    #[test]
+    fn the_part_of_a_reply_that_did_not_stream_is_shown_with_the_reply() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let events = vec![
+            turn(1),
+            delta("Let me look."),
+            replied(
+                ReplyStop::Refused,
+                vec![text("Let me look."), text("I can't help with that.")],
+            ),
+        ];
+        assert_eq!(
+            messages(&mut updates, events),
+            (
+                vec![
+                    said("0.1.1", "Let me look."),
+                    said("0.1.1", "I can't help with that.")
+                ],
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn a_reply_after_one_that_was_stopped_is_shown_whole() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let stopped = recorded(Entry::ModelCallStopped {
+            turn: 1,
+            attempt: 1,
+            usage: None,
+            cost_usd: None,
+        });
+        let events = vec![
+            turn(1),
+            delta("Let me"),
+            stopped,
+            recorded(Entry::PromptStarted {
+                prompt: 2,
+                text: "Go on.".to_owned(),
+            }),
+            turn(1),
+            replied(ReplyStop::Refused, vec![text("Let me not.")]),
+        ];
+        assert_eq!(
+            messages(&mut updates, events).0,
+            [said("0.1.1", "Let me"), said("2.1.1", "Let me not.")]
+        );
+    }
+
+    #[test]
+    fn a_reply_that_did_not_stream_after_one_that_failed_is_a_new_message() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let failed = recorded(Entry::ModelCallFailed {
+            turn: 1,
+            attempt: 1,
+            failure: ModelFailure::ConnectionLost,
+            retry_in_ms: Some(1000),
+            usage: None,
+            cost_usd: None,
+        });
+        let events = vec![
+            turn(1),
+            delta("I am al"),
+            failed,
+            replied(ReplyStop::EndTurn, vec![text("I am all ears.")]),
+        ];
+        assert_eq!(
+            messages(&mut updates, events),
+            (
+                vec![said("0.1.1", "I am al"), said("0.1.2", "I am all ears.")],
+                1
+            )
+        );
+    }
+
+    #[test]
+    fn the_calls_of_a_reply_that_was_cut_short_are_not_shown() {
+        for (stop, shown) in [
+            (ReplyStop::ToolUse, 1),
+            (ReplyStop::EndTurn, 1),
+            (ReplyStop::OutputLimit, 0),
+            (ReplyStop::ContextFull, 0),
+            (ReplyStop::Refused, 0),
+        ] {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let call = Block::ToolCall {
+                id: "call_1".to_owned(),
+                name: "shell".to_owned(),
+                input: json!({"command": "ls"}),
+            };
+            let told = messages(&mut updates, vec![turn(1), replied(stop, vec![call])]);
+            assert_eq!(told, (Vec::new(), shown), "{stop:?}");
+        }
+    }
 }

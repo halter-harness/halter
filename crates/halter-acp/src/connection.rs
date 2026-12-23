@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::future::poll_fn;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,21 +20,24 @@ use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
     Agent, Client, Error, ErrorCode, on_receive_notification, on_receive_request,
 };
+use futures_util::FutureExt as _;
+use futures_util::future::join_all;
 use halter_core::clock::Clock;
 use halter_core::event::{EndReason, Entry};
 use halter_core::session::{Command, Event, OpenSessionHandle};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
 
 use crate::editor_lines::{Room, editor_lines};
 use crate::event_updates::{EventUpdates, Told, prompt_end};
 use crate::prompt_words::prompt_words;
 
-/// How long an editor that stops Halter, or closes its end, has to read the last answers. One
-/// that has gone without closing the connection must not keep Halter alive.
-const LAST_ANSWERS: Duration = Duration::from_secs(5);
+/// How long an editor that stops Halter, or closes its end, may leave a line unread. One that
+/// has gone without closing the connection must not keep Halter alive.
+const LONGEST_UNREAD: Duration = Duration::from_secs(5);
 
 /// A session opened for the editor.
 #[derive(Debug)]
@@ -62,7 +66,7 @@ pub struct ConnectionError(String);
 /// - Each prompt gets one answer, sent after everything the session did for it.
 /// - Updates wait for an editor that reads slowly, and then the session waits too.
 /// - A prompt that runs when the editor closes its end, or when `stop` resolves, is cancelled
-///   and still answered, unless the editor reads nothing for 5 seconds of `clock`.
+///   and still answered, unless the editor leaves a line unread for 5 seconds of `clock`.
 /// - Before this returns, on every path, each prompt that runs is cancelled and each session is
 ///   closed with a complete record. Dropping the future stops the sessions at once instead, as
 ///   dropping their handles does.
@@ -96,7 +100,7 @@ where
             ended = served => ended,
             () = async {
                 sessions.leaving.notified().await;
-                clock.sleep(LAST_ANSWERS).await;
+                while room.moves_within(LONGEST_UNREAD, &clock).await {}
             } => Ok(()),
         }
     };
@@ -150,13 +154,13 @@ where
         )
         .on_receive_request(
             async move |request: PromptRequest, responder, _editor| {
-                prompted.prompt(request, responder).await
+                prompted.prompt(&request, responder)
             },
             on_receive_request!(),
         )
         .on_receive_notification(
             async move |request: CancelNotification, _editor| {
-                cancelled.cancel(&request.session_id).await;
+                cancelled.cancel(&request.session_id);
                 Ok(())
             },
             on_receive_notification!(),
@@ -261,9 +265,9 @@ impl Sessions {
         answered
     }
 
-    async fn prompt(
+    fn prompt(
         &self,
-        request: PromptRequest,
+        request: &PromptRequest,
         responder: Responder<PromptResponse>,
     ) -> Result<(), Error> {
         let Some(session) = self.get(&request.session_id) else {
@@ -281,23 +285,20 @@ impl Sessions {
             }
             *answer = Some(responder);
         }
-        if session
-            .commands
-            .send(Command::Message(words))
-            .await
-            .is_err()
-        {
-            session.answer_with(|responder| {
-                responder.respond_with_error(failed("the session has ended"))
-            })?;
-        }
-        Ok(())
+        let problem = match session.commands.try_send(Command::Message(words)) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Closed(_)) => "the session has ended",
+            Err(TrySendError::Full(_)) => "the session is still stopping; send the prompt again",
+        };
+        session.answer_with(|responder| responder.respond_with_error(failed(problem)))
     }
 
-    async fn cancel(&self, id: &SessionId) {
+    fn cancel(&self, id: &SessionId) {
         if let Some(session) = self.get(id) {
-            // It fails only once the session has ended, when there is nothing to cancel.
-            let _ = session.commands.send(Command::Cancel).await;
+            // It fails once the session has ended, when there is nothing to cancel, or when its
+            // queue is full. The queue then holds earlier cancels that the session has yet to
+            // reach, and waiting here would keep every other message of the editor waiting.
+            let _ = session.commands.try_send(Command::Cancel);
         }
     }
 
@@ -306,21 +307,24 @@ impl Sessions {
     }
 
     /// Cancels every prompt that runs, closes every session and waits until each has ended.
-    /// Dropping the future ends the wait and no session.
+    /// Dropping the future ends the wait and no session, and a second call then picks it up.
     async fn close_all(&self) {
-        // Before the sessions are taken, so each is either taken here or sees this as it begins.
+        // Before the sessions are listed, so each is either listed or sees this as it begins.
         self.closing.store(true, Ordering::Relaxed);
-        let open = std::mem::take(&mut *locked(&self.open));
-        for session in open.values() {
-            // It fails only once the session has ended by itself.
-            let _ = session.commands.send(Command::Close).await;
-        }
+        let open: Vec<_> = locked(&self.open).values().cloned().collect();
+        // All at once, since a session whose updates nobody reads may have no room for it yet.
+        // Each send fails only once its session has ended.
+        join_all(
+            open.iter()
+                .map(|session| session.commands.send(Command::Close)),
+        )
+        .await;
         while let Some(ended) = poll_fn(|context| locked(&self.tasks).poll_join_next(context)).await
         {
             if let Err(error) = ended
                 && error.is_panic()
             {
-                std::panic::resume_unwind(error.into_panic());
+                resume_unwind(error.into_panic());
             }
         }
     }
@@ -370,14 +374,21 @@ impl Telling {
                 self.answer(&end).await;
             }
         }
-        let problem = match handle.finish().await {
-            Ok(()) => "the session has ended".to_owned(),
-            Err(error) => error.to_string(),
+        // The prompt is answered before a panic carries on, or the editor would show it as
+        // running for good.
+        let ended = AssertUnwindSafe(handle.finish()).catch_unwind().await;
+        let problem = match &ended {
+            Ok(Ok(())) => "the session has ended".to_owned(),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "a bug in Halter ended the session".to_owned(),
         };
         // Sending fails once the editor has gone, and then nobody waits for an answer.
         let _ = self
             .session
             .answer_with(|responder| responder.respond_with_error(failed(problem)));
+        if let Err(panic) = ended {
+            resume_unwind(panic);
+        }
     }
 
     async fn answer(&self, end: &EndReason) {
@@ -419,19 +430,18 @@ impl Telling {
 
 /// A sentence for each MCP server the editor passed along, which Halter does not start.
 fn server_notices(servers: &[McpServer]) -> Vec<String> {
-    let name = |server: &McpServer| match server {
-        McpServer::Http(server) => server.name.clone(),
-        McpServer::Sse(server) => server.name.clone(),
-        McpServer::Stdio(server) => server.name.clone(),
-        _ => "NAME".to_owned(),
+    let offered = |server: &McpServer| match server {
+        McpServer::Http(server) => format!("the MCP server {}", server.name),
+        McpServer::Sse(server) => format!("the MCP server {}", server.name),
+        McpServer::Stdio(server) => format!("the MCP server {}", server.name),
+        _ => "an MCP server".to_owned(),
     };
     servers
         .iter()
         .map(|server| {
-            let name = name(server);
             format!(
-                "Your editor offers the MCP server {name}. Halter does not use it, since you have \
-                 not approved it. A server is added under [mcp.{name}] in your policy file."
+                "Your editor offers {}. Halter does not use it, since you have not approved it.",
+                offered(server)
             )
         })
         .collect()

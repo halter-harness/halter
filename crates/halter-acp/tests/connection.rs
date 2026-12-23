@@ -176,6 +176,17 @@ fn shell(command: &str) -> ModelReply {
     calls(vec![call("call_1", "shell", json!({"command": command}))])
 }
 
+/// 400 calls of a tool there is not, each with a long input: far more to tell than the pipe to
+/// the editor and the queue before it hold.
+fn unknown_calls() -> ModelReply {
+    let words = "word ".repeat(400);
+    calls(
+        (0..400)
+            .map(|number| call(&format!("call_{number}"), "fly", json!({"to": words})))
+            .collect(),
+    )
+}
+
 /// A command that writes `words`, then to the pipe `ready`, and then sleeps far longer than any
 /// test runs.
 fn sleeping_command(words: &str, ready: &Path) -> String {
@@ -399,39 +410,40 @@ async fn a_prompt_shows_the_reply_and_each_call_and_ends_with_its_reason() {
     let unknown = updates.remove(8);
     assert_eq!(
         (&unknown["toolCallId"], &unknown["status"]),
-        (&json!("call_3"), &json!("failed"))
+        (&json!("1.1.call_3"), &json!("failed"))
     );
     assert_eq!(
         updates,
         [
             message("1.1.1", "I look first."),
             json!({
-                "sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "echo listed",
+                "sessionUpdate": "tool_call", "toolCallId": "1.1.call_1", "title": "echo listed",
                 "name": "shell", "kind": "execute", "rawInput": {"command": "echo listed"},
             }),
             json!({
-                "sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "Edit tax.py",
+                "sessionUpdate": "tool_call", "toolCallId": "1.1.call_2", "title": "Edit tax.py",
                 "name": "edit", "kind": "edit", "rawInput": edit,
                 "content": [{"type": "diff", "path": path, "newText": "tax = 2\n"}],
                 "locations": [{"path": path}],
             }),
             json!({
-                "sessionUpdate": "tool_call", "toolCallId": "call_3", "title": "fly",
+                "sessionUpdate": "tool_call", "toolCallId": "1.1.call_3", "title": "fly",
                 "name": "fly", "rawInput": {"to": "moon"},
             }),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "in_progress"}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "1.1.call_1", "status": "in_progress"}),
             json!({
-                "sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed",
+                "sessionUpdate": "tool_call_update", "toolCallId": "1.1.call_1", "status": "completed",
                 "content": output("```\nexit code 0\nlisted\n```".to_owned()),
             }),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_2", "status": "in_progress"}),
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_2", "status": "completed"}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "1.1.call_2", "status": "in_progress"}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "1.1.call_2", "status": "completed"}),
             message("1.2.1", "Done."),
         ]
     );
     assert_eq!(answer["result"], json!({"stopReason": "end_turn"}));
     let first = format!("{:?}", model.requests()[0].messages);
-    assert!(first.contains("Read [a.py](file:///a.py)"), "{first}");
+    assert!(first.contains("Read [1]"), "{first}");
+    assert!(first.contains("[1] a.py: file:///a.py"), "{first}");
     editor.leave().await;
     assert_eq!(scratch.last_end("s1"), Some(EndReason::Completed));
 }
@@ -452,7 +464,7 @@ async fn output_shows_while_a_command_runs_and_a_cancel_ends_the_prompt() {
     loop {
         let update = editor.next().await["params"]["update"].clone();
         if update["content"][0]["content"]["text"] == "```\nwaiting\n```" {
-            assert_eq!(update["toolCallId"], "call_1");
+            assert_eq!(update["toolCallId"], "1.1.call_1");
             break;
         }
     }
@@ -531,7 +543,8 @@ async fn a_session_that_opens_as_the_editor_leaves_is_closed_too() {
     let open = opener(&scratch, model);
     let may_open = Arc::new(tokio::sync::Semaphore::new(1));
     let gate = Arc::clone(&may_open);
-    let mut editor = Editor::new(
+    let time = clock();
+    let mut editor = Editor::with_clock(
         move |workspace| {
             let opened = open(workspace);
             let gate = Arc::clone(&gate);
@@ -541,9 +554,10 @@ async fn a_session_that_opens_as_the_editor_leaves_is_closed_too() {
             }
         },
         pending(),
+        time.clone(),
     );
     editor.open(&scratch).await;
-    editor.send("session/prompt", prompt("s1", "Wait.")).await;
+    let first = editor.send("session/prompt", prompt("s1", "Wait.")).await;
     written(&ready).await;
     let params = json!({"cwd": scratch.work(), "mcpServers": []});
     let second = editor.send("session/new", params).await;
@@ -553,7 +567,13 @@ async fn a_session_that_opens_as_the_editor_leaves_is_closed_too() {
     may_open.add_permits(1);
     let (_, answer) = editor.answer(second).await;
     assert_eq!(answer["result"]["sessionId"], "s2", "{answer}");
+    // The editor has read all there is, so however long the command takes, it gets the answer.
+    for _ in 0..3 {
+        within_patience(time.advance_through_sleep(Duration::from_secs(5))).await;
+    }
     fs::write(&go_on, "\n").unwrap();
+    let (_, answer) = editor.answer(first).await;
+    assert_eq!(answer["result"]["stopReason"], "cancelled", "{answer}");
 
     within_patience(editor.served).await.unwrap().unwrap();
     assert_eq!(scratch.last_end("s1"), Some(EndReason::Cancelled));
@@ -578,6 +598,57 @@ async fn an_editor_that_reads_nothing_more_is_given_5_seconds() {
 
     within_patience(editor.served).await.unwrap().unwrap();
     assert_eq!(scratch.last_end("s1"), Some(EndReason::Completed));
+}
+
+#[tokio::test]
+async fn a_session_that_nobody_reads_is_closed_however_often_it_was_cancelled() {
+    let scratch = Arc::new(Scratch::new());
+    let model = ScriptedModel::new(vec![Ok(unknown_calls()), Ok(done("Done."))]);
+    let time = clock();
+    let mut editor = Editor::with_clock(opener(&scratch, model), pending(), time.clone());
+    editor.open(&scratch).await;
+    editor.send("session/prompt", prompt("s1", "Go on.")).await;
+    let begun = editor.from_halter.get_mut().fill_buf();
+    assert_ne!(within_patience(begun).await.unwrap(), b"");
+    let cancel =
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1"}});
+    // More than the session's queue of commands holds.
+    for _ in 0..20 {
+        editor.write(cancel.clone()).await;
+    }
+
+    editor.to_halter.shutdown().await.unwrap();
+    within_patience(time.advance_through_sleep(Duration::from_secs(5))).await;
+
+    within_patience(editor.served).await.unwrap().unwrap();
+    assert_eq!(scratch.last_end("s1"), Some(EndReason::Cancelled));
+}
+
+/// A model with a bug.
+#[derive(Clone)]
+struct Broken;
+
+impl ModelClient for Broken {
+    async fn call(&self, _: &ModelRequest, _: &DeltaSink) -> Result<ModelReply, ModelFailure> {
+        panic!("a made-up bug");
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_in_a_session_that_panicked_is_answered_and_the_panic_carries_on() {
+    let scratch = Arc::new(Scratch::new());
+    let mut editor = editor(&scratch, Broken);
+    editor.open(&scratch).await;
+
+    let (_, answer) = editor.ask("session/prompt", prompt("s1", "Hello.")).await;
+    assert_eq!(
+        answer["error"]["message"],
+        "a bug in Halter ended the session"
+    );
+
+    drop(editor.to_halter);
+    let ended = within_patience(editor.served).await;
+    assert!(ended.is_err_and(|error| error.is_panic()));
 }
 
 #[tokio::test]
@@ -702,7 +773,7 @@ async fn servers_the_editor_offers_are_named_and_not_used() {
         let not_used = |name| {
             format!(
                 "Your editor offers the MCP server {name}. Halter does not use it, since you \
-                 have not approved it. A server is added under [mcp.{name}] in your policy file."
+                 have not approved it."
             )
         };
         let told = [
@@ -833,10 +904,7 @@ async fn a_prompt_that_stopped_early_says_why() {
 #[tokio::test]
 async fn an_editor_that_reads_late_misses_nothing() {
     let scratch = Arc::new(Scratch::new());
-    // Far more pieces than the pipe and the queue hold.
-    let words = "word ".repeat(400);
-    let pieces = (0..400).map(|_| text(&words)).collect();
-    let model = ScriptedModel::new(vec![Ok(reply(StopReason::EndTurn, pieces))]);
+    let model = ScriptedModel::new(vec![Ok(unknown_calls()), Ok(done("Done."))]);
     let mut editor = editor(&scratch, model);
     editor.open(&scratch).await;
 
@@ -856,6 +924,7 @@ async fn an_editor_that_reads_late_misses_nothing() {
         }
     }
     assert!(other);
-    assert_eq!((updates, answered), (400, Some(json!("end_turn"))));
+    // Each call is told of when it is asked for and when it has failed.
+    assert_eq!((updates, answered), (2 * 400 + 1, Some(json!("end_turn"))));
     editor.leave().await;
 }

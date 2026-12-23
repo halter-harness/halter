@@ -143,7 +143,7 @@ fn an_editor_gets_a_whole_prompt_with_its_command_and_its_edit() {
         .filter(|update| update["status"] == "completed")
         .map(|update| &update["toolCallId"])
         .collect();
-    assert_eq!(finished, ["call_1", "call_2"], "{updates:?}");
+    assert_eq!(finished, ["1.1.call_1", "1.2.call_2"], "{updates:?}");
     assert_eq!(updates.last().unwrap()["content"]["text"], "Done.");
     let (status, errors) = editor.wait();
     assert_eq!(status.code(), Some(0), "{errors}");
