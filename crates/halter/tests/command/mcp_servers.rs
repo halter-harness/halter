@@ -47,12 +47,12 @@ fn set_up(scratch: &Scratch, more: &str) {
     write_program(scratch, TRACKER);
     let policy = format!(
         "[checkpoints]\nenabled = false\n\
-         [mcp.tracker]\ncommand = [{program:?}]\ncredentials = [{TOKEN_NAME:?}]\n\
+         [mcp.tracker]\ncommand = [\"{program}\"]\ncredentials = [{TOKEN_NAME:?}]\n\
          hosts = [\"tracker.example\"]\n\
          tools = {{ look = \"read\", fetch = \"read\", end = \"read\" }}\n{more}\
-         [[project]]\npath = {workspace:?}\nmcp = [\"tracker\"]\n",
-        program = program(scratch),
-        workspace = scratch.workspace(),
+         [[project]]\npath = \"{workspace}\"\nmcp = [\"tracker\"]\n",
+        program = program(scratch).display(),
+        workspace = scratch.workspace().display(),
     );
     fs::write(home.join(".halter/policy.toml"), policy).unwrap();
 }
@@ -196,6 +196,22 @@ fn an_approved_servers_tools_are_offered_and_called_with_its_credential_kept_fro
     assert_eq!(refused, ["other.example"]);
     let all = [scratch.record().into_bytes(), done.stdout, done.stderr].concat();
     assert!(!String::from_utf8_lossy(&all).contains(TOKEN));
+}
+
+#[test]
+fn a_session_with_no_sandbox_of_halters_has_no_server() {
+    let model = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    approve(&scratch, &ALL_TOOLS);
+
+    let done = output(scratch.run("Look at the tracker.", &["--sandbox", "outside"]));
+
+    let errors = String::from_utf8(done.stderr).unwrap();
+    assert_eq!(done.status.code(), Some(0), "{errors}");
+    assert!(errors.contains("mcp"), "{errors}");
+    assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
+    assert!(!scratch.record().contains("tracker__"));
 }
 
 #[test]

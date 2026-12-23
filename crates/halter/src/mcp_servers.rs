@@ -14,7 +14,7 @@ use halter_core::policy::{
 };
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool::ToolSpec;
-use halter_mcp::ServerLife;
+use halter_mcp::{ServerLife, StartServer};
 
 use crate::exit::Outcome;
 use crate::halter_home::pins_path;
@@ -165,7 +165,7 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> (Servers, Vec<(String, 
                     policy: Arc::clone(&shared_policy),
                     sandbox: sandbox.clone(),
                 };
-                servers.add(name, settings, approved, starter);
+                servers.add(name, settings, approved, Box::new(starter));
             }
             Err(LeftOut::NoCredential(variable)) => {
                 without_credential.push((name.clone(), variable));
@@ -225,7 +225,7 @@ impl Servers {
         name: &str,
         settings: &ServerSettings,
         approved: &ApprovedServer,
-        starter: SandboxedServer,
+        starter: Box<dyn StartServer>,
     ) {
         let (listed, unseen): (Vec<_>, Vec<_>) = settings
             .tools
@@ -245,7 +245,7 @@ impl Servers {
             name.to_owned(),
             listed.iter().map(|(tool, _)| pinned(tool)).collect(),
             approved.opening,
-            Box::new(starter),
+            starter,
             SystemClock,
         ));
         let writes_workspace = matches!(
@@ -319,4 +319,148 @@ fn check_sizes(tools: &[AddedTool]) -> Result<(), String> {
          fit, with at most {MOST_TOOL_BYTES} for one ({}); list fewer under tools in the policy",
         listed.join(", ")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use halter_core::pins::{Opening, PinnedTool};
+    use halter_core::tool_word::ToolWord;
+    use halter_mcp::StartingServer;
+    use serde_json::json;
+    use std::time::Duration;
+
+    /// Stands in for a server that no test here starts.
+    #[derive(Debug)]
+    struct NeverStarted;
+
+    impl StartServer for NeverStarted {
+        fn start(&self) -> StartingServer<'_> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn settings(workspace: ServerWorkspace, credentials: &[&str]) -> ServerSettings {
+        ServerSettings {
+            place: ServerPlace::Local(LocalServer {
+                command: vec!["/opt/serve".to_owned()],
+                credentials: credentials.iter().map(|&name| name.to_owned()).collect(),
+                hosts: Vec::new(),
+                workspace,
+                read: Vec::new(),
+            }),
+            tools: [("read_it", ToolWord::Read), ("change_it", ToolWord::Ask)]
+                .map(|(name, word)| (name.to_owned(), word))
+                .into(),
+            time_limit: Duration::from_secs(90),
+        }
+    }
+
+    /// A yes to `settings` with both of its tools.
+    fn approved(settings: &ServerSettings) -> ApprovedServer {
+        let tool = |name: &String| {
+            let tool = PinnedTool {
+                description: format!("Does {name}."),
+                input_schema: json!({ "type": "object", "additionalProperties": false }),
+            };
+            (name.clone(), tool)
+        };
+        ApprovedServer {
+            approved_at: jiff::Timestamp::UNIX_EPOCH,
+            opening: Opening::Initialize,
+            pin: Pin {
+                settings: settings.pinned(),
+                tools: settings.tools.keys().map(tool).collect(),
+                ..Pin::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_tool_has_the_word_the_time_and_the_reach_that_the_policy_gives_its_server() {
+        for (workspace, writes) in [
+            (ServerWorkspace::None, false),
+            (ServerWorkspace::Read, false),
+            (ServerWorkspace::Write, true),
+        ] {
+            let settings = settings(workspace, &[]);
+            let approved = approved(&settings);
+            let mut servers = Servers::default();
+            servers.add("tracker", &settings, &approved, Box::new(NeverStarted));
+            let tools: Vec<_> = servers
+                .tools
+                .iter()
+                .map(|tool| (tool.spec.name.as_str(), tool.word, tool.writes_workspace))
+                .collect();
+            let expected = [
+                ("tracker__change_it", ToolWord::Ask, writes),
+                ("tracker__read_it", ToolWord::Read, writes),
+            ];
+            assert_eq!(tools, expected);
+            assert_eq!(servers.tools[0].limit, Duration::from_secs(90));
+            // The keys are in the same order in every request, whatever order the server has.
+            assert_eq!(
+                servers.tools[0].spec.input_schema.to_string(),
+                r#"{"additionalProperties":false,"type":"object"}"#
+            );
+            assert_eq!(servers.offered[0].pin_sha256, approved.pin.sha256());
+            assert_eq!(servers.notices, [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_server_is_usable_only_as_it_was_approved_and_with_its_credentials() {
+        let with = |credentials: &[&str]| settings(ServerWorkspace::None, credentials);
+        let plain = with(&[]);
+        let yes = approved(&plain);
+        assert!(usable(&plain, Some(&yes)).is_ok());
+        assert_eq!(usable(&plain, None).unwrap_err(), LeftOut::NotApproved);
+        let missing = with(&["HALTER_TEST_NOT_SET"]);
+        assert!(matches!(
+            usable(&missing, Some(&yes)),
+            Err(LeftOut::Changed(change)) if change.name == "credentials"
+        ));
+        assert_eq!(
+            usable(&missing, Some(&approved(&missing))).unwrap_err(),
+            LeftOut::NoCredential("HALTER_TEST_NOT_SET".to_owned())
+        );
+        // Every test run has this one.
+        let set = with(&["PATH"]);
+        assert!(usable(&set, Some(&approved(&set))).is_ok());
+        let hosted = ServerSettings {
+            place: ServerPlace::Hosted {
+                url: "https://tracker.example/mcp".parse().unwrap(),
+                token: None,
+            },
+            ..plain
+        };
+        assert_eq!(usable(&hosted, None).unwrap_err(), LeftOut::Hosted);
+    }
+
+    /// Tools that take `sizes` bytes of each request.
+    fn tools_of(sizes: &[usize]) -> Vec<AddedTool> {
+        let settings = settings(ServerWorkspace::None, &[]);
+        let approved = approved(&settings);
+        let mut servers = Servers::default();
+        servers.add("tracker", &settings, &approved, Box::new(NeverStarted));
+        let tool = |size: &usize| {
+            let mut tool = servers.tools[0].clone();
+            let more = size - super::size(&tool.spec);
+            tool.spec.description.push_str(&"x".repeat(more));
+            tool
+        };
+        sizes.iter().map(tool).collect()
+    }
+
+    #[test]
+    fn tools_past_a_limit_stop_the_start_with_their_sizes() {
+        assert_eq!(check_sizes(&tools_of(&[200; MOST_TOOLS])), Ok(()));
+        assert_eq!(check_sizes(&tools_of(&[MOST_TOOL_BYTES; 4])), Ok(()));
+        let too_many = check_sizes(&tools_of(&[200; MOST_TOOLS + 1])).unwrap_err();
+        assert!(too_many.contains("offer 21 tools"), "{too_many}");
+        let one = check_sizes(&tools_of(&[200, MOST_TOOL_BYTES + 1])).unwrap_err();
+        assert!(one.contains("tracker__change_it 4097"), "{one}");
+        let all = check_sizes(&tools_of(&[MOST_BYTES / 5 + 1; 5])).unwrap_err();
+        assert!(all.contains("16385 bytes"), "{all}");
+    }
 }

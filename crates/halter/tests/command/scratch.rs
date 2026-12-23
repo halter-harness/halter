@@ -73,7 +73,7 @@ impl Scratch {
         } else {
             build
         };
-        Scratch::filled(parent.join(scratch_name()), base_url)
+        Scratch::filled(&parent.join(scratch_name()), base_url)
     }
 
     /// As [`Scratch::with_checkpoints`], but the user's policy switches checkpoints off. A run
@@ -88,11 +88,11 @@ impl Scratch {
 
     /// Makes the folder, with a profile that points at `base_url`.
     pub(crate) fn with_checkpoints(base_url: &str) -> Scratch {
-        Scratch::filled(make_scratch_folder(&scratch_name()), base_url)
+        Scratch::filled(&make_scratch_folder(&scratch_name()), base_url)
     }
 
     /// Fills the new folder `path`.
-    fn filled(path: PathBuf, base_url: &str) -> Scratch {
+    fn filled(path: &Path, base_url: &str) -> Scratch {
         fs::create_dir_all(path.join("workspace/src")).unwrap();
         fs::create_dir_all(path.join("workspace/tests")).unwrap();
         fs::create_dir_all(path.join("home")).unwrap();

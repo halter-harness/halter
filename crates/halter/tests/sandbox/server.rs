@@ -647,6 +647,21 @@ async fn the_last_words_of_a_server_say_why_it_ended() {
 }
 
 #[tokio::test]
+async fn the_last_words_of_a_server_hold_no_part_of_its_credential() {
+    let place = Place::new();
+    let script = format!(
+        "#!/bin/bash\nfor i in {{1..600}}; do printf %s \"${TOKEN_NAME}\"; done >&2\nexit 3\n"
+    );
+    write_program(&place.path("home/server/serve"), &script);
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    let said = place.start(&settings).end().await;
+    // The start of what it wrote is dropped, in the middle of one of them.
+    assert!(!said.contains("token"), "{said}");
+    assert!(said.contains(&format!("[{TOKEN_NAME}]")), "{said}");
+}
+
+#[tokio::test]
 async fn a_program_that_cannot_start_says_so() {
     let place = Place::new();
     write_program(&place.path("home/server/serve"), "#!/no/such/shell\n");

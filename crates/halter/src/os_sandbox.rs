@@ -137,8 +137,8 @@ pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
 }
 
 /// Removes `temp`, the session's temporary folder, and what its servers had beside it, unless
-/// another Halter has opened the session
-/// since this one closed it. That one's commands need the folder.
+/// another Halter has opened the session since this one closed it. That one's commands need the
+/// folder.
 fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str) {
     // Held while the folder goes, so no other Halter opens the session then. A session that
     // never got a folder of its own has no lock, and nobody can open it.
@@ -398,6 +398,25 @@ mod tests {
             [while_open, once_closed, never_started],
             [true, false, false]
         );
+    }
+
+    #[test]
+    fn what_killed_servers_left_goes_with_the_folder_of_their_session() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-left-by-servers-{}", std::process::id()));
+        fs::create_dir_all(scratch.join("sessions")).unwrap();
+        for folder in ["s1", "s1.mcp-github/cache", "s2.mcp-github", "s10"] {
+            fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        fs::write(scratch.join("s1.mcp-github.proxy"), "").unwrap();
+        remove_temp_unless_in_use(&scratch.join("s1"), &scratch.join("sessions"), "s1");
+        let mut left: Vec<_> = fs::read_dir(&scratch)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(left, ["s10", "s2.mcp-github", "sessions"]);
     }
 
     #[test]

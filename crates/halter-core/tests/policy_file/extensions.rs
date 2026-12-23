@@ -134,6 +134,45 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
 }
 
 #[test]
+fn a_yes_covers_all_a_server_may_use_and_neither_its_tools_words_nor_its_time() {
+    let pinned = |table: &str| {
+        let scratch = Scratch::new();
+        scratch.write_user(&format!("[mcp.made-up]\n{table}"));
+        scratch.read().unwrap().extensions.servers["made-up"].pinned()
+    };
+    let local = "command = [\"/opt/serve\"]\ntools = [\"look\"]\n";
+    let approved = pinned(local);
+    let keys: Vec<&str> = approved.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["command", "credentials", "hosts", "read", "workspace"]
+    );
+    for wider in [
+        "credentials = [\"A_TOKEN\"]\n",
+        "hosts = [\"api.example\"]\n",
+        "workspace = \"write\"\n",
+        "read = [\"/opt/data\"]\n",
+    ] {
+        assert_ne!(pinned(&format!("{local}{wider}")), approved, "{wider}");
+    }
+    let other_program = "command = [\"/opt/other\"]\ntools = [\"look\"]\n";
+    assert_ne!(pinned(other_program), approved);
+    let same = "command = [\"/opt/serve\"]\ntools = { look = \"free\", more = \"ask\" }\n\
+                timeout_s = 90\n";
+    assert_eq!(pinned(same), approved);
+
+    let hosted = "url = \"https://one.example/mcp\"\ntoken = \"A_TOKEN\"\ntools = [\"look\"]\n";
+    for changed in ["two.example", "B_TOKEN"] {
+        let was = if changed == "B_TOKEN" {
+            "A_TOKEN"
+        } else {
+            "one.example"
+        };
+        assert_ne!(pinned(&hosted.replace(was, changed)), pinned(hosted));
+    }
+}
+
+#[test]
 fn another_projects_servers_and_hooks_stay_out() {
     let scratch = Scratch::new();
     scratch.write_user(
