@@ -160,6 +160,7 @@ mod tests {
         let scratch = Scratch::new("scripts");
         let node = scratch.program("bin/node", compiled(2));
         let python = scratch.program("bin/python3.13", compiled(2));
+        let env = scratch.program("bin/env", compiled(2));
         let bin = scratch.0.join("bin");
         symlink("python3.13", bin.join("python3")).unwrap();
         symlink("python3.13", bin.join("snake")).unwrap();
@@ -170,7 +171,7 @@ mod tests {
             vec![node.as_str(), &own_script],
             vec![&script],
             vec![&by_link],
-            vec!["/usr/bin/env", "python3", "-m", "server"],
+            vec![&env, "python3", "-m", "server"],
             vec![&python],
         ] {
             let checked_by = scratch.checked_by(&command);
