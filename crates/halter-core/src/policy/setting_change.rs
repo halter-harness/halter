@@ -1,0 +1,205 @@
+//! Changes one setting in the user's policy file and leaves the rest of the file as it was.
+
+use std::fs::DirBuilder;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::clock::Clock;
+use crate::file_lock::FileLock;
+use crate::policy::changed_text::{ProjectFolder, changed_text};
+use crate::policy::file_swap::{FileSwap, SwapError};
+use crate::policy::{LARGEST_FILE, Policy, PolicyError, policy_with, read_file, too_large};
+use crate::sandbox::changeable_link::follow_unchangeable;
+use crate::tool_word::ToolWord;
+use crate::when_asked::WhenAsked;
+
+/// The file beside the policy file that carries the lock.
+const LOCK_FILE: &str = "policy.lock";
+
+/// How long a change waits for another Halter's before it gives up.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// One setting, and the value it gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyChange {
+    /// Who answers a call that needs a decision.
+    WhenAsked(WhenAsked),
+    /// Whether checkpoints are taken.
+    Checkpoints(bool),
+    /// How many days checkpoints are kept.
+    CheckpointDays(u32),
+    /// Whether the model is offered the web search.
+    Search(bool),
+    /// Whether a server is on in this workspace. Other projects keep what they have.
+    Server {
+        /// The server's name.
+        name: String,
+        /// Whether it is on.
+        on: bool,
+    },
+    /// The word on a server's tool.
+    Tool {
+        /// The server's name.
+        server: String,
+        /// The tool, by the server's own name for it.
+        tool: String,
+        /// The word it gets.
+        word: ToolWord,
+    },
+}
+
+impl PolicyChange {
+    /// This setting with the value it has in `policy`, or none where the policy leaves it unset.
+    fn as_in(&self, policy: &Policy) -> Option<PolicyChange> {
+        let extensions = &policy.extensions;
+        match self {
+            PolicyChange::WhenAsked(_) => policy.when_asked.map(PolicyChange::WhenAsked),
+            PolicyChange::Checkpoints(_) => {
+                Some(PolicyChange::Checkpoints(policy.checkpoints.enabled))
+            }
+            PolicyChange::CheckpointDays(_) => {
+                Some(PolicyChange::CheckpointDays(policy.checkpoints.keep_days))
+            }
+            PolicyChange::Search(_) => extensions
+                .search
+                .as_ref()
+                .map(|search| PolicyChange::Search(search.enabled)),
+            PolicyChange::Server { name, .. } => Some(PolicyChange::Server {
+                name: name.clone(),
+                on: extensions.project_servers.contains(name),
+            }),
+            PolicyChange::Tool { server, tool, .. } => {
+                let word = *extensions.servers.get(server)?.tools.get(tool)?;
+                Some(PolicyChange::Tool {
+                    server: server.clone(),
+                    tool: tool.clone(),
+                    word,
+                })
+            }
+        }
+    }
+}
+
+/// What a change came to. Each holds the policy as the file now gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeOutcome {
+    /// The setting was written.
+    Written(Policy),
+    /// Nothing was written: the setting in the file is no longer the one that was shown, or it
+    /// has the wanted value already.
+    NotWritten(Policy),
+}
+
+/// Why a setting was not changed. The file is then as it was.
+#[derive(Debug, thiserror::Error)]
+pub enum ChangeError {
+    /// Another Halter held the lock for the whole wait.
+    #[error("another Halter is saving the policy file, so nothing was changed")]
+    Busy,
+    /// The file, as it is or with the change, would stop a new session.
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+    /// The file holds the setting in a layout that Halter does not edit.
+    #[error("Halter can't change this setting the way {} is laid out, so change it there by hand", .path.display())]
+    Layout {
+        /// The file.
+        path: PathBuf,
+    },
+    /// Another program wrote the file while the change was being made.
+    #[error("another program changed {} just now, so nothing was written", .path.display())]
+    FileChanged {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file could not be written.
+    #[error("cannot write the policy file {}: {error}", .path.display())]
+    NotWritten {
+        /// The file.
+        path: PathBuf,
+        /// What the operating system said.
+        error: io::Error,
+    },
+}
+
+/// Changes one setting in the policy file at `user_file`, and gives the policy a new session in
+/// `workspace` would read. A missing file is made, readable by the user alone.
+///
+/// `workspace` and `home` are as [`read_policy`](crate::policy::read_policy) takes them, and
+/// `shown` is the policy the user saw when they chose the change. When the setting in the file
+/// is no longer the shown one, nothing is written.
+///
+/// - Every other setting, comment and blank line stays as it was, and the result has passed the
+///   checks a new session makes. A server is switched in the table of this exact workspace,
+///   which is added when missing.
+/// - One Halter at a time changes the file. This waits up to 2 seconds on `clock` for another.
+/// - The file is replaced whole, so after a failure, a kill or a full disk it is the old one or
+///   the new one. Where `user_file` is a link, the file it leads to is replaced and the link
+///   stays. A file that is read-only or another user's is left alone.
+/// - Once this returns `Written`, the change is on the disk, as far as the disk can say. Dropping
+///   the future before then changes nothing.
+/// - On Linux, a sandboxed command that runs meanwhile can read a policy file outside Halter's
+///   home from then on, since replacing a file undoes what hid it there. It still can't change it.
+pub async fn change_policy(
+    user_file: &Path,
+    workspace: &Path,
+    home: Option<&Path>,
+    shown: &Policy,
+    change: &PolicyChange,
+    clock: &impl Clock,
+) -> Result<ChangeOutcome, ChangeError> {
+    let not_written = |error| ChangeError::NotWritten {
+        path: user_file.to_owned(),
+        error,
+    };
+    let folder = user_file.parent().unwrap_or(user_file);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .map_err(not_written)?;
+    let _lock = FileLock::take(&folder.join(LOCK_FILE), LOCK_WAIT, clock)
+        .await
+        .map_err(not_written)?
+        .ok_or(ChangeError::Busy)?;
+
+    let old = read_file(user_file, nix::fcntl::OFlag::empty())?;
+    let policy_of =
+        |text: Option<&str>| policy_with(text.map(|text| (user_file, text)), workspace, home);
+    let current = policy_of(old.as_deref())?;
+    let value = change.as_in(&current);
+    if value != change.as_in(shown) || value.as_ref() == Some(change) {
+        return Ok(ChangeOutcome::NotWritten(current));
+    }
+    let is_made = |text: &str| Ok(change.as_in(&policy_of(Some(text))?).as_ref() == Some(change));
+    let project = ProjectFolder { workspace, home };
+    let layout = || ChangeError::Layout {
+        path: user_file.to_owned(),
+    };
+    let new = changed_text(old.as_deref().unwrap_or_default(), change, project, is_made)?
+        .ok_or_else(layout)?;
+    if new.len() as u64 > LARGEST_FILE {
+        return Err(too_large(user_file).into());
+    }
+    let policy = policy_of(Some(&new))?;
+    if change.as_in(&policy).as_ref() != Some(change) {
+        return Err(layout());
+    }
+    // The place can't be led elsewhere here: a session starts only when no command can reach a
+    // link on the way.
+    let target = std::path::absolute(user_file)
+        .map(|path| follow_unchangeable(&path, |_| false))
+        .map_err(not_written)?
+        .map_err(|_| not_written(io::ErrorKind::PermissionDenied.into()))?;
+    FileSwap::prepare(&target, &new)
+        .map_err(not_written)?
+        .put_in_place(old.as_deref())
+        .map_err(|error| match error {
+            SwapError::FileChanged => ChangeError::FileChanged {
+                path: user_file.to_owned(),
+            },
+            SwapError::Io(error) => not_written(error),
+        })?;
+    Ok(ChangeOutcome::Written(policy))
+}
