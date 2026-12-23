@@ -16,9 +16,10 @@
       tab            complete a command            ⌃Y             copy the latest reply
       esc esc        rewind, if nothing is typed   drag           select text, which copies it
                                                    ⧉              click it to copy the text
-      While Halter works                                          beside it
-                                                   ⌃L             redraw the screen
-      return         add a message                 ?              show this list
+                                                                  beside it
+      While Halter works                           ⌃L             redraw the screen
+                                                   ?              show this list
+      return         add a message
       esc esc        stop the run
       ⌃C             stop the run with one press   Leaving
 
@@ -26,7 +27,6 @@
                                                    ⌃C ⌃C          quit, if nothing runs or is
                                                                   typed
                                                    /quit          quit
-
 
 
 

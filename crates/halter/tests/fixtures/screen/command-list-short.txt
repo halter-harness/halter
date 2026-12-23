@@ -7,7 +7,7 @@
 
       /view       choose how much of each step to show
       /spacing    choose roomy or compact spacing
-      /theme      choose the colours
+      /theme      choose the colour theme
 
 
    ┃

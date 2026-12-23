@@ -65,7 +65,7 @@ static COMMANDS: [Choice; 9] = [
     },
     Choice {
         label: "/theme",
-        about: "choose the colours",
+        about: "choose the colour theme",
         then: Then::Fill("/theme "),
     },
     Choice {
@@ -75,7 +75,7 @@ static COMMANDS: [Choice; 9] = [
     },
     Choice {
         label: "/rewind",
-        about: "go back to an earlier prompt, with its files",
+        about: "rewind the files and the conversation to an earlier prompt",
         then: Then::Run(SlashCommand::Rewind),
     },
     Choice {

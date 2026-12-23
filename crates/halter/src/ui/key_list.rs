@@ -128,7 +128,7 @@ pub(crate) fn key_list_lines(width: usize, keys: &KeyNames, theme: &Theme) -> Ve
 }
 
 /// One list as rows of spans: each heading, then each key with its words wrapped to
-/// `words_width` columns, with an empty row after each section but the last.
+/// `words_width` columns, with two empty rows after each section but the last.
 fn column(sections: &[Section], words_width: usize, theme: &Theme) -> Vec<Vec<Span<'static>>> {
     let heading = Style::new().fg(theme.amber).add_modifier(Modifier::BOLD);
     let key = Style::new().add_modifier(Modifier::BOLD);
@@ -136,7 +136,7 @@ fn column(sections: &[Section], words_width: usize, theme: &Theme) -> Vec<Vec<Sp
     let mut rows = Vec::new();
     for (index, section) in sections.iter().enumerate() {
         if index > 0 {
-            rows.push(Vec::new());
+            rows.extend([Vec::new(), Vec::new()]);
         }
         rows.push(vec![Span::styled(section.heading, heading)]);
         rows.push(Vec::new());

@@ -2,7 +2,6 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-      Reading
 
       ⌃O             show more or less of each step
       trackpad       scroll
@@ -14,6 +13,7 @@
       ⧉              click it to copy the text beside it
       ⌃L             redraw the screen
       ?              show this list
+
 
       Leaving
 
