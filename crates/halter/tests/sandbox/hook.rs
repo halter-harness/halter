@@ -20,7 +20,7 @@ use crate::support::{clock, within_3_seconds, write_program};
 const LIMIT: Duration = Duration::from_secs(10);
 
 /// A hook that is this bash `script`, in the made-up home folder.
-fn hook(place: &Place, when: HookTime, script: &str) -> ProgramSandbox {
+pub(crate) fn hook(place: &Place, when: HookTime, script: &str) -> ProgramSandbox {
     let program = place.path("home/server/hook");
     write_program(&program, &format!("#!/bin/bash\n{script}\n"));
     let settings = HookSettings {

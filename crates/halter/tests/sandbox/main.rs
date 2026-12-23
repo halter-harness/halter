@@ -2,6 +2,7 @@
 //! what each one could reach.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+mod attacks;
 mod both;
 mod cut_off_rewind;
 mod edits;
@@ -19,6 +20,7 @@ mod macos;
 mod restore;
 mod rewind_plan;
 mod scripts;
+mod search_service;
 mod server;
 mod session_changes;
 mod store;
