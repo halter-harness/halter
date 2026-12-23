@@ -1,5 +1,8 @@
 name: CI
 
+# A change made in this repository passes scripts/check.sh where it was written, before it merges.
+# The runs on main come after the merge and catch what depends on the machine. A pull request from
+# a fork is checked here before it merges, so that nobody runs a stranger's code on their own machine.
 on:
   pull_request:
   push:
@@ -15,8 +18,8 @@ concurrency:
 
 jobs:
   check:
-    # The one check a pull request needs to merge. It runs the same script a person runs locally.
     name: check
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
