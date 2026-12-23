@@ -62,6 +62,11 @@ fn say_yes(halter: &mut OnTerminal, then: &str) {
     halter.press_until_a_row("y", then);
 }
 
+/// Presses `y` on what another `y` led to, where it counts later and only when no early one came.
+fn say_yes_again(halter: &mut OnTerminal, then: &str) {
+    halter.press_slowly_until_a_row("y", then);
+}
+
 /// Goes back to the session, which gets the server that was just approved.
 fn go_back(halter: &mut OnTerminal) {
     halter.written.wait_for_a_row("On from the next prompt");
@@ -96,7 +101,7 @@ fn a_server_that_is_approved_on_the_page_is_there_from_the_next_prompt() {
     say_yes(&mut halter, SECOND_STEP);
     halter.written.wait_for_a_row("Fetches.");
     assert_eq!(pins(&scratch), "", "nothing is approved yet");
-    say_yes(&mut halter, "tracker is approved.");
+    say_yes_again(&mut halter, "tracker is approved.");
     go_back(&mut halter);
     halter.press("look at the tracker\r");
     halter.written.wait_until("the answer in the record", || {
@@ -126,7 +131,7 @@ fn a_server_that_changes_during_its_review_is_neither_started_nor_approved() {
     halter.written.wait_for_a_row(FIRST_STEP);
     say_yes(&mut halter, SECOND_STEP);
     write_program(&scratch, NEVER_ANSWERS);
-    say_yes(&mut halter, "Your yes to tracker was not kept");
+    say_yes_again(&mut halter, "Your yes to tracker was not kept");
     leave(halter, &scratch);
     assert_eq!(pins(&scratch), "");
 }
@@ -155,9 +160,9 @@ fn a_server_gets_its_credentials_in_a_review_only_after_a_yes_to_that() {
     say_yes(&mut halter, "Start tracker with its credentials?");
     halter.written.wait_for_a_row("no key");
 
-    say_yes(&mut halter, SECOND_STEP);
+    say_yes_again(&mut halter, SECOND_STEP);
     halter.written.wait_for_a_row("Looks with [key].");
-    say_yes(&mut halter, "tracker is approved.");
+    say_yes_again(&mut halter, "tracker is approved.");
     go_back(&mut halter);
     leave(halter, &scratch);
     assert!(pins(&scratch).contains("Looks with [key]."));
@@ -169,7 +174,7 @@ fn a_server_that_does_not_list_its_tools_says_why_on_the_page() {
     let scratch = with_server("#!/bin/bash\necho 'the disk is full' >&2\nexit 1\n");
     let mut halter = on_the_first_step(&scratch);
     say_yes(&mut halter, "Start tracker with its credentials?");
-    say_yes(&mut halter, "tracker can't be approved");
+    say_yes_again(&mut halter, "tracker can't be approved");
     halter.written.wait_for_a_row("the disk is full");
     leave(halter, &scratch);
     assert_eq!(pins(&scratch), "");
@@ -265,7 +270,7 @@ fn a_session_that_began_with_a_server_goes_on_without_a_new_version_of_it() {
     halter
         .written
         .wait_for_a_row("This session began with another version of tracker");
-    say_yes(
+    say_yes_again(
         &mut halter,
         "tracker is approved. New sessions get its tools",
     );

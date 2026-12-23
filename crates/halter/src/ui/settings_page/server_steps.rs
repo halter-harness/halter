@@ -308,14 +308,15 @@ pub(crate) mod tests {
         let mut first = on_the_list(&LOOK_ALONE, here());
         first.show_server(read_server());
         let second = second_step(two_tools(), &LOOK_ALONE, here());
-        for mut page in [first, second] {
+        for (mut page, wait) in [(first, 500), (second, 1_000)] {
             page.drawn_at(at(0), false);
             for early in [Y, C] {
                 let taken = page.takes_key_at(early, at(100));
                 assert!(!taken, "it was in sight too short");
             }
             assert!(page.takes_key_at(D, at(100)));
-            assert!(page.takes_key_at(Y, at(500)));
+            page.drawn_at(at(200), false);
+            assert!(page.takes_key_at(Y, at(200 + wait)));
             let before = text(&page);
             assert_eq!(page.take_key(Y, LOOK), Asked::NotRead);
             assert_eq!(text(&page), before, "the step is still there");
@@ -446,6 +447,22 @@ pub(crate) mod tests {
             let mut gone = page;
             gone.file_is(with(vec![unreviewed("docs", true)]), here(), None, LOOK);
             assert!(text(&gone).contains("Tool definitions"));
+        }
+    }
+
+    #[test]
+    fn a_held_down_yes_to_one_step_is_no_yes_to_the_next() {
+        let mut offers = second_step(two_tools(), &LOOK_ALONE, here());
+        let mut asks = on_the_list(&LOOK_ALONE, here());
+        let why = "It stopped.".to_owned();
+        asks.show_started(Started::WantsCredentials(Box::new(read_server()), why));
+        for page in [&mut offers, &mut asks] {
+            for time in (0..3_000).step_by(700) {
+                page.drawn_at(at(time), true);
+                assert!(!page.takes_key_at(Y, at(time + 600)), "it repeats");
+            }
+            page.drawn_at(at(4_000), true);
+            assert!(page.takes_key_at(Y, at(5_000)));
         }
     }
 

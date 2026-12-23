@@ -14,7 +14,7 @@ use crate::mcp_pages::{FilesPage, ToolRow, tools_in_full};
 use crate::mcp_review::{Reachable, Reviewed, keep_yes, no_list};
 use crate::mcp_servers::{reason, with_credentials};
 use crate::own_runtime::wait_here;
-use crate::page_lines::{listed, quoted, size_words};
+use crate::page_lines::{listed, quoted, safe, size_words};
 use crate::standing::Standing;
 
 /// An MCP server as a review has read it, before it was started.
@@ -115,10 +115,10 @@ impl ReadServer {
             }
             Err(why) if has_more => {
                 let short = server.about_short_credentials();
-                let why = [Some(both_ends(&why)), short].into_iter().flatten();
+                let why = [Some(both_ends(&safe(&why))), short].into_iter().flatten();
                 Started::WantsCredentials(Box::new(self), why.collect::<Vec<_>>().join(" "))
             }
-            Err(why) => return Err(no_list(&self.name, &both_ends(&why))),
+            Err(why) => return Err(no_list(&self.name, &both_ends(&safe(&why)))),
         })
     }
 

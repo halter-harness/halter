@@ -351,6 +351,12 @@ impl OnTerminal {
         self.press_until_seen(50, keys, |written| written.has_a_row(wanted));
     }
 
+    /// Presses `keys` once in a little more than a second until some row of the screen shows
+    /// `wanted`, for a key that counts only once the screen was there a second with no early press.
+    pub(crate) fn press_slowly_until_a_row(&mut self, keys: &str, wanted: &str) {
+        self.press_until_seen(1_500, keys, |written| written.has_a_row(wanted));
+    }
+
     /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 6 seconds.
     fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
         self.press_until_seen(pause, keys, |_| done());

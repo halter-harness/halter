@@ -1935,7 +1935,7 @@ impl State {
         {
             return None;
         }
-        if let (None, Some(Page::Settings(page))) = (&self.question, &self.page)
+        if let (None, Some(Page::Settings(page))) = (&self.question, &mut self.page)
             && !control
             && !page.takes_key_at(key.code, now)
         {

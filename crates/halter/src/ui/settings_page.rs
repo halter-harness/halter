@@ -28,7 +28,7 @@ use crate::listed_servers::ListedServer;
 use crate::listed_skills::ListedSkill;
 use crate::server_review::{OfferingServer, ReadServer, Started};
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
-use crate::ui::gate_question::{SETTLE, settled};
+use crate::ui::gate_question::{SETTLE, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
@@ -704,13 +704,24 @@ impl SettingsPage {
 
     /// Whether the page takes a key pressed at `now`: the yes to a question or to a step of a
     /// review waits until that has been in sight a moment.
-    pub(crate) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
-        let sheet = self.sheet();
+    pub(crate) fn takes_key_at(&mut self, code: KeyCode, now: Timestamp) -> bool {
+        let sheet = self.sheet_mut();
+        let is_yes = matches!(code, KeyCode::Char('y' | 'Y' | 'c' | 'C'));
+        let follows_a_yes = matches!(
+            sheet.sheet,
+            Sheet::OfferingServer(_) | Sheet::Question(Question::WithCredentials(..))
+        );
+        if is_yes && follows_a_yes {
+            let counts = settled(sheet.shown_at, SETTLE_AFTER_THE_SAME_KEY, now);
+            if !counts {
+                // A key that is held down never settles.
+                sheet.shown_at = None;
+            }
+            return counts;
+        }
         let waits = match sheet.sheet {
             Sheet::Question(_) => code != KeyCode::Esc,
-            Sheet::ReadServer(_) | Sheet::OfferingServer(_) => {
-                matches!(code, KeyCode::Char('y' | 'Y' | 'c' | 'C'))
-            }
+            Sheet::ReadServer(_) => is_yes,
             _ => false,
         };
         !waits || settled(sheet.shown_at, SETTLE, now)
@@ -1970,7 +1981,7 @@ pub(crate) mod tests {
     /// Presses a key long after the page was drawn whole.
     pub(crate) fn press(page: &mut SettingsPage, code: KeyCode) -> Asked {
         page.drawn_at(at(0), true);
-        assert!(page.takes_key_at(code, at(500)));
+        assert!(page.takes_key_at(code, at(1_000)));
         page.take_key(code, LOOK)
     }
 
