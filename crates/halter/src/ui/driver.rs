@@ -320,7 +320,7 @@ fn show_in_pager(
     terminal::take_back(handover.mouse)?;
     redraw_everything(screen)?;
     if let Err(error) = shown {
-        state.note = Some(format!("the pager could not start: {error}"));
+        state.note = Some(format!("The pager could not start: {error}"));
     }
     Ok(())
 }

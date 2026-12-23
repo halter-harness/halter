@@ -1,21 +1,21 @@
 
-   ◆ halter   ~/code/dates · main          deepseek-flash
+   ◆ halter   ~/code/dates  on branch main
 
 
       Halter 0.2.0
 
-      ─────────────┬─────────────────────────┬───────────
-       model       │ deepseek-flash          │ from ~/.h
-      ─────────────┼─────────────────────────┼───────────
-       project     │ ~/code/dates · main     │
-      ─────────────┼─────────────────────────┼───────────
-       checkpoints │ on                      │
-      ─────────────┼─────────────────────────┼───────────
-       session     │ 6b7c8d90                │ new
-      ─────────────┴─────────────────────────┴───────────
-
-
-      Say what you want done and press return.
+      ──────────────┬────────────────────────────────────
+       Project      │ ~/code/dates
+                    │ On branch main.
+      ──────────────┼────────────────────────────────────
+       Model        │ deepseek-flash
+                    │ Set in ~/.halter/profile.toml.
+      ──────────────┼────────────────────────────────────
+       Checkpoints  │ On
+                    │ Halter saves your files before each
+                    │ command and edit, so /rewind can
+                    │ undo it.
+      ──────────────┴────────────────────────────────────
 
 
 
@@ -32,10 +32,10 @@
 
 
    ┃
-   ┃    Say what you want done
+   ┃    Type what you want done
    ┃
 
-                            context ━━━━━━━━ 0%   $0.0000
+   return send         context ━━━━━━━━ 0%   cost $0.0000
 --- fills
 
 

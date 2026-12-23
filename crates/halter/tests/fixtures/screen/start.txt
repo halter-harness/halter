@@ -1,21 +1,21 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
       Halter 0.2.0
 
-      ─────────────┬─────────────────────────┬─────────────────────────────────
-       model       │ deepseek-flash          │ from ~/.halter/profile.toml
-      ─────────────┼─────────────────────────┼─────────────────────────────────
-       project     │ ~/code/dates · main     │
-      ─────────────┼─────────────────────────┼─────────────────────────────────
-       checkpoints │ on · 1,240 files        │ not covered: node_modules/
-      ─────────────┼─────────────────────────┼─────────────────────────────────
-       session     │ 6b7c8d90                │ new
-      ─────────────┴─────────────────────────┴─────────────────────────────────
-
-
-      Say what you want done and press return.
+      ──────────────┬──────────────────────────────────────────────────────────
+       Project      │ ~/code/dates
+                    │ On branch main.
+      ──────────────┼──────────────────────────────────────────────────────────
+       Model        │ deepseek-flash
+                    │ Set in ~/.halter/profile.toml.
+      ──────────────┼──────────────────────────────────────────────────────────
+       Checkpoints  │ On
+                    │ Halter saves your files before each command and edit, so
+                    │ /rewind can undo it. It can't undo changes in
+                    │ node_modules/.
+      ──────────────┴──────────────────────────────────────────────────────────
 
 
 
@@ -32,10 +32,10 @@
 
 
    ┃
-   ┃    Say what you want done
+   ┃    Type what you want done
    ┃
 
-   return send · ⌃J new line · / commands · ? keys                  context ━━━━━━━━ 0%   $0.0000
+   return send   ? all keys   / commands   ⌃J new line         context ━━━━━━━━ 0%   cost $0.0000
 --- fills
 
 
