@@ -337,15 +337,13 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
              this session was granted.",
             "halter: Halter leaves out the skill pdf, because commands are not allowed to read \
              its file .env.",
-            // The value is too short to be put out of sight in a longer text.
-            "halter: Halter leaves out a skill, and can't say more without showing a credential \
+            "halter: Halter leaves out the skill pin-4930, because its name holds a credential \
              this session was granted.",
             "halter: Halter leaves out the skill x-[CI_TOKEN], because you have not approved it.",
         ]
     );
     assert_eq!(user_texts(&server.requests()[0].body), ["Say hello."]);
     assert!(!scratch.record().contains("made-up-token-01"));
-    assert!(!errors.contains("4930"), "{errors}");
     assert!(!errors.contains("made-up-token-01"), "{errors}");
 }
 

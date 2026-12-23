@@ -86,17 +86,6 @@ pub(crate) fn skills_setup(
     (offered, safe.collect())
 }
 
-/// The `notice` with no `granted` value in it: a folder or a file can be named after one.
-fn with_no_credential(notice: &str, granted: &GrantedValues) -> String {
-    let masked = granted.masked(notice);
-    if granted.are_in(&masked) {
-        return "Halter leaves out a skill, and can't say more without showing a credential this \
-                session was granted."
-            .to_owned();
-    }
-    masked
-}
-
 /// Writes the `copy` of the `chosen` skills. Returns them as line 0 has them, or none and a
 /// sentence on why.
 fn copied(chosen: &[Skill], copy: &Path) -> (Vec<OfferedSkill>, Option<String>) {
