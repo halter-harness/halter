@@ -74,6 +74,24 @@ pub(crate) fn newest(
     }
 }
 
+/// The newest of `provider`'s lists that is on this machine: the one kept in `folder`, or the
+/// built-in one when that is newer or none was kept. Nothing is downloaded.
+fn at_hand(provider: &str, folder: &Path) -> ProviderList {
+    let built_in = built_in(provider);
+    match read_kept(&folder.join(format!("{provider}.json"))) {
+        Some((list, _)) if list.date >= built_in.date => list,
+        _ => built_in,
+    }
+}
+
+/// `provider`'s newest list on this machine, for a screen that is not to wait on the network.
+pub(crate) fn at_hand_in_home(provider: &str) -> ProviderList {
+    match prices_dir() {
+        Ok(folder) => at_hand(provider, &folder),
+        Err(_) => built_in(provider),
+    }
+}
+
 /// The list kept at `path`, with the time it was written, when there is one that reads.
 fn read_kept(path: &Path) -> Option<(ProviderList, Timestamp)> {
     let modified = Timestamp::try_from(fs::metadata(path).ok()?.modified().ok()?).ok()?;

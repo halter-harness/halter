@@ -62,8 +62,7 @@ pub(crate) fn now_here(additions: &BTreeSet<Addition>, in_force: &InForce) -> Op
 /// `additions`, by the policy as it is now. `granted` names the credentials its commands get, and
 /// `when_asked` is the flag of that name.
 ///
-/// The session's own sandbox stays as it is. One for a session that never starts is made and
-/// checked in its place, and is gone when this returns.
+/// The session itself stays as it is.
 pub(crate) fn check(
     additions: &BTreeSet<Addition>,
     sessions_dir: &Path,
@@ -75,22 +74,47 @@ pub(crate) fn check(
     let Some(manifest) = manifest_now(&lines) else {
         return Err(Outcome::Bug("an open session has no first line".to_owned()));
     };
+    on_trial(
+        &manifest,
+        &lines,
+        sessions_dir,
+        granted,
+        when_asked,
+        |policy, sandbox| {
+            let person = &PersonAt::Terminal;
+            added(additions, policy, sandbox, &manifest, &lines, person).map(|_| ())
+        },
+    )
+}
+
+/// Runs `check` with the policy as it is now and a sandbox as the open session of `manifest` and
+/// `lines` would get when it is opened again at the terminal, after checking that its hooks and who
+/// answers could be set up too.
+///
+/// The sandbox is one for a session that never starts, and is gone when this returns.
+pub(crate) fn on_trial(
+    manifest: &Manifest,
+    lines: &[Line],
+    sessions_dir: &Path,
+    granted: &[String],
+    when_asked: Option<WhenAskedChoice>,
+    check: impl FnOnce(&Policy, Option<&SessionSandbox>) -> Result<(), Outcome>,
+) -> Result<(), Outcome> {
     let trial = Manifest {
-        session_id: format!("{session_id}-trial"),
+        session_id: format!("{}-trial", manifest.session_id),
         ..manifest.clone()
     };
-    let checked = prepare(&trial, &lines, sessions_dir, granted).and_then(|(policy, sandbox)| {
+    let checked = prepare(&trial, lines, sessions_dir, granted).and_then(|(policy, sandbox)| {
         let sandbox = sandbox.as_ref();
         hooks_for_a_session(&policy, sandbox)?;
-        let person = &PersonAt::Terminal;
         who_answers(
             when_asked,
             &policy,
             setting_of(sandbox),
-            person,
+            &PersonAt::Terminal,
             SystemClock.now(),
         )?;
-        added(additions, &policy, sandbox, &manifest, &lines, person).map(|_| ())
+        check(&policy, sandbox)
     });
     remove_session_temp(sessions_dir, &trial.session_id);
     checked

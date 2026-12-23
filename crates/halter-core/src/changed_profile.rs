@@ -61,20 +61,30 @@ pub fn profile_now(lines: &[Line]) -> Option<&Profile> {
     Some(last_change(lines).map_or(&manifest.profile, |change| &change.settings))
 }
 
+/// Every profile that the session of `lines` has gone by, the first one first, each with what
+/// Halter filled in it from a catalog.
+pub fn profiles_so_far(
+    lines: &[Line],
+) -> impl Iterator<Item = (&Profile, Option<&ProfileDefaults>)> {
+    lines.iter().filter_map(|line| match &line.entry {
+        Entry::SessionStarted(manifest) => {
+            Some((&manifest.profile, manifest.profile_defaults.as_ref()))
+        }
+        Entry::SessionChanged(change) => change
+            .profile
+            .as_deref()
+            .map(|change| (&change.settings, change.defaults.as_ref())),
+        _ => None,
+    })
+}
+
 /// The key variables of every profile that the session of `lines` has gone by, each once, the
 /// first profile's first. No command may see one of them, since a key stays the user's after a
 /// change to another model.
 pub fn key_variables(lines: &[Line]) -> Vec<String> {
     let mut names = Vec::new();
-    for line in lines {
-        let profile = match &line.entry {
-            Entry::SessionStarted(manifest) => Some(&manifest.profile),
-            Entry::SessionChanged(change) => {
-                change.profile.as_deref().map(|change| &change.settings)
-            }
-            _ => None,
-        };
-        if let Some(name) = profile.and_then(|profile| profile.model.api_key_env.as_ref())
+    for (profile, _) in profiles_so_far(lines) {
+        if let Some(name) = &profile.model.api_key_env
             && !names.contains(name)
         {
             names.push(name.clone());
@@ -85,7 +95,7 @@ pub fn key_variables(lines: &[Line]) -> Vec<String> {
 
 /// Whether two profiles name the same model at the same address, so what one gave is the other's
 /// own: its cache and its reasoning.
-pub(crate) fn is_same_model(one: &Profile, other: &Profile) -> bool {
+pub fn is_same_model(one: &Profile, other: &Profile) -> bool {
     let (one, other) = (&one.model, &other.model);
     (one.provider, &one.id, &one.base_url) == (other.provider, &other.id, &other.base_url)
 }

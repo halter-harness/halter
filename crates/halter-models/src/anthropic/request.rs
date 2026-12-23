@@ -1,8 +1,6 @@
 //! Writes a model request as the body of a Messages API call.
 
-use halter_core::model::{
-    Block, Effort, Message, ModelRequest, Provider, ProviderContent, ToolResult,
-};
+use halter_core::model::{Block, Message, ModelRequest, Provider, ProviderContent, ToolResult};
 use halter_core::picture::Picture;
 use halter_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
@@ -39,7 +37,7 @@ pub(super) fn body(model: &str, request: &ModelRequest) -> Value {
         body["tools"] = request.tools.iter().map(tool).collect();
     }
     if let Some(effort) = request.effort {
-        body["output_config"] = json!({"effort": effort_name(effort)});
+        body["output_config"] = json!({"effort": effort.name()});
     }
     let (cleared, kept) = cleared_and_kept(request);
     if cleared > 0 {
@@ -69,16 +67,6 @@ fn tool(spec: &ToolSpec) -> Value {
         "description": spec.description,
         "input_schema": spec.input_schema,
     })
-}
-
-fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::XHigh => "xhigh",
-        Effort::Max => "max",
-    }
 }
 
 /// The messages in the API's shape. Two user messages in a row, such as tool results followed
@@ -191,6 +179,7 @@ mod tests {
     use crate::picture_data::made_up_picture;
     use crate::turn_requests::{turn_requests, with_clears_of};
     use halter_core::file_reader::request::PictureFormat;
+    use halter_core::model::Effort;
 
     /// Each content block of a body's messages with its role, as the bytes the API reads. Two
     /// user messages in a row are sent as one, so the blocks, not the messages, are what must
