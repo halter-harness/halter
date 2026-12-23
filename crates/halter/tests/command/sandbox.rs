@@ -360,10 +360,15 @@ const TOKEN: &str = "made-up-ci-token-0123456789";
 
 /// `halter run` in the `os` setting with `CI_TOKEN` set and granted, and `extra` flags after.
 fn run_granted(scratch: &Scratch, extra: &[&str]) -> std::process::Output {
+    run_granted_value(TOKEN, scratch, extra)
+}
+
+/// As `run_granted`, with `token` as the value.
+fn run_granted_value(token: &str, scratch: &Scratch, extra: &[&str]) -> std::process::Output {
     let mut args = vec!["--sandbox", "os", "--grant", "CI_TOKEN"];
     args.extend_from_slice(extra);
     let mut run = scratch.run(TASK, &args);
-    run.env("CI_TOKEN", TOKEN);
+    run.env("CI_TOKEN", token);
     output(run)
 }
 
@@ -834,11 +839,16 @@ fn a_granted_value_in_a_refused_host_is_masked() {
     ]);
     let scratch = scratch_with_key(&server.base_url);
 
-    let run = run_granted(&scratch, &["--when-asked", "allow"]);
+    // The proxy's own answer names the host in lower case.
+    let token = "Made-Up-CI-Token-42";
+    let run = run_granted_value(token, &scratch, &["--when-asked", "allow"]);
 
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
     assert!(
-        !scratch.record().contains(TOKEN),
+        !scratch
+            .record()
+            .to_lowercase()
+            .contains(&token.to_lowercase()),
         "the record holds the granted value"
     );
     let network = scratch
@@ -850,8 +860,12 @@ fn a_granted_value_in_a_refused_host_is_masked() {
         })
         .expect("the result line names the refused host");
     assert_eq!(network.refused[0].host, "[CI_TOKEN].example");
-    // curl's message ends its own line, so the line naming the host follows with no gap.
     let result = &outputs(&scratch)[0];
+    assert!(
+        result.contains("\nHalter's proxy refused [CI_TOKEN].example:80: "),
+        "{result}"
+    );
+    // curl's message ends its own line, so the line naming the host follows with no gap.
     assert!(
         result.contains("\nHalter's proxy refused [CI_TOKEN].example (")
             && !result.contains("\n\nHalter's"),
