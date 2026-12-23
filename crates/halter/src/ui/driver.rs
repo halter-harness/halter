@@ -32,6 +32,7 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
 };
+use tokio::runtime::Handle;
 use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
@@ -40,6 +41,7 @@ use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
+use crate::model_choices::ModelChoices;
 use crate::models_here::models_here;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
@@ -88,6 +90,8 @@ pub(crate) struct Handover {
     pub(crate) clipboard: Clipboard,
     /// The user's notes about the project, or why there is nowhere to keep them.
     pub(crate) notes: Result<ProjectNotes, String>,
+    /// What the screen's thread waits on for answers from this machine's model servers.
+    pub(crate) runtime: Handle,
     /// Where a new session has its profile from, when Halter has a home folder.
     pub(crate) profile_file: Option<PathBuf>,
     /// The user's policy file, or none when Halter has no home folder.
@@ -326,9 +330,14 @@ fn find_models(
     now: Timestamp,
     name: Option<&str>,
 ) {
+    if state.lines().is_empty() {
+        // Its first line is not here yet, so it asks again, and nothing is looked at twice.
+        state.show_models(ModelChoices::default(), name);
+        return;
+    }
     let setting = facts.in_force.sandbox;
     let file = handover.profile_file.as_deref();
-    let (choices, problem) = models_here(state.lines(), setting, file, now);
+    let (choices, problem) = models_here(&handover.runtime, state.lines(), setting, file, now);
     state.show_models(choices, name);
     if problem.is_some() {
         state.note = problem;

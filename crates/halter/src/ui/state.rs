@@ -49,7 +49,7 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::additions::Addition;
-use crate::model_choices::{ModelChoices, is_one_model};
+use crate::model_choices::{ModelChoices, Picked, is_one_model};
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::server_review::ReadServer;
@@ -271,7 +271,7 @@ pub(crate) enum Action {
     /// Close this session and open it again with these, which it runs without so far.
     GiveMore(BTreeSet<Addition>),
     /// Close this session and open it again with the model of this profile.
-    ChangeModel(Box<Profile>),
+    ChangeModel(Box<Picked>),
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -483,7 +483,7 @@ pub(crate) struct State {
     // What the user turned on that the session gets once no page is open and nothing runs.
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
-    picked: Option<Box<Profile>>,
+    picked: Option<Box<Picked>>,
     // Whether the user has asked to leave, while the session still closes.
     leaving: bool,
     /// The wait before the send key counts after a rewind.
@@ -1599,9 +1599,15 @@ impl State {
         match page.take_key(code) {
             model_page::Asked::Nothing => {}
             model_page::Asked::Close => self.page = None,
-            model_page::Asked::Use(profile) => {
+            model_page::Asked::Use(picked) => {
                 self.page = None;
-                self.pick(profile);
+                self.pick(picked);
+            }
+            model_page::Asked::LookAgain => {
+                self.screen_action = Some(ScreenAction::Models(None));
+            }
+            model_page::Asked::NotInSight => {
+                self.note = Some("Make the window bigger to answer this.".to_owned());
             }
         }
     }
@@ -1614,17 +1620,21 @@ impl State {
             self.screen_action = Some(ScreenAction::Models(name));
             return;
         };
-        let page = ModelPage::new(now.clone(), choices);
+        let mut page = ModelPage::new(now.clone(), choices);
+        if matches!(&self.page, Some(Page::Models(before)) if before.shows_looked()) {
+            page = page.with_looked();
+        }
         match name.map(|name| page.clone().named(name)) {
             None => self.open_page(Page::Models(Box::new(page))),
             Some(Named::Page(page)) => self.open_page(Page::Models(page)),
-            Some(Named::One(profile)) => self.pick(profile),
+            Some(Named::One(picked)) => self.pick(picked),
         }
     }
 
     /// Takes in the model that the session is to go on with. A prompt that runs ends on the one it
     /// has.
-    fn pick(&mut self, profile: Box<Profile>) {
+    fn pick(&mut self, picked: Box<Picked>) {
+        let profile = &picked.profile;
         let id = plain(&profile.model.id);
         let is_same = |now: &Profile| {
             is_one_model(&now.model, &profile.model) && now.model.effort == profile.model.effort
@@ -1634,7 +1644,7 @@ impl State {
             self.note = Some(format!("This session uses {id} already."));
             return;
         }
-        self.picked = Some(profile);
+        self.picked = Some(picked);
         if self.busy_with().is_some() {
             self.note = Some(format!(
                 "{id} takes over when Halter is done with this prompt."
@@ -2062,6 +2072,12 @@ impl State {
         {
             return None;
         }
+        if let (None, Some(Page::Models(page))) = (&self.question, &self.page)
+            && !control
+            && !page.takes_key_at(key.code, now)
+        {
+            return None;
+        }
         if let (None, Some(Page::Settings(page))) = (&self.question, &mut self.page)
             && !control
             && !page.takes_key_at(key.code, now)
@@ -2400,9 +2416,9 @@ impl State {
             self.wait_for(ReplacedBy::ThisOneWithMore);
             return Some(Action::GiveMore(self.joining.clone()));
         }
-        let profile = self.picked.take()?;
+        let picked = self.picked.take()?;
         self.wait_for(ReplacedBy::ThisOneWithAnotherModel);
-        Some(Action::ChangeModel(profile))
+        Some(Action::ChangeModel(picked))
     }
 
     /// Whether the user is on the conversation and nothing runs or waits for an answer.
@@ -3153,7 +3169,7 @@ mod tests {
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }
-    use crate::model_choices::tests::made_up_choices;
+    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
     use crate::ui::sample::{
         changed_to, delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };
@@ -6303,7 +6319,7 @@ mod tests {
         assert_eq!(state.note.as_deref(), Some(note));
         assert_eq!(state.due(), None);
         state.take_event(prompt_ended(3, "00:01.000"));
-        let claude = made_up_choices().used[2].profile.clone();
+        let claude = made_up_choices().used[2].picked();
         assert_eq!(state.due(), Some(Action::ChangeModel(Box::new(claude))));
         assert_eq!(state.due(), None, "it was asked for already");
         assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
@@ -6353,10 +6369,10 @@ mod tests {
         state.show_models(made_up_choices(), None);
         state.take_key(press(KeyCode::Right));
         state.take_key(enter());
-        let Some(Action::ChangeModel(profile)) = state.due() else {
+        let Some(Action::ChangeModel(picked)) = state.due() else {
             panic!("another effort is a change");
         };
-        assert_eq!(profile.model.effort, Some(Effort::Max));
+        assert_eq!(picked.profile.model.effort, Some(Effort::Max));
     }
 
     #[test]
@@ -6391,6 +6407,36 @@ mod tests {
         assert_eq!(state.text(), "go on");
         assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
         assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+    }
+
+    #[test]
+    fn a_yes_counts_once_the_question_was_seen_and_looking_again_stays_on_the_page() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices_with_servers(), Some("example-coder"));
+        let at = |time: &str| format!("2026-12-22T14:05:{time}Z").parse().unwrap();
+        let page = |state: &mut State| match &mut state.page {
+            Some(Page::Models(page)) => page.clone(),
+            _ => panic!("the page of models is shown"),
+        };
+        let mut seen = page(&mut state);
+        seen.drawn_at(at("10"), true);
+        state.page = Some(Page::Models(seen));
+        let yes = press(KeyCode::Char('y'));
+        assert_eq!(state.take_key_at(yes, at("10")), None);
+        assert!(state.page.is_some());
+        state.take_key_at(yes, at("11"));
+        assert_eq!(state.page, None);
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices_with_servers(), None);
+        state.show_models(made_up_choices_with_servers(), None);
+        assert!(!page(&mut state).shows_looked());
+        state.take_key(press(KeyCode::Char('w')));
+        state.take_key(press(KeyCode::Char('r')));
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Models(None)));
+        state.show_models(made_up_choices_with_servers(), None);
+        assert!(page(&mut state).shows_looked());
     }
 
     #[test]

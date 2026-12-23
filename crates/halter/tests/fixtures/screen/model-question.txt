@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Send this session to Ollama on this Mac?
+
+      A program on port 11434 says it is Ollama. Halter didn't start it and can't check it. It
+      gets the whole conversation, with the files and the command output in it.
+
+      example-cloud:397b runs on Ollama's servers, so the conversation leaves this machine.
+      Halter asks each time you change to such a model.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      y   send it there
+
+   esc go back                                               context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

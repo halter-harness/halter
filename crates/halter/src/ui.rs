@@ -90,7 +90,7 @@ use halter_core::skills::SKILLS_FOLDER;
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 
@@ -103,6 +103,7 @@ use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{halter_home, profile_path, sessions_dir, ui_settings_path};
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, effort_words, make_change};
+use crate::model_choices::Picked;
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::policy_settings::PolicySettings;
@@ -828,7 +829,7 @@ fn more_for(
 fn another_model_for(
     shown: &Shown,
     args: &Arc<OpenArgs>,
-    to: Profile,
+    picked: Picked,
 ) -> JoinHandle<Result<Ready, Outcome>> {
     let args = Arc::clone(args);
     let session_id = shown.facts.session_id.clone();
@@ -841,7 +842,16 @@ fn another_model_for(
             when_asked: args.when_asked,
             has_cost_cap: args.session.caps.max_cost_usd.is_some(),
         };
-        let change = check_change(&to, &sessions_folder, &session_id, &opens_with)?;
+        let to = &picked.profile;
+        let change = check_change(to, &sessions_folder, &session_id, &opens_with)?;
+        if let Some(server) = picked.agreed {
+            let home = halter_home().map_err(Outcome::CannotRun)?;
+            Handle::current()
+                .block_on(ModelList::add_server(&home, server, &SystemClock))
+                .map_err(|why| {
+                    Outcome::CannotRun(format!("your yes could not be saved, since {why}"))
+                })?;
+        }
         Ok(Ready::Same(Anew::OnAnotherModel(Box::new(change))))
     })
 }
@@ -1342,6 +1352,7 @@ fn show_session(
             std::env::var(name).ok()
         }),
         notes: begins.notes,
+        runtime: Handle::current(),
         profile_file: profile_path(args.session.profile.clone()).ok(),
         policy: PolicySettings::new(&facts.workspace, facts.in_force.sandbox),
         public_hosts: begins.public_hosts,

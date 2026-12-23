@@ -28,6 +28,7 @@ mod install_facts;
 mod listed_hooks;
 mod listed_servers;
 mod listed_skills;
+mod local_models;
 mod mcp;
 mod mcp_list;
 mod mcp_pages;

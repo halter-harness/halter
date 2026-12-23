@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Send this session to Ollama on
+      this Mac?
+
+      A program on port 11434 says it
+      is Ollama. Halter didn't start
+      it and can't check it. It gets
+      y send it there
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
