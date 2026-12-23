@@ -80,9 +80,12 @@ fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use jiff::Timestamp;
 
     use super::*;
+    use crate::active_path::active_path;
     use crate::added_tool::{
         ANSWERED_WITH_NO_TEXT, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
         REFUSED_NOT_SET_UP, SAFE_TO_REPEAT,
@@ -97,6 +100,8 @@ mod tests {
         REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::called_skill::with_skill;
+    use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
+    use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE,
@@ -121,6 +126,7 @@ mod tests {
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
+    use crate::user_words::user_words;
     use crate::viewed::{
         FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, PAGE_LINE, READS_NO_PICTURES, REGION_LINE,
         TOO_MANY_IN_MESSAGE, TOO_MANY_IN_STEP, VIEW_LINE,
@@ -229,7 +235,39 @@ mod tests {
         ]);
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
+        texts.extend(texts_after_a_compaction());
         texts
+    }
+
+    /// What stands in place of turns that left the model's view, for a made-up session.
+    fn texts_after_a_compaction() -> [(&'static str, Vec<u8>); 2] {
+        let lines: Vec<Line> = include_str!("../tests/fixtures/long_run_record.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the fixture holds record lines"))
+            .collect();
+        let path = active_path(&lines);
+        let through_seq = lines.last().expect("the fixture has lines").seq;
+        let digest = digest(&ToDigest {
+            number: 1,
+            path: &path,
+            after_seq: 0,
+            through_seq,
+            changed: &BTreeMap::new(),
+            saved: &BTreeMap::from([(11, SavedResult::Whole)]),
+            notes: Some(DigestNotes {
+                text: "Next: the docs.",
+                written_at: through_seq,
+                after_outside_text: true,
+            }),
+        });
+        let words = user_words(&path, through_seq, 8, &BTreeSet::from([4]));
+        [
+            ("A digest of a made-up session", digest.into_bytes()),
+            (
+                "The user's words of a made-up session",
+                words.text.into_bytes(),
+            ),
+        ]
     }
 
     /// The lines about pictures.
