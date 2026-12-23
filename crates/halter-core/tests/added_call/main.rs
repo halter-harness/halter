@@ -43,6 +43,7 @@ use halter_core::model::{
     Usage,
 };
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
@@ -175,7 +176,7 @@ impl Scratch {
             extensions: None,
             added_tools,
             hooks: Vec::new(),
-            asks_about_hosts: true,
+            person: PersonAt::Terminal,
         }
     }
 
@@ -191,6 +192,7 @@ impl Scratch {
             os_sandbox: Some(self.sandbox()),
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
             skills: None,
+            person: PersonAt::Terminal,
             decision: None,
             added_tools,
             hooks: Vec::new(),
@@ -1217,7 +1219,7 @@ async fn with_a_container_as_the_boundary_nothing_that_is_set_up_is_offered() {
     let setup = SessionSetup {
         extensions: Some(everything),
         added_tools: vec![issue_tool(&runner)],
-        asks_about_hosts: true,
+        person: PersonAt::Terminal,
         ..outside(&scratch)
     };
 

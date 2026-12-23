@@ -38,7 +38,7 @@ mod screen_fixture;
 mod selection;
 mod session_picker;
 mod settings;
-mod settings_page;
+pub(crate) mod settings_page;
 mod short_id;
 pub(crate) mod slash_command;
 mod small_file;
@@ -63,10 +63,10 @@ use std::time::Duration;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::event::{Entry, Line};
-use halter_core::extensions::{Extensions, OfferedSkill};
+use halter_core::event::Line;
+use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
-use halter_core::manifest::Manifest;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::proxy::public_hosts::PublicHosts;
@@ -84,22 +84,18 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::NewSessionArgs;
 use crate::OpenArgs;
 use crate::closed_session::tidy_closed_session;
+use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
-use crate::grant_warning::{grant_warning, unhidden_warning};
 use crate::halter_home::{sessions_dir, ui_settings_path};
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
-use crate::reviewer_choice::reviewer_warnings;
-use crate::sandbox_choice::SandboxChoice;
-use crate::sandbox_choice::unapplied_settings_warning;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
-use crate::skill_commands::{SkillCommand, skill_commands};
+use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::driver::News;
@@ -110,7 +106,7 @@ use crate::ui::settings_page::InForce;
 use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
-use crate::when_asked_choice::{Answering, allow_warning, warn_of_allow};
+use crate::when_asked_choice::{allow_warning, warn_of_allow};
 
 /// How long to wait for each piece of the terminal's answer about its background. A terminal
 /// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
@@ -442,38 +438,29 @@ fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
 fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<Opening, Outcome> {
     let sessions_folder =
         sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
-    let ReadyToResume {
-        stopped,
-        setup,
-        model,
-        reviewer,
-        no_checkpoints,
-        extension_notices,
-    } = get_ready(
+    let ready = get_ready(
         &sessions_folder,
         AskedOfAResume {
             session_id,
             granted,
             when_asked: args.when_asked,
-            answering: Answering::AtTheTerminal,
+            person: PersonAt::Terminal,
             decision: None,
             no_checkpoints: args.session.no_checkpoints,
             caps: &args.session.caps,
         },
     )?;
+    let start_notices = ready.start_notices();
+    let offered = ready.offered_skills();
+    let ReadyToResume {
+        stopped,
+        setup,
+        model,
+        reviewer,
+        no_checkpoints: _,
+        extension_notices: _,
+    } = ready;
     let manifest = stopped.manifest();
-    let warning = unapplied_settings_warning(recorded_sandbox(manifest), &setup.policy);
-    let mut start_notices = Vec::from_iter(warning);
-    start_notices.extend(reviewer_warnings(
-        reviewer.as_ref(),
-        &manifest.profile.model.id,
-    ));
-    if let Some(sandbox) = &setup.os_sandbox {
-        start_notices.extend(grant_warning(sandbox.grants()));
-        start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
-    }
-    start_notices.extend(no_checkpoints);
-    start_notices.extend(extension_notices);
     let mut in_force = in_force(
         args,
         Path::new(&manifest.workspace),
@@ -495,8 +482,6 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
-    let skills = setup.skills.clone();
-    let offered = skills.unwrap_or_else(|| offered(manifest.extensions.as_ref()));
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
@@ -606,7 +591,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &args.session,
         workspace,
         args.when_asked,
-        Answering::AtTheTerminal,
+        PersonAt::Terminal,
     )?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let session_dir = args.session.session_dir.clone();
@@ -628,8 +613,8 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
+    let offered = offered_skills(setup.extensions.as_ref());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
-    let offered = offered(setup.extensions.as_ref());
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -649,11 +634,6 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         offered,
         granted,
     })
-}
-
-/// The skills a session offers the model, from what its line 0 says of its `extensions`.
-fn offered(extensions: Option<&Extensions>) -> Vec<OfferedSkill> {
-    extensions.map_or_else(Vec::new, |extensions| extensions.skills.clone())
 }
 
 /// Gets the earlier session `session_id` ready to take the place of the one the screen shows. It
@@ -688,48 +668,10 @@ fn earlier_in_place_of(
     })
 }
 
-/// The flag that Halter was started with to hold its sessions back and that this one would not
-/// keep to, with what the session does instead.
-fn flag_it_breaks(flags: &NewSessionArgs, manifest: &Manifest) -> Option<&'static str> {
-    if flags.read_only && !is_read_only(manifest) {
-        return Some("--read-only, and that session can change files");
-    }
-    let unboxed = recorded_sandbox(manifest) == SandboxSetting::Outside;
-    (flags.sandbox == Some(SandboxChoice::Os) && unboxed)
-        .then_some("--sandbox os, and that session runs its commands without one")
-}
-
 /// The command that opens the session on the screen from a shell, with the sessions folder when
 /// it was not the default one.
 fn open_command(session_id: &str, session_dir: Option<&Path>) -> String {
     with_session_dir(format!("halter --resume {session_id}"), session_dir)
-}
-
-/// What the first line of the session's record says it began with.
-fn first_line(sessions_folder: &Path, session_id: &str) -> Result<Manifest, Outcome> {
-    let mut lines = read_lines(sessions_folder, session_id).map_err(Outcome::from)?;
-    match lines.drain(..).next().map(|line| line.entry) {
-        Some(Entry::SessionStarted(manifest)) => Ok(*manifest),
-        _ => Err(Outcome::RecordFailed(
-            "its record doesn't begin with the start of a session".to_owned(),
-        )),
-    }
-}
-
-/// Whether the session's commands can only read the project.
-fn is_read_only(manifest: &Manifest) -> bool {
-    let boundary = manifest.boundary.as_ref();
-    boundary.is_some_and(|boundary| boundary.read_only)
-}
-
-/// The credentials of `granted` that the session began with, which are all it may have.
-fn granted_in_both(granted: &[String], manifest: &Manifest) -> Vec<String> {
-    let at_start = manifest
-        .boundary
-        .as_ref()
-        .map_or(&[][..], |boundary| &boundary.environment.granted);
-    let both = granted.iter().filter(|name| at_start.contains(name));
-    both.cloned().collect()
 }
 
 /// Gets a new session ready to take the place of the one the screen shows, in the same project
@@ -1396,73 +1338,6 @@ mod tests {
         assert_eq!(session_command(Some(Action::Quit)), Command::Close);
         assert_eq!(session_command(Some(Action::NewSession)), Command::Close);
         assert_eq!(session_command(None), Command::Close);
-    }
-
-    /// What a record's first line says of a session in the `os` sandbox, which was given the
-    /// credentials `A` and `B`.
-    fn boxed_session() -> Manifest {
-        let record = include_str!("../../halter-core/tests/fixtures/rewound_record.jsonl");
-        let first = record.lines().next().expect("the fixture has lines");
-        let line: Line = serde_json::from_str(first).expect("the fixture's lines are record lines");
-        let Entry::SessionStarted(mut manifest) = line.entry else {
-            panic!("the first line starts the session");
-        };
-        manifest.boundary = serde_json::from_value(serde_json::json!({
-            "sandbox": "os",
-            "writable": [],
-            "protected": [],
-            "hidden": [],
-            "allowed_hosts": [],
-            "loopback": false,
-            "rules": [],
-            "policy_files": [],
-            "environment": {"passed": [], "held_back": [], "granted": ["A", "B"]}
-        }))
-        .expect("the boundary is one a record can hold");
-        *manifest
-    }
-
-    #[test]
-    fn an_earlier_session_is_held_to_the_flags_that_hold_sessions_back() {
-        use clap::{Args as _, FromArgMatches as _};
-
-        let flags = |flag: &str| {
-            let command = NewSessionArgs::augment_args(clap::Command::new("halter"));
-            let given = command.get_matches_from(format!("halter {flag}").split_whitespace());
-            NewSessionArgs::from_arg_matches(&given).unwrap()
-        };
-        let boxed = boxed_session();
-        let mut read_only = boxed_session();
-        read_only.boundary.as_mut().unwrap().read_only = true;
-        let mut unboxed = boxed_session();
-        unboxed.boundary.as_mut().unwrap().sandbox = SandboxSetting::Outside;
-        for (flag, kept, broken) in [
-            ("--read-only", &read_only, &boxed),
-            ("--sandbox os", &boxed, &unboxed),
-        ] {
-            assert_eq!(flag_it_breaks(&flags(flag), kept), None);
-            let said = flag_it_breaks(&flags(flag), broken).unwrap();
-            assert!(said.starts_with(flag), "{said}");
-        }
-        for flag in ["", "--sandbox outside"] {
-            assert_eq!(flag_it_breaks(&flags(flag), &unboxed), None);
-        }
-    }
-
-    #[test]
-    fn a_session_opened_again_gets_only_the_credentials_it_began_with() {
-        let names = |names: &[&str]| {
-            names
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect::<Vec<_>>()
-        };
-        let mut manifest = boxed_session();
-        let granted = granted_in_both(&names(&["B", "C"]), &manifest);
-        assert_eq!(granted, names(&["B"]));
-
-        manifest.boundary = None;
-        assert_eq!(granted_in_both(&names(&["A"]), &manifest), names(&[]));
     }
 
     #[test]

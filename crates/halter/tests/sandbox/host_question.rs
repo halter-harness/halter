@@ -20,6 +20,7 @@ use halter_core::model::{
     Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason, Usage,
 };
 use halter_core::network_use::HostRefusal;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::proxy::public_hosts::PublicHosts;
@@ -135,7 +136,7 @@ impl Scratch {
             extensions: None,
             added_tools: Vec::new(),
             hooks: Vec::new(),
-            asks_about_hosts: true,
+            person: PersonAt::Terminal,
         }
     }
 }
@@ -624,7 +625,7 @@ async fn an_open_session_with_nobody_to_ask_about_a_host_keeps_it_refused_and_go
         let scratch = Scratch::new();
         let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
         let mut setup = scratch.setup(Policy::default());
-        setup.asks_about_hosts = false;
+        setup.person = PersonAt::Nowhere;
         let mut session = open(setup, model, None).expect("the session opens");
         send(&session, Command::Message("fetch the page".to_owned())).await;
 
@@ -713,6 +714,7 @@ pub(crate) fn resume_setup(
         gate_environment: GateEnvironment::default(),
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         skills: None,
+        person: PersonAt::Terminal,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),

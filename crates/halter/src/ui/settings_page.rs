@@ -1401,7 +1401,8 @@ fn days(count: u32) -> String {
     }
 }
 
-fn capitalized(words: &str) -> String {
+/// `words` with a capital first letter.
+pub(crate) fn capitalized(words: &str) -> String {
     let mut letters = words.chars();
     letters.next().map_or(String::new(), |first| {
         first.to_uppercase().chain(letters).collect()

@@ -29,7 +29,7 @@ use ratatui::crossterm::terminal::{
 use tokio::sync::mpsc::Sender;
 
 use crate::listed_servers::listed_servers;
-use crate::policy_settings::PolicySettings;
+use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
@@ -251,7 +251,7 @@ fn do_screen_action(
             },
         },
         ScreenAction::KeepAnswer(choice) => {
-            state.notice(kept(handover.policy.as_ref(), &choice, clock));
+            state.notice(keep_answer(handover.policy.as_ref(), &choice, clock));
         }
         ScreenAction::Settings(ask) => match &handover.policy {
             Some(policy) => {
@@ -497,25 +497,6 @@ fn do_with_settings(
     };
     state.show_settings(file, in_force, said);
     Ok(changed)
-}
-
-/// Writes `choice`, which the user made in answer to a question, into their policy file, and says
-/// what came of it.
-fn kept(settings: Option<&PolicySettings>, choice: &PolicyChange, clock: &impl Clock) -> String {
-    let written = match settings {
-        None => Err("neither HALTER_HOME nor HOME is set".to_owned()),
-        Some(settings) => settings
-            .read()
-            .map_err(|error| error.to_string())
-            .and_then(|shown| settings.change(&shown, choice, clock)),
-    };
-    match written {
-        // A file that has it already, such as from another Halter, is as good.
-        Ok(ChangeOutcome::Written(_) | ChangeOutcome::NotWritten(_)) => {
-            "Your answer is saved to policy.toml, so new sessions don't ask.".to_owned()
-        }
-        Err(why) => format!("Your answer holds in this session only. It was not saved: {why}."),
-    }
 }
 
 /// Switches in the open session what `change` switches in the policy file, and returns what tells
