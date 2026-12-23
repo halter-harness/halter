@@ -150,6 +150,7 @@ mod tests {
             output: output.to_owned(),
             is_error: false,
             cleared,
+            cleared_line: None,
         }
     }
 

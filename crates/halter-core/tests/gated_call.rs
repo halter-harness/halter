@@ -120,6 +120,8 @@ fn setup(
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        extensions: None,
+        added_tools: Vec::new(),
     }
 }
 
@@ -622,6 +624,7 @@ fn resume_setup(
         os_sandbox: None,
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision,
+        added_tools: Vec::new(),
     }
 }
 

@@ -528,6 +528,7 @@ mod tests {
         CutOffCall(&'static str, &'static str),
         CallWithNoSnapshotAfter(&'static str),
         CallWithNoSnapshot,
+        CallThatCannotWrite,
         CallThatNeverEnded(&'static str),
         Rewind(u64, &'static str, &'static str),
         CutOffRewind(u64, &'static str, &'static str),
@@ -572,6 +573,11 @@ mod tests {
             Did::CutOffCall(before, after) => [started(Some(before)), finished(Some(after), true)],
             Did::CallWithNoSnapshotAfter(before) => [started(Some(before)), finished(None, false)],
             Did::CallWithNoSnapshot => [started(None), finished(None, false)],
+            Did::CallThatCannotWrite => {
+                let mut started = started(None);
+                started["cannot_write_workspace"] = json!(true);
+                [started, finished(None, false)]
+            }
             Did::CallThatNeverEnded(before) => [started(Some(before)), prompt.clone()],
             Did::Rewind(target, before, after) => {
                 rewind(target, both, Some(before), Some(after), false)
@@ -880,6 +886,20 @@ mod tests {
         let plan = Story::new(disk, did).plan("b");
         assert_eq!(restored(&plan), [put_back("x", "2", "1")]);
         assert_eq!(plan.calls_without_checkpoint, 0);
+    }
+
+    #[test]
+    fn a_call_that_cannot_write_is_not_counted_and_holds_no_file_back() {
+        let disk: &[(&str, Files)] = &[("a", &[("x", "1")]), ("b", &[("x", "2")])];
+        let did = vec![Did::Call("a", "b"), Did::CallThatCannotWrite];
+        let plan = Story::new(disk, did).plan("b");
+        assert_eq!(restored(&plan), [put_back("x", "2", "1")]);
+        assert_eq!(plan.calls_without_checkpoint, 0);
+
+        let history = DiskHistory::since(&record(&[Did::CallThatCannotWrite]), 0, "a");
+        assert_eq!(history.without_both, []);
+        let running = &record(&[Did::CallThatCannotWrite])[..2];
+        assert_eq!(DiskHistory::since(running, 0, "a").unfinished, None);
     }
 
     #[test]

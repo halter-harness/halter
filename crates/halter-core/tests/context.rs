@@ -3,7 +3,7 @@
 use halter_core::context::{ContextError, build_request, request_sha256};
 use halter_core::event::{Entry, Line, ToolStatus};
 use halter_core::model::{
-    Block, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
+    Block, CLEARED_LINE, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::RewindKind;
@@ -95,6 +95,7 @@ fn result(call_id: &str, output: &str, is_error: bool) -> ToolResult {
         output: output.to_owned(),
         is_error,
         cleared: false,
+        cleared_line: None,
     }
 }
 
@@ -461,6 +462,7 @@ fn started(call_id: &str) -> Entry {
         after_sha256: None,
         workspace_before: None,
         server: None,
+        cannot_write_workspace: false,
     }
 }
 
@@ -752,7 +754,7 @@ fn a_cleared_result_changes_the_request_and_its_hash() {
         panic!("the third message holds call_1's result");
     };
     assert!(results[0].cleared);
-    assert_eq!(results[0].shown(), halter_core::model::CLEARED_LINE);
+    assert_eq!(results[0].shown(), CLEARED_LINE);
     assert!(results[0].output.starts_with("exit code"));
 }
 
@@ -923,4 +925,59 @@ fn a_message_the_last_turn_never_answered_comes_before_a_rewinds_message() {
         messages_after_prompt(&lines),
         [user("use pytest"), user("The files went back.")]
     );
+}
+
+/// What the model is shown for each cleared result of the made-up session with added tools.
+fn shown_once_cleared(lines: &[Line]) -> Vec<String> {
+    let request = build_request(lines).expect("the made-up record builds");
+    let results = request.messages.iter().filter_map(|message| match message {
+        Message::ToolResults { results } => Some(results),
+        Message::User { .. } | Message::Assistant { .. } => None,
+    });
+    results
+        .flatten()
+        .filter(|result| result.cleared)
+        .map(|result| result.shown().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_cleared_answer_of_an_added_tool_names_its_file_and_not_a_second_call() {
+    let mut lines: Vec<Line> = include_str!("fixtures/extension_record.jsonl")
+        .lines()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .collect();
+    // The first answer could not be saved.
+    let Entry::ToolCallFinished { output_file, .. } = &mut lines[5].entry else {
+        panic!("line 5 is {:?}", lines[5].entry);
+    };
+    *output_file = None;
+    let through = lines.last().unwrap().seq;
+    push(&mut lines, cleared(through));
+
+    assert_eq!(
+        shown_once_cleared(&lines)[..3],
+        [
+            "[Old tool output cleared to save context.]",
+            "[Old tool output cleared to save context. What was saved of it is in \
+             $HALTER_OUTPUTS/8.txt]",
+            CLEARED_LINE,
+        ]
+    );
+}
+
+#[test]
+fn a_cleared_result_for_a_tool_there_never_was_reads_as_a_commands_does() {
+    let mut lines = first_prompt();
+    let unknown = Block::ToolCall {
+        id: "call_1".to_owned(),
+        name: "bash".to_owned(),
+        input: json!({}),
+    };
+    push(&mut lines, reply(StopReason::ToolUse, vec![unknown]));
+    push(&mut lines, finished("call_1", ToolStatus::Rejected, "no"));
+    let through = lines.last().unwrap().seq;
+    push(&mut lines, cleared(through));
+
+    assert_eq!(shown_once_cleared(&lines), [CLEARED_LINE]);
 }

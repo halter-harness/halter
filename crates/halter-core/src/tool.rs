@@ -24,6 +24,9 @@ pub struct ToolSpec {
     pub input_schema: serde_json::Value,
 }
 
+/// The names of the tools every session has.
+pub(crate) const BUILT_IN_TOOLS: [&str; 2] = ["shell", "edit"];
+
 /// The start of the shell tool's description, the same in every setting.
 const SHELL_START: &str = "Run a command with bash in the project's root folder and return its \
     exit code and output. Each call is a new shell: `cd` and exported variables do not carry \

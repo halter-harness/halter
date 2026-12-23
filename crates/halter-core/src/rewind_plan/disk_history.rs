@@ -14,7 +14,7 @@ pub(super) struct DiskHistory {
     /// The first snapshot after the target and the one of now. They are the same one when the
     /// session has taken none in between.
     pub(super) overall: SnapshotPair,
-    /// How many calls ran without a snapshot on both sides. What they changed counts as
+    /// How many calls that could write ran without a snapshot on both sides. What they changed counts as
     /// someone else's.
     pub(super) calls_without_checkpoint: u32,
     /// When each of those calls ran, and each rewind of files with no snapshot after it.
@@ -144,6 +144,11 @@ struct Reader {
 impl Reader {
     fn read(&mut self, line: &Line, line_before: Timestamp) {
         match &line.entry {
+            // Nothing changed on the disk, so the call is no part of its history.
+            Entry::ToolCallStarted {
+                cannot_write_workspace: true,
+                ..
+            } => {}
             Entry::ToolCallStarted {
                 workspace_before, ..
             }
@@ -170,7 +175,7 @@ impl Reader {
                 closed_late,
                 ..
             } => {
-                // A call that never started has no snapshot and changed nothing.
+                // A call that never started, or can't write, has no snapshot and changed nothing.
                 if let Some(begun) = self.unfinished.take() {
                     self.end(&begun, workspace_after.as_deref(), *closed_late, line.ts);
                 }

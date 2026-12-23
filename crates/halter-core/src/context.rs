@@ -7,9 +7,13 @@
 use crate::active_path::active_path;
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
-use crate::model::{Block, Message, ModelRequest, StopReason, ToolResult};
+use crate::model::{
+    Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, Message, ModelRequest, StopReason,
+    ToolResult,
+};
 use crate::project_instructions::ProjectInstructions;
 use crate::sha256::sha256_hex;
+use crate::tool::{BUILT_IN_TOOLS, ToolSpec};
 
 /// Why a record cannot be turned into a request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -67,7 +71,8 @@ pub enum ContextError {
 /// - A result is marked as an error unless its status is `completed`.
 /// - A result whose line is at or before the `through_seq` of a `context_cleared` line on the
 ///   path is marked as cleared, so the adapter has it cleared: by showing the cleared line in
-///   place of its output, or by asking the provider's server to clear it. A clear changes the
+///   place of its output, or by asking the provider's server to clear it. The line for a tool
+///   beyond the shell and the edit tool names the saved output. A clear changes the
 ///   request once, at its first cleared result, and each later request only adds to the end
 ///   again.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
@@ -87,6 +92,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
             .as_ref()
             .and_then(ProjectInstructions::block),
         cleared_through: cleared_through(rest),
+        offered: &manifest.tools,
         ..Messages::default()
     };
     for line in rest {
@@ -131,7 +137,7 @@ fn cleared_through(path: &[&Line]) -> Option<u64> {
 
 /// The messages built so far, with the calls of the last reply still waiting for results.
 #[derive(Default)]
-struct Messages {
+struct Messages<'a> {
     done: Vec<Message>,
     open: Vec<OpenCall>,
     /// Whether a turn has started whose reply and results are not all in yet. A message the
@@ -143,14 +149,18 @@ struct Messages {
     instructions: Option<String>,
     /// The newest result line whose output is cleared.
     cleared_through: Option<u64>,
+    /// The tools line 0 offers.
+    offered: &'a [ToolSpec],
 }
 
 struct OpenCall {
     id: String,
+    /// Whether it calls a tool beyond the shell and the edit tool.
+    to_added_tool: bool,
     result: Option<ToolResult>,
 }
 
-impl Messages {
+impl Messages<'_> {
     fn add(&mut self, line: &Line) -> Result<(), ContextError> {
         match &line.entry {
             Entry::PromptStarted { text, .. } => {
@@ -190,8 +200,12 @@ impl Messages {
                 if is_complete(*stop) && !blocks.is_empty() {
                     self.open = blocks
                         .iter()
-                        .filter_map(call_id)
-                        .map(OpenCall::new)
+                        .filter_map(id_and_name)
+                        .map(|(id, name)| OpenCall {
+                            id: id.to_owned(),
+                            to_added_tool: is_added_tool(name, self.offered),
+                            result: None,
+                        })
                         .collect();
                     self.done.push(Message::Assistant {
                         blocks: blocks.clone(),
@@ -206,8 +220,9 @@ impl Messages {
                 call_id,
                 status,
                 output,
+                output_file,
                 ..
-            } => self.answer(line.seq, call_id, *status, output)?,
+            } => self.answer(line.seq, call_id, *status, output, output_file.as_deref())?,
             Entry::SessionStarted(_)
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
@@ -231,6 +246,7 @@ impl Messages {
         call_id: &str,
         status: ToolStatus,
         output: &str,
+        output_file: Option<&str>,
     ) -> Result<(), ContextError> {
         let stray = || ContextError::StrayResult {
             seq,
@@ -241,11 +257,13 @@ impl Messages {
             .iter_mut()
             .find(|call| call.id == call_id && call.result.is_none())
             .ok_or_else(stray)?;
+        let cleared = self.cleared_through.is_some_and(|through| seq <= through);
         call.result = Some(ToolResult {
             call_id: call_id.to_owned(),
             output: output.to_owned(),
             is_error: status != ToolStatus::Completed,
-            cleared: self.cleared_through.is_some_and(|through| seq <= through),
+            cleared,
+            cleared_line: (cleared && call.to_added_tool).then(|| cleared_line(output_file)),
         });
         if self.open.iter().all(|call| call.result.is_some()) {
             self.close_reply()?;
@@ -294,10 +312,20 @@ impl Messages {
     }
 }
 
-impl OpenCall {
-    fn new(id: String) -> OpenCall {
-        OpenCall { id, result: None }
-    }
+/// Whether `name` is a tool of `offered` other than the shell and the edit tool. A name that is
+/// not offered is a mistake of the model's, which no tool answered.
+fn is_added_tool(name: &str, offered: &[ToolSpec]) -> bool {
+    !BUILT_IN_TOOLS.contains(&name) && offered.iter().any(|spec| spec.name == name)
+}
+
+/// The line in place of a cleared result of a tool beyond the two, whose output is in
+/// `output_file` of the session's folder, if it was saved.
+fn cleared_line(output_file: Option<&str>) -> String {
+    let name = output_file.and_then(|path| path.rsplit('/').next());
+    name.map_or_else(
+        || CLEARED_NOT_SAVED_LINE.to_owned(),
+        |name| CLEARED_SAVED_LINE.replace("{file}", name),
+    )
 }
 
 /// Whether a reply was finished, so its tool calls run and it is sent back on later turns.
@@ -308,11 +336,13 @@ fn is_complete(stop: StopReason) -> bool {
     }
 }
 
-/// The id of a block that asks for a tool, including one whose input is not valid JSON, since
-/// that call also needs a result.
-fn call_id(block: &Block) -> Option<String> {
+/// The id of a block that asks for a tool and the tool's name, including one whose input is not
+/// valid JSON, since that call also needs a result.
+fn id_and_name(block: &Block) -> Option<(&str, &str)> {
     match block {
-        Block::ToolCall { id, .. } | Block::MalformedToolCall { id, .. } => Some(id.clone()),
+        Block::ToolCall { id, name, .. } | Block::MalformedToolCall { id, name, .. } => {
+            Some((id, name))
+        }
         Block::Text { .. } => None,
     }
 }

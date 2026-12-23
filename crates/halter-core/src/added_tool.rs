@@ -1,0 +1,122 @@
+//! A tool a session has beyond the shell and the edit tool, such as one of an MCP server.
+
+use std::fmt::Debug;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::event::CalledServer;
+use crate::network_use::NetworkUse;
+use crate::tool::ToolSpec;
+use crate::tool_word::ToolWord;
+
+/// The result of a call to a tool that needs the user's yes, which nothing asks for.
+pub(crate) const REFUSED_NEEDS_A_YES: &str = "Halter refused this call: the user has not marked \
+    this tool as one that runs without a question, and Halter can't ask about it. Nothing was \
+    done. Go on without it, or say what you need.";
+
+/// The result of a call to a tool the session started with and this process does not have.
+pub(crate) const REFUSED_NOT_SET_UP: &str = "Halter refused this call: this tool was there when \
+    the session started and is not set up now. Nothing was done. Go on without it, or say what \
+    you need.";
+
+/// The result of a call whose tool answered with nothing to read.
+pub(crate) const ANSWERED_WITH_NO_TEXT: &str = "The tool answered with no text.";
+
+/// The end of the result of a call that was sent and got no answer.
+pub(crate) const MAY_HAVE_BEEN_DONE: &str = "The call was sent, so what it asks for may have been \
+    done. Check before you make the same call again.";
+
+/// The result of a call that was running when Halter stopped.
+pub(crate) const CUT_OFF_BY_A_STOP: &str = "Halter stopped while this call ran.";
+
+/// One tool beyond the shell and the edit tool, as a session is given it.
+#[derive(Debug, Clone)]
+pub struct AddedTool {
+    /// What the model is told about it. Its name differs from every other tool's, and the
+    /// provider accepts it.
+    pub spec: ToolSpec,
+    /// The MCP server it belongs to and its name there, or none for a tool of Halter's own.
+    pub server: Option<CalledServer>,
+    /// Whether a call runs without a question.
+    pub word: ToolWord,
+    /// Whether a call may change the workspace, so a snapshot is taken before and after it.
+    pub writes_workspace: bool,
+    /// How long one call may take. The prompt's time can cut it shorter.
+    pub limit: Duration,
+    /// What carries its calls out.
+    pub runner: Arc<dyn RunTool>,
+}
+
+/// Resolves when the call is to stop, and never when it is not.
+pub type StopCall<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// A call under way.
+pub type RunningCall<'a> = Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>>;
+
+/// Carries out the calls of one tool or of several.
+///
+/// The session relies on this:
+/// - It gets an answer for every call, and soon after `limit` has passed or `stop` has resolved.
+/// - A call that may have reached the other side is never answered as `NotSent`. It is not made
+///   a second time.
+/// - Dropping the future ends the call as a kill of Halter would.
+pub trait RunTool: Debug + Send + Sync {
+    /// Makes one call to the tool the model knows as `name`. `input` is a JSON object, and
+    /// nothing has checked it against the tool's schema.
+    fn run<'a>(
+        &'a self,
+        name: &'a str,
+        input: &'a Value,
+        limit: Duration,
+        stop: StopCall<'a>,
+    ) -> RunningCall<'a>;
+}
+
+/// What came of one call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolAnswer {
+    /// How it ended.
+    pub ending: CallEnding,
+    /// Whether the text of the ending was written outside: by a web page or an MCP server.
+    pub outside_text: bool,
+    /// Every address a web search returned, in its order.
+    pub addresses: Vec<String>,
+    /// The hosts reached and refused through a proxy, or none when there was no proxy or it was
+    /// asked for no host.
+    pub network: Option<NetworkUse>,
+}
+
+/// How one call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallEnding {
+    /// The tool answered.
+    Answered {
+        /// What the model reads. The session shortens a long one and saves it whole.
+        text: String,
+        /// Whether the tool said it failed.
+        is_error: bool,
+    },
+    /// The call never left Halter, so nothing was done.
+    NotSent {
+        /// Why, as a sentence for the model.
+        why: String,
+    },
+    /// The call was sent and no answer came that could be read, so nobody knows what was done.
+    NoAnswer {
+        /// Why, as a sentence for the model.
+        why: String,
+    },
+}
+
+/// The tools named in `offered`, as a list in a sentence.
+pub(crate) fn listed_names(offered: &[ToolSpec]) -> String {
+    let names: Vec<&str> = offered.iter().map(|spec| spec.name.as_str()).collect();
+    match names.as_slice() {
+        [] => "none".to_owned(),
+        [only] => (*only).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}

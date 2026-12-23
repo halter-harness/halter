@@ -213,6 +213,7 @@ mod tests {
             output: format!("output of {id}"),
             is_error: false,
             cleared,
+            cleared_line: None,
         };
         let asked = request(vec![
             user_text("go"),
@@ -365,12 +366,14 @@ mod tests {
                     output: "exit code 0".to_owned(),
                     is_error: false,
                     cleared: false,
+                    cleared_line: None,
                 },
                 ToolResult {
                     call_id: "call_2".to_owned(),
                     output: "not run".to_owned(),
                     is_error: true,
                     cleared: false,
+                    cleared_line: None,
                 },
             ],
         };

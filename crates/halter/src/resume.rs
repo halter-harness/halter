@@ -164,6 +164,7 @@ pub(crate) fn get_ready(
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
         decision: None,
+        added_tools: Vec::new(),
     };
     Ok(ReadyToResume {
         stopped,

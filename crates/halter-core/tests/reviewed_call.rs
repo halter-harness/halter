@@ -160,6 +160,8 @@ fn setup(
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        extensions: None,
+        added_tools: Vec::new(),
     }
 }
 
@@ -791,6 +793,7 @@ fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock>
         os_sandbox: None,
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision: None,
+        added_tools: Vec::new(),
     }
 }
 

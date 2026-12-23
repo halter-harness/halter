@@ -184,6 +184,8 @@ impl Scratch {
             gate_environment: GateEnvironment::default(),
             os_sandbox: None,
             credential_files: CredentialFiles::default(),
+            extensions: None,
+            added_tools: Vec::new(),
         }
     }
 }
@@ -1059,6 +1061,7 @@ async fn stopped(
         os_sandbox: None,
         checkpoints: scratch.store(&CheckpointSettings::default()).await,
         decision,
+        added_tools: Vec::new(),
     };
     (stopped, setup)
 }

@@ -120,6 +120,7 @@ async fn converse<M: ModelClient>(model: &M) -> Result<(), ModelFailure> {
                 output: LISTING.to_owned(),
                 is_error: false,
                 cleared: false,
+                cleared_line: None,
             }),
             Block::Text { .. } => None,
         })

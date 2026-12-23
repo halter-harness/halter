@@ -171,6 +171,7 @@ async fn the_reply_goes_back_unchanged_with_the_tool_results() {
                 output: "exit code 0".to_owned(),
                 is_error: false,
                 cleared: false,
+                cleared_line: None,
             }],
         },
     ]);
@@ -383,6 +384,7 @@ fn after_one_clear() -> ModelRequest {
         output: format!("output of {id}"),
         is_error: false,
         cleared,
+        cleared_line: None,
     };
     let reply = |id: &str| Message::Assistant {
         blocks: vec![call(id)],

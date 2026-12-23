@@ -22,6 +22,9 @@ const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
 /// is filled in with their names, joined by ", ".
 pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
 
+/// The paragraph the prompt gains when the session has tools beyond the two the base text names.
+const ADDED_TOOLS_TEXT: &str = include_str!("prompt/added-tools.md");
+
 /// The paragraph in place of the sandbox paragraph when nothing in the workspace can be
 /// changed. It says so first and leaves out the project's folder from where commands write.
 pub(crate) const SANDBOX_READ_ONLY_TEXT: &str = include_str!("prompt/sandbox-read-only.md");
@@ -55,8 +58,8 @@ pub(crate) fn system_prompt(sandbox: SandboxSetting, facts: &PromptFacts) -> Pro
 }
 
 /// The prompt in the `os` setting: the sandbox paragraph for a writable or a read-only
-/// workspace, the line for the platform it runs on and the line that names the grants, when
-/// there are any.
+/// workspace, the line for the platform it runs on, the line that names the grants when there
+/// are any, and the paragraph about added tools when there are any.
 fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
     let paragraph = match facts.workspace_access {
         WorkspaceAccess::Writable => SANDBOX_TEXT,
@@ -67,7 +70,12 @@ fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
     } else {
         GRANTS_TEXT.replace("{names}", &facts.granted.join(", "))
     };
-    format!("{TEXT}{paragraph}{platform_line}{grants_line}")
+    let added_tools = if facts.has_added_tools {
+        ADDED_TOOLS_TEXT
+    } else {
+        ""
+    };
+    format!("{TEXT}{paragraph}{platform_line}{grants_line}{added_tools}")
 }
 
 #[cfg(test)]
@@ -75,6 +83,10 @@ mod tests {
     use jiff::Timestamp;
 
     use super::*;
+    use crate::added_tool::{
+        ANSWERED_WITH_NO_TEXT, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, REFUSED_NEEDS_A_YES,
+        REFUSED_NOT_SET_UP,
+    };
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
@@ -83,7 +95,7 @@ mod tests {
         REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::finish_check::FINISH_CHECK_TEXT;
-    use crate::model::CLEARED_LINE;
+    use crate::model::{CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE};
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
@@ -193,7 +205,34 @@ mod tests {
                 ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
             ),
         ]);
+        texts.extend(added_tool_texts());
         texts
+    }
+
+    /// The texts about calls to tools beyond the shell and the edit tool.
+    fn added_tool_texts() -> Vec<(&'static str, Vec<u8>)> {
+        let texts = [
+            (
+                "Line for a cleared answer that was saved",
+                CLEARED_SAVED_LINE,
+            ),
+            (
+                "Line for a cleared answer that was not saved",
+                CLEARED_NOT_SAVED_LINE,
+            ),
+            ("Refusal of a tool that needs a yes", REFUSED_NEEDS_A_YES),
+            (
+                "Refusal of a tool that is no longer set up",
+                REFUSED_NOT_SET_UP,
+            ),
+            ("Line for a call that got no answer", MAY_HAVE_BEEN_DONE),
+            ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),
+            ("Line for an answer with no text", ANSWERED_WITH_NO_TEXT),
+            ("Paragraph about added tools", ADDED_TOOLS_TEXT),
+        ];
+        texts
+            .map(|(name, text)| (name, text.as_bytes().to_vec()))
+            .into()
     }
 
     /// The messages after a rewind, by their names in the changelog.
@@ -362,6 +401,7 @@ mod tests {
         );
         let read_only = PromptFacts {
             workspace_access: WorkspaceAccess::ReadOnly,
+            has_added_tools: true,
             ..PromptFacts::default()
         };
         let longest = sandbox_prompt(SANDBOX_MACOS_TEXT, &read_only);
@@ -433,6 +473,18 @@ mod tests {
         assert_eq!(prompt.sha256, sha256_hex(prompt.text.as_bytes()));
         let outside = system_prompt(SandboxSetting::Outside, &facts);
         assert!(!outside.text.contains("CI_TOKEN"));
+    }
+
+    #[test]
+    fn the_prompt_says_there_are_more_tools_only_when_there_are() {
+        let facts = PromptFacts {
+            has_added_tools: true,
+            ..PromptFacts::default()
+        };
+        let without = system_prompt(SandboxSetting::Os, &PromptFacts::default());
+        let with = system_prompt(SandboxSetting::Os, &facts);
+        assert_eq!(with.text, format!("{}{ADDED_TOOLS_TEXT}", without.text));
+        assert_eq!(with.sha256, sha256_hex(with.text.as_bytes()));
     }
 
     #[test]
