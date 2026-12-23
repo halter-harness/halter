@@ -58,20 +58,22 @@ use std::thread;
 use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::event::Line;
+use halter_core::event::{Entry, Line};
+use halter_core::manifest::Manifest;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
-use halter_core::record::in_use;
+use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::{Command, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
-use halter_core::session_list::{SessionList, sessions_of};
+use halter_core::session_list::{SessionList, last_prompt, sessions_of};
 use halter_core::when_asked::WhenAsked;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::NewSessionArgs;
 use crate::OpenArgs;
 use crate::closed_session::tidy_closed_session;
 use crate::exit::{CANCELLED, Outcome};
@@ -83,6 +85,7 @@ use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
+use crate::sandbox_choice::SandboxChoice;
 use crate::sandbox_choice::unapplied_settings_warnings;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
@@ -90,7 +93,7 @@ use crate::ui::clipboard::Clipboard;
 use crate::ui::driver::News;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
-use crate::ui::session_picker::Picker;
+use crate::ui::session_picker::{LeavesTo, Picker};
 use crate::ui::settings_page::InForce;
 use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
@@ -129,21 +132,19 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         .enable_all()
         .build()
         .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
-    match args.resume.take() {
-        None => {
-            let opening = ready_new(&args, &args.workspace)?;
-            let in_force = &opening.shown.facts.in_force;
-            warn_of_allow(in_force.when_asked, in_force.sandbox);
-            show(opening, None, args, runtime)
-        }
-        Some(Some(session_id)) => show(ready_again(&args, &session_id)?, None, args, runtime),
+    let resume = args.resume.take();
+    let again = |session_id: &str| ready_again(&args, session_id, &args.session.grant);
+    let (opening, taken) = match resume {
+        None => (ready_new(&args, &args.workspace)?, None),
+        Some(Some(session_id)) => (again(&session_id)?, None),
         Some(None) => match pick_session(&args, &runtime)? {
-            (Some(session_id), taken) => {
-                show(ready_again(&args, &session_id)?, Some(taken), args, runtime)
-            }
-            (None, _) => Ok(Outcome::Shown("no session opened".to_owned())),
+            (Some(session_id), taken) => (again(&session_id)?, Some(taken)),
+            (None, _) => return Ok(Outcome::Shown("no session opened".to_owned())),
         },
-    }
+    };
+    let in_force = &opening.shown.facts.in_force;
+    warn_of_allow(in_force.when_asked, in_force.sandbox);
+    show(opening, taken, args, runtime)
 }
 
 /// A session ready to start, with what the screen says about it.
@@ -323,7 +324,7 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
     if list.sessions.is_empty() {
         return Err(Outcome::CannotRun(no_sessions(&folder, &list)));
     }
-    let mut list = Picker::new(list, folder);
+    let mut list = Picker::new(list, folder, LeavesTo::TheShell);
     let (settings, _) = match ui_settings_path() {
         Ok(path) => settings::read(&path),
         Err(_) => (settings::Settings::default(), None),
@@ -403,8 +404,9 @@ fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
         .map_err(|error| Outcome::CannotRun(format!("cannot set up the terminal: {error}")))
 }
 
-/// Gets the earlier session `session_id` ready to open again, with its record so far.
-fn ready_again(args: &OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
+/// Gets the earlier session `session_id` ready to open again, with its record so far. Its
+/// commands may use the credentials named in `granted`, each of which it began with.
+fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<Opening, Outcome> {
     let sessions_folder =
         sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
     let ReadyToResume {
@@ -417,7 +419,7 @@ fn ready_again(args: &OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
     } = get_ready(
         &sessions_folder,
         session_id,
-        &args.session.grant,
+        granted,
         args.when_asked,
         Answering::AtTheTerminal,
         args.session.no_checkpoints,
@@ -452,10 +454,7 @@ fn ready_again(args: &OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
     let earlier = stopped.lines().to_vec();
-    let read_only = manifest
-        .boundary
-        .as_ref()
-        .is_some_and(|boundary| boundary.read_only);
+    let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
         shown: Shown {
@@ -568,27 +567,116 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     })
 }
 
+/// Gets the earlier session `session_id` ready to take the place of the one the screen shows. It
+/// keeps its own model, sandbox and project. It runs off the async thread, since it can take
+/// seconds.
+fn earlier_in_place_of(
+    shown: &Shown,
+    args: &Arc<OpenArgs>,
+    session_id: String,
+) -> JoinHandle<Result<Opening, Outcome>> {
+    let args = Arc::clone(args);
+    let limits = shown.limits();
+    tokio::task::spawn_blocking(move || {
+        let sessions_folder =
+            sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
+        let manifest = first_line(&sessions_folder, &session_id)?;
+        if let Some(broken) = flag_it_breaks(&args.session, &manifest) {
+            let command = open_command(&session_id, args.session.session_dir.as_deref());
+            return Err(Outcome::CannotRun(format!(
+                "Halter was started with {broken}. To open it all the same, quit and run  \
+                 {command}"
+            )));
+        }
+        let granted = granted_in_both(&args.session.grant, &manifest);
+        let mut opening = ready_again(&args, &session_id, &granted)?;
+        let mut notices: Vec<_> = freer_than(limits, &opening.shown)
+            .map(str::to_owned)
+            .collect();
+        notices.append(&mut opening.begins.start_notices);
+        opening.begins.start_notices = notices;
+        Ok(opening)
+    })
+}
+
+/// The flag that Halter was started with to hold its sessions back and that this one would not
+/// keep to, with what the session does instead.
+fn flag_it_breaks(flags: &NewSessionArgs, manifest: &Manifest) -> Option<&'static str> {
+    if flags.read_only && !is_read_only(manifest) {
+        return Some("--read-only, and that session can change files");
+    }
+    let unboxed = recorded_sandbox(manifest) == SandboxSetting::Outside;
+    (flags.sandbox == Some(SandboxChoice::Os) && unboxed)
+        .then_some("--sandbox os, and that session runs its commands without one")
+}
+
+/// The command that opens the session on the screen from a shell, with the sessions folder when
+/// it was not the default one.
+fn open_command(session_id: &str, session_dir: Option<&Path>) -> String {
+    with_session_dir(format!("halter --resume {session_id}"), session_dir)
+}
+
+/// What the first line of the session's record says it began with.
+fn first_line(sessions_folder: &Path, session_id: &str) -> Result<Manifest, Outcome> {
+    let mut lines = read_lines(sessions_folder, session_id).map_err(Outcome::from)?;
+    match lines.drain(..).next().map(|line| line.entry) {
+        Some(Entry::SessionStarted(manifest)) => Ok(*manifest),
+        _ => Err(Outcome::RecordFailed(
+            "its record doesn't begin with the start of a session".to_owned(),
+        )),
+    }
+}
+
+/// Whether the session's commands can only read the project.
+fn is_read_only(manifest: &Manifest) -> bool {
+    let boundary = manifest.boundary.as_ref();
+    boundary.is_some_and(|boundary| boundary.read_only)
+}
+
+/// The credentials of `granted` that the session began with, which are all it may have.
+fn granted_in_both(granted: &[String], manifest: &Manifest) -> Vec<String> {
+    let at_start = manifest
+        .boundary
+        .as_ref()
+        .map_or(&[][..], |boundary| &boundary.environment.granted);
+    let both = granted.iter().filter(|name| at_start.contains(name));
+    both.cloned().collect()
+}
+
 /// Gets a new session ready to take the place of the one the screen shows, in the same project
 /// and with the flags Halter was started with. The user's files are read again. It runs off the
 /// async thread, since it can take seconds.
-fn ready_in_place_of(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Opening, Outcome>> {
+fn new_in_place_of(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Opening, Outcome>> {
     let args = Arc::clone(args);
     let workspace = shown.facts.workspace.clone();
     let limits = shown.limits();
-    let before = new_session_after(&shown.facts.session_id, shown.session_dir.as_deref());
+    let before = shown.facts.session_id.clone();
     tokio::task::spawn_blocking(move || {
         let mut opening = ready_new(&args, &workspace)?;
-        let mut said = vec![before];
+        let session_dir = args.session.session_dir.as_deref();
+        let mut said = vec![new_session_after(&before, session_dir)];
         said.extend(freer_than(limits, &opening.shown).map(str::to_owned));
         opening.begins.in_place_of = said;
         Ok(opening)
     })
 }
 
-/// What a session that took the place of the one with this id says first.
+/// What a session that took the place of the one with this id says first. `/resume` lists only
+/// sessions whose conversation has a prompt, so any other is named with its command.
 fn new_session_after(session_id: &str, session_dir: Option<&Path>) -> String {
-    let command = with_session_dir(format!("halter --resume {session_id}"), session_dir);
-    format!("This is a new session. The one before it is saved, and this opens it again: {command}")
+    let is_listed = sessions_dir(session_dir.map(Path::to_owned)).is_ok_and(|sessions| {
+        read_lines(&sessions, session_id).is_ok_and(|lines| last_prompt(&lines).is_some())
+    });
+    if is_listed {
+        new_session("/resume")
+    } else {
+        new_session(&open_command(session_id, session_dir))
+    }
+}
+
+/// That a session is new, and that `way_back` opens the one before it.
+fn new_session(way_back: &str) -> String {
+    format!("This is a new session. The one before it is saved, and {way_back} opens it again.")
 }
 
 /// What the user should know of the session `now`: which of the limits `before` it no longer
@@ -825,30 +913,6 @@ fn outcome_of(closed: &Result<State, Outcome>) -> Outcome {
     }
 }
 
-/// What the screen needs from this machine to hand the terminal to other programs, keep
-/// settings and `notes`, and copy text.
-fn handover(
-    mouse: Mouse,
-    open_program: Arc<foreground::OpenProgram>,
-    editor_file: PathBuf,
-    notes: Result<ProjectNotes, String>,
-    workspace: &Path,
-) -> driver::Handover {
-    driver::Handover {
-        open_program,
-        editor: user_command(&["VISUAL", "EDITOR"], editor::DEFAULT_EDITOR),
-        editor_file,
-        mouse,
-        pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
-        settings_file: ui_settings_path(),
-        policy: PolicySettings::new(workspace),
-        clipboard: Clipboard::for_this_machine(std::env::consts::OS, |name| {
-            std::env::var(name).ok()
-        }),
-        notes,
-    }
-}
-
 /// The terminal and what the screen on it shows, which one session leaves to the next.
 struct Drawn {
     /// Dropping the library's terminal shows the cursor and prints when that fails, and a print
@@ -895,24 +959,36 @@ struct OnScreen {
     actions: mpsc::Receiver<Action>,
     /// The pager or the editor while it is open.
     open_program: Arc<foreground::OpenProgram>,
+    /// Closes the list of earlier sessions once it is set.
+    stop_picking: Arc<AtomicBool>,
     /// Where the text being written is kept while the editor has it.
     editor_file: PathBuf,
 }
 
 /// Shows a session that has just started on a thread of its own.
-fn show_session(facts: Facts, begins: Begins, mut drawn: Drawn, mouse: Mouse) -> OnScreen {
+fn show_session(shown: &Shown, begins: Begins, mut drawn: Drawn, mouse: Mouse) -> OnScreen {
+    let facts = shown.facts.clone();
     let (news, heard) = std_mpsc::channel::<News>();
     let (asked, actions) = mpsc::channel::<Action>(16);
     let keys = key_names::this_machine();
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = editor_file(&std::env::temp_dir(), &facts.session_id);
-    let handover = handover(
+    let stop_picking = Arc::new(AtomicBool::new(false));
+    let handover = driver::Handover {
         mouse,
-        Arc::clone(&open_program),
-        editor_file.clone(),
-        begins.notes,
-        &facts.workspace,
-    );
+        pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
+        editor: user_command(&["VISUAL", "EDITOR"], editor::DEFAULT_EDITOR),
+        editor_file: editor_file.clone(),
+        open_program: Arc::clone(&open_program),
+        settings_file: ui_settings_path(),
+        clipboard: Clipboard::for_this_machine(std::env::consts::OS, |name| {
+            std::env::var(name).ok()
+        }),
+        notes: begins.notes,
+        policy: PolicySettings::new(&facts.workspace),
+        sessions: sessions_dir(shown.session_dir.clone()),
+        stop_picking: Arc::clone(&stop_picking),
+    };
     drawn.state.start_says = begins.in_place_of;
     drawn.state.show_earlier(&begins.earlier);
     drawn.state.add_notices(begins.start_notices);
@@ -934,6 +1010,7 @@ fn show_session(facts: Facts, begins: Begins, mut drawn: Drawn, mouse: Mouse) ->
         news,
         actions,
         open_program,
+        stop_picking,
         editor_file,
     }
 }
@@ -965,8 +1042,9 @@ async fn run_both(
         news,
         mut actions,
         open_program,
+        stop_picking,
         editor_file,
-    } = show_session(shown.facts.clone(), begins, drawn, mouse);
+    } = show_session(&shown, begins, drawn, mouse);
     let mut getting_ready = None;
     let mut next = None;
     let mut leaving = false;
@@ -980,8 +1058,8 @@ async fn run_both(
                 None => break,
             },
             action = actions.recv() => {
-                if action == Some(Action::NewSession) {
-                    getting_ready = Some(ready_in_place_of(&shown, args));
+                if let Some(task) = in_place_of(&shown, args, action.as_ref()) {
+                    getting_ready = Some(task);
                     continue;
                 }
                 leaving |= leaves(action.as_ref());
@@ -996,14 +1074,16 @@ async fn run_both(
                     }
                     Err(outcome) => {
                         let (_, why) = outcome.status_and_last_line();
-                        let _ = news.send(News::NoNewSession(why));
+                        let _ = news.send(News::NotReplaced(why));
                     }
                 }
             }
             request = signals.next() => match request {
                 Request::Cancel => {
                     leaving = true;
-                    // The screen's thread waits for an open pager or editor, and must see the end.
+                    // The screen's thread waits for an open pager or editor or for a pick from
+                    // the list of sessions, and must see the end.
+                    stop_picking.store(true, Ordering::Relaxed);
                     open_program.stop();
                     let _ = handle.commands.send(Command::Close).await;
                 }
@@ -1049,11 +1129,35 @@ async fn run_both(
     };
     let outcome = outcome_of(&closed);
     tokio::select! {
-        printed = give_back_and_print(closed, shown) => Ended::Left(match printed {
-            Ok(()) => outcome,
-            Err(_) => Outcome::Bug("the closing thread panicked".to_owned()),
-        }),
+        printed = give_back_and_print(closed, shown) => Ended::Left(printed.map_or_else(
+            |_| Outcome::Bug("the closing thread panicked".to_owned()),
+            |()| outcome,
+        )),
         _ = signals.next() => leave_without_waiting(&outcome, &open_program, &editor_file),
+    }
+}
+
+/// Starts to get the session ready that `action` asks for in place of the one `shown`, when it
+/// asks for one.
+fn in_place_of(
+    shown: &Shown,
+    args: &Arc<OpenArgs>,
+    action: Option<&Action>,
+) -> Option<JoinHandle<Result<Opening, Outcome>>> {
+    match action {
+        Some(Action::NewSession) => Some(new_in_place_of(shown, args)),
+        Some(Action::OpenSession(id)) => Some(earlier_in_place_of(shown, args, id.clone())),
+        Some(
+            Action::Send(_)
+            | Action::CarryOn
+            | Action::Cancel
+            | Action::Decide { .. }
+            | Action::PreviewRewind(_)
+            | Action::ReadDifferences(_)
+            | Action::Rewind(_)
+            | Action::Quit,
+        )
+        | None => None,
     }
 }
 
@@ -1135,8 +1239,8 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
         Some(Action::ReadDifferences(to)) => Command::ReadDifferences(to),
         Some(Action::Rewind(to)) => Command::Rewind(to),
-        // A new session closes the one before it.
-        Some(Action::NewSession | Action::Quit) | None => Command::Close,
+        // A session that takes this one's place closes it.
+        Some(Action::NewSession | Action::OpenSession(_) | Action::Quit) | None => Command::Close,
     }
 }
 
@@ -1185,6 +1289,73 @@ mod tests {
         assert_eq!(session_command(None), Command::Close);
     }
 
+    /// What a record's first line says of a session in the `os` sandbox, which was given the
+    /// credentials `A` and `B`.
+    fn boxed_session() -> Manifest {
+        let record = include_str!("../../halter-core/tests/fixtures/rewound_record.jsonl");
+        let first = record.lines().next().expect("the fixture has lines");
+        let line: Line = serde_json::from_str(first).expect("the fixture's lines are record lines");
+        let Entry::SessionStarted(mut manifest) = line.entry else {
+            panic!("the first line starts the session");
+        };
+        manifest.boundary = serde_json::from_value(serde_json::json!({
+            "sandbox": "os",
+            "writable": [],
+            "protected": [],
+            "hidden": [],
+            "allowed_hosts": [],
+            "loopback": false,
+            "rules": [],
+            "policy_files": [],
+            "environment": {"passed": [], "held_back": [], "granted": ["A", "B"]}
+        }))
+        .expect("the boundary is one a record can hold");
+        *manifest
+    }
+
+    #[test]
+    fn an_earlier_session_is_held_to_the_flags_that_hold_sessions_back() {
+        use clap::{Args as _, FromArgMatches as _};
+
+        let flags = |flag: &str| {
+            let command = NewSessionArgs::augment_args(clap::Command::new("halter"));
+            let given = command.get_matches_from(format!("halter {flag}").split_whitespace());
+            NewSessionArgs::from_arg_matches(&given).unwrap()
+        };
+        let boxed = boxed_session();
+        let mut read_only = boxed_session();
+        read_only.boundary.as_mut().unwrap().read_only = true;
+        let mut unboxed = boxed_session();
+        unboxed.boundary.as_mut().unwrap().sandbox = SandboxSetting::Outside;
+        for (flag, kept, broken) in [
+            ("--read-only", &read_only, &boxed),
+            ("--sandbox os", &boxed, &unboxed),
+        ] {
+            assert_eq!(flag_it_breaks(&flags(flag), kept), None);
+            let said = flag_it_breaks(&flags(flag), broken).unwrap();
+            assert!(said.starts_with(flag), "{said}");
+        }
+        for flag in ["", "--sandbox outside"] {
+            assert_eq!(flag_it_breaks(&flags(flag), &unboxed), None);
+        }
+    }
+
+    #[test]
+    fn a_session_opened_again_gets_only_the_credentials_it_began_with() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut manifest = boxed_session();
+        let granted = granted_in_both(&names(&["B", "C"]), &manifest);
+        assert_eq!(granted, names(&["B"]));
+
+        manifest.boundary = None;
+        assert_eq!(granted_in_both(&names(&["A"]), &manifest), names(&[]));
+    }
+
     #[test]
     fn a_quit_and_a_screen_that_has_gone_leave_halter() {
         assert!(leaves(Some(&Action::Quit)));
@@ -1213,13 +1384,6 @@ mod tests {
         ] {
             assert_eq!(before.lifted_in(now).collect::<Vec<_>>(), said);
         }
-    }
-
-    #[test]
-    fn a_new_session_names_the_command_that_opens_the_one_before_it() {
-        let said = new_session_after("0193f2a1", Some(Path::new("runs/it's")));
-        let command = r"halter --resume 0193f2a1 --session-dir 'runs/it'\''s'";
-        assert!(said.ends_with(command), "{said}");
     }
 
     #[test]

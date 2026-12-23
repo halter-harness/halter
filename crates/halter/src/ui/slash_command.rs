@@ -10,6 +10,8 @@ use crate::ui::theme::ThemeName;
 pub(crate) enum SlashCommand {
     /// Starts a new session and closes this one.
     New,
+    /// Shows the project's earlier sessions, one of which can take this one's place.
+    Resume,
     /// Shows this view.
     View(View),
     /// Spaces the screen this way, whatever the window's size.
@@ -56,11 +58,16 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 8] = [
+static COMMANDS: [Choice; 9] = [
     Choice {
         label: "/new",
         about: "start a new session, and keep this one's record",
         then: Then::Run(SlashCommand::New),
+    },
+    Choice {
+        label: "/resume",
+        about: "open an earlier session of this project",
+        then: Then::Run(SlashCommand::Resume),
     },
     Choice {
         label: "/rewind",
@@ -301,6 +308,7 @@ mod tests {
             labels("/"),
             [
                 "/new",
+                "/resume",
                 "/rewind",
                 "/status",
                 "/settings",
@@ -362,6 +370,7 @@ mod tests {
             Ok(SlashCommand::Spacing(Spacing::Compact))
         );
         assert_eq!(parse("/new"), Ok(SlashCommand::New));
+        assert_eq!(parse("/resume"), Ok(SlashCommand::Resume));
         assert_eq!(parse("/help"), Ok(SlashCommand::Help));
         assert_eq!(parse("/status"), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit"), Ok(SlashCommand::Quit));
