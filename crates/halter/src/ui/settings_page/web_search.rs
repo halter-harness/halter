@@ -82,12 +82,14 @@ pub(super) fn settings_row(
     let settings = policy.extensions.search.as_ref();
     let then = if blocked.is_some() {
         OnReturn::Nothing
-    } else if settings.is_some_and(|settings| settings.enabled == turns_on) {
-        OnReturn::SwitchSearch(turns_on)
-    } else if turns_on {
-        OnReturn::Open(Sheet::Question(Question::SearchOn))
     } else {
-        OnReturn::Change(PolicyChange::Search(false))
+        let the_file_has_it_so = settings.is_some_and(|settings| settings.enabled == turns_on);
+        match (turns_on, the_file_has_it_so) {
+            (true, true) => OnReturn::Open(Sheet::Question(Question::SearchOnHere)),
+            (true, false) => OnReturn::Open(Sheet::Question(Question::SearchOn)),
+            (false, true) => OnReturn::SwitchSearch(false),
+            (false, false) => OnReturn::Change(PolicyChange::Search(false)),
+        }
     };
     let mut about = vec![format!(
         "Gives the model web_search and web_fetch. {WHAT_IS_SENT}"
@@ -143,6 +145,11 @@ pub(super) fn what_turning_it_on_means(in_force: &InForce) -> String {
         "in new sessions"
     };
     format!("The model can then search the web {where_it_counts}. {WHAT_IS_SENT}")
+}
+
+/// What a yes to turning the search on makes possible where new sessions have it already.
+pub(super) fn what_turning_it_on_here_means() -> String {
+    format!("The model can then search the web in this session. {WHAT_IS_SENT}")
 }
 
 /// Why the search can't be turned on.
@@ -261,6 +268,13 @@ mod tests {
         Nothing,
     }
 
+    fn turns_it_on(asked: &Asked) -> bool {
+        matches!(
+            asked,
+            Asked::Change(_, PolicyChange::Search(true)) | Asked::SwitchSearch(true)
+        )
+    }
+
     fn press_return(page: &mut SettingsPage) -> Switched {
         let mut asked = press(page, KeyCode::Enter);
         if text(page).contains("Turn the web search on?") {
@@ -268,15 +282,9 @@ mod tests {
             assert!(in_one_row(&text(page)).contains("go to Parallel, which may keep them"));
             assert_eq!(press(page, KeyCode::Enter), Asked::Nothing);
             asked = press(page, KeyCode::Char('y'));
-            assert!(matches!(
-                asked,
-                Asked::Change(_, PolicyChange::Search(true))
-            ));
+            assert!(turns_it_on(&asked), "{asked:?}");
         } else {
-            assert!(!matches!(
-                asked,
-                Asked::Change(_, PolicyChange::Search(true))
-            ));
+            assert!(!turns_it_on(&asked), "{asked:?}");
         }
         match asked {
             Asked::Change(_, PolicyChange::Search(on)) => Switched::InTheFile(on),

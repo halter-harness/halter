@@ -204,8 +204,9 @@ fn calls_made(lines: &[Line]) -> (usize, usize) {
     (in_the_prompt, in_all)
 }
 
-/// What the user said when they were asked whether the web search is on, or none when they were
-/// not asked or gave no answer. The answer holds for the session, whatever is rewound after it.
+/// Whether the user last had the web search on or off in the session, by an answer to the question
+/// about it or by its switch, or none when they said neither. It holds for the session, whatever
+/// is rewound after it.
 pub fn search_choice(lines: &[Line]) -> Option<Decision> {
     let (mut open, mut choice) = (None, None);
     for line in lines {
@@ -225,10 +226,24 @@ pub fn search_choice(lines: &[Line]) -> Option<Decision> {
                     choice = Some(*decision);
                 }
             }
+            Entry::SessionChanged(change) => {
+                if let Some(word) = change.tools.get(WebTool::Search.name()) {
+                    choice = switched_to(*word);
+                }
+            }
             _ => {}
         }
     }
     choice
+}
+
+/// What a word that the user gave the search in the open session says of it.
+fn switched_to(word: ToolWord) -> Option<Decision> {
+    match word {
+        ToolWord::Read | ToolWord::Free => Some(Decision::Allowed),
+        ToolWord::Off => Some(Decision::Refused),
+        ToolWord::Ask => None,
+    }
 }
 
 fn asks_about_the_search(question: &Question) -> bool {
@@ -258,8 +273,8 @@ pub(crate) fn the_user_answered_last(lines: &[Line]) -> bool {
     answers.take(1).any(is_the_users)
 }
 
-/// Whether the user said yes to the web search in the session whose record holds `lines`, or says
-/// it with `decision` to the question the record ends in.
+/// Whether the user last had the web search on in the session whose record holds `lines`, or says
+/// yes to it with `decision` to the question the record ends in.
 pub fn search_was_turned_on(lines: &[Line], decision: Option<&ResumeDecision>) -> bool {
     let waits_for_it = lines.iter().rev().find_map(|line| match &line.entry {
         Entry::ApprovalRequested {
@@ -289,6 +304,7 @@ pub fn is_first_web_call(record: &[Line], line: &Line) -> bool {
 mod tests {
     use super::*;
     use crate::attached_files::{Attached, with_attached};
+    use crate::event::SessionChange;
     use crate::session::finished;
 
     /// The record of these entries, each after the one before it.
@@ -483,6 +499,40 @@ mod tests {
             by_a_person(Decision::Allowed),
             by_a_person(Decision::Refused),
         ]);
+        assert_eq!(search_choice(&lines), Some(Decision::Allowed));
+    }
+
+    #[test]
+    fn the_switch_and_the_answers_count_in_the_order_they_came() {
+        let answered = |decision| {
+            let question = search_question("call_1");
+            [question, decided("call_1", decision, DecidedBy::Person)]
+        };
+        let switched = |tool: &str, word| {
+            Entry::SessionChanged(SessionChange {
+                tools: [(tool.to_owned(), word)].into(),
+                ..SessionChange::default()
+            })
+        };
+        let search = WebTool::Search.name();
+        for (switch, choice) in [
+            (switched(search, ToolWord::Off), Some(Decision::Refused)),
+            (switched(search, ToolWord::Read), Some(Decision::Allowed)),
+            (switched(search, ToolWord::Free), Some(Decision::Allowed)),
+            (switched(search, ToolWord::Ask), None),
+        ] {
+            for first in [Decision::Allowed, Decision::Refused] {
+                let lines = record(answered(first).into_iter().chain([switch.clone()]));
+                assert_eq!(search_choice(&lines), choice, "{lines:?}");
+                let is_on = choice == Some(Decision::Allowed);
+                assert_eq!(search_was_turned_on(&lines, None), is_on);
+
+                let lines = record([switch.clone()].into_iter().chain(answered(first)));
+                assert_eq!(search_choice(&lines), Some(first));
+            }
+        }
+        let another = switched("github__get_issue", ToolWord::Off);
+        let lines = record(answered(Decision::Allowed).into_iter().chain([another]));
         assert_eq!(search_choice(&lines), Some(Decision::Allowed));
     }
 

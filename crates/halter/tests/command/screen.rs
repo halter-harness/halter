@@ -1726,6 +1726,13 @@ fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_
         .written
         .wait_for_a_row("Off here. On in new sessions.");
     halter.press("\r");
+    halter.written.wait_for_a_row("Turn the web search on?");
+    let count_changes = || {
+        let lines = scratch.lines().into_iter();
+        let changes = lines.filter(|line| matches!(line.entry, Entry::SessionChanged(_)));
+        changes.count()
+    };
+    halter.press_until("y", || count_changes() == 3);
     halter.written.wait_for_a_row("on in this session now");
     // Halter changes no file whose lines end in two ways, since it could not keep them.
     let mixed = "# mine\r\n[search]\nenabled = true\n";

@@ -289,6 +289,8 @@ enum Question {
     Unasked(SetTool),
     /// Whether the web search is turned on.
     SearchOn,
+    /// Whether the web search is turned on in the open session alone.
+    SearchOnHere,
     /// Whether checkpoints may be turned off.
     CheckpointsOff,
     /// Whether a model may answer approvals.
@@ -359,7 +361,7 @@ impl Question {
         let title = match self {
             Question::Unasked(set) => return set.title(),
             Question::AllowHost(_) => "Allow this host in every session?",
-            Question::SearchOn => "Turn the web search on?",
+            Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
             Question::CheckpointsOff => "Turn checkpoints off?",
             Question::ReviewerAnswers => "Let the reviewer model answer?",
             Question::UnreadableRuns => "Let commands run that Halter can't read?",
@@ -375,6 +377,7 @@ impl Question {
             ),
             Question::Unasked(set) => set.words(policy, in_force),
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
+            Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
                 them, so /rewind can't bring files back in those sessions."
                 .to_owned(),
@@ -416,6 +419,9 @@ impl Question {
                 },
             ),
             Question::SearchOn => ("turn it on", PolicyChange::Search(true)),
+            Question::SearchOnHere => {
+                return ("turn it on".to_owned(), OnReturn::SwitchSearch(true));
+            }
             Question::CheckpointsOff => ("turn them off", PolicyChange::Checkpoints(false)),
             Question::ReviewerAnswers => {
                 ("let it answer", PolicyChange::WhenAsked(WhenAsked::Review))
@@ -434,6 +440,7 @@ impl Question {
             Question::CheckpointsOff => "keep them on",
             Question::Unasked(_)
             | Question::SearchOn
+            | Question::SearchOnHere
             | Question::ReviewerAnswers
             | Question::UnreadableRuns => "keep it as it is",
         }

@@ -362,6 +362,15 @@ async fn the_search_switched_in_the_open_session_is_on_or_off_from_the_next_call
             let (_, lines) = end(handle).await;
 
             assert_eq!(steps(&lines), expected, "{word:?}");
+
+            // The same holds once the session is opened again without a word of the policy file.
+            let runner = StandIn::answering([text("Ten pages")]);
+            let setup = scratch.resume_setup(not_chosen(&runner));
+            let calls = model(vec![vec![search("call_2")]]);
+            let prompt = Some("look again".to_owned());
+            let handle = resume(scratch.stopped(), setup, prompt, calls, None).unwrap();
+            let (_, lines) = end(handle).await;
+            assert_eq!(steps(&lines), expected, "{word:?}");
         }
     }
 }
