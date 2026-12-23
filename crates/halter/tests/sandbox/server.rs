@@ -28,9 +28,7 @@ use halter_core::sandbox::{
 
 use crate::host_question::program;
 use crate::local_server::{SERVED, local_server};
-use crate::support::{
-    SECRET, Scratch, clock, environment, exit_code, run, within_3_seconds, write_program,
-};
+use crate::support::{SECRET, Scratch, clock, exit_code, run, within_3_seconds, write_program};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -185,7 +183,11 @@ impl Place {
         };
         let lock = StandInLock::new(&self.paths.halter_home, &self.paths.workspace);
         let bubblewrap = Bubblewrap::new(program, entry, rules).sharing_the_workspace(lock);
-        Shell::in_bubblewrap(bubblewrap, environment(), self.scratch.outputs())
+        Shell::in_bubblewrap(
+            bubblewrap,
+            crate::support::environment(),
+            self.scratch.outputs(),
+        )
     }
 
     #[cfg(target_os = "macos")]

@@ -37,7 +37,7 @@ const ITS_WORKSPACE: &str = "/home/dev/dates";
 /// How long after a process takes a session on a command left running has ended for certain.
 const UNTIL_GONE: Duration = Duration::from_secs(3);
 
-/// How long a rewind may take before the test counts it as hung. It starts about 20 Gits, which take
+/// How long a rewind may take before the test counts it as hung. It starts dozens of Gits, which take
 /// about a second on their own and have taken over 3 on a busy Intel Mac.
 const HUNG_AFTER: Duration = Duration::from_secs(20);
 

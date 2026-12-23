@@ -39,7 +39,7 @@ async fn a_hidden_file_whose_folder_got_another_name_is_told_of() {
     place.policy.hidden = vec![hidden.clone()];
     let mut settings = place.settings();
     settings.workspace = ServerWorkspace::Read;
-    let mut server = place.start_in_workspace(&settings).await;
+    let server = place.start_in_workspace(&settings).await;
     assert_eq!(server.running.first_opened_path(), None);
     fs::rename(place.path("work/config"), place.path("work/config-old")).unwrap();
     assert_eq!(server.running.first_opened_path(), Some(hidden.as_path()));
