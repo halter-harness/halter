@@ -24,7 +24,6 @@ use halter_core::meter::{MeterRow, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::policy::{Policy, PolicyChange};
-use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
@@ -1079,6 +1078,9 @@ impl State {
                 ..
             } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
             Entry::ContextCleared { results, .. } => self.notice(cleared_words(*results)),
+            Entry::PicturesCleared { pictures, .. } => {
+                self.notice(cleared_pictures_words(*pictures));
+            }
             Entry::PicturesMissing { files } => self.notice(missing_pictures_words(files.len())),
             Entry::CheckpointFailed { failure, .. } => {
                 self.notice(failed_checkpoint_words(failure));
@@ -1106,22 +1108,22 @@ impl State {
             Entry::HookFinished { .. } => self.hook_ended(&line.entry),
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
-            Entry::SessionChanged(change) => {
-                if let Some(new) = &change.profile {
-                    let earlier = record.partition_point(|earlier| earlier.seq < line.seq);
-                    self.model_changed(profile_now(&record[..earlier]), &new.settings);
-                }
-            }
+            Entry::SessionChanged(change) => self.profile_changed(record, line.seq, change),
             Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
         }
     }
 
-    /// Says that the session goes on with the model of the profile `new`, unless `old` named it too.
-    fn model_changed(&mut self, old: Option<&Profile>, new: &Profile) {
-        if let Some(old) = old.filter(|old| old.model.id != new.model.id) {
+    /// Says that the session goes on with another model, when `change`, from the line `seq` of
+    /// `record`, has a profile that names one.
+    fn profile_changed(&mut self, record: &[Line], seq: u64, change: &SessionChange) {
+        let earlier = record.partition_point(|earlier| earlier.seq < seq);
+        let old = profile_now(&record[..earlier]).map(|profile| &profile.model.id);
+        let new = change.profile.as_ref().map(|new| &new.settings.model.id);
+        if let (Some(old), Some(new)) = (old, new)
+            && old != new
+        {
             self.notice(crate::text_log::shown(&format!(
-                "You switched from {} to {}.",
-                old.model.id, new.model.id
+                "You switched from {old} to {new}."
             )));
         }
     }
@@ -2906,6 +2908,12 @@ fn cleared_words(results: u32) -> String {
     format!("Cleared {results} old tool {noun} to free up context.")
 }
 
+/// What a clear of old pictures says.
+fn cleared_pictures_words(pictures: u32) -> String {
+    let noun = if pictures == 1 { "picture" } else { "pictures" };
+    format!("Cleared {pictures} old {noun} to free up context. The model can open them again.")
+}
+
 /// What is said when the saved copies of `count` pictures are gone or changed.
 fn missing_pictures_words(count: usize) -> String {
     let copies = if count == 1 {
@@ -4336,6 +4344,25 @@ mod tests {
             "The saved copies of some pictures are gone or were changed. The model gets a line that \
              says so instead."
         );
+    }
+
+    #[test]
+    fn a_clear_of_pictures_says_how_many_and_that_the_model_can_open_them_again() {
+        let mut state = working();
+        for (pictures, noun) in [(1, "picture"), (11, "pictures")] {
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "pictures_cleared",
+                serde_json::json!({"through_seq": 3, "pictures": pictures}),
+            ));
+            let text = format!(
+                "Cleared {pictures} old {noun} to free up context. The model can open them again."
+            );
+            assert!(
+                matches!(state.items.last(), Some(Item::Notice { text: said }) if *said == text)
+            );
+        }
     }
 
     #[test]

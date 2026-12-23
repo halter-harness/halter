@@ -1318,8 +1318,8 @@ fn a_reply_between_a_picture_and_the_line_that_it_is_missing_is_marked() {
             .collect()
     };
     assert_eq!(marks(10), [false, false]);
-    // The first reply asked for the picture, and the third was given without it.
-    assert_eq!(marks(14), [false, true, false]);
+    // The first reply asked for the picture.
+    assert_eq!(marks(11), [false, true]);
 }
 
 #[test]
@@ -1606,4 +1606,116 @@ fn a_reply_is_marked_when_its_model_saw_the_pictures_otherwise_than_now() {
     // marked for the picture that went missing after it.
     change_model(&mut lines, "example-model-1", Some(true));
     assert_eq!(marks(&lines), [false, true, false, true]);
+}
+
+#[test]
+fn a_cleared_picture_leaves_a_line_with_its_saved_copy_and_marks_the_replies_before_that() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    lines.truncate(12);
+    let clear = |lines: &mut Vec<Line>, through_seq: u64| {
+        let seq = lines.len() as u64;
+        lines.push(Line {
+            seq,
+            parent: Some(seq - 1),
+            ts: lines[0].ts,
+            entry: Entry::PicturesCleared {
+                through_seq,
+                pictures: 1,
+            },
+        });
+    };
+    let read = |lines: &[Line]| {
+        let request = build_request(lines).unwrap();
+        let Message::User { text, pictures } = &request.messages[0] else {
+            panic!("the prompt comes first");
+        };
+        let changed: Vec<bool> = request
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::Assistant {
+                    earlier_changed, ..
+                } => Some(*earlier_changed),
+                Message::User { .. } | Message::ToolResults { .. } => None,
+            })
+            .collect();
+        (text.clone(), pictures.len(), changed)
+    };
+
+    let (before, shown, _) = read(&lines[..3]);
+    assert_eq!(shown, 1);
+    let line = "\n\"shots/wanted.png\": [Old picture cleared to save context. View $HALTER_OUTPUTS/attached-\
+                eeeeeeeeeeeeeeee.png if you need it.]";
+    // The last line clears the prompt's picture, after both replies.
+    let text = format!("{before}{line}");
+    assert_eq!(read(&lines), (text.clone(), 0, vec![true, true]));
+
+    // A later clear changes nothing about what an earlier one took.
+    let reply = lines_of(PICTURE_RECORD).remove(13);
+    assert!(matches!(reply.entry, Entry::AssistantMessage { .. }));
+    lines.push(Line {
+        seq: 12,
+        parent: Some(11),
+        ..reply
+    });
+    clear(&mut lines, 1);
+    assert_eq!(read(&lines), (text.clone(), 0, vec![true, true, false]));
+    clear(&mut lines, 9);
+    assert_eq!(read(&lines), (text, 0, vec![true, true, true]));
+    let request = build_request(&lines).unwrap();
+    let Message::ToolResults { results } = &request.messages[4] else {
+        panic!("the second result");
+    };
+    assert_eq!(results[0].pictures, []);
+    assert!(results[0].output.ends_with(
+        "\n[Old picture cleared to save context. View $HALTER_OUTPUTS/8-1.png if you need it.]"
+    ));
+}
+
+#[test]
+fn a_cleared_result_of_a_picture_names_its_saved_copy() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    lines.truncate(10);
+    let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    let mut view = manifest.tools[0].clone();
+    view.name = "view".to_owned();
+    manifest.tools.push(view);
+    lines.push(Line {
+        seq: 10,
+        parent: Some(9),
+        ts: lines[0].ts,
+        entry: Entry::ContextCleared {
+            through_seq: 9,
+            results: 2,
+            bytes: 100,
+        },
+    });
+    let shown = |lines: &[Line]| -> Vec<String> {
+        let messages = build_request(lines).unwrap().messages.into_iter();
+        messages
+            .filter_map(|message| match message {
+                Message::ToolResults { results } => Some(results[0].shown().to_owned()),
+                Message::User { .. } | Message::Assistant { .. } => None,
+            })
+            .collect()
+    };
+    let named = |file: &str| {
+        format!(
+            "[Old tool output cleared to save context. What was saved of it is in \
+             $HALTER_OUTPUTS/{file}]"
+        )
+    };
+    assert_eq!(shown(&lines), [named("4-1.jpg"), named("8-1.png")]);
+    lines.push(Line {
+        seq: 11,
+        parent: Some(10),
+        ts: lines[0].ts,
+        entry: Entry::PicturesMissing {
+            files: vec!["outputs/4-1.jpg".to_owned()],
+        },
+    });
+    let gone = "[Old tool output cleared to save context.]".to_owned();
+    assert_eq!(shown(&lines), [gone, named("8-1.png")]);
 }
