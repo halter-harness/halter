@@ -66,7 +66,7 @@ pub trait ServerProgram: Debug + Send + Sync {
     fn take_network_use(&self) -> NetworkUse;
 
     /// Ends the program and all it started, and returns the last of what it wrote to its error
-    /// output. The caller has dropped the program's pipes, so a server that ends when its input
+    /// output, with its credentials hidden. The caller has dropped the program's pipes, so a server that ends when its input
     /// closes gets a moment to.
     fn end(self: Box<Self>) -> EndingProgram;
 }

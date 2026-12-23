@@ -351,6 +351,23 @@ async fn a_server_that_breaks_off_leaves_the_call_unanswered_and_gets_no_other()
 }
 
 #[tokio::test]
+async fn a_server_may_ask_often_but_not_without_reading_the_answers() {
+    let (client, _) = open(Speaks::Old).await;
+    let empty = Answer {
+        parts: Vec::new(),
+        is_error: false,
+    };
+    assert_eq!(
+        call(&client, "ask_often", json!({})).await,
+        CallEnd::Answered(empty)
+    );
+    assert_eq!(
+        call(&client, "only_ask", json!({})).await,
+        CallEnd::Unanswered(Fault::TooManyRequests)
+    );
+}
+
+#[tokio::test]
 async fn a_line_of_16_mib_is_read() {
     let (client, _) = open(Speaks::Old).await;
     let empty = Answer {

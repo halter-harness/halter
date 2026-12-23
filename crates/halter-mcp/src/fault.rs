@@ -17,6 +17,9 @@ pub enum Fault {
     /// The server sent a line over the limit.
     #[error("the server sent a line over 16 MiB")]
     LineTooLong,
+    /// The server sent request after request and did not read the answers.
+    #[error("the server sent too many requests without reading the answers")]
+    TooManyRequests,
 }
 
 /// Why a server could not be opened, or did not list its tools.

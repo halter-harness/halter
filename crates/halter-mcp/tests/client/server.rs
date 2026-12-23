@@ -196,6 +196,25 @@ impl Server {
             "never_answer" => {}
             "hang" => std::future::pending().await,
             "die" => return false,
+            // Reads nothing meanwhile, so no answer to these gets through once the pipe is full.
+            "only_ask" => {
+                let id = "x".repeat(1024);
+                for number in 0..1_000 {
+                    let ping = json!({ "jsonrpc": "2.0", "id": format!("{number}{id}"), "method": "ping" });
+                    self.print(&ping.to_string()).await;
+                }
+                self.reply(request, json!({ "content": [] })).await;
+            }
+            // Reads each answer before the next request.
+            "ask_often" => {
+                for number in 0..100 {
+                    let ping = json!({ "jsonrpc": "2.0", "id": number, "method": "ping" });
+                    self.print(&ping.to_string()).await;
+                    let answer = self.next().await.expect("an answer");
+                    assert_eq!(answer["id"], number);
+                }
+                self.reply(request, json!({ "content": [] })).await;
+            }
             "answer_and_die" => {
                 self.reply(request, json!({ "content": [] })).await;
                 return false;
