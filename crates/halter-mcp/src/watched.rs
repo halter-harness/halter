@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 use rmcp::model::{
     ClientJsonRpcMessage, ClientRequest, JsonRpcMessage, ServerJsonRpcMessage, ServerResult,
 };
+use tokio::sync::watch;
 
 use crate::answer::with_readable_content;
 use crate::fault::Fault;
@@ -28,6 +29,8 @@ pub(crate) struct Watched {
     pub(crate) initialized: AtomicBool,
     /// How many of the server's requests have no answer yet that the server has read.
     open_requests: AtomicUsize,
+    /// Whether Halter gave up on every request that still waits for its answer.
+    ended_requests: watch::Sender<bool>,
 }
 
 /// An answer to a server's request on its way. The request is open until this is dropped.
@@ -40,6 +43,18 @@ impl Drop for Answering {
 }
 
 impl Watched {
+    /// Ends every request to a hosted server that still waits for its answer, and each later one.
+    pub(crate) fn end_requests(&self) {
+        self.ended_requests.send_replace(true);
+    }
+
+    /// Resolves once [`Watched::end_requests`] was called.
+    pub(crate) async fn requests_end(self: Arc<Self>) {
+        let mut ended = self.ended_requests.subscribe();
+        // It fails only when the sender is gone, and this holds the sender.
+        let _ = ended.wait_for(|ended| *ended).await;
+    }
+
     /// Takes note of a message for the server, before it is sent. What this returns is dropped
     /// once the server has the message.
     pub(crate) fn goes_out(self: &Arc<Self>, message: &ClientJsonRpcMessage) -> Option<Answering> {

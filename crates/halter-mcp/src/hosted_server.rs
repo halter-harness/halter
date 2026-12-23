@@ -8,6 +8,7 @@ use std::{fmt, io};
 
 use halter_core::host_rule::{BadHost, HostRule};
 use halter_core::network_use::HostRefusal;
+use halter_core::public_address::{is_on_a_private_network, is_public};
 use halter_core::request_target::{Target, TargetHost, connect_target};
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -22,8 +23,11 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum HostedServerError {
     /// The address is not one a request can be sent to safely.
-    #[error("its address must start with https:// and name a host")]
+    #[error("its address must start with https:// and name a host, and no user or password")]
     Address,
+    /// The address is written as a number that Halter never connects to.
+    #[error("Halter doesn't connect to {0}, a link-local or cloud metadata address")]
+    AddressRefused(IpAddr),
     /// The key has a character that no header can carry.
     #[error("its key holds a character that can't be sent, such as a line break")]
     Key,
@@ -58,7 +62,8 @@ pub struct HostedServer {
 impl fmt::Debug for HostedServer {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut shown = formatter.debug_struct("HostedServer");
-        shown.field("url", &self.url.as_str());
+        // The rest of an address can hold a key too.
+        shown.field("origin", &self.url.origin().ascii_serialization());
         shown.finish_non_exhaustive()
     }
 }
@@ -75,15 +80,25 @@ impl HostedServer {
         let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
             return Err(HostedServerError::Address);
         };
+        // The HTTP client would send a user name in place of the key.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(HostedServerError::Address);
+        }
         let authority = format!("{host}:{port}");
         let target = connect_target(&authority).map_err(|_| HostedServerError::Address)?;
-        let on_this_machine = match &target.host {
+        let is_loopback_address = match target.host {
+            // A name's addresses are checked when it is looked up, which never happens to these.
+            TargetHost::Address(address)
+                if !is_public(address) && !is_on_a_private_network(address) =>
+            {
+                return Err(HostedServerError::AddressRefused(address));
+            }
             TargetHost::Address(address) => address.is_loopback(),
             TargetHost::Name(_) => false,
         };
         match url.scheme() {
             "https" => {}
-            "http" if on_this_machine => {}
+            "http" if is_loopback_address => {}
             _ => return Err(HostedServerError::Address),
         }
         let rule = HostRule::new(&[authority], refused_hosts)?;
@@ -103,7 +118,8 @@ impl HostedServer {
                 target,
                 rule,
             });
-        if on_this_machine {
+        let is_localhost = host == "localhost" || host.ends_with(".localhost");
+        if is_loopback_address || is_localhost {
             // A proxy elsewhere would look for the server on its own machine.
             http = http.no_proxy();
         }

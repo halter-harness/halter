@@ -15,7 +15,7 @@ rmcp = { workspace = true, features = ["client", "transport-async-rw", "transpor
 serde_json.workspace = true
 sse-stream.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "sync", "time"] }
 
 [dev-dependencies]
 jiff.workspace = true

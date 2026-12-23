@@ -19,6 +19,6 @@ pub use fault::{Fault, ServerError};
 pub use hosted_server::{HostedServer, HostedServerError};
 pub use server_life::ServerLife;
 pub use server_start::{
-    Connection, EndingProgram, Input, NotStarted, Output, ServerProgram, StartServer,
-    StartedServer, StartingServer,
+    EndingProgram, Input, NotStarted, Output, ServerProgram, StartServer, StartedServer,
+    StartingServer,
 };

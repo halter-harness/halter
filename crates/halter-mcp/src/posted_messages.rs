@@ -2,16 +2,18 @@
 //! messages come in the responses.
 
 use std::collections::HashMap;
+use std::future::ready;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::stream::BoxStream;
-use futures_util::{Stream, StreamExt, TryStreamExt};
+use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use rmcp::RoleClient;
 use rmcp::model::{
-    ClientJsonRpcMessage, ErrorData, JsonRpcMessage, RequestId, ServerJsonRpcMessage,
+    ClientJsonRpcMessage, ClientRequest, ErrorData, JsonRpcMessage, RequestId, ServerJsonRpcMessage,
 };
 use rmcp::transport::common::client_side_sse::FixedInterval;
 use rmcp::transport::streamable_http_client::{
@@ -32,14 +34,28 @@ const EVENTS: &str = "text/event-stream";
 /// The header that names the session a server of the older versions opened.
 const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");
 
+/// How long a server gets to say what it speaks. The library asks for 10 seconds and then opens
+/// the server in the old way, but its next request waits until this one has ended.
+const DISCOVER_LIMIT: Duration = Duration::from_secs(8);
+
+/// How long a server gets to take note that its session is over, which is also what a program on
+/// this machine gets.
+const GOODBYE_LIMIT: Duration = Duration::from_secs(2);
+
 /// Sends Halter's messages to a hosted server and passes the server's on.
 ///
 /// The library keeps the server's session and writes the headers that each version of the
-/// protocol wants. When a server has forgotten the session, which it says instead of taking the
-/// message, the library opens a new one and sends that message there.
+/// protocol wants.
 pub(crate) struct PostedMessages {
     messages: WorkerTransport<Worker>,
     watched: Arc<Watched>,
+}
+
+/// The library's own task can wait for a request long after nobody else does.
+impl Drop for PostedMessages {
+    fn drop(&mut self) {
+        self.watched.end_requests();
+    }
 }
 
 type Worker = StreamableHttpClientWorker<Posts>;
@@ -55,6 +71,9 @@ impl PostedMessages {
         let mut never_again = FixedInterval::default();
         never_again.max_times = Some(0);
         config.retry_config = Arc::new(never_again);
+        // The library would open a new session and send the call there. A server that forgot its
+        // session may have changed, so its tools are compared first.
+        config.reinit_on_expired_session = false;
         let posts = Posts {
             http: server.http.clone(),
             watched: Arc::clone(&watched),
@@ -128,7 +147,7 @@ impl Posts {
         let session = header(response.headers(), &SESSION).map(str::to_owned);
         let kind = media_type(response.headers());
         if status.is_success() && kind == EVENTS {
-            let events = self.events(response);
+            let events = self.events(response, asked);
             return Ok(StreamableHttpPostResponse::Sse(events, session));
         }
         let message = if kind == JSON {
@@ -158,26 +177,72 @@ impl Posts {
         Ok(StreamableHttpPostResponse::Json(answer, session))
     }
 
-    /// The events of a `response`, up to the first one that is not a message of the protocol.
-    fn events(&self, response: Response) -> Events {
+    /// The events of a `response`, up to the answer to the request `asked` or to the first one
+    /// that breaks the protocol.
+    fn events(&self, response: Response, asked: RequestId) -> Events {
         let watched = Arc::clone(&self.watched);
         SseStream::from_bytes_stream(limited(response).map_ok(Cursor::new))
-            .map(move |event| {
-                let read = event.and_then(|event| {
-                    let text = event.data.as_deref().unwrap_or_default();
-                    match read_message(text.as_bytes()) {
-                        Ok(_) => Ok(event),
-                        Err(fault) => Err(SseError::Body(Box::new(fault))),
-                    }
-                });
-                if let Err(SseError::Body(error)) = &read
-                    && let Some(&fault) = error.downcast_ref::<Fault>()
-                {
-                    watched.fault.get_or_init(|| fault);
+            .scan(false, move |is_over, event| {
+                // What goes wrong after the answer is no matter.
+                if *is_over {
+                    return ready(None);
                 }
-                read
+                let read = match event {
+                    Ok(event) => read_event(event, &asked),
+                    Err(error) => Err(broken_stream(&error)),
+                };
+                *is_over = !matches!(read, Ok((_, Holds::Other)));
+                ready(Some(match read {
+                    Ok((event, _)) => Ok(event),
+                    Err(fault) => {
+                        watched.fault.get_or_init(|| fault);
+                        Err(SseError::Body(Box::new(fault)))
+                    }
+                }))
             })
+            .take_until(Arc::clone(&self.watched).requests_end().boxed())
             .boxed()
+    }
+}
+
+/// What an event of a response holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Answer,
+    Other,
+}
+
+/// Checks an event of the response to the request `asked`. An error can have no number, when the
+/// server did not get to reading the request's, and is given it here.
+fn read_event(mut event: Sse, asked: &RequestId) -> Result<(Sse, Holds), Fault> {
+    // Servers send events of other names to keep the connection open.
+    if !matches!(event.event.as_deref(), None | Some("" | "message")) {
+        return Ok((event, Holds::Other));
+    }
+    let text = event.data.as_deref().unwrap_or_default();
+    let holds = match read_message(text.as_bytes())? {
+        Some(JsonRpcMessage::Response(_)) => Holds::Answer,
+        Some(JsonRpcMessage::Error(mut error)) => {
+            if error.id.is_none() {
+                error.id = Some(asked.clone());
+                let error: ServerJsonRpcMessage = JsonRpcMessage::Error(error);
+                event.data = serde_json::to_string(&error).ok();
+            }
+            Holds::Answer
+        }
+        Some(JsonRpcMessage::Request(_) | JsonRpcMessage::Notification(_)) | None => Holds::Other,
+    };
+    Ok((event, holds))
+}
+
+/// What broke a stream of events.
+fn broken_stream(error: &SseError) -> Fault {
+    match error {
+        SseError::Body(error) => match error.downcast_ref::<Fault>() {
+            Some(&fault) => fault,
+            None => Fault::Closed,
+        },
+        _ => Fault::NotTheProtocol,
     }
 }
 
@@ -213,21 +278,27 @@ impl StreamableHttpClient for Posts {
                 Err(StreamableHttpError::Client(Fault::NotTheProtocol))
             };
         };
+        let is_first_question = matches!(asked.request, ClientRequest::DiscoverRequest(_));
         let read = async {
             let response = Self::send(request).await?;
             if in_a_session && response.status() == StatusCode::NOT_FOUND {
-                return Ok(None);
+                return Err(Fault::SessionForgotten);
             }
-            self.answer(response, asked.id).await.map(Some)
+            self.answer(response, asked.id.clone()).await
         };
-        match read.await {
-            Ok(Some(answer)) => Ok(answer),
-            Ok(None) => Err(StreamableHttpError::SessionExpired),
-            Err(fault) => {
-                self.watched.fault.get_or_init(|| fault);
-                Err(StreamableHttpError::Client(fault))
+        let read = tokio::select! {
+            read = read => read,
+            () = Arc::clone(&self.watched).requests_end() => Err(Fault::Closed),
+            () = tokio::time::sleep(DISCOVER_LIMIT), if is_first_question => {
+                let error = ErrorData::invalid_request("it did not say what it speaks", None);
+                let answer = ServerJsonRpcMessage::error(error, Some(asked.id));
+                Ok(StreamableHttpPostResponse::Json(answer, None))
             }
-        }
+        };
+        read.map_err(|fault| {
+            self.watched.fault.get_or_init(|| fault);
+            StreamableHttpError::Client(fault)
+        })
     }
 
     async fn delete_session(
@@ -242,11 +313,9 @@ impl StreamableHttpClient for Posts {
             .delete(address.as_ref())
             .headers(headers.into_iter().collect())
             .header(SESSION, session.as_ref());
-        // A server may keep its sessions until they run out, so whatever it says is fine.
-        Self::send(request)
-            .await
-            .map(|_| ())
-            .map_err(StreamableHttpError::Client)
+        // A server may keep its sessions until they run out, so nothing it says is a failure.
+        let _ = tokio::time::timeout(GOODBYE_LIMIT, Self::send(request)).await;
+        Ok(())
     }
 
     /// Never opens one: a stream like this carries what a server says unasked, and Halter has
@@ -259,7 +328,7 @@ impl StreamableHttpClient for Posts {
         _key: Option<String>,
         _headers: HashMap<HeaderName, HeaderValue>,
     ) -> impl Future<Output = Result<Events, StreamableHttpError<Fault>>> + Send + '_ {
-        std::future::ready(Err(StreamableHttpError::ServerDoesNotSupportSse))
+        ready(Err(StreamableHttpError::ServerDoesNotSupportSse))
     }
 }
 

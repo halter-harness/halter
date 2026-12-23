@@ -28,26 +28,19 @@ pub trait StartServer: Debug + Send + Sync {
     fn start(&self) -> StartingServer<'_>;
 }
 
-/// A server that was just started.
+/// A server that was just started, and how to talk to it.
 #[derive(Debug)]
-pub struct StartedServer {
-    /// How Halter talks to it.
-    pub connection: Connection,
-    /// The program itself.
-    pub program: Box<dyn ServerProgram>,
-}
-
-/// How Halter and a server exchange their messages.
-#[derive(Debug)]
-pub enum Connection {
-    /// Over the pipes of a program on this machine.
-    Pipes {
+pub enum StartedServer {
+    /// A program on this machine, with its pipes.
+    Program {
         /// What the program writes.
         output: Box<dyn Output>,
         /// What the program reads.
         input: Box<dyn Input>,
+        /// The program itself.
+        program: Box<dyn ServerProgram>,
     },
-    /// Over HTTPS.
+    /// A server on somebody else's machine, where Halter has nothing to watch or end.
     Hosted(HostedServer),
 }
 
@@ -86,30 +79,8 @@ pub trait ServerProgram: Debug + Send + Sync {
     fn end(self: Box<Self>) -> EndingProgram;
 }
 
-/// A program that runs on somebody else's machine, where Halter has nothing to watch or end.
-#[derive(Debug)]
-struct RunsElsewhere;
-
 impl StartServer for HostedServer {
     fn start(&self) -> StartingServer<'_> {
-        let started = StartedServer {
-            connection: Connection::Hosted(self.clone()),
-            program: Box::new(RunsElsewhere),
-        };
-        Box::pin(std::future::ready(Ok(started)))
-    }
-}
-
-impl ServerProgram for RunsElsewhere {
-    fn first_opened_path(&self) -> Option<&Path> {
-        None
-    }
-
-    fn take_network_use(&self) -> NetworkUse {
-        NetworkUse::default()
-    }
-
-    fn end(self: Box<Self>) -> EndingProgram {
-        Box::pin(std::future::ready(String::new()))
+        Box::pin(std::future::ready(Ok(StartedServer::Hosted(self.clone()))))
     }
 }

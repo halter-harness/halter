@@ -90,18 +90,15 @@ async fn a_server_that_opened_a_session_gets_its_name_and_is_told_the_end() {
 }
 
 #[tokio::test]
-async fn a_forgotten_session_is_opened_again_and_the_call_is_made_once() {
+async fn a_call_to_a_forgotten_session_was_never_made() {
     let front = Front::new(Speaks::Old, Answers::Json).await;
     let client = open(&front).await;
     front.instead("tools/call", status("404 Not Found"));
 
-    let answer = call(&client, "echo", json!({})).await;
+    let end = call(&client, "echo", json!({})).await;
 
-    assert_eq!(answer, text("{}", false));
-    assert_eq!(front.seen.calls(), ["echo"]);
-    let opened = front.seen.methods();
-    let opened = opened.iter().filter(|method| *method == "initialize");
-    assert_eq!(opened.count(), 2);
+    assert_eq!(end, CallEnd::NeverSent(Fault::SessionForgotten));
+    assert_eq!(front.seen.calls(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -213,6 +210,64 @@ async fn events_have_a_limit_and_so_do_the_requests_in_them() {
     }
 }
 
+/// A response of events, which breaks off after `events`.
+fn torn_events(events: &str) -> String {
+    let length = events.len() + 1;
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {length}\r\n\r\n{events}"
+    )
+}
+
+#[tokio::test]
+async fn events_that_hold_no_message_are_passed_over_and_the_answer_is_the_end() {
+    let front = Front::new(Speaks::New, Answers::Json).await;
+    let client = open(&front).await;
+    let events = "event: ping\ndata: still here\n\n: a comment\n\ndata: \n\n\
+                  data: {\"jsonrpc\":\"2.0\",\"id\":null,\
+                  \"error\":{\"code\":-32600,\"message\":\"No such tool\"}}\n\n";
+    front.instead("tools/call", torn_events(events));
+
+    let answer = call(&client, "echo", json!({})).await;
+
+    assert_eq!(answer, text("No such tool", true));
+    // What the library reads after the answer has broken off by now.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(call(&client, "echo", json!({})).await, text("{}", false));
+}
+
+#[tokio::test]
+async fn a_server_that_says_nothing_to_the_first_question_is_opened_in_the_old_way() {
+    let front = Front::new(Speaks::OldAndSilent, Answers::Json).await;
+    let server = at(&front.url());
+    let mut opening = std::pin::pin!(Client::open_hosted(&server, None));
+    tokio::select! {
+        _ = &mut opening => panic!("the server said nothing yet"),
+        () = until_seen(&front.seen, "server/discover") => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(9)).await;
+    tokio::time::resume();
+
+    let client = opening.await.expect("the server opens");
+
+    assert_eq!(client.opening(), Opening::Initialize);
+    assert_eq!(call(&client, "echo", json!({})).await, text("{}", false));
+}
+
+#[tokio::test]
+async fn an_opening_that_is_given_up_leaves_no_request_behind() {
+    for known in [None, Some(Opening::Initialize)] {
+        let front = Front::new(Speaks::Mute, Answers::Events).await;
+        let server = at(&front.url());
+        let first = known.map_or("server/discover", |_| "initialize");
+        tokio::select! {
+            _ = Client::open_hosted(&server, known) => panic!("the server says nothing"),
+            () = until_seen(&front.seen, first) => {}
+        }
+        front.until_nobody_waits().await;
+    }
+}
+
 #[tokio::test]
 async fn a_request_in_the_events_is_answered() {
     let front = Front::new(Speaks::Old, Answers::Events).await;
@@ -300,8 +355,10 @@ fn an_address_or_a_key_that_is_not_safe_to_use_is_refused() {
         let server = HostedServer::new(url, Some(key), &hosts);
         server.expect_err("it is refused").to_string()
     };
-    let address = "its address must start with https:// and name a host";
+    let address = "its address must start with https:// and name a host, and no user or password";
     for url in [
+        "https://kim:made-up@mcp.example.com/",
+        "https://kim@mcp.example.com/",
         "http://mcp.example.com/",
         "http://localhost/",
         "ftp://127.0.0.1/",
@@ -318,55 +375,102 @@ fn an_address_or_a_key_that_is_not_safe_to_use_is_refused() {
         refused(url, KEY, &["*.example.com"]),
         "refused_hosts in the policy file refuses mcp.example.com"
     );
-    assert_eq!(
-        refused("https://192.0.2.7/", KEY, &["192.0.2.7"]),
-        "refused_hosts in the policy file refuses 192.0.2.7"
-    );
+    for host in ["192.0.2.7", "[::ffff:c000:207]"] {
+        assert_eq!(
+            refused(&format!("https://{host}/"), KEY, &["192.0.2.7"]),
+            format!("refused_hosts in the policy file refuses {host}")
+        );
+    }
+    for host in ["169.254.169.254", "[fe80::1]", "[::ffff:169.254.169.254]"] {
+        let why = refused(&format!("https://{host}/"), KEY, &[]);
+        assert!(
+            why.ends_with("a link-local or cloud metadata address"),
+            "{why}"
+        );
+    }
 }
 
 #[test]
 fn debug_output_of_a_hosted_server_hides_the_key() {
-    let shown = format!("{:?}", at("https://mcp.example.com/"));
-    assert!(shown.contains("mcp.example.com"), "{shown}");
-    assert!(!shown.contains(KEY), "{shown}");
+    let shown = format!("{:?}", at("https://mcp.example.com/mcp?token=made-up"));
+    assert!(shown.contains("https://mcp.example.com"), "{shown}");
+    assert!(
+        !shown.contains(KEY) && !shown.contains("made-up"),
+        "{shown}"
+    );
 }
 
 fn echo() -> Value {
     json!([{ "name": "echo", "description": "", "inputSchema": {} }])
 }
 
-#[tokio::test]
-async fn a_hosted_server_that_was_out_of_reach_is_used_once_it_is_back() {
-    let front = Front::at(0, Speaks::Old, Answers::Json, echo()).await;
-    let port = front.port;
-    let approved = PinnedTool {
-        description: String::new(),
-        input_schema: json!({}),
-    };
-    let life = ServerLife::new(
-        "tracker".to_owned(),
-        BTreeMap::from([("echo".to_owned(), approved)]),
-        Opening::Initialize,
-        Box::new(at(&front.url())),
-        ManualClock::new("2027-01-10T09:00:00Z".parse().expect("a time")),
-    );
-    let call = async || {
+/// A session's side of the hosted server behind `front`, which the user approved for `echo` and
+/// `hang`.
+struct Life {
+    server: ServerLife<ManualClock>,
+    clock: ManualClock,
+}
+
+impl Life {
+    fn new(front: &Front) -> Life {
+        let approved = PinnedTool {
+            description: String::new(),
+            input_schema: json!({}),
+        };
+        let tools = ["echo", "hang"].map(|name| (name.to_owned(), approved.clone()));
+        let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().expect("a time"));
+        let server = ServerLife::new(
+            "tracker".to_owned(),
+            BTreeMap::from(tools),
+            Opening::Initialize,
+            Box::new(at(&front.url())),
+            clock.clone(),
+        );
+        Life { server, clock }
+    }
+
+    async fn call(&self, tool: &str) -> CallEnding {
         let never = Box::pin(std::future::pending());
-        let input = json!({});
+        let name = format!("tracker__{tool}");
         let limit = Duration::from_secs(60);
-        life.run("tracker__echo", &input, limit, never).await.ending
-    };
-    let answered = CallEnding::Answered {
+        self.server
+            .run(&name, &json!({}), limit, never)
+            .await
+            .ending
+    }
+
+    /// Why a call to `echo` was not sent.
+    async fn not_sent(&self) -> String {
+        match self.call("echo").await {
+            CallEnding::NotSent { why } => why,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn echoed() -> CallEnding {
+    CallEnding::Answered {
         text: "The MCP server tracker answered:\n{}".to_owned(),
         is_error: false,
-    };
-    assert_eq!(call().await, answered);
+    }
+}
+
+async fn front_at(port: u16) -> Front {
+    let tools =
+        ["echo", "hang"].map(|name| json!({ "name": name, "description": "", "inputSchema": {} }));
+    Front::at(port, Speaks::Old, Answers::Json, json!(tools)).await
+}
+
+#[tokio::test]
+async fn a_hosted_server_that_was_out_of_reach_is_used_once_it_is_back() {
+    let front = front_at(0).await;
+    let port = front.port;
+    let life = Life::new(&front);
+    assert_eq!(life.call("echo").await, echoed());
 
     drop(front);
     for _ in 0..4 {
-        let CallEnding::NotSent { why } = call().await else {
-            panic!("the server is gone");
-        };
+        let why = life.not_sent().await;
         assert!(
             why.ends_with(
                 "the server could not be reached, or its certificate was not accepted. The call \
@@ -376,7 +480,80 @@ async fn a_hosted_server_that_was_out_of_reach_is_used_once_it_is_back() {
         );
     }
 
-    let _back = Front::at(port, Speaks::Old, Answers::Json, echo()).await;
-    assert_eq!(call().await, answered);
-    life.end().await;
+    let _back = front_at(port).await;
+    assert_eq!(life.call("echo").await, echoed());
+}
+
+#[tokio::test]
+async fn a_hosted_server_that_forgot_its_session_is_compared_again_before_the_call() {
+    let front = front_at(0).await;
+    let life = Life::new(&front);
+    assert_eq!(life.call("echo").await, echoed());
+
+    front.instead("tools/call", status("404 Not Found"));
+    assert_eq!(life.call("echo").await, echoed());
+    assert_eq!(front.seen.calls(), ["echo", "echo"]);
+
+    front.instead("tools/call", status("404 Not Found"));
+    front.instead("tools/call", status("404 Not Found"));
+    assert_eq!(
+        life.not_sent().await,
+        "tracker did not answer: the server has forgotten the session it opened. The call was \
+         never sent."
+    );
+
+    assert_eq!(life.call("echo").await, echoed());
+    front.instead("tools/call", status("404 Not Found"));
+    let changed = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
+    front.instead("tools/list", json_response("200 OK", "", changed));
+    let why = life.not_sent().await;
+    assert!(why.contains("the tool echo is gone"), "{why}");
+    assert_eq!(front.seen.calls(), ["echo", "echo", "echo"]);
+}
+
+#[tokio::test]
+async fn a_hosted_server_that_hangs_is_opened_again_and_never_left_out() {
+    let mut front = front_at(0).await;
+    let port = front.port;
+    let life = Life::new(&front);
+    for _ in 0..3 {
+        let run_out = async {
+            until_seen(&front.seen, "tools/call").await;
+            life.clock
+                .advance_through_sleep(Duration::from_secs(60))
+                .await;
+            life.clock
+                .advance_through_sleep(Duration::from_secs(5))
+                .await;
+        };
+        let (ending, ()) = tokio::join!(life.call("hang"), run_out);
+        assert_eq!(
+            ending,
+            CallEnding::NoAnswer {
+                why: "tracker did not answer within 60 seconds. Halter closed the connection, \
+                      and opens a new one next time."
+                    .to_owned()
+            }
+        );
+        drop(front);
+        tokio::task::yield_now().await;
+        front = front_at(port).await;
+    }
+    assert_eq!(life.call("echo").await, echoed());
+}
+
+#[tokio::test]
+async fn the_end_of_a_session_waits_until_a_hosted_server_was_told() {
+    let front = front_at(0).await;
+    let life = Life::new(&front);
+    life.call("echo").await;
+
+    life.server.end().await;
+
+    let heads = front.heads();
+    let last = heads.last().expect("a request");
+    assert!(
+        last.starts_with("delete") && last.contains(SESSION),
+        "{last}"
+    );
 }

@@ -87,6 +87,11 @@ impl Front {
         instead.push_back((method, response.into()));
     }
 
+    /// Waits until no connection waits for an answer any more.
+    pub(crate) async fn until_nobody_waits(&self) {
+        let _free = self.shared.from_server.lock().await;
+    }
+
     /// The first lines and headers of every request so far, in lower case.
     pub(crate) fn heads(&self) -> MutexGuard<'_, Vec<String>> {
         self.shared.heads.lock().expect("no test panics here")

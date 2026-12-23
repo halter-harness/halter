@@ -26,6 +26,9 @@ pub enum Fault {
     /// The name of a hosted server leads to an address that Halter never connects to.
     #[error("the server's name leads to an address that Halter doesn't connect to")]
     AddressRefused,
+    /// A hosted server no longer knows the session its calls belong to.
+    #[error("the server has forgotten the session it opened")]
+    SessionForgotten,
 }
 
 /// Why a server could not be opened, or did not list its tools.

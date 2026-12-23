@@ -14,8 +14,8 @@ use halter_core::clock::ManualClock;
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
 use halter_core::pins::PinnedTool;
 use halter_mcp::{
-    Connection, EndingProgram, NotStarted, Opening, ServerLife, ServerProgram, StartServer,
-    StartedServer, StartingServer,
+    EndingProgram, NotStarted, Opening, ServerLife, ServerProgram, StartServer, StartedServer,
+    StartingServer,
 };
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -101,11 +101,9 @@ impl Starter {
         told.seen.push(server.seen);
         let opened = told.always_opened.clone();
         told.opened = opened;
-        StartedServer {
-            connection: Connection::Pipes {
-                output: Box::new(server.output),
-                input: Box::new(server.input),
-            },
+        StartedServer::Program {
+            output: Box::new(server.output),
+            input: Box::new(server.input),
             program: Box::new(Program {
                 starter: self.clone(),
                 opened: PathBuf::from("/home/kim/.config/token"),
