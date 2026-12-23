@@ -2010,6 +2010,7 @@ impl State {
         if self.question.is_some() || matches!(self.page, Some(Page::Settings(_))) {
             return;
         }
+        self.command_held = false;
         self.recall = None;
         self.chosen = 0;
         self.writing
@@ -5263,6 +5264,14 @@ mod tests {
         state.take_event(Event::Recorded(rewound_line()));
 
         assert_eq!(written(&state), "also handle leap years");
+
+        let mut state = before_the_rewind(&[]);
+        state.rewinding = Some(TO_PROMPT_2);
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        state.take_paste(" and more");
+        state.take_event(Event::Recorded(rewound_line()));
+        assert_eq!(written(&state), "/rewind and more", "pasted text stays");
     }
 
     #[test]
