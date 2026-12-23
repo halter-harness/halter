@@ -23,6 +23,8 @@ pub(crate) enum SlashCommand {
     Status,
     /// Shows the places the session can be rewound to.
     Rewind,
+    /// Shows Halter's settings.
+    Settings,
     /// Shows the user's notes about the project.
     Notes,
     /// Keeps this note about the project.
@@ -62,21 +64,11 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 9] = [
+static COMMANDS: [Choice; 7] = [
     Choice {
-        label: Cow::Borrowed("/view"),
-        about: Cow::Borrowed("choose how much of each step to show"),
-        then: Then::Fill(Cow::Borrowed("/view ")),
-    },
-    Choice {
-        label: Cow::Borrowed("/spacing"),
-        about: Cow::Borrowed("choose roomy or compact spacing"),
-        then: Then::Fill(Cow::Borrowed("/spacing ")),
-    },
-    Choice {
-        label: Cow::Borrowed("/theme"),
-        about: Cow::Borrowed("choose the colour theme"),
-        then: Then::Fill(Cow::Borrowed("/theme ")),
+        label: Cow::Borrowed("/rewind"),
+        about: Cow::Borrowed("rewind the files and the conversation to an earlier prompt"),
+        then: Then::Run(SlashCommand::Rewind),
     },
     Choice {
         label: Cow::Borrowed("/status"),
@@ -84,19 +76,19 @@ static COMMANDS: [Choice; 9] = [
         then: Then::Run(SlashCommand::Status),
     },
     Choice {
-        label: Cow::Borrowed("/rewind"),
-        about: Cow::Borrowed("rewind the files and the conversation to an earlier prompt"),
-        then: Then::Run(SlashCommand::Rewind),
-    },
-    Choice {
-        label: Cow::Borrowed("/notes"),
-        about: Cow::Borrowed("read, answer and change your notes about this project"),
-        then: Then::Run(SlashCommand::Notes),
+        label: Cow::Borrowed("/settings"),
+        about: Cow::Borrowed("change checkpoints, approvals and appearance"),
+        then: Then::Run(SlashCommand::Settings),
     },
     Choice {
         label: Cow::Borrowed(REMEMBER),
         about: Cow::Borrowed("add a note about this project that new sessions get"),
         then: Then::Fill(Cow::Borrowed("/remember ")),
+    },
+    Choice {
+        label: Cow::Borrowed("/notes"),
+        about: Cow::Borrowed("read, answer and change your notes about this project"),
+        then: Then::Run(SlashCommand::Notes),
     },
     Choice {
         label: Cow::Borrowed("/help"),
@@ -109,6 +101,30 @@ static COMMANDS: [Choice; 9] = [
         then: Then::Run(SlashCommand::Quit),
     },
 ];
+
+/// The commands the list shows once a letter of their names is typed. The settings page has each
+/// of them too.
+static TYPED_COMMANDS: [Choice; 3] = [
+    Choice {
+        label: Cow::Borrowed("/view"),
+        about: Cow::Borrowed("choose how much of each step to show"),
+        then: Then::Fill(Cow::Borrowed("/view ")),
+    },
+    Choice {
+        label: Cow::Borrowed("/theme"),
+        about: Cow::Borrowed("choose the colour theme"),
+        then: Then::Fill(Cow::Borrowed("/theme ")),
+    },
+    Choice {
+        label: Cow::Borrowed("/spacing"),
+        about: Cow::Borrowed("choose roomy or compact spacing"),
+        then: Then::Fill(Cow::Borrowed("/spacing ")),
+    },
+];
+
+/// Names that other agents have for a command, which people type out of habit, each with the name
+/// it has here. The list never shows them.
+const OTHER_NAMES: [(&str, &str); 2] = [("/undo", "/rewind"), ("/exit", "/quit")];
 
 /// The choices after `/view`.
 static VIEWS: [Choice; 3] = [
@@ -175,13 +191,26 @@ pub(crate) fn is_command(text: &str) -> bool {
 
 /// Whether `label`, such as `/view`, is a command of Halter's own.
 pub(crate) fn is_built_in(label: &str) -> bool {
-    COMMANDS.iter().any(|command| command.label == label)
+    built_in(label).is_some()
 }
 
-/// The rows the list shows for what has been typed: the commands whose names start with it,
-/// or once a command and a space are typed, that command's choices that start with what
-/// follows. The `skills` come after Halter's own commands. Nothing is listed past that, or for
-/// text that is not a command.
+/// Halter's own command that `label` names, by its name here or by the one other agents have.
+fn built_in(label: &str) -> Option<&'static Choice> {
+    let known_as = OTHER_NAMES
+        .iter()
+        .find_map(|(other, name_here)| (*other == label).then_some(*name_here))
+        .unwrap_or(label);
+    COMMANDS
+        .iter()
+        .chain(&TYPED_COMMANDS)
+        .find(|command| command.label == known_as)
+}
+
+/// The rows the list shows for what has been typed: after a slash alone the commands of the menu,
+/// then every command whose name starts with it, or once a command and a space are typed, that
+/// command's choices that start with what follows. The `skills` come after Halter's own commands,
+/// but for one whose whole name is typed: return takes the first row, and `/q` must not quit when
+/// there is a skill `q`. Nothing is listed past that, or for text that is not a command.
 pub(crate) fn choices(text: &str, skills: &[SkillCommand]) -> Vec<Choice> {
     if !is_command(text) {
         return Vec::new();
@@ -190,9 +219,14 @@ pub(crate) fn choices(text: &str, skills: &[SkillCommand]) -> Vec<Choice> {
     // nothing.
     match text.split_once(' ') {
         None => {
-            let mut listed = starting_with(&COMMANDS, text);
             let called = skills.iter().filter(|skill| skill.label.starts_with(text));
-            listed.extend(called.map(skill_choice));
+            let (named, others): (Vec<_>, Vec<_>) = called.partition(|skill| skill.label == text);
+            let mut listed: Vec<Choice> = named.into_iter().map(skill_choice).collect();
+            listed.extend(starting_with(&COMMANDS, text));
+            if text != "/" {
+                listed.extend(starting_with(&TYPED_COMMANDS, text));
+            }
+            listed.extend(others.into_iter().map(skill_choice));
             listed
         }
         Some((name, typed)) => starting_with(arguments(name), typed),
@@ -250,7 +284,7 @@ pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand,
             message: skill.message(text),
         });
     }
-    let Some(command) = COMMANDS.iter().find(|command| command.label == *name) else {
+    let Some(command) = built_in(name) else {
         return Err(format!(
             "{name} is not a command. To send it as text, type a space before it."
         ));
@@ -302,17 +336,15 @@ mod tests {
     }
 
     #[test]
-    fn a_slash_alone_lists_every_command() {
+    fn a_slash_alone_lists_the_menu() {
         assert_eq!(
             labels("/"),
             [
-                "/view",
-                "/spacing",
-                "/theme",
-                "/status",
                 "/rewind",
-                "/notes",
+                "/status",
+                "/settings",
                 "/remember",
+                "/notes",
                 "/help",
                 "/quit"
             ]
@@ -320,10 +352,25 @@ mod tests {
     }
 
     #[test]
-    fn the_list_keeps_the_commands_that_start_with_what_is_typed() {
-        assert_eq!(labels("/s"), ["/spacing", "/status"]);
-        assert_eq!(labels("/sp"), ["/spacing"]);
+    fn a_letter_also_lists_the_commands_the_menu_leaves_out() {
+        assert_eq!(labels("/s"), ["/status", "/settings", "/spacing"]);
+        assert_eq!(labels("/v"), ["/view"]);
+        assert_eq!(labels("/theme"), ["/theme"]);
         assert_eq!(labels("/x"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn names_from_other_agents_work_and_are_never_listed() {
+        assert_eq!(parse("/undo", &[]), Ok(SlashCommand::Rewind));
+        assert_eq!(parse("/exit", &[]), Ok(SlashCommand::Quit));
+        assert_eq!(
+            parse("/exit now", &[]),
+            Err("/exit takes nothing after it.".to_owned())
+        );
+        assert_eq!(labels("/u"), Vec::<String>::new());
+        assert!(["/undo", "/view", "/quit"].into_iter().all(is_built_in));
+        assert!(!is_built_in("/pdf"));
+        assert_eq!(labels("/e"), Vec::<String>::new());
     }
 
     #[test]
@@ -418,12 +465,25 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[8..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[9].about, "skill: Fills in forms.");
+        assert_eq!(last[6..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[7].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");
         assert_eq!(choices("/pdf fill", &pdf_and_plan()), []);
+    }
+
+    #[test]
+    fn a_skill_whose_whole_name_is_typed_comes_before_the_commands() {
+        let skills = ["q", "qr"].map(|name| SkillCommand::new(name, "Any.", "Any."));
+        let first = |text: &str| choices(text, &skills)[0].label.clone();
+        assert_eq!(first("/q"), "/q");
+        assert_eq!(first("/qu"), "/quit");
+        let labels: Vec<_> = choices("/q", &skills)
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+        assert_eq!(labels, ["/q", "/quit", "/qr"]);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::notes::{Note, NoteAnswer, NoteText};
+use halter_core::policy::{Policy, PolicyChange};
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
@@ -48,6 +49,7 @@ use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
+use crate::ui::settings_page::{self, Appearance, InForce, PolicyFile, SettingsPage};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
@@ -238,6 +240,8 @@ pub(crate) enum ScreenAction {
     Remember(Setting),
     /// Read or change the user's notes about the project.
     Notes(NotesAsk),
+    /// Read or change the user's policy file.
+    Settings(SettingsAsk),
     /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
     Bell,
 }
@@ -253,6 +257,17 @@ pub(crate) enum NotesAsk {
     Answer(Note, NoteAnswer),
     /// Open this one in the user's editor, and keep what it left.
     Edit(Note),
+}
+
+/// What a key asks of the user's policy file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingsAsk {
+    /// Show it, with `show_settings`.
+    Show,
+    /// Change this setting, which the page showed as this policy has it.
+    Change(Box<Policy>, PolicyChange),
+    /// Open the user's file in their editor, at this line where one is wrong.
+    OpenFile(Option<usize>),
 }
 
 /// A screen row that a click copies text from.
@@ -291,6 +306,8 @@ pub(crate) enum Page {
     Rewind(RewindPage),
     /// The user's notes about the project.
     Notes(NotesPage),
+    /// Halter's settings.
+    Settings(Box<SettingsPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -330,6 +347,8 @@ pub(crate) struct State {
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
     pub(crate) stop_armed: bool,
+    /// Whether the last key asked for the command that is written, which can't run yet.
+    command_held: bool,
     /// Whether Esc was pressed once with nothing running or typed, so a second press shows the
     /// places to rewind to.
     pub(crate) rewind_armed: bool,
@@ -484,6 +503,7 @@ impl State {
             meter: None,
             quit_armed: false,
             stop_armed: false,
+            command_held: false,
             question: None,
             cut_off: None,
             session_id: String::new(),
@@ -592,11 +612,14 @@ impl State {
                     .is_some();
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.cannot(to, why),
-                    Some(Page::Keys | Page::Status | Page::Notes(_)) | None if chosen => {
+                    Some(Page::Keys | Page::Status | Page::Notes(_) | Page::Settings(_)) | None
+                        if chosen =>
+                    {
                         self.note = Some(format!("Halter didn't rewind, because {why}."));
                     }
                     // What it would do was asked, and the user has left the page since.
-                    Some(Page::Keys | Page::Status | Page::Notes(_)) | None => {}
+                    Some(Page::Keys | Page::Status | Page::Notes(_) | Page::Settings(_)) | None => {
+                    }
                 }
             }
         }
@@ -807,7 +830,7 @@ impl State {
             _ => None,
         });
         if let Some(text) = taken_back
-            && self.writing.is_empty()
+            && (self.writing.is_empty() || std::mem::take(&mut self.command_held))
         {
             self.set_text(&words_to_send_again(text));
         }
@@ -1185,7 +1208,7 @@ impl State {
             return self.key_in_question(key);
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(Page::Rewind(_) | Page::Notes(_)) = &self.page
+        if let Some(Page::Rewind(_) | Page::Notes(_) | Page::Settings(_)) = &self.page
             && !control
         {
             // Some terminals send Option and an arrow as Alt and a letter.
@@ -1200,6 +1223,7 @@ impl State {
         self.selection = None;
         let quit_armed = std::mem::take(&mut self.quit_armed);
         let stop_armed = std::mem::take(&mut self.stop_armed);
+        let command_held = std::mem::take(&mut self.command_held);
         let rewind_armed = std::mem::take(&mut self.rewind_armed);
         self.note = None;
         if let Some(cut_off) = &mut self.cut_off {
@@ -1211,6 +1235,10 @@ impl State {
         if key.code == KeyCode::Esc && !self.runs() && self.writing.is_empty() {
             self.escape_at_rest(rewind_armed);
             return None;
+        }
+        // The note under a command that has to wait says to stop Halter this way.
+        if key.code == KeyCode::Esc && self.runs() && (command_held || stop_armed) {
+            return self.escape(stop_armed);
         }
         self.key_in_writing(key, quit_armed, stop_armed)
     }
@@ -1225,14 +1253,22 @@ impl State {
         }
     }
 
+    /// What keeps the session from being rewound now, in a sentence.
+    fn busy_with(&self) -> Option<&'static str> {
+        // The session starts a prompt from a message that came just as the last one ended.
+        let about_to_run = self.waiting.iter().any(|message| !message.recorded);
+        if self.runs() || about_to_run {
+            return Some("Halter is still working. Press esc twice to stop it.");
+        }
+        self.rewinding
+            .is_some()
+            .then_some("Halter is still busy with the last rewind.")
+    }
+
     /// Shows the places the session can be rewound to, or says why there is none.
     fn open_rewind(&mut self) {
-        if self.runs() {
-            self.note = Some("You can rewind once Halter has stopped.".to_owned());
-            return;
-        }
-        if self.rewinding.is_some() {
-            self.note = Some("Halter is still busy with the last rewind.".to_owned());
+        if let Some(busy) = self.busy_with() {
+            self.note = Some(busy.to_owned());
             return;
         }
         match rewind_targets(&self.lines) {
@@ -1252,6 +1288,7 @@ impl State {
                 self.key_in_notes(code);
                 None
             }
+            Some(Page::Settings(_)) => self.key_in_settings(code),
             Some(Page::Keys | Page::Status) | None => None,
         }
     }
@@ -1284,9 +1321,67 @@ impl State {
     pub(crate) fn show_notes(&mut self, notes: Vec<ListedNote>) {
         match &mut self.page {
             Some(Page::Notes(page)) => page.changed(notes),
-            Some(Page::Keys | Page::Status | Page::Rewind(_)) | None => {
+            Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Settings(_)) | None => {
                 self.open_page(Page::Notes(NotesPage::new(notes)));
             }
+        }
+    }
+
+    /// How the screen looks now.
+    pub(crate) fn appearance(&self) -> Appearance {
+        Appearance {
+            theme: self.theme,
+            spacing: self.spacing,
+            view: self.view,
+        }
+    }
+
+    /// Takes a key while the settings page is shown.
+    fn key_in_settings(&mut self, code: KeyCode) -> Option<Action> {
+        let look = self.appearance();
+        let Some(Page::Settings(page)) = &mut self.page else {
+            return None;
+        };
+        self.note = None;
+        if page.is_broken() {
+            match code {
+                KeyCode::Up => self.page_top = self.page_top.saturating_sub(1),
+                KeyCode::Down => self.page_top += 1,
+                _ => {}
+            }
+        }
+        let ask = match page.take_key(code, look) {
+            settings_page::Asked::Nothing => return None,
+            settings_page::Asked::Close => {
+                self.page = None;
+                return None;
+            }
+            settings_page::Asked::Look(command) => return self.run_command(command),
+            settings_page::Asked::NotInSight => {
+                self.note = Some("Make the window bigger to answer this.".to_owned());
+                return None;
+            }
+            settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
+            settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
+        };
+        self.screen_action = Some(ScreenAction::Settings(ask));
+        None
+    }
+
+    /// Shows the settings as the policy file has them now, on the page that is open or on a new
+    /// one, with what `said` says about them.
+    pub(crate) fn show_settings(
+        &mut self,
+        file: PolicyFile,
+        in_force: InForce,
+        said: Option<String>,
+    ) {
+        let look = self.appearance();
+        if let Some(Page::Settings(page)) = &mut self.page {
+            page.file_is(file, said, look);
+        } else {
+            let page = SettingsPage::new(file, in_force);
+            self.open_page(Page::Settings(Box::new(page)));
         }
     }
 
@@ -1463,6 +1558,7 @@ impl State {
             call_id,
             question,
             &command,
+            &self.workspace,
             boundary.as_ref(),
         ));
         self.page = None;
@@ -1482,6 +1578,12 @@ impl State {
             return None;
         }
         if let (None, Some(Page::Notes(page))) = (&self.question, &mut self.page)
+            && !control
+            && !page.takes_key_at(key.code, now)
+        {
+            return None;
+        }
+        if let (None, Some(Page::Settings(page))) = (&self.question, &self.page)
             && !control
             && !page.takes_key_at(key.code, now)
         {
@@ -1699,6 +1801,13 @@ impl State {
                 }
             },
         };
+        if command == SlashCommand::Rewind
+            && let Some(busy) = self.busy_with()
+        {
+            self.note = Some(busy.to_owned());
+            self.command_held = true;
+            return None;
+        }
         self.clear_writing();
         self.run_command(command)
     }
@@ -1727,6 +1836,9 @@ impl State {
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Rewind => self.open_rewind(),
+            SlashCommand::Settings => {
+                self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
+            }
             SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
             SlashCommand::Skill { words, message } => {
@@ -1944,9 +2056,11 @@ impl State {
             cut_off.stop_armed = false;
             return;
         }
-        if self.question.is_some() {
+        // On the settings page a pasted line break could change one.
+        if self.question.is_some() || matches!(self.page, Some(Page::Settings(_))) {
             return;
         }
+        self.command_held = false;
         self.recall = None;
         self.chosen = 0;
         self.writing
@@ -2873,6 +2987,9 @@ mod tests {
         typed(&mut state, "now the docs");
         state.take_key(press(KeyCode::Enter));
         state.take_event(prompt_ended(3, "00:04.000"));
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.page, None, "Halter is about to work on it");
 
         state.take_event(prompt_started(4, "00:05.000", "now the docs"));
 
@@ -3700,10 +3817,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 9);
+        assert_eq!(choices.len(), 7);
         assert_eq!(chosen, 0);
 
-        for _ in 0..7 {
+        for _ in 0..5 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -3972,7 +4089,7 @@ mod tests {
         for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 8);
+        assert_eq!(state.command_list().1, 6);
 
         typed(&mut state, "v");
 
@@ -5005,10 +5122,16 @@ mod tests {
             rewind(&mut State::new()),
             "There is no prompt to go back to yet."
         );
+        let mut busy = working();
         assert_eq!(
-            rewind(&mut working()),
-            "You can rewind once Halter has stopped."
+            rewind(&mut busy),
+            "Halter is still working. Press esc twice to stop it."
         );
+        assert_eq!(busy.text(), "/rewind", "the command stays to be run later");
+        assert_eq!(busy.take_key(press(KeyCode::Esc)), None);
+        assert!(busy.stop_armed);
+        assert_eq!(busy.take_key(press(KeyCode::Esc)), Some(Action::Cancel));
+        assert_eq!(busy.text(), "/rewind");
 
         let mut old = State::new();
         let mut lines = rewound_lines(18);
@@ -5382,6 +5505,27 @@ mod tests {
             .iter()
             .filter(|item| matches!(item, Item::Notice { text } if text == "The sandbox is off."));
         assert_eq!(notices.count(), 1);
+    }
+
+    #[test]
+    fn a_command_that_waits_for_a_rewind_makes_room_for_the_prompt_that_was_taken_back() {
+        let mut state = before_the_rewind(&[]);
+        state.rewinding = Some(TO_PROMPT_2);
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(written(&state), "/rewind");
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(written(&state), "also handle leap years");
+
+        let mut state = before_the_rewind(&[]);
+        state.rewinding = Some(TO_PROMPT_2);
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        state.take_paste(" and more");
+        state.take_event(Event::Recorded(rewound_line()));
+        assert_eq!(written(&state), "/rewind and more", "pasted text stays");
     }
 
     #[test]

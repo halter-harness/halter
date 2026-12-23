@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Approvals
+
+      Who answers       policy.toml
+      Ask me            ask
+   ❯  Refuse the call   refuse
+
+
+      The call never runs. The model gets the reason and can try something
+      else.
+
+      This is the current setting.
+
+
+
+
+
+      ↑ ↓   choose a row
+      e     open policy.toml in your editor
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

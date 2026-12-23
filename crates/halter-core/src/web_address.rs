@@ -230,6 +230,11 @@ mod tests {
         );
         let marked = format!("https://a.example/x{}", "!".repeat(50));
         assert!(named(&marked, "https://a.example/x"));
+        let label = format!(
+            "[https://a.example/x](https://a.example/{}",
+            "x".repeat(9_000)
+        );
+        assert!(named(&label, "https://a.example/x"));
     }
 
     #[test]
@@ -246,6 +251,7 @@ mod tests {
             "<https://docs.example/a_b/c.html?x=1&y=2>",
             "https://other.example,https://docs.example/a_b/c.html?x=1&y=2;",
             "https://docs.example/a_b/c.html?x=1&y=2,https://other.example",
+            "docs:https://docs.example/a_b/c.html?x=1&y=2,https://other.example",
             "**https://docs.example/a_b/c.html?x=1&y=2**",
             "先看https://docs.example/a_b/c.html?x=1&y=2。谢谢",
             "https://docs.example/a_b/c.html?x=1&y=2#part-3",

@@ -117,13 +117,13 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-/// Answers the requests of one connection until either side closes it.
+/// Answers the request of one connection.
 async fn serve(
     mut from_halter: BufReader<OwnedReadHalf>,
     mut to_halter: OwnedWriteHalf,
     shared: Arc<Shared>,
 ) {
-    while let Some((head, body)) = read_request(&mut from_halter).await {
+    if let Some((head, body)) = read_request(&mut from_halter).await {
         let stopped = head.starts_with("delete");
         shared.heads.lock().expect("no test panics here").push(head);
         if stopped {
@@ -132,7 +132,7 @@ async fn serve(
                 "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n",
             )
             .await;
-            continue;
+            return hang_up_on_the_next(from_halter).await;
         }
         let message: Value = serde_json::from_slice(&body).expect("a message");
         if let Some(response) =
@@ -148,15 +148,22 @@ async fn serve(
                 "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n",
             )
             .await;
-            continue;
+            return hang_up_on_the_next(from_halter).await;
         }
         tokio::select! {
             () = answer(&message, &mut to_halter, &shared) => {}
             // Halter hung up, so nobody waits for the answer.
             _ = from_halter.read_u8() => {}
         }
-        return;
     }
+}
+
+/// Keeps a connection open and closes it as soon as another request comes. A server that starts
+/// again, or that closes a connection after a quiet time, does this to a request that is on its
+/// way at that moment.
+async fn hang_up_on_the_next(mut from_halter: BufReader<OwnedReadHalf>) {
+    // Halter may close the connection first.
+    let _ = from_halter.read_u8().await;
 }
 
 async fn read_request(from_halter: &mut BufReader<OwnedReadHalf>) -> Option<(String, Vec<u8>)> {

@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Theme
+
+      Choice     What it does
+   ❯  Auto       Dark or light, as the terminal's background is
+      Dark       Light text on dark ink
+      Light      Dark text on a pale background
+      Terminal   The terminal's own 16 colours, no fills
+
+
+      This is the current setting.
+
+
+
+
+
+
+
+      ↑ ↓   choose a row
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

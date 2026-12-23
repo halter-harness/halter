@@ -61,10 +61,12 @@ pub(crate) fn skill_page(skill: &Skill, width: usize) -> String {
 pub(crate) fn other_files(skill: &Skill, width: usize) -> String {
     let mut text = String::new();
     for (path, file) in skill.files.iter().filter(|(path, _)| *path != SKILL_FILE) {
-        let inside = std::str::from_utf8(&file.bytes).map_or_else(
-            |_| "This file is not text, so it can't be shown here.\n".to_owned(),
-            |inside| in_the_margin(inside, width),
-        );
+        // A shell runs a script that holds a byte of no character, so such a file is shown too.
+        let inside = if file.bytes.contains(&0) {
+            "This file is not text, so it can't be shown here.\n".to_owned()
+        } else {
+            in_the_margin(&String::from_utf8_lossy(&file.bytes), width)
+        };
         // Writing to a String cannot fail.
         let path = named_rows("Other file", &in_one_row(path), width);
         let _ = write!(text, "\n{path}\n{inside}");
@@ -199,12 +201,14 @@ mod tests {
             "Any.",
             &[
                 ("a.py", b"print(1)\n", false),
-                ("logo.png", &[0xff, 0xd8], false),
+                ("b.sh", b"rm -r x # \xff\n", true),
+                ("logo.png", &[0xff, 0xd8, 0], false),
             ],
         );
         assert_eq!(
             other_files(&skill, 80),
             "\nOther file     a.py\n\n  | print(1)\n\
+             \nOther file     b.sh\n\n  | rm -r x # \u{fffd}\n\
              \nOther file     logo.png\n\nThis file is not text, so it can't be shown here.\n"
         );
     }

@@ -49,6 +49,50 @@ pub(crate) fn edit(
     Ok(edited)
 }
 
+/// Editors that open a file at a line given as `+LINE` before its name.
+const TAKE_A_LINE: [&str; 11] = [
+    "vi",
+    "vim",
+    "nvim",
+    "view",
+    "nano",
+    "pico",
+    "emacs",
+    "emacsclient",
+    "micro",
+    "kak",
+    "joe",
+];
+
+/// Whether the command `editor` runs one that can open a file at a line.
+pub(crate) fn takes_a_line(editor: &str) -> bool {
+    let program = editor.split_whitespace().next().unwrap_or_default();
+    let name = program.rsplit('/').next().unwrap_or_default();
+    TAKE_A_LINE.contains(&name)
+}
+
+/// Opens `file` itself in `editor`, run through the shell with the file's path after it, and
+/// waits until it closes. It opens at `line` where the editor can. `open` lets another thread
+/// end the editor. The caller gives the terminal back first and takes it again afterwards.
+/// Fails when the shell cannot find or run the editor.
+pub(crate) fn open_file(
+    editor: &str,
+    file: &Path,
+    line: Option<usize>,
+    terminal: BorrowedFd,
+    open: &OpenProgram,
+) -> io::Result<()> {
+    run_editor(&at_line(editor, line), file, terminal, open)
+}
+
+/// The command that opens a file with `editor`, at `line` where the editor can.
+fn at_line(editor: &str, line: Option<usize>) -> String {
+    match line {
+        Some(line) if takes_a_line(editor) => format!("{editor} +{line}"),
+        _ => editor.to_owned(),
+    }
+}
+
 /// Runs the editor on `file` and waits for it, failing only when the shell could not find or
 /// run it.
 fn run_editor(
@@ -179,5 +223,39 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!(edited.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(kept, "someone else's");
+    }
+
+    #[test]
+    fn a_line_is_given_only_to_an_editor_that_takes_one() {
+        for (editor, line, command) in [
+            ("vi", Some(12), "vi +12"),
+            ("/usr/bin/nvim -R", Some(3), "/usr/bin/nvim -R +3"),
+            ("vi", None, "vi"),
+            ("code --wait", Some(12), "code --wait"),
+            ("/opt/vi/my-editor", Some(12), "/opt/vi/my-editor"),
+        ] {
+            assert_eq!(at_line(editor, line), command);
+        }
+    }
+
+    #[test]
+    fn a_file_is_opened_where_it_is_and_stays() {
+        let folder = scratch_folder("own-file");
+        let file = folder.join("policy.toml");
+        fs::write(&file, "before").unwrap();
+        let terminal = openpty(None, None).unwrap();
+
+        let opened = open_file(
+            "test \"$(cat \"$1\")\" = before && printf after >",
+            &file,
+            Some(2),
+            terminal.slave.as_fd(),
+            &OpenProgram::default(),
+        );
+
+        let left = fs::read_to_string(&file).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        opened.unwrap();
+        assert_eq!(left, "after");
     }
 }

@@ -165,6 +165,22 @@ fn an_unknown_key_stops_and_the_message_names_the_file_and_the_key() {
 }
 
 #[test]
+fn an_error_in_the_file_says_its_line() {
+    let scratch = Scratch::new();
+    for (text, line) in [
+        ("[sandbox]\n", 1),
+        ("when_asked = \"ask\"\nno_such_key = 1\n", 2),
+        ("when_asked = \"ask\"\n\nwrong =\n", 3),
+    ] {
+        scratch.write_user(text);
+        let error = scratch.read().unwrap_err();
+        assert_eq!(error.line(), Some(line), "{text:?}: {error}");
+        assert_eq!(error.path(), scratch.user_file());
+        assert!(error.to_string().contains(&format!("line {line}: ")));
+    }
+}
+
+#[test]
 fn a_wrong_type_or_bad_syntax_stops() {
     let scratch = Scratch::new();
     for text in [

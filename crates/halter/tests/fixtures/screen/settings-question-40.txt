@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Turn checkpoints off?
+
+      New sessions won't save your
+      files before they change them,
+      so /rewind can't bring files
+      back in those sessions.
+      y turn them off
+
+   esc keep them on      cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

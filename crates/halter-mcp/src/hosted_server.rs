@@ -107,6 +107,9 @@ impl HostedServer {
         }
         let mut http = reqwest::Client::builder()
             .connect_timeout(CONNECT_LIMIT)
+            // A server may close a kept connection just as the next request is on its way there,
+            // as when it starts again. Nobody could then tell whether a call had reached it.
+            .pool_max_idle_per_host(0)
             // A request can reach the server and still fail, and a call is never sent twice.
             .retry(reqwest::retry::never())
             // A redirect would carry the arguments of a call to wherever it points.

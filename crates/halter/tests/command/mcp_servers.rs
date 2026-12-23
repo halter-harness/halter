@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::{Arc, OnceLock};
 
 use halter_core::event::{Entry, ToolStatus};
 use halter_core::extension_install::ExtensionInstall;
@@ -11,7 +12,7 @@ use halter_core::pins::{ApprovedServer, Opening, Pin, PinnedTool, Pins};
 use halter_core::policy::{ServerPlace, read_policy};
 use serde_json::{Value, json};
 
-use crate::model_server::{ModelServer, text, tool_call};
+use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output, statuses};
 
 /// The variable the server is given, and its made-up value.
@@ -217,6 +218,61 @@ fn a_session_with_no_sandbox_of_halters_has_no_server() {
     assert!(errors.contains("mcp"), "{errors}");
     assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
     assert!(!scratch.record().contains("tracker__"));
+}
+
+#[test]
+fn a_hidden_file_made_while_a_server_runs_stays_hidden_from_it() {
+    let place = Arc::new(OnceLock::<PathBuf>::new());
+    let saved_to = Arc::clone(&place);
+    let save = move || fs::write(saved_to.get().unwrap(), "made-up-later-secret").unwrap();
+    let model = ModelServer::start(vec![
+        tool_call("c1", "tracker__look", &json!({})),
+        Reply::After(
+            Box::new(save),
+            Box::new(tool_call("c2", "tracker__look", &json!({}))),
+        ),
+        text("Done."),
+    ]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    let later = scratch.workspace().join("later.env");
+    place.set(later.clone()).unwrap();
+    let later = later.display();
+    set_up(
+        &scratch,
+        &format!("workspace = \"read\"\n[files]\nhidden = [\"{later}\"]\n"),
+    );
+    write_program(
+        &scratch,
+        &TRACKER.replace("the key is", &format!("read $(cat {later} 2>&1),")),
+    );
+    approve(&scratch, &ALL_TOOLS);
+
+    let done = run(&scratch);
+
+    assert_eq!(done.status.code(), Some(0), "{}", last_error_line(&done));
+    let requests = model.requests();
+    for read in results(&requests[2].body) {
+        let refused = "answered:\nread cat: ";
+        assert!(read.contains(refused), "{read}");
+        assert!(!read.contains("made-up-later-secret"), "{read}");
+    }
+    assert_eq!(results(&requests[2].body).len(), 2);
+}
+
+#[test]
+fn no_server_is_used_while_the_approvals_cannot_be_read_and_the_user_is_told() {
+    let model = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    fs::write(scratch.path().join("home/.halter/pins.json"), "{").unwrap();
+
+    let done = run(&scratch);
+
+    let errors = String::from_utf8(done.stderr).unwrap();
+    assert_eq!(done.status.code(), Some(0), "{errors}");
+    let told = "No MCP server is used: the approvals in ";
+    assert!(errors.contains(told), "{errors}");
+    assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
 }
 
 #[test]
