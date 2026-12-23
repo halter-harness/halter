@@ -1,9 +1,11 @@
 //! Starts one of the halter binary's hidden modes that is asked things over its standard input
 //! and answers on its standard output.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::PoisonError;
+use std::time::Duration;
 use std::{fs, io};
 
 use nix::sys::signal::{Signal, kill};
@@ -12,6 +14,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
+
+use crate::clock::Clock;
 
 use super::{Group, STARTING, Watchdog, group_of};
 
@@ -30,8 +34,18 @@ impl EntryProcess {
     /// Starts `program`, a command that runs the mode, with an empty environment. Fails with
     /// the reason, and with nothing left running, when it or its watchdog cannot start.
     pub(crate) fn start(program: &mut Command) -> Result<EntryProcess, String> {
+        EntryProcess::start_with(program, &[])
+    }
+
+    /// As `start`, with the variables in `environment` and no others. What runs in the mode can
+    /// read them, and so can the user's own processes, but no command in a sandbox.
+    pub(crate) fn start_with(
+        program: &mut Command,
+        environment: &[(OsString, OsString)],
+    ) -> Result<EntryProcess, String> {
         program
             .env_clear()
+            .envs(environment.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -71,6 +85,20 @@ impl EntryProcess {
     pub(crate) async fn end(&mut self) {
         // The wait fails only for a process that has been waited for already.
         let _ = self.child.wait().await;
+        self.group.stop_watchdog().await;
+    }
+
+    /// Waits for the mode to end on its own, for at most `limit`, and then kills it with
+    /// everything it started.
+    pub(crate) async fn end_within(&mut self, limit: Duration, clock: &impl Clock) {
+        tokio::select! {
+            // The wait fails only for a process that has been waited for already.
+            _ = self.child.wait() => {}
+            () = clock.sleep(limit) => {
+                self.kill();
+                let _ = self.child.wait().await;
+            }
+        }
         self.group.stop_watchdog().await;
     }
 

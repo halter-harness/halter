@@ -119,6 +119,14 @@ fn parse(read: &[u8]) -> Result<Option<RequestHead>, HeadError> {
 }
 
 impl RequestHead {
+    /// What the client sent to show the proxy that it may use it.
+    pub(crate) fn password_header(&self) -> Option<&[u8]> {
+        self.headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("proxy-authorization"))
+            .map(|(_, value)| value.as_slice())
+    }
+
     /// The first lines to send the host for a plain request: the path in place of the whole
     /// URL, a `Host` header from the URL, no headers meant for the proxy, and a request to
     /// close the connection after the answer. A second request on the same connection would

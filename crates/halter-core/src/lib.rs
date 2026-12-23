@@ -22,6 +22,7 @@ mod cut_off_text;
 mod database_wipe;
 mod destructive_list;
 pub mod event;
+pub mod extension_install;
 pub mod extensions;
 mod finish_check;
 pub mod gate;

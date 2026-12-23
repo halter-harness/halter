@@ -19,6 +19,7 @@ use crate::host_rule::{BadHost, HostRule};
 use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::listener::ProxyListener;
+use crate::proxy::password::ProxyPassword;
 use crate::proxy::{MOST_CONNECTIONS, Proxy, system_lookup};
 
 /// How long a stopping proxy waits for its name lookups before it leaves them.
@@ -83,6 +84,28 @@ impl RunningProxy {
     /// same session, when something other than a socket is there, or when the socket cannot be
     /// made or the thread or its runtime cannot start.
     pub fn at_socket(rule: HostRule, socket: &Path) -> io::Result<RunningProxy> {
+        RunningProxy::listening_at(rule, None, socket)
+    }
+
+    /// As `at_socket`, for the one server that is given `password`. A client that does not send
+    /// it reaches no host.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `at_socket` does.
+    pub fn at_socket_with_password(
+        rule: HostRule,
+        password: ProxyPassword,
+        socket: &Path,
+    ) -> io::Result<RunningProxy> {
+        RunningProxy::listening_at(rule, Some(password), socket)
+    }
+
+    fn listening_at(
+        rule: HostRule,
+        password: Option<ProxyPassword>,
+        socket: &Path,
+    ) -> io::Result<RunningProxy> {
         let folder = socket.parent().unwrap_or(Path::new("/"));
         let folder = fs::File::open(folder)?;
         let short = short_path(socket, &folder);
@@ -105,13 +128,16 @@ impl RunningProxy {
             tokio::net::UnixListener::from_std(listener)?
         };
         let log = Arc::new(NetworkLog::default());
-        let proxy = Proxy::new(
+        let mut proxy = Proxy::new(
             rule,
             SystemClock,
             system_lookup,
             MOST_CONNECTIONS,
             Arc::clone(&log),
         );
+        if let Some(password) = password {
+            proxy = proxy.asking_for(password);
+        }
         let rule = proxy.rule();
         let (stop, thread) = serve_on_thread(runtime, proxy, listener)?;
         Ok(RunningProxy {

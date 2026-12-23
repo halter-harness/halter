@@ -15,10 +15,10 @@ use tokio::task::JoinHandle;
 use crate::support::{Scratch, clock, environment, exit_code, run};
 
 /// What the local test server sends back.
-const SERVED: &str = "served by the test server";
+pub(crate) const SERVED: &str = "served by the test server";
 
 /// A task that is stopped when it is dropped.
-struct Task(JoinHandle<()>);
+pub(crate) struct Task(JoinHandle<()>);
 
 impl Drop for Task {
     fn drop(&mut self) {
@@ -28,7 +28,7 @@ impl Drop for Task {
 
 /// An HTTP server on a free loopback port of the test machine that answers every request with
 /// [`SERVED`].
-async fn local_server() -> (SocketAddr, Task) {
+pub(crate) async fn local_server() -> (SocketAddr, Task) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .expect("a loopback port is free");
