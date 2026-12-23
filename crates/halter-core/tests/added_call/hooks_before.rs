@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use halter_core::added_tool::StopCall;
+use halter_core::added_tool::{AddedTool, StopCall};
 use halter_core::approval::Decision;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
@@ -15,6 +15,7 @@ use halter_core::model::Block;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::resume::{ResumeSetup, resume};
 use halter_core::session::{Command, Event, SessionSetup, start};
+use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -392,44 +393,74 @@ fn asks_before_a_publish() -> Policy {
     }
 }
 
-#[tokio::test]
-async fn a_call_that_waited_for_a_yes_goes_through_its_hooks_again() {
-    let scratch = Scratch::new();
-    let guard = Arc::new(StandInHook::new([PASSES, REFUSES]));
-    let setup = SessionSetup {
-        hooks: vec![hook("/opt/guard.sh", &["shell"], &guard)],
+/// A session with the hook `guard` that asks before an `npm publish` and before GitHub's tool.
+fn asks_with_a_hook(
+    scratch: &Scratch,
+    guard: &Arc<StandInHook>,
+    issues: &Arc<StandIn>,
+) -> SessionSetup<ManualClock> {
+    let tool = AddedTool {
+        word: ToolWord::Ask,
+        ..issue_tool(issues)
+    };
+    SessionSetup {
+        hooks: vec![hook("/opt/guard.sh", &["shell", ISSUE], guard)],
         policy: asks_before_a_publish(),
         when_asked: WhenAsked::Ask,
-        ..scratch.setup(Vec::new())
-    };
-    let script = model(vec![vec![shell("call_1", "npm publish")]]);
-    let mut handle = start(setup, "publish it".to_owned(), script, None).unwrap();
-    let mut before = Vec::new();
-    within_3_seconds(async {
-        while !before
-            .iter()
-            .any(|line: &Line| matches!(line.entry, Entry::ApprovalRequested { .. }))
-        {
-            if let Some(Event::Recorded(line)) = handle.events.recv().await {
-                before.push(line);
+        ..scratch.setup(vec![tool])
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_waited_for_a_yes_goes_through_its_hooks_again() {
+    for block in [shell("call_1", "npm publish"), issue("call_1")] {
+        let scratch = Scratch::new();
+        let issues = StandIn::answering([]);
+        let guard = Arc::new(StandInHook::new([PASSES, REFUSES]));
+        let setup = asks_with_a_hook(&scratch, &guard, &issues);
+        let script = model(vec![vec![block]]);
+        let mut handle = start(setup, "publish it".to_owned(), script, None).unwrap();
+        let mut before = Vec::new();
+        within_3_seconds(async {
+            while !before
+                .iter()
+                .any(|line: &Line| matches!(line.entry, Entry::ApprovalRequested { .. }))
+            {
+                if let Some(Event::Recorded(line)) = handle.events.recv().await {
+                    before.push(line);
+                }
             }
-        }
-    })
-    .await;
-    let yes = Command::Decide {
-        call_id: "call_1".to_owned(),
-        decision: Decision::Allowed,
-    };
-    handle.commands.send(yes).await.unwrap();
+        })
+        .await;
+        let yes = Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        };
+        handle.commands.send(yes).await.unwrap();
 
-    let (ended, after) = end(handle).await;
+        let (ended, after) = end(handle).await;
 
-    assert_eq!(ended, EndReason::Completed);
-    assert_eq!(steps(&before), ["hook /opt/guard.sh", "question"]);
-    assert_eq!(
-        steps(&after),
-        ["Allowed", "hook /opt/guard.sh", "RefusedByBoundary"]
-    );
+        assert_eq!(ended, EndReason::Completed);
+        assert_eq!(steps(&before), ["hook /opt/guard.sh", "question"]);
+        assert_eq!(
+            steps(&after),
+            ["Allowed", "hook /opt/guard.sh", "RefusedByBoundary"]
+        );
+        assert_eq!(issues.calls(), []);
+    }
+}
+
+#[tokio::test]
+async fn nobody_is_asked_about_a_call_that_a_hook_refused() {
+    for block in [shell("call_1", "npm publish"), issue("call_1")] {
+        let scratch = Scratch::new();
+        let issues = StandIn::answering([]);
+        let setup = asks_with_a_hook(&scratch, &refusing(), &issues);
+
+        let (lines, _) = run(setup, vec![vec![block]]).await;
+
+        assert_eq!(steps(&lines), ["hook /opt/guard.sh", "RefusedByBoundary"]);
+    }
 }
 
 #[tokio::test]

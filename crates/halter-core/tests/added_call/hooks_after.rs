@@ -210,7 +210,7 @@ async fn no_hook_runs_after_a_call_that_did_not() {
 
     let (lines, _) = run(setup, vec![vec![issue("call_1")]]).await;
 
-    assert_eq!(steps(&lines), ["RefusedByBoundary"]);
+    assert_eq!(steps(&lines), ["question", "Refused", "RefusedByBoundary"]);
     let hooks = vec![
         hook("/opt/guard.sh", &[ISSUE], &refusing()),
         after("/opt/format.sh", &format),

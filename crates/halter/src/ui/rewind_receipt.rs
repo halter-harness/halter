@@ -3,8 +3,9 @@
 use halter_core::active_path::active_path;
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{
-    FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, OutsideAction, Receipt,
-    RepositoryChange, RepositoryPlace, RestoreAction, RestoredPath, RewindKind,
+    CallOutcome, FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, OutsideAction,
+    OutsideCall, Receipt, RepositoryChange, RepositoryPlace, RestoreAction, RestoredPath,
+    RewindKind,
 };
 use halter_core::rewind::untouched_text;
 use ratatui::style::{Modifier, Style};
@@ -327,6 +328,7 @@ fn left_item(left: &LeftAlonePath) -> Item {
 /// What commands did that no rewind takes back, as far as it is known.
 fn not_undone(receipt: &Receipt) -> Vec<Item> {
     let mut items: Vec<Item> = receipt.outside.iter().map(outside_item).collect();
+    items.extend(receipt.outside_calls.iter().map(outside_call_item));
     items.extend(receipt.repository.as_ref().map(repository_item));
     if !receipt.network_known {
         items.push(Item::new(
@@ -456,6 +458,22 @@ fn outside_item(action: &OutsideAction) -> Item {
     Item::new(&command, facts.join("; "))
 }
 
+/// A call to an MCP server, by the server's name and the tool's.
+fn outside_call_item(call: &OutsideCall) -> Item {
+    let done = match call.outcome {
+        CallOutcome::NoAnswer => "got no answer, so it may or may not have been done",
+        CallOutcome::Failed => "was sent and failed",
+        CallOutcome::Done => "was done",
+    };
+    let asked = if call.allowed_when_asked {
+        "was allowed when asked; "
+    } else {
+        ""
+    };
+    let called = format!("{} {}", call.server.name, call.server.tool);
+    Item::new(&called, format!("{asked}{done}"))
+}
+
 /// Why no file was touched. The reason may hold what another program said.
 fn untouched_words(why: &FilesUntouched) -> String {
     shown(&untouched_text(why))
@@ -464,6 +482,7 @@ fn untouched_words(why: &FilesUntouched) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::checkpoints::CheckpointFailure;
+    use halter_core::event::CalledServer;
     use halter_core::receipt::RestoredPath;
 
     use super::*;
@@ -723,6 +742,15 @@ mod tests {
 
     #[test]
     fn what_a_rewind_cannot_reach_is_named() {
+        let call = |tool: &str, allowed_when_asked, outcome| OutsideCall {
+            call_seq: 5,
+            server: CalledServer {
+                name: "github".to_owned(),
+                tool: tool.to_owned(),
+            },
+            allowed_when_asked,
+            outcome,
+        };
         let action = |command: &str| OutsideAction {
             call_seq: 4,
             command: command.to_owned(),
@@ -754,6 +782,11 @@ mod tests {
                     ..action("make \\\n  release\n")
                 },
             ],
+            outside_calls: vec![
+                call("create_issue", true, CallOutcome::Done),
+                call("add_comment", false, CallOutcome::NoAnswer),
+                call("close_issue", false, CallOutcome::Failed),
+            ],
             network_known: false,
             calls_without_checkpoint: 2,
             ..empty()
@@ -765,6 +798,9 @@ mod tests {
                 "",
                 "   pip install example   reached pypi.org, example.com; may have sent up to 7 requests to other hosts; could use EXAMPLE_TOKEN",
                 "   make \\ …              was allowed when asked; was cut off, so it may have changed something outside the project",
+                "   github create_issue   was allowed when asked; was done",
+                "   github add_comment    got no answer, so it may or may not have been done",
+                "   github close_issue    was sent and failed",
                 "   Commands ran without a sandbox, so Halter doesn't know what they reached.",
                 "   2 commands or edits ran without a checkpoint, so what they changed stays.",
                 "",

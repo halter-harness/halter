@@ -85,6 +85,7 @@ pub mod skills;
 pub mod tool;
 mod tool_arguments;
 mod tool_call;
+mod tool_findings;
 pub mod tool_word;
 pub mod totals;
 mod unknown_key;

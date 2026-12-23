@@ -16,7 +16,7 @@ use crate::call_gate::findings_text;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
-use crate::extensions::HookTime;
+use crate::extensions::{HookTime, OfferedServer, OfferedTool};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
 use crate::hook::Hook;
@@ -179,9 +179,9 @@ where
 ///   line is written and a message starts the next prompt. `Cancel` ends the prompt as
 ///   cancelled and runs nothing more of it. `Close`, or every sender of commands going away,
 ///   leaves it cut off.
-/// - A question about a command that was open when the session stopped is answered, under
-///   `ask`, with a `Decide` sent any time after the prompt is carried on. The setup's
-///   `decision` is not used, since the person is there to give one. A question about
+/// - A question about a command or a tool call that was open when the session stopped is
+///   answered, under `ask`, with a `Decide` sent any time after the prompt is carried on. The
+///   setup's `decision` is not used, since the person is there to give one. A question about
 ///   hosts is closed without an answer along with its command, and asked again when a later
 ///   command reaches those hosts.
 /// - From then on the session is one that `session::open` started: the prompts keep counting
@@ -397,6 +397,7 @@ fn take_over<C: Clock, M, T>(
     let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
     let recorded_checkpoints =
         (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
+    let added_tools = added_tools_in(setting, setup.added_tools);
     let resumed = Entry::SessionResumed {
         halter: setup.halter,
         bytes_cut: reopened.bytes_cut,
@@ -404,6 +405,7 @@ fn take_over<C: Clock, M, T>(
         limits: setup.limits,
         boundary,
         checkpoints: recorded_checkpoints,
+        servers: changed_servers(&manifest, &added_tools),
     };
     let started = reopened
         .lines
@@ -428,10 +430,40 @@ fn take_over<C: Clock, M, T>(
         finish_check: checks_finish(&manifest.profile),
         // Nobody is at a terminal to answer a question about a host.
         asks_about_hosts: false,
-        added_tools: added_tools_in(setting, setup.added_tools),
+        added_tools,
         hooks: hooks_in(setting, setup.hooks),
     };
     Ok((parts, resumed, planned))
+}
+
+/// The MCP servers of line 0 as far as `added_tools` can still use them, with the user's words as
+/// they are now, or none when nothing about them changed. A server that is used has the pin of
+/// line 0, since one with another pin is left out.
+fn changed_servers(line_0: &Manifest, added_tools: &[AddedTool]) -> Option<Vec<OfferedServer>> {
+    let at_start = &line_0.extensions.as_ref()?.servers;
+    let now: Vec<OfferedServer> = at_start
+        .iter()
+        .filter_map(|server| {
+            let tools: Vec<OfferedTool> = server
+                .tools
+                .iter()
+                .filter_map(|tool| {
+                    let added = added_tools
+                        .iter()
+                        .find(|added| added.spec.name == tool.name)?;
+                    Some(OfferedTool {
+                        word: added.word,
+                        ..tool.clone()
+                    })
+                })
+                .collect();
+            (!tools.is_empty()).then(|| OfferedServer {
+                tools,
+                ..server.clone()
+            })
+        })
+        .collect();
+    (now != *at_start).then_some(now)
 }
 
 /// Answers the question the record waits on with `given`, or else with the `refuse` or
@@ -556,6 +588,7 @@ fn keep_cut_count<C: Clock>(
             limits: setup.limits,
             boundary: None,
             checkpoints: None,
+            servers: None,
         };
         reopened.record.append(setup.clock.now(), entry)?;
     }
@@ -924,6 +957,7 @@ fn take_approval<'a>(
                     script_files,
                     ..
                 } => (findings.clone(), script_files.clone()),
+                Question::ToolCall { findings, .. } => (findings.clone(), Vec::new()),
                 Question::Hosts { .. } => (Vec::new(), Vec::new()),
             };
             (findings, script_files, *ts)
@@ -1168,6 +1202,7 @@ mod tests {
             },
             boundary: None,
             checkpoints: None,
+            servers: None,
         }
     }
 

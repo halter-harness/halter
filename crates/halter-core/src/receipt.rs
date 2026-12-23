@@ -3,6 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::event::CalledServer;
+
 /// What a rewind takes back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +38,10 @@ pub struct Receipt {
     pub repository: Option<RepositoryChange>,
     /// What commands may have changed outside the workspace since the target.
     pub outside: Vec<OutsideAction>,
+    /// The calls to MCP servers since the target that may have changed something, which are all but
+    /// those to a tool the user marks `read`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside_calls: Vec<OutsideCall>,
     /// Whether the hosts that commands reached are known. A session without Halter's proxy
     /// doesn't know them.
     pub network_known: bool,
@@ -169,6 +175,31 @@ pub struct OutsideAction {
     pub allowed_when_asked: bool,
     /// Whether it was cut off, so the hosts it reached are not known.
     pub cut_off: bool,
+}
+
+/// A call to an MCP server's tool that may have changed something outside the workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideCall {
+    /// The `seq` of the call's `tool_call_started` line.
+    pub call_seq: u64,
+    /// The server and its own name for the tool.
+    pub server: CalledServer,
+    /// Whether the user was asked about it and it was allowed.
+    pub allowed_when_asked: bool,
+    /// What came of it.
+    pub outcome: CallOutcome,
+}
+
+/// What came of a call to an MCP server's tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallOutcome {
+    /// The server did it.
+    Done,
+    /// The server said that it failed, or could not be reached.
+    Failed,
+    /// It was sent and got no answer, so nobody can tell whether it was done.
+    NoAnswer,
 }
 
 /// Why a rewind that takes back files touched none.

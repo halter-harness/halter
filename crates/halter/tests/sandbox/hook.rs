@@ -197,8 +197,8 @@ async fn what_a_hook_wrote_before_it_was_stopped_is_told() {
     assert_eq!(
         stopped,
         HookRun {
-            ending: HookEnding::Cancelled,
-            errors: "here".to_owned()
+            errors: "here".to_owned(),
+            ..HookRun::silent(HookEnding::Cancelled)
         }
     );
 }
