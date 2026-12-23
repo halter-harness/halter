@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use halter_core::approval::Decision;
+use halter_core::changed_profile::key_variables;
 use halter_core::clock::SystemClock;
-use halter_core::event::Entry;
+use halter_core::event::{Entry, Line};
 use halter_core::extensions::OfferedSkill;
 use halter_core::manifest::Manifest;
 use halter_core::person_at::PersonAt;
@@ -216,7 +217,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     let mut stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), sessions_dir, granted)?,
+        None => prepare(stopped.manifest(), stopped.lines(), sessions_dir, granted)?,
     };
     let skills = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox.as_ref())
         .map_err(Outcome::CannotRun)?;
@@ -344,10 +345,12 @@ pub(crate) fn recorded_sandbox(manifest: &Manifest) -> SandboxSetting {
 }
 
 /// The policy for the session's workspace, and the checked sandbox with the credentials named
-/// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy now says, so a session never
-/// leaves its sandbox part way.
+/// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy
+/// now says, so a session never leaves its sandbox part way. `lines` are the session's record, and
+/// no command sees a key variable of any model in it.
 pub(crate) fn prepare(
     manifest: &Manifest,
+    lines: &[Line],
     sessions_dir: &Path,
     granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
@@ -379,7 +382,7 @@ pub(crate) fn prepare(
     if setting == SandboxSetting::Os {
         check_workspace_is_in_its_place(places.workspace)?;
     }
-    let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
+    let hidden_env = hidden_keys(key_variables(lines), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
     let at_start = manifest
         .boundary
@@ -441,7 +444,7 @@ pub(crate) fn prepare_before_opening(
         return Ok(None);
     };
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
-        return prepare(manifest, sessions_dir, granted).map(Some);
+        return prepare(manifest, &lines, sessions_dir, granted).map(Some);
     }
     Ok(None)
 }

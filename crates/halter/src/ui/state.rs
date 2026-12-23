@@ -224,7 +224,7 @@ pub(crate) struct StepEnd {
 }
 
 /// What a key press asks the session to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
     /// Start a prompt with this text.
     Send(String),

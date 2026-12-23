@@ -88,7 +88,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
     };
-    let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
+    let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let hooks = hooks_for_a_session(&policy, os_sandbox.as_ref())?;
     let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;

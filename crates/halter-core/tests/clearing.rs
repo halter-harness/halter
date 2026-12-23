@@ -222,7 +222,7 @@ fn the_estimate_counts_the_tools_added_since_the_last_call() {
     for (bytes, is_due) in [(4_000 - around, true), (3_996 - around, false)] {
         let mut record = four_results_then_a_reply(9_000);
         record.push(Entry::SessionChanged(Box::new(SessionChange {
-            more_tools: Some(more(bytes)),
+            more_tools: Some(Box::new(more(bytes))),
             ..SessionChange::default()
         })));
         assert_eq!(record.before_turn().is_some(), is_due);

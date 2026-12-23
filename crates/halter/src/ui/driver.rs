@@ -655,7 +655,7 @@ fn page_file(
 }
 
 /// What a switch did in the open session.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum SwitchedHere {
     /// The session has it as switched once it is told with this.
     Told(Action),
