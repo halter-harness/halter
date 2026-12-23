@@ -270,7 +270,7 @@ async fn a_hook_is_switched_in_its_own_table_in_every_layout() {
 
     let line = |enabled: &str| {
         format!(
-            "hooks = [\n  {{ when = \"after_call\", tools = [\"edit\"], command = [\"/opt/format.sh\"]{enabled} }}, # tidy\n]\n"
+            "hooks = [\n  {{ when = \"after_call\", tools = [\"edit\"], command = [\"/opt/format.sh\"]{enabled} }}, # tidy\n  {{ when = \"after_call\", tools = [\"edit\"], command = [\"/opt/lint.sh\"] }},\n]\n"
         )
     };
     let (off, on) = (line(", enabled = false"), line(", enabled = true"));
