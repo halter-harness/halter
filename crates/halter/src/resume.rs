@@ -14,6 +14,7 @@ use halter_core::record::read_lines;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as resume_session};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::session_list::cut_off;
 use halter_core::skills::SKILLS_VARIABLE;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
@@ -23,7 +24,6 @@ use halter_core::reviewer::Reviewer;
 use crate::adapter::Adapter;
 use crate::additions::{Addition, given};
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
-use crate::closed_session::tidy_closed_session;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
@@ -182,8 +182,9 @@ pub(crate) fn get_ready(
 ) -> Result<ReadyToResume, Outcome> {
     let session_id = asked.session_id;
     let ready = open_and_check(sessions_dir, asked);
-    if ready.is_err() {
-        tidy_closed_session(sessions_dir, session_id);
+    // A session that is not in this folder can be one of another folder, which may run right now.
+    if ready.is_err() && read_lines(sessions_dir, session_id).is_ok_and(|lines| !cut_off(&lines)) {
+        remove_session_temp(sessions_dir, session_id);
     }
     ready
 }

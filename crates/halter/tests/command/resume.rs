@@ -214,6 +214,26 @@ fn a_resume_set_to_review_with_no_reviewer_stops_before_the_record_is_touched() 
     assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
 }
 
+#[test]
+fn a_refused_resume_removes_no_folder_but_that_of_a_session_it_found() {
+    let server = ModelServer::start(vec![text("Nothing to do.")]);
+    let scratch = Scratch::new(&server.base_url);
+    assert_eq!(output(scratch.run(TASK, &[])).status.code(), Some(0));
+    let id = scratch.session_id();
+    // As the same session has while a Halter with the other sessions folder runs it.
+    let kept = scratch.path().join("home/.halter/temp").join(&id);
+    fs::create_dir_all(&kept).unwrap();
+    let other = scratch.path().join("other-sessions");
+
+    for asked in [id.as_str(), "..", ""] {
+        let args = ["resume", asked, "--session-dir", other.to_str().unwrap()];
+        let refused = output(scratch.halter(&args));
+
+        assert_eq!(refused.status.code(), Some(2), "{asked:?}");
+        assert!(kept.is_dir(), "{asked:?}");
+    }
+}
+
 /// The boundary each `session_resumed` line of the only session records.
 fn resumed_boundaries(scratch: &Scratch) -> Vec<Option<Box<Boundary>>> {
     scratch
