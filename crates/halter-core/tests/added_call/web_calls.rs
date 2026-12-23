@@ -84,3 +84,27 @@ async fn a_query_or_an_address_with_a_credential_is_never_sent() {
     }
     assert_eq!(runner.calls(), []);
 }
+
+#[tokio::test]
+async fn a_web_tool_that_the_user_switched_off_makes_no_call_until_it_is_on_again() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("Found one page")]);
+    let search = |id: &str| call(id, "web_search", json!({"query": "rust"}));
+    let switch = |word| {
+        let tools = WebTool::ALL.map(|web| (web.name().to_owned(), word));
+        Command::Change(SessionChange {
+            tools: tools.into(),
+            ..SessionChange::default()
+        })
+    };
+    let script = model(vec![vec![search("call_1")], vec![], vec![search("call_2")]]);
+    let setup = scratch.setup(web_tools(&runner));
+    let handle = start(setup, "search".to_owned(), script, None).unwrap();
+    handle.commands.send(switch(ToolWord::Off)).await.unwrap();
+    let (_, lines) = end(handle).await;
+
+    let (status, said) = &results(&lines)[0];
+    assert_eq!(*status, ToolStatus::RefusedByBoundary);
+    assert!(said.contains("the user switched the tool web_search off"), "{said}");
+    assert_eq!(runner.calls(), []);
+}

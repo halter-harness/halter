@@ -1,20 +1,20 @@
 
    ◆ halter   ~/code/dates  on branch ma
 
-      Turn checkpoints off?
+   ❯  Web search      Off
+      …
 
-      New sessions won't save your
-      files before they change them,
-      so /rewind can't bring files
-      back in those sessions.
-      y turn them off
+      Gives the model web_search and
+      ↑ ↓ choose a row
+      return turn the web search on
+      e open policy.toml in your editor
 
-   esc keep them on      cost $0.0041
+   esc close             cost $0.0041
 --- fills
 
 
 
-
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

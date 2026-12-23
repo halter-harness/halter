@@ -41,11 +41,13 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, set_here, switched_here, taken_back,
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, search_switched_here, set_here,
+    switched_here, taken_back, words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
+use crate::web_search_setup::search_problem;
 
 /// What the screen hands the terminal to while it is away, and the file it keeps the user's
 /// look in.
@@ -421,7 +423,13 @@ fn do_with_settings(
                     && let name = offered_tool_name(server, tool)
                     && in_force.tools.contains_key(&name)
                 {
-                    changed = Some(state.give_word(&name, *word));
+                    changed = Some(state.give_words([(name, *word)].into()));
+                    in_force = in_force_now(state, facts, handover);
+                }
+                if let PolicyChange::Search(on) = &change
+                    && in_force.has_the_search()
+                {
+                    changed = Some(state.give_words(words_for_the_search(*on)));
                     in_force = in_force_now(state, facts, handover);
                 }
                 said = Some(saved(&change, &new, &in_force));
@@ -451,9 +459,14 @@ fn do_with_settings(
             said = Some(switched_here(&name, on));
         }
         SettingsAsk::SetToolHere(name, word) => {
-            changed = Some(state.give_word(&name, word));
+            changed = Some(state.give_words([(name.clone(), word)].into()));
             in_force = in_force_now(state, facts, handover);
             said = Some(set_here(&name, word));
+        }
+        SettingsAsk::SwitchSearch(on) => {
+            changed = Some(state.give_words(words_for_the_search(on)));
+            in_force = in_force_now(state, facts, handover);
+            said = Some(search_switched_here(on));
         }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
@@ -466,6 +479,7 @@ fn do_with_settings(
             |_| Vec::new(),
             |policy| listed_servers(policy, &in_force.servers),
         ),
+        search_problem: policy.as_ref().ok().and_then(search_problem),
         policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,

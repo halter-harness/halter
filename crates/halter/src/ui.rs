@@ -571,10 +571,10 @@ fn in_force(
     }
 }
 
-/// The user's word on each of `tools` that is an MCP server's.
+/// The user's word on each of `tools`.
 fn words_on(tools: &[AddedTool]) -> BTreeMap<String, ToolWord> {
-    let of_servers = tools.iter().filter(|tool| tool.server.is_some());
-    of_servers
+    tools
+        .iter()
         .map(|tool| (tool.spec.name.clone(), tool.word))
         .collect()
 }

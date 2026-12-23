@@ -32,11 +32,12 @@ pub(crate) struct WebTools {
     pub(crate) notices: Vec<String>,
 }
 
-/// Why a search that is turned on can't be used.
-enum Unusable {
-    /// The key can't be sent, for this reason.
+/// Why a search that is turned on can't be used, as the end of a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SearchProblem {
+    /// The key can't be sent, so no new session starts.
     Key(String),
-    /// Anything else, as the end of a sentence.
+    /// Anything else. New sessions start without the search.
     Other(String),
 }
 
@@ -53,11 +54,11 @@ pub(crate) fn web_tools_for_a_new_session(
     };
     match web_tools(settings, policy) {
         Ok(tools) => Ok(tools),
-        Err(Unusable::Key(why)) => Err(Outcome::CannotRun(format!(
+        Err(SearchProblem::Key(why)) => Err(Outcome::CannotRun(format!(
             "the web search cannot get its key: {why}; set it to the key on one line, or take key \
              out of [search] in the policy file to search without an account"
         ))),
-        Err(Unusable::Other(why)) => Ok(none_used(&why)),
+        Err(SearchProblem::Other(why)) => Ok(none_used(&why)),
     }
 }
 
@@ -78,7 +79,7 @@ pub(crate) fn web_tools_for_a_resume(
     };
     match web_tools(settings, policy) {
         Ok(tools) => tools,
-        Err(Unusable::Key(why) | Unusable::Other(why)) => none_used(&why),
+        Err(SearchProblem::Key(why) | SearchProblem::Other(why)) => none_used(&why),
     }
 }
 
@@ -96,27 +97,38 @@ pub(crate) fn with_search(
     })
 }
 
+/// What would keep new sessions from the search with it turned on, or none where nothing would.
+pub(crate) fn search_problem(policy: &Policy) -> Option<SearchProblem> {
+    let without_an_account = SearchSettings {
+        enabled: true,
+        provider: SearchService::default(),
+        key: None,
+    };
+    let settings = policy.extensions.search.as_ref();
+    web_tools(settings.unwrap_or(&without_an_account), policy).err()
+}
+
 fn turned_on(policy: &Policy) -> Option<&SearchSettings> {
     let search = policy.extensions.search.as_ref();
     search.filter(|search| search.enabled)
 }
 
 /// Halter's two tools over the search service, which gets the user's key when the policy names one.
-fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, Unusable> {
+fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, SearchProblem> {
     let key = settings.key.as_deref().map(key_in).transpose()?;
     let refused_hosts = refused_hosts(policy);
     let service = settings.provider;
     let server =
         search_server(service, key.as_deref(), &refused_hosts).map_err(|error| match error {
-            HostedServerError::Key => Unusable::Key(error.to_string()),
+            HostedServerError::Key => SearchProblem::Key(error.to_string()),
             HostedServerError::Address
             | HostedServerError::AddressRefused(_)
             | HostedServerError::HostRefused(_)
             | HostedServerError::BadHost(_)
-            | HostedServerError::Setup(_) => Unusable::Other(error.to_string()),
+            | HostedServerError::Setup(_) => SearchProblem::Other(error.to_string()),
         })?;
-    let rule =
-        HostRule::new(&[], &refused_hosts).map_err(|error| Unusable::Other(error.to_string()))?;
+    let rule = HostRule::new(&[], &refused_hosts)
+        .map_err(|error| SearchProblem::Other(error.to_string()))?;
     let runner: Arc<dyn RunTool> = Arc::new(WebSearch::new(service, server, rule, SystemClock));
     let tools = WebTool::ALL.into_iter().map(|web| AddedTool {
         spec: web.spec(),
@@ -149,12 +161,12 @@ fn refused_hosts(policy: &Policy) -> Vec<String> {
 }
 
 /// The key in the variable `name`.
-fn key_in(name: &str) -> Result<String, Unusable> {
+fn key_in(name: &str) -> Result<String, SearchProblem> {
     let value = std::env::var_os(name).unwrap_or_default();
     if let Some(problem) = credential_problem(name, &value) {
-        return Err(Unusable::Key(problem.to_string()));
+        return Err(SearchProblem::Key(problem.to_string()));
     }
-    let unusable = |problem| Unusable::Key(format!("the value of {name} {problem}"));
+    let unusable = |problem| SearchProblem::Key(format!("the value of {name} {problem}"));
     let key = value.into_string().map_err(|_| unusable("is not text"))?;
     // The service would get it without the space, and what hides it looks for it with the space.
     if key.trim() != key {

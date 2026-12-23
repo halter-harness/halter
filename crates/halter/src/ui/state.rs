@@ -310,6 +310,8 @@ pub(crate) enum SettingsAsk {
     /// Give the tool that the model calls by this name another word in the open session, and leave
     /// the file as it is.
     SetToolHere(String, ToolWord),
+    /// Turn the web search on or off in the open session, and leave the file as it is.
+    SwitchSearch(bool),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -1450,6 +1452,7 @@ impl State {
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
+            settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -1497,7 +1500,7 @@ impl State {
         })
     }
 
-    /// The words that the user gave tools of MCP servers in the open session, by the name the
+    /// The words that the user gave tools in the open session, by the name the
     /// model calls each tool by.
     pub(crate) fn words_given(&self) -> BTreeMap<String, ToolWord> {
         let mut words = recorded_tool_words(&self.lines);
@@ -1505,10 +1508,9 @@ impl State {
         words
     }
 
-    /// Takes in that the user gave the tool that the model calls by `name` this word, and returns
-    /// what tells the session.
-    pub(crate) fn give_word(&mut self, name: &str, word: ToolWord) -> Action {
-        let tools = BTreeMap::from([(name.to_owned(), word)]);
+    /// Takes in that the user gave these words to tools, by the names the model calls them by, and
+    /// returns what tells the session.
+    pub(crate) fn give_words(&mut self, tools: BTreeMap<String, ToolWord>) -> Action {
         self.tools_given.extend(tools.clone());
         Action::Change(SessionChange {
             tools,
@@ -6618,7 +6620,7 @@ mod tests {
             ),
         ]);
 
-        let told = state.give_word("github__get_issue", ToolWord::Read);
+        let told = state.give_words([("github__get_issue".to_owned(), ToolWord::Read)].into());
 
         let words: Vec<_> = state.words_given().into_iter().collect();
         let expected = [

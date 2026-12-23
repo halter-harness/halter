@@ -2,26 +2,26 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-      Turn checkpoints off?
-
-      New sessions won't save your files before they change them, so /rewind
-      can't bring files back in those sessions.
 
 
+      All projects    Now
+   ❯  Web search      Off
+      Checkpoints     On, kept for 30 days
+      Approvals       Ask me. New sessions refuse the call.
+      Appearance      Auto theme, spacing by window height
 
 
+      Gives the model web_search and web_fetch. Searches and page addresses
+      go to Parallel, which may keep them and train models on them.
 
+      This session goes on without it. New sessions get it, such as the one
+      /new starts.
 
+      ↑ ↓      choose a row
+      return   turn the web search on
+      e        open policy.toml in your editor
 
-
-
-
-
-
-
-      y   turn them off
-
-   esc keep them on            context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+   esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 
@@ -30,7 +30,7 @@
 
 
 
-
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

@@ -60,13 +60,22 @@ fn broken(problem: &ServerProblem) -> &'static str {
 
 /// Whether the server is on in the open session, and in new ones where that differs.
 fn status(server: &ListedServer, in_force: &InForce) -> &'static str {
-    match (in_force.uses(&server.name), server.is_on, &server.problem) {
-        (true, true, None) => "On",
-        (true, true, Some(_)) => "On. New sessions can't use it.",
+    let here = in_force.uses(&server.name);
+    match &server.problem {
+        Some(problem) if problem.needs_review && server.is_on && !here => "Needs review",
+        problem => here_and_in_new_sessions(here, server.is_on, problem.is_none()),
+    }
+}
+
+/// Whether something is on in the open session, and in new ones where that differs. It is on in
+/// the policy file or off, and new sessions can use it or not.
+pub(super) fn here_and_in_new_sessions(here: bool, in_file: bool, is_usable: bool) -> &'static str {
+    match (here, in_file, is_usable) {
+        (true, true, true) => "On",
+        (true, true, false) => "On. New sessions can't use it.",
         (true, false, _) => "On. Off in new sessions.",
-        (false, true, Some(problem)) if problem.needs_review => "Needs review",
-        (false, true, Some(_)) => "Can't be used",
-        (false, true, None) => "Off here. On in new sessions.",
+        (false, true, false) => "Can't be used",
+        (false, true, true) => "Off here. On in new sessions.",
         (false, false, _) => "Off",
     }
 }
@@ -211,7 +220,7 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
     }
 }
 
-fn on_or_off(on: bool) -> &'static str {
+pub(super) fn on_or_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
