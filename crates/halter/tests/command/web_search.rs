@@ -73,7 +73,7 @@ fn a_session_with_the_search_offers_both_tools_and_hides_its_key() {
     let requests = model.requests();
     assert_eq!(
         offered(&requests[0].body),
-        ["shell", "edit", "web_search", "web_fetch"]
+        ["shell", "edit", "view", "web_search", "web_fetch"]
     );
     let lines = scratch.lines();
     let Entry::SessionStarted(manifest) = &lines[0].entry else {
@@ -113,7 +113,10 @@ fn a_search_that_is_off_or_never_set_up_is_not_offered() {
         let done = output(run(&scratch));
 
         ended_well(&done);
-        assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
+        assert_eq!(
+            offered(&model.requests()[0].body),
+            ["shell", "edit", "view"]
+        );
     }
 }
 
@@ -127,7 +130,10 @@ fn a_search_whose_service_the_user_refuses_is_left_out_with_a_warning() {
     let done = output(run(&scratch));
 
     ended_well(&done);
-    assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&model.requests()[0].body),
+        ["shell", "edit", "view"]
+    );
     let error_output = printed(&done.stderr);
     assert!(
         error_output.contains(
@@ -227,7 +233,10 @@ fn a_resumed_session_that_never_had_the_search_hears_nothing_of_it() {
     ended_well(&resumed);
     let error_output = printed(&resumed.stderr);
     assert!(!error_output.contains("web search"), "{error_output}");
-    assert_eq!(offered(&model.requests()[1].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&model.requests()[1].body),
+        ["shell", "edit", "view"]
+    );
 }
 
 #[test]

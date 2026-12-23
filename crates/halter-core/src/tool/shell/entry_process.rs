@@ -283,8 +283,61 @@ pub(crate) async fn ask<L: DeserializeOwned, R>(
     }
 }
 
+/// Sends one `request` to the hidden mode `program` starts, which answers with a line that says
+/// how many bytes a file has, or why it read none, and the file's bytes after it.
+///
+/// Returns the bytes, or why there are none. Fewer bytes than the line says are no answer, so a mode
+/// that is killed part way never passes for one that read the file. When `over` comes first, the mode is ended with
+/// everything it started, and what `over` gave is the error.
+pub(crate) async fn ask_for_file<T>(
+    mut program: Command,
+    request: &impl Serialize,
+    over: impl Future<Output = T>,
+    clock: &impl Clock,
+) -> Result<Result<Vec<u8>, String>, T> {
+    let mut mode = match EntryProcess::start(&mut program) {
+        Ok(mode) => mode,
+        Err(problem) => return Ok(Err(problem)),
+    };
+    let answered = tokio::select! {
+        // Biased, so an answer that is there counts.
+        biased;
+        answered = file_from(&mut mode, request) => answered,
+        why = over => {
+            mode.end_now(Duration::ZERO, clock).await;
+            return Err(why);
+        }
+    };
+    Ok(match answered {
+        Some(read) => {
+            mode.end().await;
+            read
+        }
+        None => Err(mode.why_it_ended().await),
+    })
+}
+
+/// What a mode that reads a file answers, or none when that can't be read.
+async fn file_from(
+    mode: &mut EntryProcess,
+    request: &impl Serialize,
+) -> Option<Result<Vec<u8>, String>> {
+    let mut output = mode.child.stdout.take()?;
+    mode.send(request).await.ok()?;
+    let mut written = Vec::new();
+    output.read_to_end(&mut written).await.ok()?;
+    let end = written.iter().position(|&byte| byte == b'\n')?;
+    let read: Result<usize, String> = serde_json::from_slice(&written[..end]).ok()?;
+    let bytes = written.split_off(end + 1);
+    match read {
+        Ok(length) => (bytes.len() == length).then_some(Ok(bytes)),
+        Err(problem) => Some(Err(problem)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
     use std::path::PathBuf;
 
     use super::*;
@@ -329,6 +382,55 @@ mod tests {
         soon(async { tokio::join!(mode.end_within(LIMIT, &clock), first_wait) }).await;
         assert_eq!(mode.child.id(), None, "it still runs");
         fs::remove_file(&asked).is_ok()
+    }
+
+    /// Asks a mode that runs `script` in bash for a file, until `over`.
+    async fn file(
+        script: &str,
+        over: impl Future<Output = &'static str>,
+    ) -> Result<Result<Vec<u8>, String>, &'static str> {
+        let mut program = Command::new("/bin/bash");
+        // The request is read first, as a mode that answers has done.
+        program.args(["-c", &format!("cat > /dev/null; {script}")]);
+        soon(ask_for_file(program, &(), over, &clock())).await
+    }
+
+    #[tokio::test]
+    async fn a_file_counts_only_when_all_of_it_came() {
+        let whole = file("echo '{\"Ok\":5}'; printf 'a\nb\nc'", pending()).await;
+        assert_eq!(whole, Ok(Ok(b"a\nb\nc".to_vec())));
+        let refused = file("echo '{\"Err\":\"it is a folder\"}'", pending()).await;
+        assert_eq!(refused, Ok(Err("it is a folder".to_owned())));
+        for cut in [
+            "echo '{\"Ok\":5}'; printf 'a\nb'; kill -9 $$",
+            "echo '{\"Ok\":5}'; printf 'a\nb'",
+            "printf '{\"Ok\":5'",
+            "exit 3",
+        ] {
+            let read = file(cut, pending()).await;
+            assert!(matches!(read, Ok(Err(_))), "{cut}: {read:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_takes_too_long_is_given_up_and_nothing_goes_on() {
+        let name = format!("halter-entry-file-{}", std::process::id());
+        let id = std::env::temp_dir().join(name);
+        let script = format!(
+            "echo $$ > {0}.new; mv {0}.new {0}; while :; do :; done",
+            id.display()
+        );
+        let started = async {
+            while !id.exists() {
+                tokio::task::yield_now().await;
+            }
+            "over"
+        };
+        assert_eq!(file(&script, started).await, Err("over"));
+        let process = fs::read_to_string(&id).unwrap().trim().parse().unwrap();
+        fs::remove_file(&id).unwrap();
+        let signalled = nix::sys::signal::kill(Pid::from_raw(process), None);
+        assert_eq!(signalled, Err(nix::errno::Errno::ESRCH), "it still runs");
     }
 
     #[tokio::test]
