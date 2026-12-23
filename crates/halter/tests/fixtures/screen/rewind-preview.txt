@@ -8,32 +8,32 @@
 
       Halter will delete these files
 
-         src/leap.py    it wasn't there before prompt 4
+         src/leap.py   it wasn't there before prompt 4
 
 
       Halter will leave these files alone
 
-         README.md       you or another program changed it
-         src/dates.py    it changed while a command was cut off, so the change may not be
-                         Halter's
+         README.md      you or another program changed it
+         src/dates.py   it changed while a command was cut off, so the change may not be Halter's
 
 
       Halter can't undo these
 
          sed -i 's/365/366/' src/dates.py README.md
             was cut off, so it may have changed something outside the project
-         .git    branch main moved from 1111111 to 2222222
+         .git   branch main moved from 1111111 to 2222222
 
 
       Checkpoints don't cover these, so changes in them will stay
 
-         .pytest_cache/    ignored by Git
+         .pytest_cache/   ignored by Git
+
 
       return   rewind the files and the conversation
       c        rewind only the conversation
       f        rewind only the files
-      d        see the changes in each file
-      i        also put back the files that changed while a command was cut off
+      d        show the diff
+      i        also restore the files that changed while a command was cut off
 
    esc go back                                                           cache 97%   cost $0.0031
 --- fills

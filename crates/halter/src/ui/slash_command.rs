@@ -60,7 +60,7 @@ static COMMANDS: [Choice; 9] = [
     },
     Choice {
         label: "/spacing",
-        about: "choose how much empty space there is",
+        about: "choose roomy or compact spacing",
         then: Then::Fill("/spacing "),
     },
     Choice {
@@ -70,7 +70,7 @@ static COMMANDS: [Choice; 9] = [
     },
     Choice {
         label: "/status",
-        about: "see the tokens, cache and cost of every turn",
+        about: "see tokens, cache hits, cost and context for every turn",
         then: Then::Run(SlashCommand::Status),
     },
     Choice {

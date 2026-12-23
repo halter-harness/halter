@@ -6,7 +6,7 @@
 
       Writing                                      Reading
 
-      return         send what you typed           ⌃O             show more or less of each
+      return         send your prompt              ⌃O             show more or less of each
       ⌃J             start a new line                             step
       ⇧return        start a new line, if your     trackpad       scroll
                      terminal supports it          fn↑ fn↓        scroll by a page

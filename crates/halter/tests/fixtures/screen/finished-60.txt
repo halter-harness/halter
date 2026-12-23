@@ -9,7 +9,7 @@
    │  only compared the day with 31, so it now looks up
    │  the real length of the month, and the test passes.
    │
-   ╰─ Done. It took 42 s and cost $0.0041.
+   ╰─ Done. It took 42s and cost $0.0041.
 
 
 

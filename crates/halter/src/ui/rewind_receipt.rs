@@ -19,7 +19,7 @@ use crate::ui::theme::{Theme, marks};
 const ITEM_INDENT: usize = 3;
 
 /// The columns between an item's name and what is said of it.
-const GAP: usize = 4;
+const GAP: usize = 3;
 
 /// The empty rows between two parts.
 const ROWS_BETWEEN_PARTS: usize = 2;
@@ -28,7 +28,7 @@ const ROWS_BETWEEN_PARTS: usize = 2;
 const COMMIT_SHOWN: usize = 7;
 
 /// What becomes of a file that is there again after the rewind.
-pub(crate) const BROUGHT_BACK: &str = "brought back, because it was deleted since";
+pub(crate) const BROUGHT_BACK: &str = "recreated, because it was deleted since";
 
 /// The place before a session's first prompt, when no prompt names it.
 const THE_START: &str = "the start";
@@ -78,13 +78,13 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
     };
     if let Some(why) = &receipt.files_untouched {
         return format!(
-            "{start} Halter put no file back, because {}.",
+            "{start} Halter restored no files, because {}.",
             untouched_words(why)
         );
     }
     if let Some(why) = &receipt.files_unfinished {
         return format!(
-            "{start} It was cut off, so some files may not be back: {}.",
+            "{start} It was cut off, so some files may not be restored: {}.",
             untouched_words(why)
         );
     }
@@ -93,7 +93,7 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
     let deleted = deleted.count() as u64;
     let left = receipt.left_alone.len() as u64 + receipt.more_left_alone;
     let files = |count: u64| match count {
-        0 => "no file".to_owned(),
+        0 => "no files".to_owned(),
         1 => "1 file".to_owned(),
         more => format!("{more} files"),
     };
@@ -101,10 +101,10 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
     if receipt.more_restored > 0 {
         // What became of the ones the receipt only counts is not known.
         let all = files(named + receipt.more_restored);
-        did.push(format!("put back or deleted {all}"));
+        did.push(format!("restored or deleted {all}"));
     } else {
         if named > deleted || deleted == 0 {
-            did.push(format!("put {} back", files(named - deleted)));
+            did.push(format!("restored {}", files(named - deleted)));
         }
         if deleted > 0 {
             did.push(format!("deleted {}", files(deleted)));
@@ -183,7 +183,7 @@ pub(crate) fn rows(
     let mut deleted: Vec<Item> = deleted.into_iter().map(item).collect();
     let mut put_back: Vec<Item> = put_back.into_iter().map(item).collect();
     if receipt.more_restored > 0 {
-        let more = format!("and {} more put back or deleted", receipt.more_restored);
+        let more = format!("and {} more restored or deleted", receipt.more_restored);
         let last = if deleted.is_empty() {
             &mut put_back
         } else {
@@ -193,11 +193,11 @@ pub(crate) fn rows(
     }
     let left_alone = receipt.left_alone.iter().map(left_item);
     let parts = [
-        ("Halter can't put the files back", untouched),
+        ("Halter can't restore the files", untouched),
         (
             said(
-                "Halter will put these files back",
-                "Halter put these files back",
+                "Halter will restore these files",
+                "Halter restored these files",
             ),
             put_back,
         ),
@@ -511,7 +511,7 @@ mod tests {
         let said = |receipt: &Receipt, kind| summary("before prompt 2", kind, receipt);
         assert_eq!(
             said(&receipt, both),
-            "Rewound to before prompt 2. Halter put no file back."
+            "Rewound to before prompt 2. Halter restored no files."
         );
         receipt.restored = vec![path("a")];
         assert_eq!(
@@ -524,17 +524,17 @@ mod tests {
         }
         assert_eq!(
             said(&receipt, both),
-            "Rewound to before prompt 2. Halter put 2 files back and deleted 1 file."
+            "Rewound to before prompt 2. Halter restored 2 files and deleted 1 file."
         );
         receipt.more_left_alone = 2;
         assert_eq!(
             said(&receipt, both),
-            "Rewound to before prompt 2. Halter put 2 files back, deleted 1 file and left 2 alone."
+            "Rewound to before prompt 2. Halter restored 2 files, deleted 1 file and left 2 alone."
         );
         receipt.more_restored = 4;
         assert_eq!(
             said(&receipt, both),
-            "Rewound to before prompt 2. Halter put back or deleted 7 files and left 2 alone."
+            "Rewound to before prompt 2. Halter restored or deleted 7 files and left 2 alone."
         );
         assert_eq!(
             said(&receipt, RewindKind::Conversation),
@@ -571,14 +571,14 @@ mod tests {
             receipt.files_untouched = Some(why);
             assert_eq!(
                 said(&receipt, both),
-                format!("Rewound to before prompt 2. Halter put no file back, because {words}.")
+                format!("Rewound to before prompt 2. Halter restored no files, because {words}.")
             );
         }
         receipt.files_untouched = None;
         receipt.files_unfinished = Some(FilesUntouched::SnapshotGone);
         assert_eq!(
             said(&receipt, both),
-            "Rewound to before prompt 2. It was cut off, so some files may not be back: the \
+            "Rewound to before prompt 2. It was cut off, so some files may not be restored: the \
              checkpoint store no longer has the snapshots."
         );
     }
@@ -604,25 +604,25 @@ mod tests {
         assert_eq!(
             told(&receipt, "before prompt 1", Tense::Future, 80),
             [
-                "Halter will put these files back",
+                "Halter will restore these files",
                 "",
-                "   changed    to how it was before prompt 1",
-                "   old        brought back, because it was deleted since",
+                "   changed   to how it was before prompt 1",
+                "   old       recreated, because it was deleted since",
                 "",
                 "",
                 "Halter will delete these files",
                 "",
-                "   new    it wasn't there before prompt 1",
+                "   new   it wasn't there before prompt 1",
                 "",
                 "",
                 "Halter will leave these files alone",
                 "",
-                "   mine    you or another program changed it",
+                "   mine   you or another program changed it",
             ]
         );
         assert_eq!(
             told(&receipt, THE_START, Tense::Future, 80)[2],
-            "   changed    to how it was at the start"
+            "   changed   to how it was at the start"
         );
         let off = Receipt {
             files_untouched: Some(FilesUntouched::CheckpointsOff),
@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(
             told(&off, "before prompt 1", Tense::Future, 80),
             [
-                "Halter can't put the files back",
+                "Halter can't restore the files",
                 "",
                 "   the session takes no checkpoints",
             ]
@@ -685,29 +685,28 @@ mod tests {
         assert_eq!(
             text(&receipt, 80),
             [
-                "Halter put these files back",
+                "Halter restored these files",
                 "",
-                "   src/dates.py    to how it was before prompt 2",
-                "   tests/old.py    brought back, because it was deleted since",
+                "   src/dates.py   to how it was before prompt 2",
+                "   tests/old.py   recreated, because it was deleted since",
                 "",
                 "",
                 "Halter deleted these files",
                 "",
-                "   src/leap.py    it wasn't there before prompt 2",
-                "   and 5 more put back or deleted",
+                "   src/leap.py   it wasn't there before prompt 2",
+                "   and 5 more restored or deleted",
                 "",
                 "",
                 "Halter left these files alone",
                 "",
-                "   a    you or another program changed it",
-                "   a    not every checkpoint covers it",
-                "   a    it changed while a command was cut off, so the change may not be",
-                "        Halter's",
-                "   a    session 9d0e1f2a changed it too",
-                "   a    b is in its way, and Halter didn't write that",
-                "   a    the sandbox doesn't let Halter write it",
-                "   a    it changed during the rewind",
-                "   a    it couldn't be written: the disk is full",
+                "   a   you or another program changed it",
+                "   a   not every checkpoint covers it",
+                "   a   it changed while a command was cut off, so the change may not be Halter's",
+                "   a   session 9d0e1f2a changed it too",
+                "   a   b is in its way, and Halter didn't write that",
+                "   a   the sandbox doesn't let Halter write it",
+                "   a   it changed during the rewind",
+                "   a   it couldn't be written: the disk is full",
                 "   and 1 more",
             ]
         );
@@ -755,19 +754,19 @@ mod tests {
             [
                 "Halter couldn't undo these",
                 "",
-                "   pip install example    reached pypi.org, example.com; may have sent up to 7 requests to other hosts; could use EXAMPLE_TOKEN",
-                "   make \\ …               was allowed when asked; was cut off, so it may have changed something outside the project",
+                "   pip install example   reached pypi.org, example.com; may have sent up to 7 requests to other hosts; could use EXAMPLE_TOKEN",
+                "   make \\ …              was allowed when asked; was cut off, so it may have changed something outside the project",
                 "   Commands ran without a sandbox, so Halter doesn't know what they reached.",
                 "   2 commands or edits ran without a checkpoint, so what they changed stays.",
                 "",
                 "",
                 "Checkpoints don't cover these, so changes in them stayed",
                 "",
-                "   node_modules/    ignored by Git",
-                "   video\\n.mp4      over the size limit, and changed since",
-                "   secret           can't be read",
-                "   vendor/lib/      a Git repository of its own",
-                "   /tmp/made-up     outside the project",
+                "   node_modules/   ignored by Git",
+                "   video\\n.mp4     over the size limit, and changed since",
+                "   secret          can't be read",
+                "   vendor/lib/     a Git repository of its own",
+                "   /tmp/made-up    outside the project",
                 "   and 3 more",
             ]
         );
@@ -782,7 +781,7 @@ mod tests {
         assert_eq!(
             text(&one, 80)[2..],
             [
-                "   make    may have sent 1 request to another host",
+                "   make   may have sent 1 request to another host",
                 "   1 command or edit ran without a checkpoint, so what it changed stays.",
             ]
         );
@@ -836,7 +835,7 @@ mod tests {
                 ..empty()
             };
             let rows = text(&receipt, 200);
-            assert_eq!(rows[2..], [format!("   .git    {said}")]);
+            assert_eq!(rows[2..], [format!("   .git   {said}")]);
         }
     }
 
@@ -853,8 +852,8 @@ mod tests {
         assert_eq!(
             text(&receipt, 40)[2..],
             [
-                "   README.md    you or another program",
-                "                changed it",
+                "   README.md   you or another program",
+                "               changed it",
                 "   src/a/long/way/down/dates.py",
                 "      you or another program changed it",
             ]

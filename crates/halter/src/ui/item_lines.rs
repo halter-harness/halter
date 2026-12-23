@@ -386,7 +386,7 @@ fn waiting_row(seconds: u64, theme: &Theme) -> Line<'static> {
         Span::raw("  "),
         Span::styled("waiting for the model", Style::new().fg(theme.teal)),
         Span::styled(
-            format!(", {} so far", duration(seconds)),
+            format!(", {}", duration(seconds)),
             Style::new().fg(theme.faint),
         ),
     ])
@@ -396,24 +396,41 @@ fn waiting_row(seconds: u64, theme: &Theme) -> Line<'static> {
 fn why_it_ended(end: &EndReason) -> &'static str {
     match end {
         EndReason::Completed => "Done.",
-        EndReason::TurnCap => "Halter stopped at the limit on turns.",
+        EndReason::TurnCap => "Halter stopped at the turn limit.",
         EndReason::TimeCap => "Halter stopped at the time limit.",
         EndReason::CostCap => "Halter stopped at the cost limit.",
         EndReason::CostUnknown => "Halter stopped, because a reply came without its cost.",
         EndReason::Cancelled => "Stopped.",
         EndReason::Refused => "The model declined.",
-        EndReason::OutputLimit => "The reply was cut off at its length limit.",
+        EndReason::OutputLimit => "The reply was cut off at the output token limit.",
         EndReason::ContextFull => "The context window is full.",
         EndReason::ModelError { .. } => "The model call failed.",
     }
 }
 
-/// A count of seconds as the screen writes it, such as `42 s` or `3 min 5 s`.
+/// A count of tokens as the screen writes it, such as `850`, `42.1K` or `1.2M`.
+pub(crate) fn token_count(tokens: u64) -> String {
+    let in_tenths = |unit: u64, name: &str| {
+        let tenths = tokens.saturating_add(unit / 20) / (unit / 10);
+        match tenths % 10 {
+            0 => format!("{}{name}", tenths / 10),
+            tenth => format!("{}.{tenth}{name}", tenths / 10),
+        }
+    };
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        // A larger count would round to 1000K.
+        1_000..999_950 => in_tenths(1_000, "K"),
+        _ => in_tenths(1_000_000, "M"),
+    }
+}
+
+/// A count of seconds as the screen writes it, such as `42s` or `3m 5s`.
 pub(crate) fn duration(seconds: u64) -> String {
     match (seconds / 60, seconds % 60) {
-        (0, seconds) => format!("{seconds} s"),
-        (minutes, 0) => format!("{minutes} min"),
-        (minutes, seconds) => format!("{minutes} min {seconds} s"),
+        (0, seconds) => format!("{seconds}s"),
+        (minutes, 0) => format!("{minutes}m"),
+        (minutes, seconds) => format!("{minutes}m {seconds}s"),
     }
 }
 
@@ -567,10 +584,29 @@ mod tests {
     }
 
     #[test]
+    fn a_token_count_is_whole_below_a_thousand_and_has_one_digit_after_the_point_above() {
+        for (tokens, shown) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1K"),
+            (1_049, "1K"),
+            (1_050, "1.1K"),
+            (42_120, "42.1K"),
+            (128_000, "128K"),
+            (999_949, "999.9K"),
+            (999_950, "1M"),
+            (1_250_000, "1.3M"),
+        ] {
+            assert_eq!(token_count(tokens), shown);
+        }
+        assert!(token_count(u64::MAX).ends_with('M'));
+    }
+
+    #[test]
     fn durations_and_costs_read_as_the_screen_writes_them() {
-        assert_eq!(duration(42), "42 s");
-        assert_eq!(duration(120), "2 min");
-        assert_eq!(duration(185), "3 min 5 s");
+        assert_eq!(duration(42), "42s");
+        assert_eq!(duration(120), "2m");
+        assert_eq!(duration(185), "3m 5s");
         assert_eq!(dollars(0.004_12), "$0.0041");
     }
 
@@ -630,7 +666,7 @@ mod tests {
             rows(View::Folded),
             [
                 "   ╰─ Halter stopped, because a reply came without its",
-                "      cost. It took 1 min 42 s and cost $0.0041.",
+                "      cost. It took 1m 42s and cost $0.0041.",
             ]
         );
         assert_eq!(

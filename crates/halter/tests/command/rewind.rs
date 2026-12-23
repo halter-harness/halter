@@ -442,7 +442,7 @@ fn without_checkpoints_only_the_conversation_goes_back() {
     assert_eq!(ended.status.code(), Some(2));
     assert_eq!(
         last_error_line(&ended),
-        "halter: the files can't be put back: the session takes no checkpoints; --conversation \
+        "halter: the files can't be restored: the session takes no checkpoints; --conversation \
          takes back the conversation alone"
     );
     let said = rewound(&scratch, &["--to", &target]);
@@ -482,7 +482,7 @@ fn a_store_that_lost_a_snapshot_leaves_every_file_alone() {
     assert_eq!(ended.status.code(), Some(2));
     assert_eq!(
         last_error_line(&ended),
-        "halter: the files can't be put back: the checkpoint store no longer has the snapshots; \
+        "halter: the files can't be restored: the checkpoint store no longer has the snapshots; \
          --conversation takes back the conversation alone"
     );
     assert_eq!(files(&scratch), worked);

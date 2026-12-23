@@ -2,12 +2,13 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
-      Choose where to rewind to
+      Rewind the session
 
-      Go back to        Prompt                                      Sent       Done since
+      Rewind to         Prompt                                      Sent       Done since
    ❯  before prompt 4   run the tests once more                     just now   1 command
       before prompt 2   also handle leap years                      just now   2 commands
       before prompt 1   make the failing test in tests/test_date…   just now   1 edit, 2 commands
+
 
       Undo a rewind
       after prompt 3    before you rewound the conversation         just now
@@ -17,9 +18,8 @@
 
 
 
-
-
-      ↑ ↓ choose   return see what the rewind would change
+      ↑ ↓      choose
+      return   see what the rewind would change
 
    esc close                                                             cache 97%   cost $0.0031
 --- fills

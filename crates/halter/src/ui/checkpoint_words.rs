@@ -87,10 +87,9 @@ impl Checkpoints<'_> {
         let oldest = store
             .oldest_second
             .and_then(|second| Timestamp::from_second(second).ok())
-            .map(|oldest| format!(" The oldest one was taken {}.", time_ago(oldest, now)));
+            .map(|oldest| format!(" The oldest is from {}.", time_ago(oldest, now)));
         let mut told = vec![format!(
-            "Checkpoints are on and cover {}. Those of all sessions in this project take {} on \
-             disk.{}",
+            "Checkpoints are on and cover {}. All checkpoints of this project take {} on disk.{}",
             counted_files(store.files),
             size(store.bytes),
             oldest.unwrap_or_default()
@@ -113,7 +112,7 @@ const WHAT_THEY_DO: &str =
     "Halter saves your files before each command and edit, so /rewind can undo it.";
 
 /// What follows from having none.
-const NO_FILES_BACK: &str = "/rewind can't put files back.";
+const NO_FILES_BACK: &str = "/rewind can't restore files.";
 
 /// Why a session takes none, as the start of a sentence.
 fn why_off(reason: &CheckpointsOff) -> String {
@@ -193,7 +192,7 @@ fn name(left_out: &LeftOut) -> String {
 }
 
 /// `bytes` in the largest unit it fills, with one digit after the point below ten of them.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")];
     UNITS.iter().find(|(unit, _)| bytes >= *unit).map_or_else(
         || format!("{bytes} bytes"),
@@ -304,12 +303,12 @@ mod tests {
                 .map(|name| left_out(&name, LeftOutReason::Unreadable))
                 .collect::<Vec<_>>()
         };
-        let known = "Checkpoints are on and cover 12,412 files. Those of all sessions in this \
+        let known = "Checkpoints are on and cover 12,412 files. All checkpoints of this \
                      project take 84 MB on disk.";
 
         assert_eq!(
             paragraphs(Ok(store(Vec::new(), 0))),
-            [format!("{known} The oldest one was taken 3 days ago.")]
+            [format!("{known} The oldest is from 3 days ago.")]
         );
         let damaged = StoreSummary {
             oldest_second: None,
@@ -334,8 +333,7 @@ mod tests {
             store: &kept,
             ..KNOWN
         };
-        let why =
-            "They need a newer git than your version 2.30.2, so /rewind can't put files back.";
+        let why = "They need a newer git than your version 2.30.2, so /rewind can't restore files.";
         assert_eq!(off.row(), ("Off", why.to_owned()));
         assert_eq!(off.paragraphs(NOW), [format!("Checkpoints are off. {why}")]);
 
@@ -353,7 +351,7 @@ mod tests {
             bytes: 1,
         });
         let why = "Halter can't save your files, because the project has 400000 files, which is \
-                   over the limit. /rewind can't put files back.";
+                   over the limit. /rewind can't restore files.";
         assert_eq!(row(too_large), ("Off", why.to_owned()));
     }
 

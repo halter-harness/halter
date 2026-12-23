@@ -3,12 +3,12 @@
 
    ┃  fix the failing date test                                                                   ⧉
    ●  I'll run the tests first to see what fails.                                                 ⧉
-   $  python3 -m pytest tests/test_dates.py                                  ✗ failed after 0.8 s ⧉
+   $  python3 -m pytest tests/test_dates.py                                   ✗ failed after 0.8s ⧉
    ●  The check lets day 30 through in February. valid only compares the day with 31, so I'll ma… ⧉
    ±  src/dates.py                                                                          +1 −1
-   $  python3 -m pytest tests/test_dates.py                                   ✓ finished in 0.7 s ⧉
+   $  python3 -m pytest tests/test_dates.py                                    ✓ finished in 0.7s ⧉
    ●  Fixed. valid now checks the day against the real length of the month, leap years included.… ⧉
-   ╰─ Done. It took 42 s and cost $0.0041.
+   ╰─ Done. It took 42s and cost $0.0041.
 
 
 

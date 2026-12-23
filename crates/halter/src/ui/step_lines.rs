@@ -410,6 +410,7 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
             format!("failed with exit code {code}"),
             theme.red,
         ),
+        (ToolStatus::TimedOut, _) => (marks::FAILED, TIMED_OUT.to_owned(), theme.red),
         _ => (
             marks::FAILED,
             plain(end.output.lines().next().unwrap_or_default()),
@@ -423,8 +424,11 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
     ]
 }
 
-/// How long a step took, to follow the `words` on how it ended: ` in 0.8 s` for one that
-/// passed and ` after 0.8 s` for one that did not. Nothing when that is not known or the words
+/// How a command that ran past its time limit ended, before how long it ran.
+pub(crate) const TIMED_OUT: &str = "timed out";
+
+/// How long a step took, to follow the `words` on how it ended: ` in 0.8s` for one that
+/// passed and ` after 0.8s` for one that did not. Nothing when that is not known or the words
 /// say it themselves, as those of a time limit do.
 pub(crate) fn took(end: &StepEnd, words: &str) -> String {
     match end.duration_ms.map(run_time) {
@@ -440,7 +444,7 @@ pub(crate) fn run_time(milliseconds: u64) -> String {
         // Exact for any value under ten seconds, so the cast loses nothing.
         #[expect(clippy::cast_precision_loss, reason = "the value is under 10,000")]
         let seconds = milliseconds as f64 / 1000.0;
-        format!("{seconds:.1} s")
+        format!("{seconds:.1}s")
     } else {
         duration(milliseconds / 1000)
     }
@@ -704,10 +708,10 @@ mod tests {
 
     #[test]
     fn run_times_read_in_tenths_under_ten_seconds() {
-        assert_eq!(run_time(800), "0.8 s");
-        assert_eq!(run_time(9_950), "9.9 s");
-        assert_eq!(run_time(10_000), "10 s");
-        assert_eq!(run_time(185_000), "3 min 5 s");
+        assert_eq!(run_time(800), "0.8s");
+        assert_eq!(run_time(9_950), "9.9s");
+        assert_eq!(run_time(10_000), "10s");
+        assert_eq!(run_time(185_000), "3m 5s");
     }
 
     #[test]
@@ -752,25 +756,22 @@ mod tests {
 
         let passed = rows(&ended(ToolStatus::Completed, Some(0), &output));
         assert_eq!(passed[1], "   │  line 1");
-        assert_eq!(passed.last().unwrap(), "   │  ✓ finished in 0.8 s");
+        assert_eq!(passed.last().unwrap(), "   │  ✓ finished in 0.8s");
 
         let failed = rows(&ended(ToolStatus::Completed, Some(2), &output));
         assert_eq!(failed[1], "   │  … 10 more lines");
         assert_eq!(
             failed.last().unwrap(),
-            "   │  ✗ failed with exit code 2 after 0.8 s"
+            "   │  ✗ failed with exit code 2 after 0.8s"
         );
 
         let timed_out = rows(&ended(
             ToolStatus::TimedOut,
             None,
-            "timed out after 30 s and was stopped\nslow",
+            "timed out after 0.8 s and was stopped\nslow",
         ));
         assert_eq!(timed_out[1], "   │  slow");
-        assert_eq!(
-            timed_out.last().unwrap(),
-            "   │  ✗ timed out after 30 s and was stopped"
-        );
+        assert_eq!(timed_out.last().unwrap(), "   │  ✗ timed out after 0.8s");
 
         let killed = rows(&ended(
             ToolStatus::Completed,
@@ -779,7 +780,7 @@ mod tests {
         ));
         assert_eq!(
             killed.last().unwrap(),
-            "   │  ✗ stopped by signal SIGKILL after 0.8 s"
+            "   │  ✗ stopped by signal SIGKILL after 0.8s"
         );
     }
 

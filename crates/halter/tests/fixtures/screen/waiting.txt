@@ -5,7 +5,7 @@
    ┃  fix the failing date test                                                                   ⧉
    ┃
    │
-   ┆  waiting for the model, 3 s so far
+   ┆  waiting for the model, 3s
 
 
 

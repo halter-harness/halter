@@ -181,7 +181,7 @@ impl RewindMenu {
             Line::from(vec![
                 Span::raw(" ".repeat(TEXT_START)),
                 Span::styled(
-                    "Choose where to rewind to",
+                    "Rewind the session",
                     Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
                 ),
             ]),
@@ -199,7 +199,7 @@ impl RewindMenu {
         for (index, place) in self.places.iter().enumerate() {
             if index == own {
                 if own > 0 {
-                    lines.push(Line::default());
+                    lines.extend([Line::default(), Line::default()]);
                 }
                 lines.push(Line::from(vec![
                     Span::raw(" ".repeat(TEXT_START)),
@@ -217,7 +217,7 @@ impl RewindMenu {
 
 /// The headings of the menu's columns: the place, the prompt it is before, when that was sent, and
 /// what the session has done since.
-const HEADINGS: [&str; 4] = ["Go back to", "Prompt", "Sent", "Done since"];
+const HEADINGS: [&str; 4] = ["Rewind to", "Prompt", "Sent", "Done since"];
 
 /// The heading of the places before a rewind, which undo it.
 const UNDO: &str = "Undo a rewind";
@@ -408,7 +408,7 @@ mod tests {
             display_width(&row[..start])
         };
         for (heading, words) in [
-            ("Go back to", "before prompt 4"),
+            ("Rewind to", "before prompt 4"),
             ("Prompt", "run the tests"),
             ("Sent", "10 minutes ago"),
             ("Done since", "1 command"),
@@ -451,10 +451,10 @@ mod tests {
         for _ in 0..10 {
             menu.down();
         }
-        // Three prompts, an empty row, a heading, and the two ends that rewinds left.
-        assert_eq!(chosen(&menu).0, 9);
+        // Three prompts, two empty rows, a heading, and the two ends that rewinds left.
+        assert_eq!(chosen(&menu).0, 10);
         menu.up();
-        assert_eq!(chosen(&menu).0, 8);
+        assert_eq!(chosen(&menu).0, 9);
     }
 
     #[test]
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(menu.lines(record[0].ts, 80, &DARK).1, 3);
         let rows = rows(&menu, 80);
         assert_eq!(rows[2], "      Undo a rewind");
-        assert!(rows.iter().all(|row| !row.contains("Go back to")));
+        assert!(rows.iter().all(|row| !row.contains("Rewind to")));
     }
 
     #[test]

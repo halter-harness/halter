@@ -311,7 +311,7 @@ impl RewindPage {
             Known::Cannot(why) => lines.extend(said(&format!("{}.", sentence(why)), theme.amber)),
             Known::Would(receipt) => {
                 if receipt.restored.is_empty() && receipt.files_untouched.is_none() {
-                    lines.extend(said("There are no files to put back.", theme.text));
+                    lines.extend(said("There are no files to restore.", theme.text));
                     lines.push(Line::default());
                 }
                 let rows = rewind_receipt::rows(receipt, &place.name, Tense::Future, room, theme);
@@ -344,11 +344,11 @@ impl RewindPage {
         }
         if preview.can_show_differences() {
             let words = match &preview.differences {
-                Differences::NotAsked => "see the changes in each file".to_owned(),
+                Differences::NotAsked => "show the diff".to_owned(),
                 Differences::Reading => "reading the files …".to_owned(),
                 Differences::Failed(why) => {
                     let why = plain(&why.replace('\n', " "));
-                    format!("the changes can't be shown: {why}")
+                    format!("the diff can't be shown: {why}")
                 }
             };
             keys.push(KeyHint::new("d", words));
@@ -360,7 +360,7 @@ impl RewindPage {
                 if preview.to.include_interrupted {
                     format!("leave alone {files}")
                 } else {
-                    format!("also put back {files}")
+                    format!("also restore {files}")
                 },
             ));
         }
@@ -390,9 +390,9 @@ impl RewindPage {
         }
         if preview.can_show_differences() {
             let words = match &preview.differences {
-                Differences::NotAsked => "changes",
+                Differences::NotAsked => "diff",
                 Differences::Reading => "reading …",
-                Differences::Failed(_) => "changes can't be shown",
+                Differences::Failed(_) => "diff can't be shown",
             };
             keys.push(KeyHint::new("d", words));
         }
@@ -557,7 +557,7 @@ mod tests {
     fn what_changes_in_each_file_is_read_once_and_then_shown() {
         let (mut page, to) = with_a_file();
         let place = page.menu.chosen().name.clone();
-        assert_eq!(on_d(&page), "see the changes in each file");
+        assert_eq!(on_d(&page), "show the diff");
         assert_eq!(page.take_key(D), Asked::Differences(to));
         assert_eq!(on_d(&page), "reading the files …");
         assert_eq!(page.take_key(D), Asked::Nothing);
@@ -590,8 +590,8 @@ mod tests {
             problem: "one\ntwo".to_owned(),
         };
         assert_eq!(page.differences_read(to, Some(&full)), None);
-        assert_eq!(on_d(&page), "the changes can't be shown: one two");
-        let briefly = "changes can't be shown".to_owned();
+        assert_eq!(on_d(&page), "the diff can't be shown: one two");
+        let briefly = "diff can't be shown".to_owned();
         assert_eq!(briefly_on(&page, "d"), Some(briefly));
         assert_eq!(page.take_key(D), Asked::Differences(to));
     }
@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(page.take_key(KeyCode::Enter), Asked::Nothing);
 
         page.would(second, Box::default());
-        assert!(said(&page).starts_with("There are no files to put back."));
+        assert!(said(&page).starts_with("There are no files to restore."));
     }
 
     #[test]
@@ -658,7 +658,7 @@ mod tests {
         };
         page.would(to, Box::new(receipt));
         let files = "the files that changed while a command was cut off";
-        assert_eq!(on(&page, "i"), Some(format!("also put back {files}")));
+        assert_eq!(on(&page, "i"), Some(format!("also restore {files}")));
         let with_them = RewindTo {
             include_interrupted: true,
             ..to
@@ -693,7 +693,7 @@ mod tests {
         page.cannot(to, RewindRefused::Files(FilesUntouched::SnapshotGone));
         assert_eq!(
             said(&page),
-            "The files can't be put back: the checkpoint store no longer has the snapshots."
+            "The files can't be restored: the checkpoint store no longer has the snapshots."
         );
         assert_eq!(
             page.keys(&MAC),

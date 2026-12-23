@@ -10,7 +10,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::ui::ansi_text::ansi_text;
-use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration};
+use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration, token_count};
 use crate::ui::layout::{Layout, Spacing};
 use crate::ui::short_id::short_id;
 use crate::ui::state::{Activity, State};
@@ -81,12 +81,12 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
     ]
 }
 
-/// The tokens a session used and what they cost, such as `It sent 48,210 tokens, 96% of them from
-/// the cache, and got 1,204 back. It cost $0.0041.` The cost is left out when it is not known.
+/// The tokens a session used and what they cost, such as `It used 48.2K input tokens (96%
+/// cached) and 1.2K output tokens, and cost $0.0041.` The cost is left out when it is not known.
 fn tokens_words(totals: &Totals) -> String {
     let usage = &totals.usage;
     let tokens_in = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
-    let mut words = format!("It sent {}", counted(tokens_in, "token"));
+    let mut words = format!("It used {} input tokens", token_count(tokens_in));
     // Writing to a String cannot fail, here and below.
     if tokens_in > 0 {
         #[expect(
@@ -94,12 +94,14 @@ fn tokens_words(totals: &Totals) -> String {
             reason = "a token count is far below 2^52, where a float stops being exact"
         )]
         let share = usage.cache_read_tokens as f64 / tokens_in as f64;
-        let _ = write!(words, ", {:.0}% of them from the cache,", share * 100.0);
+        let _ = write!(words, " ({:.0}% cached)", share * 100.0);
     }
-    let _ = write!(words, " and got {} back.", grouped(usage.output_tokens));
+    let output = token_count(usage.output_tokens);
+    let _ = write!(words, " and {output} output tokens");
     if let Some(cost) = totals.cost_usd {
-        let _ = write!(words, " It cost {}.", dollars(cost));
+        let _ = write!(words, ", and cost {}", dollars(cost));
     }
+    words.push('.');
     words
 }
 
@@ -190,9 +192,9 @@ mod tests {
             last,
             [
                 "   To carry on, run  halter resume 0193f2a1-7c4e-7000-8000-00005e551017 \"...\"",
-                "   It sent 48,210 tokens, 95% of them from the cache, and got 1,204 back. It cost \
-                 $0.0041.",
-                "   Session 5e551017 ran for 2 min 2 s, with 2 prompts and 6 turns.",
+                "   It used 48.2K input tokens (95% cached) and 1.2K output tokens, \
+                 and cost $0.0041.",
+                "   Session 5e551017 ran for 2m 2s, with 2 prompts and 6 turns.",
             ]
         );
         assert!(print.ends_with('\n'));
@@ -222,7 +224,7 @@ mod tests {
 
         let text = without_escapes(&print);
         assert!(
-            text.contains("ran for 7 s, with 1 prompt and 0 turns."),
+            text.contains("ran for 7s, with 1 prompt and 0 turns."),
             "{text}"
         );
     }
@@ -289,7 +291,7 @@ mod tests {
                 usage: Usage::default(),
                 cost_usd: None
             }),
-            "It sent 0 tokens and got 0 back."
+            "It used 0 input tokens and 0 output tokens."
         );
     }
 

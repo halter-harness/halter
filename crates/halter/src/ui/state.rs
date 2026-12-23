@@ -841,7 +841,7 @@ impl State {
             }
             Entry::ModelCallStopped { .. } => {
                 self.drop_streamed_reply();
-                self.notice("The model call was stopped before its reply was whole.".to_owned());
+                self.notice("The model call was stopped before the reply finished.".to_owned());
             }
             Entry::ToolCallStarted {
                 call_id,
@@ -2229,7 +2229,7 @@ fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
 /// What a clear of old results says.
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
-    format!("Cleared {results} old tool {noun} to make room.")
+    format!("Cleared {results} old tool {noun} to free up context.")
 }
 
 /// What a failed model call notice says: why, and what happens next.
@@ -2237,7 +2237,7 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
     let why = failure.to_string();
     match retry_in_ms {
         Some(wait) => format!(
-            "The model call failed: {why}. Trying again in {} s, try {} of {MAX_ATTEMPTS}.",
+            "The model call failed: {why}. Retrying in {}s (attempt {} of {MAX_ATTEMPTS}).",
             wait.div_ceil(1000),
             attempt + 1
         ),
@@ -2586,8 +2586,8 @@ mod tests {
         assert_eq!(
             state.items[1..],
             [Item::Notice {
-                text: "The model call failed: the provider is overloaded. Trying again in 1 s, \
-                    try 2 of 5."
+                text: "The model call failed: the provider is overloaded. Retrying in 1s \
+                    (attempt 2 of 5)."
                     .to_owned()
             }]
         );
@@ -3404,7 +3404,10 @@ mod tests {
 
     #[test]
     fn a_clear_says_how_many_results_it_cleared() {
-        assert_eq!(cleared_words(1), "Cleared 1 old tool result to make room.");
+        assert_eq!(
+            cleared_words(1),
+            "Cleared 1 old tool result to free up context."
+        );
         let mut state = working();
         state.take_event(line(
             4,
@@ -3414,7 +3417,7 @@ mod tests {
         ));
         assert!(matches!(
             state.items.last(),
-            Some(Item::Notice { text }) if text == "Cleared 2 old tool results to make room."
+            Some(Item::Notice { text }) if text == "Cleared 2 old tool results to free up context."
         ));
     }
 

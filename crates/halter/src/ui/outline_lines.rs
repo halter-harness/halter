@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
 use crate::ui::state::{StepEnd, seconds_between};
-use crate::ui::step_lines::{CUT_OFF, Unended, cut, passed, took};
+use crate::ui::step_lines::{CUT_OFF, TIMED_OUT, Unended, cut, passed, took};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
@@ -125,6 +125,8 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
         (format!("{} finished", marks::PASSED), theme.green)
     } else if end.status == ToolStatus::Completed {
         (format!("{} failed", marks::FAILED), theme.red)
+    } else if end.status == ToolStatus::TimedOut {
+        (format!("{} {TIMED_OUT}", marks::FAILED), theme.red)
     } else {
         (
             format!(
@@ -225,7 +227,7 @@ mod tests {
         assert_eq!(line.trim_end(), line, "no space after the result");
         assert_eq!(line.chars().count(), 60 - MARGIN);
         assert!(line.starts_with("   $  python3 -m pytest "), "{line}");
-        assert!(line.ends_with("✗ failed after 0.8 s"), "{line}");
+        assert!(line.ends_with("✗ failed after 0.8s"), "{line}");
     }
 
     #[test]
@@ -240,7 +242,7 @@ mod tests {
         )
         .to_string();
 
-        assert!(line.ends_with("running for 7 s"), "{line}");
+        assert!(line.ends_with("running for 7s"), "{line}");
     }
 
     #[test]
@@ -258,7 +260,7 @@ mod tests {
         .to_string();
 
         assert!(
-            line.contains("x…  ✓ finished in 0.8 s"),
+            line.contains("x…  ✓ finished in 0.8s"),
             "two columns part them: {line}"
         );
         assert_eq!(line.chars().count(), 60 - MARGIN);
@@ -269,8 +271,8 @@ mod tests {
         let end = StepEnd {
             status: ToolStatus::TimedOut,
             exit_code: None,
-            duration_ms: None,
-            output: "timed out after 30 s\nslow".to_owned(),
+            duration_ms: Some(30_020),
+            output: "timed out after 30 s and was stopped\nslow".to_owned(),
         };
 
         let line = command_line(
@@ -283,7 +285,7 @@ mod tests {
         )
         .to_string();
 
-        assert!(line.ends_with("✗ timed out after 30 s"), "{line}");
+        assert!(line.ends_with("✗ timed out after 30s"), "{line}");
     }
 
     #[test]
@@ -337,7 +339,7 @@ mod tests {
         )
         .to_string();
 
-        assert_eq!(line, "   $  ✓ finished in 0.8 s");
+        assert_eq!(line, "   $  ✓ finished in 0.8s");
     }
 
     #[test]

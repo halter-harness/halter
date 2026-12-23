@@ -29,7 +29,7 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
         Section {
             heading: "Writing",
             keys: vec![
-                (keys.send.to_owned(), "send what you typed"),
+                (keys.send.to_owned(), "send your prompt"),
                 (keys.new_line.to_owned(), "start a new line"),
                 (
                     keys.shift_send.to_owned(),

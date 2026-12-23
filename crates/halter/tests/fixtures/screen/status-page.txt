@@ -4,21 +4,19 @@
 
       Session 6b7c8d90
 
-      2 prompts and 2 turns so far. A turn is one reply from the model, with the commands and
-      edits it asked for.
+      2 prompts and 2 turns so far. A turn is one reply from the model with its tool calls.
 
-       Turn  Tokens sent  From cache  Tokens received      Cost  Context used
+      Turn    Input tokens   Cache hits   Output tokens       Cost   Context
+      1               3.1K          96%              60    $0.0041        2%
+      2               3.2K          96%              60    $0.0041        2%
 
-          1        3,120         96%               60   $0.0041            2%
-          2        3,220         96%               60   $0.0041            2%
-
-      Total        6,340                          120   $0.0082
+      Total           6.3K                          120    $0.0082
 
 
-      ● The cache is working, so text the model has read before costs less.
+      ● The prompt cache is working, so repeated input tokens cost less.
 
-      Checkpoints are on and cover 1,240 files. Those of all sessions in this project take 7.0 MB
-      on disk. The oldest one was taken 2 days ago.
+      Checkpoints are on and cover 1,240 files. All checkpoints of this project take 7.0 MB on
+      disk. The oldest is from 2 days ago.
       They don't cover node_modules/.
 
 
@@ -26,6 +24,8 @@
       halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90  ⧉
 
       Click ⧉ or press ⌃Y to copy it.
+
+
 
    esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0082
 --- fills

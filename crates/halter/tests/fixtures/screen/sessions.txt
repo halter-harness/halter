@@ -13,7 +13,7 @@
 
 
 
-   2 more sessions can't be read by this Halter.
+   This version of Halter can't read 2 more sessions.
 
    return open   ↑ ↓ choose   esc quit
 --- fills

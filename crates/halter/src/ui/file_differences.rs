@@ -5,6 +5,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::meter_line::grouped;
+use crate::ui::checkpoint_words::size;
 use crate::ui::edit_diff::whole_file_diff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
 use crate::ui::layout::View;
@@ -22,13 +23,9 @@ pub(crate) fn difference_lines(
 ) -> Vec<Line<'static>> {
     let bold = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
     let quiet = Style::new().fg(theme.quiet);
-    let mut lines = said(
-        &format!("What a rewind to {place} would change"),
-        width,
-        bold,
-    );
+    let mut lines = said(&format!("Diff of a rewind to {place}"), width, bold);
     let signs = format!(
-        "Lines marked {} will go away, and lines marked {} will come back.",
+        "The rewind removes the lines marked {} and adds the lines marked {}.",
         marks::REMOVED,
         marks::ADDED
     );
@@ -64,7 +61,11 @@ fn file_lines(file: &FileDifference, width: usize, theme: &Theme) -> Vec<Line<'s
         (&file.now, &file.then)
         && now != then
     {
-        let modes = format!("permissions {:o}, then {:o}", now & 0o7777, then & 0o7777);
+        let modes = format!(
+            "permissions {:o} now, {:o} after the rewind",
+            now & 0o7777,
+            then & 0o7777
+        );
         lines.extend(said(&modes, width, quiet));
     }
     match (text_of(file.now.as_ref()), text_of(file.then.as_ref())) {
@@ -85,7 +86,7 @@ fn file_lines(file: &FileDifference, width: usize, theme: &Theme) -> Vec<Line<'s
             ));
         }
         _ => {
-            for (when, held) in [("now", &file.now), ("then", &file.then)] {
+            for (when, held) in [("now", &file.now), ("after the rewind", &file.then)] {
                 let held = held.as_ref().map_or("nothing".to_owned(), about);
                 lines.extend(said(&format!("{when}: {held}"), width, quiet));
             }
@@ -116,11 +117,11 @@ fn about(held: &HeldFile) -> String {
         }
         HeldFile::File { contents, .. } => contents,
     };
-    let count = |bytes: usize| grouped(bytes as u64);
+    let size = |bytes: usize| size(bytes as u64);
     match contents {
-        FileContents::Text(text) => format!("{} bytes of text", count(text.len())),
-        FileContents::NotText { bytes } => format!("{} bytes that are not text", count(*bytes)),
-        FileContents::TooLong { bytes } => format!("{} bytes, too long to show", count(*bytes)),
+        FileContents::Text(text) => format!("{} of text", size(text.len())),
+        FileContents::NotText { bytes } => format!("{} that isn't text", size(*bytes)),
+        FileContents::TooLong { bytes } => format!("{}, too long to show", size(*bytes)),
         FileContents::Gone => GONE.to_owned(),
     }
 }
@@ -193,10 +194,7 @@ mod tests {
         );
         assert_eq!(
             shown("old", None, text("back\n")),
-            [
-                "old   brought back, because it was deleted since",
-                "1 + back"
-            ]
+            ["old   recreated, because it was deleted since", "1 + back"]
         );
     }
 
@@ -205,7 +203,7 @@ mod tests {
         let with = |mode| file(mode, FileContents::Text("x\n".to_owned()));
         assert_eq!(
             shown("run.sh", with(0o100_755), with(0o100_644)),
-            ["run.sh", "permissions 755, then 644"]
+            ["run.sh", "permissions 755 now, 644 after the rewind"]
         );
         assert_eq!(shown("empty", text(""), None)[1..], ["an empty file"]);
     }
@@ -225,27 +223,31 @@ mod tests {
         };
         assert_eq!(
             shown("a", text("1234"), link),
-            ["a", "now: 4 bytes of text", "then: a link to ../a\\nb"]
+            [
+                "a",
+                "now: 4 bytes of text",
+                "after the rewind: a link to ../a\\nb"
+            ]
         );
         let picture = file(0o644, FileContents::NotText { bytes: 1_200 });
         let long = file(0o644, FileContents::TooLong { bytes: 2_000_000 });
         assert_eq!(
             shown("b", picture, long)[1..],
             [
-                "now: 1,200 bytes that are not text",
-                "then: 2,000,000 bytes, too long to show"
+                "now: 1.1 KB that isn't text",
+                "after the rewind: 1.9 MB, too long to show"
             ]
         );
         assert_eq!(
             shown("c", None, file(0o644, FileContents::Gone))[1..],
             [
                 "now: nothing",
-                "then: the checkpoint store no longer has it"
+                "after the rewind: the checkpoint store no longer has it"
             ]
         );
         assert_eq!(
             shown("d", None, HeldFile::Link { target: None })[2],
-            "then: the checkpoint store no longer has it"
+            "after the rewind: the checkpoint store no longer has it"
         );
     }
 
@@ -275,7 +277,7 @@ mod tests {
             more: 1_200,
         };
         let all = rows(&differences);
-        assert_eq!(all[0], "What a rewind to before prompt 2 would change");
+        assert_eq!(all[0], "Diff of a rewind to before prompt 2");
         assert_eq!(all.last().unwrap(), "and 1,200 more, not shown here");
     }
 

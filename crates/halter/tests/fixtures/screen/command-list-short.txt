@@ -2,11 +2,11 @@
    ◆ halter   ~/code/dates  on branch main
 
    │
-   ╰─ Done. It took 42 s and cost $0.0041.
+   ╰─ Done. It took 42s and cost $0.0041.
 
 
       /view       choose how much of each step to show
-      /spacing    choose how much empty space there is
+      /spacing    choose roomy or compact spacing
       /theme      choose the colours
 
 

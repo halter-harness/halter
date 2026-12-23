@@ -13,6 +13,7 @@ use halter_core::tool::script_read::read_as_shown;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::text_log::shown;
+use crate::ui::checkpoint_words::size;
 use crate::ui::key_hints::KeyHint;
 
 /// How long after a question appears its keys start to count. A `y` typed in the middle of a
@@ -357,9 +358,9 @@ fn script_file_line(file: &ScriptFile) -> String {
         ""
     };
     format!(
-        "It runs {} ({} bytes{changed}).",
+        "It runs {} ({}{changed}).",
         shown_in_order(&file.path),
-        file.size
+        size(file.size)
     )
 }
 

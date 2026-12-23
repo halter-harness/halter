@@ -42,8 +42,8 @@ use crate::ui::theme::{Theme, marks};
 /// bigger window.
 const SMALLEST: (u16, u16) = (40, 12);
 
-/// How many rows a window has when each key of a page gets a row of its own.
-const ROOM_FOR_KEY_ROWS: u16 = 30;
+/// How many rows a window has for each key of a page when every key gets a row of its own.
+const ROWS_FOR_EACH_KEY: usize = 6;
 
 /// The smallest window with room for empty rows between the parts of a page and for keys that are
 /// explained in full sentences.
@@ -266,26 +266,28 @@ fn rewind_keys(page: &RewindPage, area: Rect, look: &Look) -> Vec<Vec<Span<'stat
     } else {
         page.short_keys(&look.keys)
     };
-    if area.height >= ROOM_FOR_KEY_ROWS {
-        one_to_a_row(&keys, &look.theme)
-    } else {
-        side_by_side(&keys, page_text_width(area), &look.theme)
-    }
+    foot_keys(&keys, area, &look.theme)
 }
 
 /// The rows of keys at the foot of the notes page, or how to add a note when there is none.
 fn notes_keys(page: &NotesPage, area: Rect, theme: &Theme) -> Vec<Vec<Span<'static>>> {
     let keys = page.keys();
-    let room = page_text_width(area);
     if keys.is_empty() {
+        let room = page_text_width(area);
         let quiet = Style::new().fg(theme.quiet);
         let rows = wrap(HOW_TO_ADD_A_NOTE, room).into_iter();
         return rows.map(|row| vec![Span::styled(row, quiet)]).collect();
     }
-    if area.height < ROOM_FOR_SENTENCES.1 {
-        side_by_side(&keys, room, theme)
+    foot_keys(&keys, area, theme)
+}
+
+/// A page's `keys`, one to a row where the window has room for that.
+fn foot_keys(keys: &[KeyHint], area: Rect, theme: &Theme) -> Vec<Vec<Span<'static>>> {
+    let height = usize::from(area.height);
+    if area.height >= ROOM_FOR_SENTENCES.1 && height >= ROWS_FOR_EACH_KEY * keys.len() {
+        one_to_a_row(keys, theme)
     } else {
-        one_to_a_row(&keys, theme)
+        side_by_side(keys, page_text_width(area), theme)
     }
 }
 
@@ -1444,7 +1446,7 @@ mod tests {
         let mut state = waiting();
         let buffer = drawn(&mut state, 100, 38, "00:03.900");
         assert_fixture("waiting", &buffer);
-        assert!(text(&buffer).contains("waiting for the model, 3 s so far"));
+        assert!(text(&buffer).contains("waiting for the model, 3s"));
         let row = writing_rows(&buffer)[0];
         assert_eq!(colour_at(&buffer, 3, row).0, DARK.amber);
     }
@@ -1520,10 +1522,7 @@ mod tests {
             .last()
             .expect("the screen has rows")
             .to_owned();
-        assert!(
-            last.contains("cache 2% cold after a 7 min pause"),
-            "{last:?}"
-        );
+        assert!(last.contains("cache 2% cold after a 7m pause"), "{last:?}");
         let cold_at = last.find("2% cold").expect("the cold share is shown");
         let column = u16::try_from(last[..cold_at].chars().count()).expect("the row is short");
         assert_eq!(colour_at(&buffer, column, 37).0, DARK.red);
@@ -3631,8 +3630,8 @@ mod tests {
                 "",
                 "      return rewind the files and the conversation",
                 "      c rewind only the conversation   f rewind only the files",
-                "      d see the changes in each file",
-                "      i also put back the files that changed while a command was cut off",
+                "      d show the diff",
+                "      i also restore the files that changed while a command was cut off",
                 "",
                 "   esc go back   ↑ ↓ scroll                          cache 97%   cost $0.0031",
             ]
@@ -3668,7 +3667,7 @@ mod tests {
                 "         src/leap.py",
                 "            it wasn't there before",
                 "      return rewind   f only files",
-                "      c only conversation   d changes",
+                "      c only conversation   d diff",
                 "      i also the cut-off files",
                 "",
             ]
@@ -3676,11 +3675,22 @@ mod tests {
     }
 
     #[test]
+    fn keys_get_a_row_each_where_they_take_a_sixth_of_the_window_at_most() {
+        let rows = |keys: usize, height: u16| {
+            let keys: Vec<KeyHint> = (0..keys).map(|_| KeyHint::new("k", "go")).collect();
+            foot_keys(&keys, Rect::new(0, 0, 80, height), &DARK).len()
+        };
+        assert_eq!((rows(5, 30), rows(5, 29)), (5, 1));
+        // A low window saves its rows for the text.
+        assert_eq!((rows(3, 20), rows(3, 19)), (3, 1));
+    }
+
+    #[test]
     fn the_rewind_page_has_empty_rows_and_sentences_only_where_there_is_room() {
         let title_and_words = |width, height| {
             let mut state = choosing_a_rewind(&rewound_record());
             let buffer = drawn(&mut state, width, height, "55:00.000");
-            let title = if row_text(&buffer, 3).contains("Choose") {
+            let title = if row_text(&buffer, 3).contains("Rewind the") {
                 3
             } else {
                 4
@@ -3726,7 +3736,7 @@ mod tests {
             rows.join("\n")
         };
         let top = rows(&mut state);
-        assert!(top.contains("Choose where to rewind to") && top.contains("before prompt 29"));
+        assert!(top.contains("Rewind the session") && top.contains("before prompt 29"));
         assert!(!top.contains("before prompt 1 "));
         for _ in 0..40 {
             state.take_key(key(KeyCode::Down));

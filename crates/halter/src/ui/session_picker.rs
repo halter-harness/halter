@@ -207,11 +207,11 @@ impl Picker {
             ),
             (false, 0) => return Line::default(),
             (false, 1) => (
-                "1 more session can't be read by this Halter.".to_owned(),
+                "This version of Halter can't read 1 more session.".to_owned(),
                 theme.faint,
             ),
             (false, more) => (
-                format!("{more} more sessions can't be read by this Halter."),
+                format!("This version of Halter can't read {more} more sessions."),
                 theme.faint,
             ),
         };
@@ -686,6 +686,16 @@ mod tests {
                 .collect()
         };
         assert_eq!(filled, [ABOVE + 1]);
+    }
+
+    #[test]
+    fn a_key_shows_only_where_it_leaves_the_right_margin_free() {
+        let look = look(Glyphs::Unicode, TimeZone::UTC);
+        let all = "   return open   ↑ ↓ choose   esc quit";
+        let room = display_width(all) + MARGIN;
+        assert_eq!(keys_line(&look, room).to_string(), all);
+        let narrower = keys_line(&look, room - 1).to_string();
+        assert_eq!(narrower, "   return open   ↑ ↓ choose");
     }
 
     #[test]

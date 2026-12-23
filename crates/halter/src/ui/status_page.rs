@@ -7,8 +7,7 @@ use std::ops::Range;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::meter_line::grouped;
-use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, dollars, wrap};
+use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, dollars, token_count, wrap};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::screen::{percent, window_percent};
 use crate::ui::short_id::short_id;
@@ -17,11 +16,11 @@ use crate::ui::theme::{Theme, marks};
 /// The table's columns after the turn's number: each heading and the columns it takes, its
 /// gap included. The numbers sit at the right of their columns.
 const COLUMNS: [(&str, usize); 5] = [
-    ("Tokens sent", 13),
-    ("From cache", 12),
-    ("Tokens received", 17),
-    ("Cost", 10),
-    ("Context used", 14),
+    ("Input tokens", 15),
+    ("Cache hits", 13),
+    ("Output tokens", 16),
+    ("Cost", 11),
+    ("Context", 10),
 ];
 
 /// The columns the turn's number takes.
@@ -76,8 +75,7 @@ pub(crate) fn status_page_lines(
         Line::default(),
     ];
     let so_far = format!(
-        "{} and {} so far. A turn is one reply from the model, with the commands and edits it \
-         asked for.",
+        "{} and {} so far. A turn is one reply from the model with its tool calls.",
         counted(session.prompts, "prompt"),
         counted(turns, "turn")
     );
@@ -168,7 +166,6 @@ fn table_lines(
         .map(|(heading, _)| ((*heading).to_owned(), faint))
         .collect();
     lines.push(table_row(&("Turn".to_owned(), faint), &headings, shown));
-    lines.push(Line::default());
     for (index, (row, number)) in rows.iter().zip(numbers).enumerate() {
         // The reviewer's cache is its own, so its reads say nothing about the session's.
         let cache_read_before = rows[..index].iter().any(|earlier| {
@@ -239,10 +236,10 @@ fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String,
     };
     vec![
         row.request_tokens
-            .map_or_else(empty, |tokens| (grouped(tokens), quiet)),
+            .map_or_else(empty, |tokens| (token_count(tokens), quiet)),
         from_cache,
         row.usage
-            .map_or_else(empty, |usage| (grouped(usage.output_tokens), quiet)),
+            .map_or_else(empty, |usage| (token_count(usage.output_tokens), quiet)),
         row.cost_usd
             .map_or_else(empty, |cost| (dollars(cost), quiet)),
         row.window_share
@@ -267,9 +264,9 @@ fn totals(rows: &[MeterRow], theme: &Theme) -> Vec<(String, Style)> {
         .and_then(|row| row.session_cost_usd)
         .map_or_else(String::new, dollars);
     vec![
-        (grouped(request), style),
+        (token_count(request), style),
         (String::new(), style),
-        (grouped(output), style),
+        (token_count(output), style),
         (cost, style),
         (String::new(), style),
     ]
@@ -290,21 +287,17 @@ fn cache_note(rows: &[MeterRow], width: usize, theme: &Theme) -> Vec<Line<'stati
         (
             theme.red,
             format!(
-                "{} went cold, which means it read far less from the cache than the call \
-                 before.",
+                "{} had a cold cache, with far fewer cache hits than the call before.",
                 counted(cold, "call")
             ),
         )
     } else if read {
         (
             theme.green,
-            "The cache is working, so text the model has read before costs less.".to_owned(),
+            "The prompt cache is working, so repeated input tokens cost less.".to_owned(),
         )
     } else {
-        (
-            theme.faint,
-            "No call has read from the cache yet.".to_owned(),
-        )
+        (theme.faint, "There are no cache hits yet.".to_owned())
     };
     let words = width.saturating_sub(TEXT_START + 2 + MARGIN).max(1);
     wrap(&text, words)
@@ -321,10 +314,10 @@ fn cache_note(rows: &[MeterRow], width: usize, theme: &Theme) -> Vec<Line<'stati
         .collect()
 }
 
-/// A table row: the turn's cell, then the first `shown` of `cells`, each at the right of its
-/// column.
+/// A table row: the turn's cell at the left, then the first `shown` of `cells`, each at the right
+/// of its column.
 fn table_row(turn: &(String, Style), cells: &[(String, Style)], shown: usize) -> Line<'static> {
-    let mut spans = vec![Span::styled(right_aligned(&turn.0, TURN_WIDTH), turn.1)];
+    let mut spans = vec![Span::styled(format!("{:<TURN_WIDTH$}", turn.0), turn.1)];
     for ((text, style), (_, columns)) in cells.iter().zip(COLUMNS).take(shown) {
         spans.push(Span::styled(right_aligned(text, columns), *style));
     }
@@ -440,21 +433,19 @@ mod tests {
         let lines = status_page_lines(&SESSION, &session_rows(), 100, &DARK).0;
 
         assert_eq!(
-            text(&lines)[..13],
+            text(&lines)[..11],
             [
                 "      Session 6b7c8d90",
                 "",
-                "      2 prompts and 3 turns so far. A turn is one reply from the model, with the commands and",
-                "      edits it asked for.",
+                "      2 prompts and 3 turns so far. A turn is one reply from the model with its tool calls.",
                 "",
-                "       Turn  Tokens sent  From cache  Tokens received      Cost  Context used",
+                "      Turn    Input tokens   Cache hits   Output tokens       Cost   Context",
+                "      1               2.1K     none yet             150    $0.0004      0.2%",
+                "      2                          failed",
+                "      2               2.6K          82%             150    $0.0004      0.3%",
+                "      3                12K     13% cold             150    $0.0004        1%",
                 "",
-                "          1        2,140    none yet              150   $0.0004          0.2%",
-                "          2                   failed",
-                "          2        2,611         82%              150   $0.0004          0.3%",
-                "          3       12,000    13% cold              150   $0.0004            1%",
-                "",
-                "      Total       16,751                          450   $0.0004",
+                "      Total          16.8K                          450    $0.0004",
             ]
         );
         assert_eq!(style_of(&lines, "13% cold").fg, Some(DARK.red));
@@ -483,10 +474,10 @@ mod tests {
         );
 
         assert_eq!(
-            lines[7..9],
+            lines[5..7],
             [
-                "          1        2,000      failed              150   $0.0004          0.2%",
-                "          2        2,000     stopped              150   $0.0004          0.2%",
+                "      1                 2K       failed             150    $0.0004      0.2%",
+                "      2                 2K      stopped             150    $0.0004      0.2%",
             ]
         );
     }
@@ -501,7 +492,7 @@ mod tests {
         )
         .0;
 
-        assert!(text(&lines)[8].contains(" 0% "), "{:?}", text(&lines));
+        assert!(text(&lines)[6].contains(" 0% "), "{:?}", text(&lines));
     }
 
     #[test]
@@ -519,7 +510,7 @@ mod tests {
 
         assert!(
             text(&lines)
-                .contains(&"       Turn  Tokens sent  From cache  Tokens received".to_owned()),
+                .contains(&"      Turn    Input tokens   Cache hits   Output tokens".to_owned()),
             "{:?}",
             text(&lines)
         );
@@ -532,21 +523,17 @@ mod tests {
         let note = lines.iter().position(|line| line.contains('●')).unwrap();
         assert_eq!(
             lines[note],
-            "      ● 1 call went cold, which means it read far less from the cache than the call \
-             before."
+            "      ● 1 call had a cold cache, with far fewer cache hits than the call before."
         );
 
         let warm = status_page_lines(&SESSION, &session_rows()[..3], 100, &DARK).0;
-        assert!(
-            text(&warm).contains(
-                &"      ● The cache is working, so text the model has read before costs less."
-                    .to_owned()
-            )
-        );
+        assert!(text(&warm).contains(
+            &"      ● The prompt cache is working, so repeated input tokens cost less.".to_owned()
+        ));
         assert_eq!(style_of(&warm, "●").fg, Some(DARK.green));
 
         let never = text(&status_page_lines(&SESSION, &session_rows()[..1], 100, &DARK).0);
-        assert!(never.contains(&"      ● No call has read from the cache yet.".to_owned()));
+        assert!(never.contains(&"      ● There are no cache hits yet.".to_owned()));
 
         let unused = text(&status_page_lines(&SESSION, &[], 100, &DARK).0);
         assert!(unused.contains(&"      ● Halter has not called the model yet.".to_owned()));
@@ -566,10 +553,10 @@ mod tests {
             lines.into_iter().find(headings).unwrap()
         };
 
-        assert!(headings(80).ends_with("Context used"), "{}", headings(80));
-        assert!(headings(79).ends_with("Cost"), "{}", headings(79));
-        assert!(headings(56).ends_with("received"), "{}", headings(56));
-        assert!(headings(55).ends_with("From cache"), "{}", headings(55));
+        assert!(headings(79).ends_with("Context"), "{}", headings(79));
+        assert!(headings(78).ends_with("Cost"), "{}", headings(78));
+        assert!(headings(58).ends_with("Output tokens"), "{}", headings(58));
+        assert!(headings(57).ends_with("Cache hits"), "{}", headings(57));
     }
 
     #[test]
@@ -585,7 +572,7 @@ mod tests {
         );
 
         assert!(
-            lines[7].contains("none yet") && lines[8].contains("none yet"),
+            lines[5].contains("none yet") && lines[6].contains("none yet"),
             "{lines:?}"
         );
     }
@@ -599,9 +586,9 @@ mod tests {
         assert_eq!(
             lines[from_note..from_note + 4],
             [
-                "      ● 1 call went cold, which means",
-                "        it read far less from the",
-                "        cache than the call before.",
+                "      ● 1 call had a cold cache, with",
+                "        far fewer cache hits than the",
+                "        call before.",
                 "",
             ]
         );

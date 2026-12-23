@@ -11,7 +11,7 @@
    │
    ●  days_between now returns whole days.                                                     ⧉
    │
-   ╰─ Done. It took 11 s and cost $0.0016.
+   ╰─ Done. It took 11s and cost $0.0016.
    │
    ↶  Rewound to before prompt 2. Halter deleted 1 file and left 2 alone.
 

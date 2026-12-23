@@ -10,7 +10,7 @@
    $  python3 -m pytest tests/test_dates.py                                                       ⧉
    │  F.....
    │  E   AssertionError: assert '2026-02-30' is None
-   │  ✗ failed with exit code 1 after 0.8 s
+   │  ✗ failed with exit code 1 after 0.8s
    │
    ●  The check lets day 30 through in February. valid only compares the day with 31, so I'll  ⧉
    │  make it look up the real length of the month.
@@ -25,7 +25,7 @@
    │    44       return (year, month, day)
    │
    $  python3 -m pytest tests/test_dates.py                                                       ⧉
-   ┆  running for 3 s
+   ┆  running for 3s
 
 
 
