@@ -327,7 +327,7 @@ async fn a_program_reached_by_links_starts_and_finds_what_lies_beside_it() {
     let mut server = place.start(&settings);
 
     let beside = server
-        .does("cat \"$(dirname \"$(realpath \"$0\")\")/../package.txt\"; readlink \"$0\"")
+        .does("cat \"$(dirname \"$(realpath \"$0\")\")/../package.txt\"; realpath \"$0\"")
         .await;
 
     let real = packages.join("serve");
