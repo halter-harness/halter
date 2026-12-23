@@ -1374,20 +1374,34 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
 }
 
 #[test]
-fn an_editor_that_is_not_there_leaves_the_prompt_and_says_so() {
+fn an_editor_that_is_not_there_changes_nothing_and_says_so() {
     let server = ModelServer::start(Vec::new());
     let scratch = Scratch::new(&server.base_url);
+    propose(
+        &scratch,
+        "2027-01-11T09:00:00Z",
+        "The tests need a data base.",
+    );
     let profile = scratch.path().join("profile.toml");
     let flags = ["--profile", profile.to_str().unwrap()];
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", "no-such-editor")]);
     halter.written.wait_for("Say what you want done");
-    halter.press("Fix the dates.\u{7}");
+    halter.press("/notes\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
+    halter.press("e");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "The note was not changed: ");
+    halter.press("qFix the dates.\u{7}");
     halter
         .written
         .wait_for_row(STATUS_ROW, "Your prompt was not changed: ");
     halter.written.wait_for_row(WRITING_ROW, "Fix the dates.");
     let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(notes_file(&scratch).read().unwrap().waiting.len(), 1);
 }
 
 #[test]
