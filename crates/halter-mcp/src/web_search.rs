@@ -117,6 +117,14 @@ impl<C: Clock> WebSearch<C> {
         let asked = json!({"urls": [address.as_str()], "full_content": true});
         let found = self.ask("web_fetch", &asked, limit, stop).await?;
         if let Some(page) = found.results.first() {
+            let end = page.final_url.as_deref().map(WebAddress::read);
+            if end.is_some_and(|end| end.is_ok_and(|end| end.is_refused_by(&self.refused_hosts))) {
+                let address = address.as_str();
+                return Err(failed(format!(
+                    "{address} led to a site that the user's refused_hosts names, so its text is \
+                     left out. Go on without this page."
+                )));
+            }
             return Ok(tool_answer(answered(page_text(&address, page))));
         }
         let why = found.errors.first().map_or_else(
