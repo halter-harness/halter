@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates
+
+
+      Choose a model to start with
+
+      Halter looked for API keys and local model servers. These are ready to use.
+
+      Provider    Models   API key
+
+   ❯  Anthropic   1        ANTHROPIC_API_KEY
+      DeepSeek    3        saved by Halter
+
+
+      Or add another
+
+      Add an API key   For OpenAI, Google, xAI and 11 more.
+
+
+
+
+
+
+
+
+      return   see its models
+      /        search all models
+      w        show what Halter looked at
+
+   esc leave Halter
+--- fills
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

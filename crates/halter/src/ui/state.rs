@@ -7466,6 +7466,7 @@ mod tests {
         state.take_event(refused);
         let note = state.note.take().expect("the reason is shown");
         assert!(note.contains("no longer has the snapshots"), "{note}");
+        assert!(!note.contains("keeps its model"), "{note}");
         state.take_key(press(KeyCode::Esc));
         state.take_key(press(KeyCode::Esc));
         assert!(state.page.is_some());
@@ -7666,7 +7667,6 @@ mod tests {
             assert_eq!(state.take_key(press(KeyCode::Esc)), None);
             assert_eq!(state.take_key(control('c')), None);
             assert_eq!(state.take_key(control('c')), Some(Action::Quit));
-            assert!(!note.contains("keeps its model"), "{note}");
         }
     }
 

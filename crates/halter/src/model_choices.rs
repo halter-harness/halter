@@ -749,6 +749,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn before_the_first_session_every_model_makes_a_whole_profile() {
+        let sources = Sources {
+            session: &[],
+            of_new_sessions: None,
+            used: &[],
+            providers: &providers(),
+            servers: &servers(),
+            agreed: &[],
+            machine: "this Mac",
+            listed: &on_the_lists,
+        };
+        let choices = model_choices(&sources, TODAY);
+        assert_eq!(choices.used, []);
+        assert_eq!(choices.providers.len(), 4);
+        for choice in choices.all() {
+            let model = &choice.profile.model;
+            assert_eq!(
+                choice.profile.check().map_err(|why| why.to_string()),
+                Ok(())
+            );
+            assert_eq!(
+                (model.max_turns, choice.last_used),
+                (None, None),
+                "{}",
+                model.id
+            );
+        }
+        // The last model used stays on top, without being the one in use.
+        let used = [used(
+            "deepseek-flash",
+            Provider::OpenaiCompatible,
+            Some("https://api.deepseek.com"),
+            "2026-12-19T10:00:00Z",
+        )];
+        let choices = model_choices(
+            &Sources {
+                used: &used,
+                ..sources
+            },
+            TODAY,
+        );
+        assert_eq!(
+            choices.used[0].last_used,
+            Some(LastUsed::At(used[0].last_used))
+        );
+    }
+
+    #[test]
     fn a_yes_that_can_not_be_saved_is_asked_for_each_time() {
         let choices = made_up_choices_with_servers();
         let asked_once = |choices: &ModelChoices| {

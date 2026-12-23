@@ -1361,6 +1361,27 @@ mod tests {
     }
 
     #[test]
+    fn before_the_first_session_a_model_can_only_be_the_one_of_new_sessions() {
+        let mut page = ModelPage::before_the_first_session(made_up_choices());
+        assert!(shown(&page).contains("Choose a model to start with"));
+        assert!(!shown(&page).contains("This session"));
+        assert_eq!(page.escape(), "leave Halter");
+        let hints = page.keys("return", false);
+        assert!(hints.contains(&KeyHint::new("return", "start with this model")));
+        assert!(
+            !hints
+                .iter()
+                .any(|hint| *hint == KeyHint::new("s", "use it in this session only"))
+        );
+        assert_eq!(page.take_key(Char('s')), Asked::Nothing);
+        assert_eq!(page.take_key(Char('e')), Asked::Nothing);
+        let Asked::Use(picked) = page.take_key(Enter) else {
+            panic!("a model was picked");
+        };
+        assert_eq!(picked.counts, PickedFor::NewSessionsToo);
+    }
+
+    #[test]
     fn the_page_goes_to_the_models_of_a_provider_by_its_name() {
         let mut page = page();
         page.open_provider("Nobody");

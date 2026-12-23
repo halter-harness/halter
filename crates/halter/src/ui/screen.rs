@@ -32,11 +32,13 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::model_facts::ModelFacts;
+use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
 use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
 use crate::ui::selection::{ScreenText, Spot};
+use crate::ui::session_picker;
 use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
@@ -136,6 +138,16 @@ pub(crate) fn draw(
     }
 }
 
+fn is_too_small(area: Rect) -> bool {
+    area.width < SMALLEST.0 || area.height < SMALLEST.1
+}
+
+fn ask_for_a_bigger_window(buffer: &mut Buffer, theme: &Theme) {
+    let words = "Make the window bigger to use Halter.";
+    let line = Line::styled(words, Style::new().fg(theme.quiet));
+    buffer.set_line(0, 0, &line, buffer.area.width);
+}
+
 fn draw_everything(
     frame: &mut Frame,
     state: &mut State,
@@ -156,12 +168,8 @@ fn draw_everything(
         .cut_off
         .as_mut()
         .and_then(|cut_off| cut_off.shown_at.take());
-    if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
-        let line = Line::styled(
-            "Make the window bigger to use Halter.",
-            Style::new().fg(theme.quiet),
-        );
-        buffer.set_line(0, 0, &line, area.width);
+    if is_too_small(area) {
+        ask_for_a_bigger_window(buffer, theme);
         return 0..0;
     }
     let width = usize::from(area.width);
@@ -435,21 +443,11 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         }
     };
     let status_row = area.height - 1;
-    let bottom = foot_top(area, foot.len());
     let shown = place_of_page(area, foot.len());
     let rows = usize::from(shown.height);
     if let Some((chosen, heading)) = in_sight {
-        // The heading comes back into sight with the first row, where both fit.
-        let first = if chosen.start <= heading && chosen.end <= rows {
-            0
-        } else {
-            chosen.start
-        };
-        state.page_top = state
-            .page_top
-            .max(chosen.end.saturating_sub(rows))
-            .min(first);
-        let whole = state.page_top <= chosen.start && chosen.end <= state.page_top + rows;
+        let whole;
+        (state.page_top, whole) = top_with(&chosen, heading, state.page_top, rows);
         note_page_drawn(state, now, whole);
     }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
@@ -466,12 +464,74 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         })
         .collect();
     state.set_copy_rows(copy_rows);
-    for (row, mut spans) in (bottom..status_row).zip(foot) {
+    put_foot(buffer, area, foot);
+    let status = status_line(state, facts, width, look);
+    put(buffer, area, status_row, &status);
+}
+
+/// The first line to show of a page with room for `rows` of them, so that its `chosen` lines are in
+/// sight, and whether all of those are. It is as near to `top`, the one of before, as it can be.
+fn top_with(chosen: &Range<usize>, heading: usize, top: usize, rows: usize) -> (usize, bool) {
+    // The heading comes back into sight with the first row, where both fit.
+    let first = if chosen.start <= heading && chosen.end <= rows {
+        0
+    } else {
+        chosen.start
+    };
+    let top = top.max(chosen.end.saturating_sub(rows)).min(first);
+    (top, top <= chosen.start && chosen.end <= top + rows)
+}
+
+/// Writes a page's keys above the last row of the screen.
+fn put_foot(buffer: &mut Buffer, area: Rect, foot: Vec<Vec<Span<'static>>>) {
+    for (row, mut spans) in (foot_top(area, foot.len())..area.height - 1).zip(foot) {
         spans.insert(0, Span::raw(" ".repeat(TEXT_START)));
         put(buffer, area, row, &Line::from(spans));
     }
-    let status = status_line(state, facts, width, look);
-    put(buffer, area, status_row, &status);
+}
+
+/// Draws the `page` that stands on the screen before the first session, in the project `folder`,
+/// with `note` in the last row. Its first line in sight was `top`, and it returns which one is now.
+pub(crate) fn draw_first_start(
+    frame: &mut Frame,
+    page: &mut ModelPage,
+    top: usize,
+    folder: &str,
+    note: Option<&str>,
+    look: &session_picker::Look,
+    now: Timestamp,
+) -> usize {
+    let area = frame.area();
+    let theme = &look.theme;
+    let width = usize::from(area.width);
+    let buffer = frame.buffer_mut();
+    buffer.set_style(area, Style::new().bg(theme.background).fg(theme.text));
+    if is_too_small(area) {
+        ask_for_a_bigger_window(buffer, theme);
+        page.drawn_at(now, false);
+        return top;
+    }
+    let keys = page.keys(look.keys.send, area.width < ROOM_FOR_SENTENCES.0);
+    let foot = foot_keys(&keys, area, theme);
+    let shown = place_of_page(area, foot.len());
+    let rows = usize::from(shown.height);
+    let (lines, chosen, heading) = page.lines(now, &look.time_zone, width, theme);
+    let (top, whole) = top_with(&chosen, heading, top, rows);
+    let top = top.min(lines.len().saturating_sub(rows));
+    page.drawn_at(now, whole);
+    put(buffer, area, 1, &Line::from(name_and_folder(folder, theme)));
+    put_lines(buffer, shown, &lines, top);
+    put_foot(buffer, area, foot);
+    let mut last = vec![Span::raw(" ".repeat(MARGIN))];
+    if let Some(note) = note {
+        last.push(Span::styled(note.to_owned(), Style::new().fg(theme.quiet)));
+    } else {
+        let escape = [KeyHint::new(look.keys.escape, page.escape())];
+        last.extend(first_that_fit(&escape, width.saturating_sub(MARGIN), theme));
+    }
+    put(buffer, area, area.height - 1, &Line::from(last));
+    look.glyphs.cells(buffer);
+    top
 }
 
 /// The fewest columns a command list row gives its label.
@@ -577,18 +637,23 @@ fn shown_row(area: Rect, top: usize, line: usize) -> Option<u16> {
     (below < area.height).then(|| area.y + below)
 }
 
-/// The header: Halter's mark and name, the folder and branch, and the model at the right.
-fn header(facts: &Facts, model: &ModelFacts, width: usize, theme: &Theme) -> Line<'static> {
-    let quiet = Style::new().fg(theme.quiet);
-    let faint = Style::new().fg(theme.faint);
-    let mut spans = vec![
+/// What every header begins with: Halter's mark and name, and the project's `folder`.
+fn name_and_folder(folder: &str, theme: &Theme) -> Vec<Span<'static>> {
+    vec![
         Span::raw(" ".repeat(MARGIN)),
         Span::styled(marks::HALTER, Style::new().fg(theme.amber)),
         Span::raw(" "),
         Span::styled("halter", Style::new().add_modifier(Modifier::BOLD)),
         Span::raw("   "),
-        Span::styled(shown(&facts.folder), quiet),
-    ];
+        Span::styled(shown(folder), Style::new().fg(theme.quiet)),
+    ]
+}
+
+/// The header: Halter's mark and name, the folder and branch, and the model at the right.
+fn header(facts: &Facts, model: &ModelFacts, width: usize, theme: &Theme) -> Line<'static> {
+    let quiet = Style::new().fg(theme.quiet);
+    let faint = Style::new().fg(theme.faint);
+    let mut spans = name_and_folder(&facts.folder, theme);
     if let Some(branch) = &facts.branch {
         spans.push(Span::styled("  on branch ", faint));
         spans.push(Span::styled(shown(branch), quiet));

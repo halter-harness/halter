@@ -36,7 +36,9 @@ cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it wa
 
 ## Run it
 
-A profile names the model and the variable that holds its key:
+Type `halter` in a project. The first time, Halter looks for API keys in your environment variables and for model servers on your machine, shows the models it can use and asks which one to start with. Without a key you can paste one there. It writes your choice to `~/.halter/profile.toml`, and `/model` changes it later.
+
+You can also write a profile yourself. It names the model and the variable that holds its key:
 
 ```toml
 schema_version = 1

@@ -61,6 +61,34 @@ impl KeyTest {
         KeyTest::with(runtime, of, PastedKey::default(), std::future::pending())
     }
 
+    /// The finished test of a new key that `provider` takes.
+    #[cfg(test)]
+    pub(crate) fn accepted(
+        runtime: &tokio::runtime::Runtime,
+        provider: &'static KnownProvider,
+    ) -> KeyTest {
+        let of = KeyToAdd {
+            provider,
+            is_stored: false,
+        };
+        let key = PastedKey::pasted("made-up-key");
+        let taken = async { Ok(KeyVerdict::Accepted) };
+        let test = KeyTest::with(runtime.handle(), of, key, taken);
+        test.wait(runtime);
+        test
+    }
+
+    /// Lets `runtime` go on with the test until it is done, which it does only while something of
+    /// its own is waited for.
+    #[cfg(test)]
+    fn wait(&self, runtime: &tokio::runtime::Runtime) {
+        runtime.block_on(async {
+            while !self.is_done() {
+                tokio::task::yield_now().await;
+            }
+        });
+    }
+
     /// The provider the key is for.
     pub(crate) fn provider(&self) -> &'static KnownProvider {
         self.of.provider
@@ -208,12 +236,7 @@ mod tests {
         let runtime = runtime();
         let key = PastedKey::pasted("made-up-key");
         let test = KeyTest::with(runtime.handle(), of(is_stored), key, async { verdict });
-        // This runtime goes on with a task only while something of its own is waited for.
-        runtime.block_on(async {
-            while !test.is_done() {
-                tokio::task::yield_now().await;
-            }
-        });
+        test.wait(&runtime);
         test.finish(runtime.handle(), &home.store())
     }
 
