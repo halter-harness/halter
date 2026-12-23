@@ -144,7 +144,6 @@ async fn serve(
             // Halter hung up, so nobody waits for the answer.
             _ = from_halter.read_u8() => {}
         }
-        return;
     }
 }
 
