@@ -1,0 +1,248 @@
+//! A small server for each version of the protocol, speaking plain JSON lines.
+//!
+//! It is written without the protocol library, so the tests check what goes over the wire.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+
+/// Which version a server speaks, and how it takes a question it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Speaks {
+    /// The version of July 2026.
+    New,
+    /// The version of June 2025, answering an unknown request with an error.
+    Old,
+    /// The same, saying nothing to an unknown request.
+    OldAndSilent,
+    /// Neither, so it refuses both openings.
+    Neither,
+}
+
+/// Halter's two ends of the pipes, and every message the server read.
+pub(crate) struct Started {
+    pub(crate) output: DuplexStream,
+    pub(crate) input: DuplexStream,
+    pub(crate) seen: Seen,
+}
+
+/// Every message a server read, in order.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Seen(Arc<Mutex<Vec<Value>>>);
+
+impl Seen {
+    fn push(&self, message: Value) {
+        self.messages().push(message);
+    }
+
+    fn messages(&self) -> MutexGuard<'_, Vec<Value>> {
+        self.0.lock().expect("no test panics while it holds this")
+    }
+
+    pub(crate) fn methods(&self) -> Vec<String> {
+        self.messages()
+            .iter()
+            .filter_map(|message| message["method"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    pub(crate) fn last(&self, method: &str) -> Value {
+        let messages = self.messages();
+        let found = messages.iter().rfind(|message| message["method"] == method);
+        found.expect("the server read such a message").clone()
+    }
+}
+
+/// Starts a server that offers `tools`, one list of them per page.
+pub(crate) fn start(speaks: Speaks, pages: Vec<Value>) -> Started {
+    let (output, to_halter) = tokio::io::duplex(1024);
+    let (input, from_halter) = tokio::io::duplex(1024);
+    let seen = Seen::default();
+    let server = Server {
+        speaks,
+        pages,
+        lines: BufReader::new(from_halter).lines(),
+        to_halter,
+        seen: seen.clone(),
+    };
+    tokio::spawn(server.run());
+    Started {
+        output,
+        input,
+        seen,
+    }
+}
+
+struct Server {
+    speaks: Speaks,
+    pages: Vec<Value>,
+    lines: Lines<BufReader<DuplexStream>>,
+    to_halter: DuplexStream,
+    seen: Seen,
+}
+
+impl Server {
+    /// Serves until Halter closes its end, or a call tells it to stop.
+    async fn run(mut self) {
+        while let Some(message) = self.next().await {
+            // Notifications want no answer.
+            if message.get("id").is_none() {
+                continue;
+            }
+            let method = message["method"].as_str().unwrap_or_default();
+            let known = match method {
+                "tools/list" => {
+                    let page = self.page(&message);
+                    self.reply(&message, page).await;
+                    true
+                }
+                "tools/call" => {
+                    if !self.call(&message).await {
+                        return;
+                    }
+                    true
+                }
+                "server/discover" if self.speaks == Speaks::New => {
+                    self.reply(&message, discovered(&["2026-07-28"])).await;
+                    true
+                }
+                "initialize" if matches!(self.speaks, Speaks::Old | Speaks::OldAndSilent) => {
+                    self.reply(&message, initialized()).await;
+                    true
+                }
+                "ping" if self.speaks != Speaks::New => {
+                    self.reply(&message, json!({})).await;
+                    true
+                }
+                _ => false,
+            };
+            if !known && self.speaks != Speaks::OldAndSilent {
+                self.refuse(&message, "Method not found").await;
+            }
+        }
+    }
+
+    async fn next(&mut self) -> Option<Value> {
+        let line = self.lines.next_line().await.expect("a pipe in memory")?;
+        let message: Value = serde_json::from_str(&line).expect("Halter sends JSON");
+        self.seen.push(message.clone());
+        Some(message)
+    }
+
+    fn page(&self, request: &Value) -> Value {
+        let at: usize = request["params"]["cursor"]
+            .as_str()
+            .map_or(0, |cursor| cursor.parse().expect("a page number"));
+        let mut page = json!({ "tools": self.pages[at % self.pages.len()] });
+        if self.speaks == Speaks::New {
+            page["resultType"] = json!("complete");
+            page["ttlMs"] = json!(0);
+            page["cacheScope"] = json!("private");
+        }
+        // A list with one empty page never ends.
+        if at + 1 < self.pages.len() || self.pages == [json!([])] {
+            page["nextCursor"] = json!((at + 1).to_string());
+        }
+        page
+    }
+
+    /// Does what the called tool's name says. False means that the server is gone.
+    async fn call(&mut self, request: &Value) -> bool {
+        match request["params"]["name"].as_str().expect("a name") {
+            "echo" => {
+                let text = request["params"]["arguments"].to_string();
+                let result = json!({ "content": [{ "type": "text", "text": text }] });
+                self.reply(request, result).await;
+            }
+            "answer" => {
+                let result = request["params"]["arguments"].clone();
+                self.reply(request, result).await;
+            }
+            "refuse" => self.refuse(request, "No such issue").await,
+            "ask" => self.ask(request).await,
+            "print" => {
+                let line = request["params"]["arguments"]["line"]
+                    .as_str()
+                    .expect("a line");
+                self.print(line).await;
+            }
+            // With its line ending this is 16 MiB to the byte.
+            "print_the_most" => {
+                self.print(&" ".repeat(16 * 1024 * 1024 - 1)).await;
+                self.reply(request, json!({ "content": [] })).await;
+            }
+            "print_too_much" => self.print(&" ".repeat(16 * 1024 * 1024)).await,
+            "never_answer" => {}
+            "hang" => std::future::pending().await,
+            "die" => return false,
+            other => panic!("the test server has no tool {other}"),
+        }
+        true
+    }
+
+    /// Asks the user a question, the way each version does it.
+    async fn ask(&mut self, request: &Value) {
+        let question = json!({
+            "method": "elicitation/create",
+            "params": {
+                "mode": "form",
+                "message": "Which account?",
+                "requestedSchema": { "type": "object", "properties": {} },
+            },
+        });
+        if self.speaks == Speaks::New {
+            let result = json!({
+                "resultType": "input_required",
+                "inputRequests": { "account": question },
+            });
+            return self.reply(request, result).await;
+        }
+        let mut asked = question;
+        asked["jsonrpc"] = json!("2.0");
+        asked["id"] = json!("question");
+        self.print(&asked.to_string()).await;
+        let answer = self.next().await.expect("an answer");
+        assert_eq!(answer["id"], "question");
+        let text = format!("got {}", answer["error"]["code"]);
+        let result = json!({ "content": [{ "type": "text", "text": text }], "isError": true });
+        self.reply(request, result).await;
+    }
+
+    async fn reply(&mut self, request: &Value, result: Value) {
+        let answer = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
+        self.print(&answer.to_string()).await;
+    }
+
+    async fn refuse(&mut self, request: &Value, why: &str) {
+        let error = json!({ "code": -32601, "message": why });
+        let answer = json!({ "jsonrpc": "2.0", "id": request["id"], "error": error });
+        self.print(&answer.to_string()).await;
+    }
+
+    async fn print(&mut self, line: &str) {
+        // Halter may have closed its end over what was printed before.
+        let _: Result<(), _> = self
+            .to_halter
+            .write_all(format!("{line}\n").as_bytes())
+            .await;
+    }
+}
+
+pub(crate) fn discovered(versions: &[&str]) -> Value {
+    json!({
+        "resultType": "complete",
+        "supportedVersions": versions,
+        "capabilities": { "tools": {} },
+        "ttlMs": 0,
+        "cacheScope": "private",
+    })
+}
+
+fn initialized() -> Value {
+    json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": { "tools": {} },
+        "serverInfo": { "name": "made-up", "version": "1.0.0" },
+    })
+}

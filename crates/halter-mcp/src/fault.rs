@@ -1,0 +1,37 @@
+//! What can go wrong between Halter and a server.
+
+use thiserror::Error;
+
+/// Why a connection to a server can no longer be used.
+///
+/// The connection is closed by the time a caller sees one of these. What to do with the program
+/// behind it is the caller's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum Fault {
+    /// The server closed its output, or stopped reading its input.
+    #[error("the server closed the connection")]
+    Closed,
+    /// The server sent a line or a result that is not part of the protocol.
+    #[error("the server sent something that is not the protocol")]
+    NotTheProtocol,
+    /// The server sent a line over the limit.
+    #[error("the server sent a line over 16 MiB")]
+    LineTooLong,
+}
+
+/// Why a server could not be opened, or did not list its tools.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ServerError {
+    /// The connection broke.
+    #[error(transparent)]
+    Fault(#[from] Fault),
+    /// The server answered with an error of its own. The text is the server's.
+    #[error("the server refused: {0}")]
+    Refused(String),
+    /// The server speaks only versions of the protocol that Halter does not.
+    #[error("the server speaks no version of the protocol that Halter does, only {}", .0.join(", "))]
+    NoSharedVersion(Vec<String>),
+    /// The server kept adding pages to its list of tools.
+    #[error("the server's list of tools runs past {0} pages")]
+    TooManyPages(usize),
+}
