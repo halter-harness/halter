@@ -27,6 +27,7 @@ use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{Event, recorded_allowed_hosts};
 use halter_core::totals::session_totals;
+use halter_core::web_tools::{WHAT_IS_SENT, is_first_web_call};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -943,6 +944,9 @@ impl State {
                 ..
             } => {
                 let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
+                if is_first_web_call(record, line) {
+                    self.notice(WHAT_IS_SENT.to_owned());
+                }
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
@@ -3607,6 +3611,26 @@ mod tests {
                 assert!(shown.contains(result), "{shown}");
             }
         }
+    }
+
+    #[test]
+    fn the_first_search_of_a_session_comes_with_word_of_where_it_goes() {
+        use crate::ui::sample::{call_finished, search_started};
+        let mut state = working();
+        let before = state.items.len();
+        for (seq, call_id) in [(3, "call-1"), (5, "call-2")] {
+            state.take_event(search_started(seq, "00:01.000", call_id, "rust release"));
+            let end = call_finished(seq + 1, "00:02.000", call_id, "completed", "1.", None, None);
+            state.take_event(end);
+        }
+        let shown = state.items[before..].iter().map(|item| match item {
+            Item::Notice { text } => text.as_str(),
+            Item::Command { command, .. } => command.as_str(),
+            other => panic!("{other:?}"),
+        });
+        let shown: Vec<&str> = shown.collect();
+        let search = "web_search {\"query\":\"rust release\"}";
+        assert_eq!(shown, [WHAT_IS_SENT, search, search]);
     }
 
     #[test]
