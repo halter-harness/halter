@@ -2,7 +2,7 @@
 //!
 //! Its program is a shell script in the made-up home folder, which runs each line it reads.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Permissions};
 use std::io::{BufRead, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -127,21 +127,30 @@ impl Place {
         }
     }
 
-    fn sandbox(&self, settings: &LocalServer) -> Result<ProgramSandbox, ServerSandboxError> {
-        let session = SessionSandbox::new(
+    /// The sandbox of a session that finds its programs by `search_path`.
+    fn session(&self, search_path: &OsStr) -> SessionSandbox {
+        SessionSandbox::new(
             program(),
             &self.paths,
             &self.policy,
             &[],
-            std::env::vars_os(),
+            [("PATH".into(), search_path.to_owned())],
             self.access,
         )
-        .expect("the session's sandbox can be made");
+        .expect("the session's sandbox can be made")
+    }
+
+    /// The `PATH` of these tests with a project's environment switched on.
+    fn search_path(&self) -> OsString {
         let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
-        // As with a project's environment switched on.
         let mut folders = vec![self.path("work/bin")];
         folders.extend(std::env::split_paths(&search_path));
-        let search_path = std::env::join_paths(folders).expect("no folder has a colon");
+        std::env::join_paths(folders).expect("no folder has a colon")
+    }
+
+    fn sandbox(&self, settings: &LocalServer) -> Result<ProgramSandbox, ServerSandboxError> {
+        let search_path = self.search_path();
+        let session = self.session(&search_path);
         let install_path = session.server_search_path(&search_path, &self.policy, &self.name);
         let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
             .expect("the install can be read");
@@ -270,6 +279,15 @@ fn shown(path: &Path) -> String {
 }
 
 #[tokio::test]
+async fn a_program_in_the_workspace_does_not_answer_the_start_up_check() {
+    let place = Place::new();
+    fs::create_dir_all(place.path("work/bin")).unwrap();
+    write_program(&place.path("work/bin/bash"), "#!/bin/sh\nexit 7\n");
+    let session = place.session(&place.search_path());
+    within_3_seconds(session.check(&clock())).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_server_stays_up_from_one_line_to_the_next_and_ends_when_its_input_closes() {
     let place = Place::new();
     let mut server = place.start(&place.settings());
@@ -335,6 +353,44 @@ async fn a_program_reached_by_links_starts_and_finds_what_lies_beside_it() {
 
     let real = packages.join("serve");
     assert_eq!(beside, format!("a package\n{}\n0", real.display()));
+    server.end().await;
+}
+
+fn write_module(file: &Path) {
+    let folder = file.parent().expect("a file lies in a folder");
+    fs::create_dir_all(folder).expect("the scratch folder is writable");
+    fs::write(file, "a module\n").expect("the scratch folder is writable");
+}
+
+#[tokio::test]
+async fn a_python_sees_its_library_without_the_packages_its_environment_passes_over() {
+    let place = Place::new();
+    let library = place.path("home/python/lib/python3.13");
+    for file in ["os.py", "site-packages/shared.py"] {
+        write_module(&library.join(file));
+    }
+    for folder in ["home/python/bin", "home/tool/bin"] {
+        fs::create_dir_all(place.path(folder)).unwrap();
+    }
+    write_program(&place.path("home/python/bin/python3.13"), OBEYS);
+    let settings = "include-system-site-packages = false\n";
+    fs::write(place.path("home/tool/pyvenv.cfg"), settings).unwrap();
+    let python = place.path("home/tool/bin/python");
+    symlink("../../python/bin/python3.13", &python).unwrap();
+    let mut settings = place.settings();
+    settings.command = vec![python.display().to_string()];
+    let mut server = place.start(&settings);
+
+    let module = server
+        .does(&format!("cat {}", shown(&library.join("os.py"))))
+        .await;
+    assert_eq!(module, "a module\n0");
+    let shared = library.join("site-packages/shared.py");
+    let shared = server.does(&format!("cat {}", shown(&shared))).await;
+    assert!(
+        shared.contains("shared.py") && !shared.ends_with("\n0"),
+        "{shared}"
+    );
     server.end().await;
 }
 

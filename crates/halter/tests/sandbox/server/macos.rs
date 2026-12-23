@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::process::Command;
 
 use halter_core::policy::ServerWorkspace;
@@ -136,6 +137,78 @@ async fn a_server_lists_and_starts_nothing_outside_its_files() {
     }
     let started = server.does(&format!("{} started", shown(&other))).await;
     assert!(started.contains(NOT_SEEN), "{started}");
+    server.end().await;
+}
+
+/// A server that says what its two libraries say.
+const LINKED: &str = r#"
+#include <stdio.h>
+const char *near(void);
+const char *far(void);
+int main(void) {
+    char line[64];
+    while (fgets(line, sizeof line, stdin)) {
+        printf("%s %s\nend of answer\n", near(), far());
+        fflush(stdout);
+    }
+    return 0;
+}
+"#;
+
+/// Compiles `code` to the file at `made` for this Mac.
+fn compile(code: &str, made: &Path, options: &[&str]) {
+    let source = made.with_extension("c");
+    fs::write(&source, code).expect("the scratch folder is writable");
+    let compiler = Command::new("/usr/bin/cc")
+        .arg(&source)
+        .arg("-o")
+        .arg(made)
+        .args(options)
+        .output()
+        .expect("a Mac that built this has a compiler");
+    let said = String::from_utf8_lossy(&compiler.stderr);
+    assert!(compiler.status.success(), "{said}");
+}
+
+#[tokio::test]
+async fn a_compiled_server_starts_with_the_libraries_it_loads_from_folders_of_the_user() {
+    let place = Place::new();
+    // As Homebrew lays them out: each version in a folder of its own, and a link to it.
+    for folder in [
+        "home/app/bin",
+        "home/app/lib",
+        "home/Cellar/far/1/lib",
+        "home/opt",
+    ] {
+        fs::create_dir_all(place.path(folder)).unwrap();
+    }
+    symlink("../Cellar/far/1", place.path("home/opt/far")).unwrap();
+    let near = place.path("home/app/lib/libnear.dylib");
+    let code = "const char *near(void) { return \"near\"; }";
+    compile(
+        code,
+        &near,
+        &["-dynamiclib", "-install_name", "@rpath/libnear.dylib"],
+    );
+    let far = place.path("home/opt/far/lib/libfar.dylib");
+    let far = far.to_str().unwrap();
+    let real = place.path("home/Cellar/far/1/lib/libfar.dylib");
+    let code = "const char *far(void) { return \"far\"; }";
+    compile(code, &real, &["-dynamiclib", "-install_name", far]);
+    let serve = place.path("home/app/bin/serve");
+    let near = near.to_str().unwrap();
+    compile(
+        LINKED,
+        &serve,
+        &[near, far, "-Wl,-rpath,@loader_path/../lib"],
+    );
+    let link = place.path("home/serve");
+    symlink("app/bin/serve", &link).unwrap();
+
+    let mut settings = place.settings();
+    settings.command = vec![link.display().to_string()];
+    let mut server = place.start(&settings);
+    assert_eq!(server.does("").await, "near far");
     server.end().await;
 }
 

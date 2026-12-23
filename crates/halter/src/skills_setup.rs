@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn a_place_that_can_not_be_looked_in_is_named_with_the_reason() {
-        let scratch = Scratch::new("unreadable");
+        let scratch = Scratch::new("closed-place");
         std::fs::create_dir_all(scratch.0.join("project/.agents")).unwrap();
         std::fs::write(scratch.0.join("project/.agents/skills"), "A file.").unwrap();
 
