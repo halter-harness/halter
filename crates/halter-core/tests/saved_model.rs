@@ -217,6 +217,22 @@ fn a_context_table_gets_the_new_window_and_limits_that_fit_it() {
 }
 
 #[test]
+fn a_table_that_goes_leaves_one_empty_line_where_it_stood() {
+    let context = "[context]\nclear_at_tokens = 700000\n";
+    let text = PROFILE.replace("max_turns = 40", "window_tokens = 1000000");
+    let without = Folder::with(&text).save(&claude(), None);
+    for (place, with) in [
+        ("between", format!("{context}\n[guards]")),
+        ("right above", format!("{context}[guards]")),
+    ] {
+        let folder = Folder::with(&text.replace("[guards]", &with));
+        assert_eq!(folder.save(&claude(), None), without, "{place}");
+    }
+    let at_the_end = Folder::with(&format!("{text}\n{context}"));
+    assert_eq!(at_the_end.save(&claude(), None), without);
+}
+
+#[test]
 fn a_missing_file_is_made_for_the_user_alone() {
     let folder = Folder::new();
     let text = folder.save(&claude(), None);
