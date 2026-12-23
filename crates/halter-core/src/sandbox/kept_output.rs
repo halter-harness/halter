@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
 use crate::grant::Mask;
+use crate::tool::shell::output_text;
 
 /// How long the output is still read once the program has ended.
 const LAST_READ: Duration = Duration::from_millis(250);
@@ -98,7 +99,7 @@ impl KeptOutput {
         };
         let (text, cut) = kept.bytes.split_at(whole);
         OutputPart {
-            text: String::from_utf8_lossy(text).trim().to_owned(),
+            text: output_text(text).trim().to_owned(),
             left_out: kept.left_out + cut.len() as u64,
         }
     }

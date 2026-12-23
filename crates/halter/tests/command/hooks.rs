@@ -458,11 +458,77 @@ fn a_hook_after_a_call_that_breaks_is_told_of_and_the_work_goes_on() {
 
     assert_eq!(ended.status.code(), Some(0), "{ended:?}");
     let read = server.finish()[2].body["messages"].to_string();
-    let failed = "failed: it ended with exit status 3. The call itself was made.";
+    let failed = "failed: it ended with exit status 3. The call itself ended as said above.";
     assert_eq!(read.matches(failed).count(), 2, "{read}");
     assert_eq!(
         read.matches("It wrote:\\nno such rule").count(),
         2,
         "{read}"
     );
+}
+
+#[test]
+fn an_edit_that_its_hook_took_back_is_not_made_again_after_a_kill() {
+    let edit = json!({"path": "notes.txt", "old_text": "Milk.\n", "new_text": "Milk.\nEggs.\n"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "edit", &edit),
+        text("Done."),
+        text("Then I leave it."),
+    ]);
+    let scratch = with_formatter(&server.base_url, "echo Milk. > notes.txt");
+    assert_eq!(run(&scratch).status.code(), Some(0));
+    assert_eq!(notes(&scratch), "Milk.\n");
+    let hook_ended = scratch
+        .lines()
+        .iter()
+        .position(|line| matches!(line.entry, Entry::HookFinished { .. }))
+        .unwrap();
+    let record = scratch.record();
+    let left: String = record.split_inclusive('\n').take(hook_ended + 1).collect();
+    let path = scratch.sessions().join(scratch.session_id());
+    fs::write(path.join("record.jsonl"), left).unwrap();
+
+    let ended = output(scratch.resume(&[]));
+
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    assert_eq!(notes(&scratch), "Milk.\n");
+    let lines = scratch.lines();
+    assert_eq!(statuses(&lines), [ToolStatus::Unknown]);
+    let hooks = lines
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::HookFinished { .. }));
+    assert_eq!(hooks.count(), 1);
+    let read = server.finish()[2].body["messages"].to_string();
+    assert!(
+        read.contains("A hook of the user's that ran after the edit may have undone it"),
+        "{read}"
+    );
+}
+
+#[test]
+fn no_hook_runs_after_an_edit_that_could_not_be_made() {
+    let edit = json!({"path": ".git/hooks/pre-commit", "old_text": "", "new_text": "exit 0\n"});
+    let server = ModelServer::start(vec![tool_call("call_1", "edit", &edit), text("Done.")]);
+    let scratch = with_formatter(&server.base_url, "");
+    let mut git = Command::new("git");
+    git.args(["init", "--quiet"])
+        .current_dir(scratch.workspace());
+    assert!(output(git).status.success());
+
+    let ended = run(&scratch);
+
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    let lines = scratch.lines();
+    assert_eq!(statuses(&lines), [ToolStatus::Failed]);
+    let of_type = |wanted: fn(&Entry) -> bool| lines.iter().any(|line| wanted(&line.entry));
+    assert!(of_type(|entry| matches!(
+        entry,
+        Entry::ToolCallStarted { .. }
+    )));
+    assert!(!of_type(|entry| matches!(
+        entry,
+        Entry::HookFinished { .. }
+    )));
+    assert_eq!(notes(&scratch), "Milk.\n");
+    server.finish();
 }

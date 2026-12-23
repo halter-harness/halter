@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::added_tool::StopCall;
 use crate::event::EndReason;
-use crate::extensions::{HookEnding, SetHook};
+use crate::extensions::{HookEnding, HookTime, SetHook};
 
 /// The most of a hook's output that is added to a call's result.
 pub(crate) const MOST_OUTPUT: usize = 2 * 1024;
@@ -32,8 +32,12 @@ const LEFT_OUT: &str = "[Halter left out the {bytes} bytes after this.]";
 
 /// What a call's result gets when a hook after it failed.
 const FAILED: &str = "The user's hook {hook}, which runs after this call, failed: it {problem}. The \
-    call itself was made. What the hook does to files may be missing or half done. If you can't \
-    put that right, tell the user.";
+    call itself ended as said above. What the hook does to files may be missing or half done. If \
+    you can't put that right, tell the user.";
+
+/// What a call's result says of a hook after it that the end of the prompt left no time for.
+const NEVER_RAN: &str = "The user's hook {hook}, which runs after this call, did not run, since the \
+    prompt ended first. What it does to files is missing.";
 
 /// What the result of a cut-off call says of a hook after it.
 const CUT_OFF: &str = "The user's hook {hook}, which runs after this call, may not have run, or may \
@@ -120,14 +124,8 @@ pub(crate) fn after_the_call(
     let problem = match &run.ending {
         HookEnding::Exited { code: 0 } if run.output.is_empty() => return None,
         HookEnding::Exited { code: 0 } => {
-            let mut says = SAYS
-                .replace("{hook}", hook.program())
-                .replace("{output}", &run.output);
-            if run.left_out > 0 {
-                says.push('\n');
-                says.push_str(&LEFT_OUT.replace("{bytes}", &run.left_out.to_string()));
-            }
-            return Some(says);
+            let says = SAYS.replace("{hook}", hook.program());
+            return Some(says.replace("{output}", &start_of_output(run)));
         }
         HookEnding::TimedOut if stopped_by == Some(&EndReason::TimeCap) => {
             "was stopped at the end of the prompt's time".to_owned()
@@ -139,11 +137,48 @@ pub(crate) fn after_the_call(
         .replace("{problem}", &problem);
     // Many checkers write what they found to their standard output and end with status 1.
     let wrote = if run.errors.is_empty() {
-        &run.output
+        start_of_output(run)
     } else {
-        &run.errors
+        run.errors.clone()
     };
-    Some(with_errors(failed, "It wrote", wrote))
+    Some(with_errors(failed, "It wrote", &wrote))
+}
+
+/// What was kept of a hook's standard output, and how much was not.
+fn start_of_output(run: &HookRun) -> String {
+    let mut output = run.output.clone();
+    if run.left_out > 0 {
+        output.push('\n');
+        output.push_str(&LEFT_OUT.replace("{bytes}", &run.left_out.to_string()));
+    }
+    output
+}
+
+/// What a person is told of a hook that failed after a call, or nothing when the hook ended well, ran
+/// before the call or was stopped by the person. The result of a call tells the model alone.
+#[must_use]
+pub fn failure_after_a_call(
+    when: HookTime,
+    command: &[String],
+    ending: &HookEnding,
+) -> Option<String> {
+    match (when, ending) {
+        (HookTime::BeforeCall, _) | (_, HookEnding::Exited { code: 0 } | HookEnding::Cancelled) => {
+            None
+        }
+        (HookTime::AfterCall, ending) => {
+            let program = command.first().map_or("", String::as_str);
+            Some(format!(
+                "The hook {program} failed after this call: it {ending}. What it does to files \
+                 may be missing or half done. The model was told, and the work goes on."
+            ))
+        }
+    }
+}
+
+/// What the result of a call says of `hook`, which the prompt ended before.
+pub(crate) fn never_ran(hook: &Hook) -> String {
+    NEVER_RAN.replace("{hook}", hook.program())
 }
 
 /// What the result of a call that was cut off says of `hook`, which runs after it.
@@ -154,11 +189,11 @@ pub(crate) fn may_have_been_cut_off(hook: &Hook) -> String {
 /// How a hook that did not end well ended, in words that follow "it".
 fn problem_of(hook: &Hook, ending: &HookEnding) -> String {
     match ending {
-        HookEnding::Exited { code } => format!("ended with exit status {code}"),
-        HookEnding::Signalled { signal } => format!("was ended by signal {signal}"),
         HookEnding::TimedOut => format!("took longer than its {} s", hook.limit.as_secs()),
-        HookEnding::Cancelled => "was stopped".to_owned(),
-        HookEnding::NotStarted { reason } => format!("could not run: {reason}"),
+        HookEnding::Exited { .. }
+        | HookEnding::Signalled { .. }
+        | HookEnding::Cancelled
+        | HookEnding::NotStarted { .. } => ending.to_string(),
     }
 }
 

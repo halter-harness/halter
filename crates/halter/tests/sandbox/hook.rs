@@ -201,6 +201,12 @@ async fn the_start_of_what_a_hook_writes_is_kept() {
         (short.output.as_str(), short.left_out),
         ("Formatted a.py.", 0)
     );
+    // A model's provider refuses a request that holds a NUL byte.
+    let nul = run(&place, r"printf 'a\0b'; printf 'c\0d' >&2; exit 1", "").await;
+    assert_eq!(
+        (nul.output.as_str(), nul.errors.as_str()),
+        ("a\u{fffd}b", "c\u{fffd}d")
+    );
     let long = run(
         &place,
         "printf 'start'; yes é | tr -d '\\n' | head -c 6000",

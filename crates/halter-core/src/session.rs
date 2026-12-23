@@ -1262,7 +1262,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .apply_planned(&call_id, &edit, before_sha256, after_sha256)
             .await;
         let ends = self
-            .run_hooks_after(&call_id, &name, &input, made.status, &mut made.output)
+            .run_hooks_after_edit(&call_id, &name, &input, &mut made)
             .await?;
         if ends == Some(EndReason::Cancelled) {
             // The calls after this one are closed first, and that step ends the prompt.
@@ -1342,6 +1342,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     .edit(&self.edit_request(&edit, &call_id, step))
                     .await
                 {
+                    EditReply::NotLanded if in_doubt.hook_after_ended => (
+                        ToolStatus::Unknown,
+                        "the harness stopped after this edit, and the file is as it was before \
+                         it. A hook of the user's that ran after the edit may have undone it"
+                            .to_owned(),
+                    ),
                     EditReply::NotLanded => {
                         // Not landed means the file still plans to the intent line's hashes,
                         // and an intent line without the after hash never plans that way.
@@ -2206,7 +2212,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_) => None,
         };
-        if ends.is_none() {
+        let has_run = !matches!(run.ending, Ending::CouldNotStart(_));
+        if ends.is_none() && has_run {
             ends = self
                 .run_hooks_after(&call_id, name, input, run.status(), &mut run.output)
                 .await?;
@@ -2393,7 +2400,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .apply_planned(&call_id, edit, before_sha256, after_sha256)
             .await;
         let ends = self
-            .run_hooks_after(&call_id, &name, &input, made.status, &mut made.output)
+            .run_hooks_after_edit(&call_id, &name, &input, &mut made)
             .await?;
         let after = self.checkpoint_after(&call_id).await?;
         self.write(edit_finished(call_id, made, after.snapshot))
@@ -2403,6 +2410,21 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         } else {
             ends
         })
+    }
+
+    /// Runs the hooks after an edit, unless the file changed just before it and it was not made.
+    async fn run_hooks_after_edit(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        input: &serde_json::Value,
+        made: &mut EditMade,
+    ) -> Result<Option<EndReason>, SessionError> {
+        if made.status == ToolStatus::Failed {
+            return Ok(None);
+        }
+        self.run_hooks_after(call_id, name, input, made.status, &mut made.output)
+            .await
     }
 
     /// The request for one step of `edit`, for the call `call_id`.

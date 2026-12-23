@@ -1,6 +1,6 @@
 //! Runs whole sessions whose calls have hooks after them, with a stand-in for each hook.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use halter_core::added_tool::{AddedTool, CallEnding};
@@ -93,8 +93,8 @@ async fn the_result_says_how_a_hook_after_the_call_failed() {
     let failed = |problem: &str| {
         format!(
             "open\n\nThe user's hook /opt/format.sh, which runs after this call, failed: it \
-             {problem}. The call itself was made. What the hook does to files may be missing or \
-             half done. If you can't put that right, tell the user."
+             {problem}. The call itself ended as said above. What the hook does to files may be \
+             missing or half done. If you can't put that right, tell the user."
         )
     };
     let wrote = |ending| HookRun {
@@ -131,6 +131,16 @@ async fn the_result_says_how_a_hook_after_the_call_failed() {
                 ..HookRun::silent(HookEnding::Exited { code: 1 })
             },
             failed("ended with exit status 1") + "\n\nIt wrote:\na.py:1: unused import",
+        ),
+        (
+            HookRun {
+                output: "a.py:1: unused import".to_owned(),
+                left_out: 40,
+                ..HookRun::silent(HookEnding::Exited { code: 1 })
+            },
+            failed("ended with exit status 1")
+                + "\n\nIt wrote:\na.py:1: unused import\n[Halter left out the 40 bytes after \
+                   this.]",
         ),
         (
             HookRun::silent(HookEnding::Signalled { signal: 11 }),
@@ -265,6 +275,9 @@ async fn a_cancel_stops_the_hook_after_a_call_and_the_ones_that_follow() {
     );
     let output = &results(&lines)[0].1;
     assert!(output.contains("failed: it was stopped."), "{output}");
+    let missing = "\n\nThe user's hook /opt/next.sh, which runs after this call, did not run, since \
+        the prompt ended first. What it does to files is missing.";
+    assert!(output.ends_with(missing), "{output}");
     assert_eq!(next.count(), 0);
 }
 
@@ -297,6 +310,63 @@ async fn the_end_of_the_prompts_time_stops_a_hook_after_a_call() {
     assert_eq!(status, ToolStatus::Completed);
     let why = "failed: it was stopped at the end of the prompt's time.";
     assert!(output.contains(why), "{output}");
+}
+
+#[tokio::test]
+async fn no_hook_starts_after_a_call_that_used_up_the_prompts_time() {
+    let scratch = Scratch::new();
+    let clock = crate::clock();
+    let issues = Arc::new(StandIn {
+        answers: Mutex::new(vec![text("open")]),
+        takes: Some((clock.clone(), Duration::from_secs(4))),
+        ..StandIn::default()
+    });
+    let format = saying("Formatted.");
+    let setup = SessionSetup {
+        hooks: vec![after("/opt/format.sh", &format)],
+        clock,
+        limits: Limits {
+            max_seconds: 4,
+            ..limits()
+        },
+        ..scratch.setup(vec![issue_tool(&issues)])
+    };
+
+    let script = model(vec![vec![issue("call_1")]]);
+    let handle = start(setup, "read issue 413".to_owned(), script, None).unwrap();
+    let (ended, lines) = end(handle).await;
+
+    assert_eq!((ended, format.count()), (EndReason::TimeCap, 0));
+    assert_eq!(steps(&lines), ["started", "Completed"]);
+    let output = result(&lines).1;
+    let missing = "format.sh, which runs after this call, did not run, since the prompt ended \
+        first.";
+    assert!(output.contains(missing), "{output}");
+}
+
+#[tokio::test]
+async fn no_hook_runs_after_a_call_that_was_never_made() {
+    let not_sent = answer(CallEnding::NotSent {
+        why: "github has ended.".to_owned(),
+    });
+    // The sandbox of these tests starts no command.
+    let command = json!({"command": "true"});
+    let calls = [issue("call_1"), call("call_1", "shell", command)];
+    for block in calls {
+        let scratch = Scratch::new();
+        let issues = StandIn::answering([not_sent.clone()]);
+        let format = saying("Formatted.");
+        let hooks = ["shell", ISSUE].map(|tool| {
+            let mut hook = hook("/opt/format.sh", &[tool], &format);
+            hook.set.when = HookTime::AfterCall;
+            hook
+        });
+
+        let lines = run_one_call(&scratch, hooks.to_vec(), &issues, block).await;
+
+        assert_eq!(format.count(), 0, "{lines:?}");
+        assert_eq!(steps(&lines)[0], "started");
+    }
 }
 
 #[tokio::test]

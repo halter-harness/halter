@@ -97,8 +97,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             self.inbox.cancel_waiting = true;
         }
         let mut ends = (asked_to_stop && !answered).then_some(EndReason::Cancelled);
+        let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
         let mut answer = self.keep(answer, asked_to_stop, seq);
-        if ends.is_none() {
+        if ends.is_none() && was_sent {
             let result = &mut answer.kept.text;
             ends = self
                 .run_hooks_after(&call_id, &name, &input, answer.status, result)

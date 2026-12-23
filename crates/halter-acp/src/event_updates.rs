@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use agent_client_protocol::v1::schema::{ContentChunk, MessageId, SessionUpdate, StopReason};
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line};
+use halter_core::hook::failure_after_a_call;
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::session::Event;
 use serde_json::Value;
@@ -143,6 +144,15 @@ impl EventUpdates {
                 let update = finished(&self.shown_id(&call_id), status, &output, edit);
                 vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
             }
+            Entry::HookFinished {
+                when,
+                command,
+                ending,
+                ..
+            } => failure_after_a_call(when, &command, &ending)
+                .map(Told::Notice)
+                .into_iter()
+                .collect(),
             // The rest is what the editor sent, what shows in a call's own result, or a checkpoint
             // the user stopped with their prompt.
             Entry::CheckpointFailed {
@@ -155,7 +165,6 @@ impl EventUpdates {
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
             | Entry::ApprovalDecided { .. }
-            | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
@@ -297,6 +306,7 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::ContentBlock;
+    use halter_core::extensions::{HookEnding, HookTime};
     use halter_core::model::{Provider, ProviderContent};
     use serde_json::json;
 
@@ -391,6 +401,38 @@ mod tests {
                 0
             )
         );
+    }
+
+    #[test]
+    fn a_hook_that_failed_after_a_call_is_told_in_a_sentence() {
+        let told = |when, code| {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let ended = recorded(Entry::HookFinished {
+                call_id: "call_1".to_owned(),
+                when,
+                command: vec!["/opt/format.sh".to_owned()],
+                ending: HookEnding::Exited { code },
+                duration_ms: 12,
+            });
+            let told = updates.of(ended);
+            told.into_iter()
+                .map(|told| match told {
+                    Told::Notice(text) => text,
+                    Told::Update(update) => panic!("{update:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            told(HookTime::AfterCall, 3),
+            [
+                "The hook /opt/format.sh failed after this call: it ended with exit status 3. \
+                 What it does to files may be missing or half done. The model was told, and the \
+                 work goes on."
+            ]
+        );
+        let nothing: [String; 0] = [];
+        assert_eq!(told(HookTime::AfterCall, 0), nothing);
+        assert_eq!(told(HookTime::BeforeCall, 3), nothing);
     }
 
     #[test]

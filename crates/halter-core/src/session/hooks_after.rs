@@ -5,7 +5,7 @@ use super::{Session, SessionError};
 use crate::clock::Clock;
 use crate::event::{EndReason, ToolStatus};
 use crate::extensions::HookTime;
-use crate::hook::{after_the_call, may_have_been_cut_off};
+use crate::hook::{after_the_call, may_have_been_cut_off, never_ran};
 use crate::model::ModelClient;
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
@@ -18,7 +18,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs each hook that is set after calls to the tool `name`, in order, once a call has run
     /// and before its second snapshot. One that failed leaves the ones after it to run. What each
     /// has to say is added to `result`. A cancel stops the hook that runs and those after it, and
-    /// so does the end of the prompt's time. Returns why the prompt ends then.
+    /// so does the end of the prompt's time, and `result` names each one that did not run. Returns
+    /// why the prompt ends then.
     pub(super) async fn run_hooks_after(
         &mut self,
         call_id: &str,
@@ -28,16 +29,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         result: &mut String,
     ) -> Result<Option<EndReason>, SessionError> {
         let line = call_line(name, input, &self.workspace, Some(status));
+        let mut ends = None;
         for hook in self.hooks_of(HookTime::AfterCall, name) {
-            let (run, ends) = self.run_hook(&hook, call_id, &line).await?;
-            if let Some(text) = after_the_call(&hook, &run, ends.as_ref()) {
-                add_paragraph(result, &text);
+            if self.limits.time_left(self.prompt_time()).is_zero() {
+                ends = ends.or(Some(EndReason::TimeCap));
             }
             if ends.is_some() {
-                return Ok(ends);
+                add_paragraph(result, &never_ran(&hook));
+                continue;
             }
+            let (run, ended) = self.run_hook(&hook, call_id, &line).await?;
+            if let Some(text) = after_the_call(&hook, &run, ended.as_ref()) {
+                add_paragraph(result, &text);
+            }
+            ends = ended;
         }
-        Ok(None)
+        Ok(ends)
     }
 
     /// Adds to the `result` of a call to the tool `name`, which was cut off when Halter stopped,
