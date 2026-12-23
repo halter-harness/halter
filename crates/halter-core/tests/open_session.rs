@@ -272,6 +272,7 @@ impl Opened {
                     | Event::CheckpointStore(_)
                     | Event::RewindPreview { .. }
                     | Event::RewindDifferences { .. }
+                    | Event::Changes(_)
                     | Event::RewindRefused { .. } => {}
                 }
             }

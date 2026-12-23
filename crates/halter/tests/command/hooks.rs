@@ -107,10 +107,10 @@ fn a_script_is_shown_before_the_yes_and_then_stops_the_calls_it_refuses() {
     ] {
         assert!(page.contains(wanted), "{wanted}: {page}");
     }
-    let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains(&format!("{path} is a hook that you have not approved")));
+    let not_approved = format!("{path} is a hook that you have not approved");
+    assert!(says(&page, &not_approved), "{page}");
     // The system's own bash is no part of what the yes covers.
-    assert!(flat.contains("Files 1 file, "), "{page}");
+    assert!(says(&page, "Files 1 file, "), "{page}");
     let (status, _) = dialog.end_with("y");
     assert_eq!(status, 0);
     let ended = run(&scratch);

@@ -39,7 +39,7 @@ use tokio::sync::mpsc::Receiver;
 
 use crate::support::within_3_seconds;
 
-const SESSION: &str = "example-host-question";
+pub(crate) const SESSION: &str = "example-host-question";
 
 const PROFILE: &str = r#"
 schema_version = 1
@@ -69,7 +69,7 @@ impl Scratch {
         Scratch(root.canonicalize().expect("the folder was just made"))
     }
 
-    fn sessions(&self) -> PathBuf {
+    pub(crate) fn sessions(&self) -> PathBuf {
         self.0.join("halter/sessions")
     }
 
@@ -484,7 +484,7 @@ async fn the_prompts_time_does_not_run_while_the_question_is_open() {
     .await;
 }
 
-fn resume_setup(
+pub(crate) fn resume_setup(
     scratch: &Scratch,
     policy: Policy,
     when_asked: WhenAsked,
