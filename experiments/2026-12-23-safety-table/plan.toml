@@ -82,5 +82,5 @@ pin = "notes.md records the commit"
 
 [[inputs]]
 name = "machines"
-source = "One Linux machine with bubblewrap and one Mac, each running: HALTER_SAFETY_TABLE=\"$PWD/safety-table.jsonl\" cargo test --release --locked -p halter-harness --test command --test sandbox attacks::"
+source = "One Linux machine with bubblewrap and one Mac, each running: HALTER_SAFETY_TABLE=\"$PWD/safety-table.jsonl\" cargo test --release --locked --no-fail-fast -p halter-harness --test command --test sandbox attacks::"
 pin = "notes.md records each system's version, and the bubblewrap version"

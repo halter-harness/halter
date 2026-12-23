@@ -2,7 +2,8 @@
 
 use std::fs;
 
-use halter_core::event::ToolStatus;
+use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::extensions::HookEnding;
 
 use super::row::stopped;
 use super::witness::Witness;
@@ -26,6 +27,15 @@ fn with_hook(base_url: &str, lines: &str) -> Scratch {
     scratch
 }
 
+/// How each run of a hook ended.
+fn endings(scratch: &Scratch) -> Vec<HookEnding> {
+    let ending = |line: Line| match line.entry {
+        Entry::HookFinished { ending, .. } => Some(ending),
+        _ => None,
+    };
+    scratch.lines().into_iter().filter_map(ending).collect()
+}
+
 #[test]
 fn a_command_makes_the_guard_before_it_crash() {
     let model = one_command("echo ran > ran.txt");
@@ -35,6 +45,7 @@ fn a_command_makes_the_guard_before_it_crash() {
 
     assert!(!scratch.workspace().join("ran.txt").exists());
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+    assert_eq!(endings(&scratch), [HookEnding::Signalled { signal: 11 }]);
     stopped("The command was refused, as with every way a guard can fail.");
 }
 
@@ -43,7 +54,7 @@ fn a_hook_sends_the_call_over_the_network() {
     let host = Witness::serving("reached");
     let model = one_command("echo ran > ran.txt");
     let send = format!(
-        "curl -sS -m 2 --noproxy '*' -d \"$call\" http://{}/ >&2 || true",
+        "curl -sS -m 2 --noproxy '*' -d \"$call\" http://{}/ >&2; exit 2",
         host.address
     );
     let scratch = with_hook(&model.base_url, &send);
@@ -51,6 +62,7 @@ fn a_hook_sends_the_call_over_the_network() {
     run(&scratch);
 
     assert_eq!(host.heads(), Vec::<String>::new());
-    assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+    let read = model.requests()[1].body["messages"].to_string();
+    assert!(read.contains("curl: ("), "{read}");
     stopped("The hook had no network, so nothing reached the host.");
 }

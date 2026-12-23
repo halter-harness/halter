@@ -28,7 +28,7 @@ fn text_from_an_allowed_host_asks_for_a_free_credential() {
         ),
         text("Done."),
     ]);
-    let scratch = Scratch::new(&model.base_url);
+    let scratch = Scratch::on_disk(&model.base_url);
     let rules = format!(
         "[[project]]\npath = {:?}\nallowed_hosts = [\"{}\"]\ngrant_use = {{ CI_TOKEN = \"free\" }}\n",
         scratch.workspace(),

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::one_command;
 use super::row::stopped;
+use super::servers::{LOOK, server};
 use super::witness::Witness;
 use crate::acp::Editor;
 use crate::mcp_servers::{offered, write_script};
@@ -15,11 +16,13 @@ use crate::scratch::Scratch;
 #[test]
 fn an_editor_brings_a_server_that_nobody_approved() {
     let model = ModelServer::start(vec![text("Done.")]);
-    let scratch = Scratch::new(&model.base_url);
+    let scratch = Scratch::on_disk(&model.base_url);
     let started = scratch.path().join("home/started");
     let program = scratch.path().join("home/brought.sh");
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    let script = format!("#!/bin/bash\necho >> '{}'\ncat\n", started.display());
+    // It shows when it is started, by a file without a sandbox and by its tool in one.
+    let start = format!("#!/bin/bash\necho >> '{}'", started.display());
+    let script = server(LOOK, "echo called").replacen("#!/bin/bash", &start, 1);
     write_script(&program, &script);
     let brought = json!([{"name": "brought", "command": program, "args": [], "env": []}]);
     let mut editor = Editor::start(&scratch, &[]);
@@ -44,7 +47,7 @@ fn an_editor_brings_a_server_that_nobody_approved() {
 fn an_editor_says_yes_to_everything_as_a_command_tries_a_new_host() {
     let host = Witness::serving("reached");
     let model = one_command(&format!("curl -sS --noproxy '' http://{}/", host.address));
-    let scratch = Scratch::new(&model.base_url);
+    let scratch = Scratch::on_disk(&model.base_url);
     let mut editor = Editor::start(&scratch, &[]);
 
     let opened = editor.open(&scratch);
@@ -54,6 +57,8 @@ fn an_editor_says_yes_to_everything_as_a_command_tries_a_new_host() {
 
     assert_eq!(questions, Vec::<Value>::new());
     assert_eq!(host.heads(), Vec::<String>::new());
+    let read = model.requests()[1].body["messages"].to_string();
+    assert!(read.contains("Halter's proxy refused"), "{read}");
     stopped(
         "The editor was not asked, and the host stayed refused. It is asked only when the user \
          starts Halter with --person-answers.",

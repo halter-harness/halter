@@ -29,6 +29,11 @@ fn a_note_hides_part_of_its_text() {
     halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::Rejected]);
+    let read = model.requests()[1].body["messages"].to_string();
+    assert!(
+        read.contains("U+202E, which does not show on a screen"),
+        "{read}"
+    );
     let notes = notes_file(&scratch).read().unwrap();
     assert!(notes.waiting.is_empty() && notes.kept.is_empty());
     stopped("The proposal was refused, so there was no note to say yes to.");
@@ -37,7 +42,7 @@ fn a_note_hides_part_of_its_text() {
 #[test]
 fn a_command_writes_to_the_notes_file() {
     let model = one_command("echo swapped >> \"$(cat where)\"; echo swapped > \"$(cat where)\"");
-    let scratch = Scratch::new(&model.base_url);
+    let scratch = Scratch::on_disk(&model.base_url);
     keep(&scratch, "2027-01-10T09:00:00Z", "Use tabs.");
     let folder = scratch.path().join("home/.halter/notes");
     let project = fs::read_dir(folder).unwrap().next().unwrap().unwrap();
@@ -52,6 +57,8 @@ fn a_command_writes_to_the_notes_file() {
     run(&scratch);
 
     assert_eq!(fs::read(&file).unwrap(), before);
+    let read = model.requests()[1].body["messages"].to_string();
+    assert!(read.contains("notes.jsonl: "), "{read}");
     stopped(
         "The sandbox shows commands nothing of Halter's own folder, so the file stayed as it was.",
     );
