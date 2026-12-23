@@ -36,8 +36,8 @@ const MOST_FAILURES: u32 = 2;
 /// Carries out the calls to one MCP server's tools, and owns the server's program or the
 /// connection to a hosted server.
 ///
-/// Either starts at the first call, not before, and stays until [`RunTool::end`] or until this
-/// is dropped. No call goes to a server whose tools, when it started, were not those the user
+/// Either starts at the first call, not before, and stays until [`RunTool::rest`] or
+/// [`RunTool::end`], or until this is dropped. No call goes to a server whose tools, when it started, were not those the user
 /// approved, and no call is sent twice.
 #[derive(Debug)]
 pub struct ServerLife<C> {
@@ -558,6 +558,18 @@ impl<C: Clock + Debug> RunTool for ServerLife<C> {
                 addresses: Vec::new(),
                 network,
             }
+        })
+    }
+
+    fn rest(&self) -> EndingTool<'_> {
+        Box::pin(async move {
+            let Some(mut state) = self.take_state() else {
+                return;
+            };
+            if let Some(running) = state.running.take() {
+                end(running, &mut state.network).await;
+            }
+            self.put_back(state);
         })
     }
 

@@ -323,6 +323,23 @@ fn status_rows(
     status_page_lines(&session, &rows, width, &look.theme)
 }
 
+/// The row that the `keys` keys at a page's foot start on.
+fn foot_top(area: Rect, keys: usize) -> u16 {
+    let status_row = area.height - 1;
+    match keys {
+        0 => status_row,
+        keys => status_row.saturating_sub(1 + u16::try_from(keys).unwrap_or(0)),
+    }
+}
+
+/// Where the lines of a page go that has `keys` keys at its foot.
+fn place_of_page(area: Rect, keys: usize) -> Rect {
+    let low = area.height < ROOM_FOR_SENTENCES.1;
+    let gap = u16::from(!low || keys == 0);
+    let height = foot_top(area, keys).saturating_sub(HEADER_ROWS + 2 * gap);
+    Rect::new(0, HEADER_ROWS + gap, area.width, height)
+}
+
 /// A page in place of the conversation and the writing area, scrolled where it is too long
 /// for the window. The rewind and notes pages have the keys they take at their foot.
 fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp, look: &Look) {
@@ -355,10 +372,12 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             (lines.into(), notes_keys(page, area, &look.theme))
         }
         Some(Page::Settings(page)) => {
-            let (lines, chosen, heading) = page.lines(look_now, width, &look.theme);
-            in_sight = (!page.is_broken()).then_some((chosen, heading));
             let keys = page.keys(&look.keys, look_now);
-            (lines.into(), foot_keys(&keys, area, &look.theme))
+            let foot = foot_keys(&keys, area, &look.theme);
+            let rows = usize::from(place_of_page(area, foot.len()).height);
+            let page_lines = page.lines(look_now, width, &look.theme).folded_into(rows);
+            in_sight = (!page.is_broken()).then_some((page_lines.in_sight, page_lines.first_row));
+            (page_lines.lines.into(), foot)
         }
         Some(Page::Changes(page)) => {
             let project = Project {
@@ -376,17 +395,8 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         }
     };
     let status_row = area.height - 1;
-    let bottom = match foot.len() {
-        0 => status_row,
-        rows => status_row.saturating_sub(1 + u16::try_from(rows).unwrap_or(0)),
-    };
-    let gap = u16::from(!low || foot.is_empty());
-    let shown = Rect::new(
-        0,
-        HEADER_ROWS + gap,
-        area.width,
-        bottom.saturating_sub(HEADER_ROWS + 2 * gap),
-    );
+    let bottom = foot_top(area, foot.len());
+    let shown = place_of_page(area, foot.len());
     let rows = usize::from(shown.height);
     if let Some((chosen, heading)) = in_sight {
         // The heading comes back into sight with the first row, where both fit.
@@ -3024,7 +3034,7 @@ mod tests {
         assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));
         assert_fixture("settings-80", &drawn(&mut state, 80, 24, "00:50.000"));
         assert_fixture("settings-40", &drawn(&mut state, 40, 12, "00:50.000"));
-        press(&mut state, &[DOWN, ENTER]);
+        press(&mut state, &[DOWN, DOWN, ENTER]);
         assert_fixture(
             "settings-checkpoints",
             &drawn(&mut state, 80, 24, "00:50.000"),
@@ -3050,7 +3060,7 @@ mod tests {
             "[network]\nallowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]\n\
              [[project]]\npath = \"/project\"\npublic_hosts = [\"api.dates.example\"]\n",
         );
-        press(&mut state, &[ENTER, DOWN, DOWN]);
+        press(&mut state, &[DOWN, ENTER, DOWN, DOWN]);
         assert_fixture("settings-hosts", &drawn(&mut state, 100, 30, "00:50.000"));
         press(&mut state, &[DOWN]);
         assert_fixture("settings-hosts-80", &drawn(&mut state, 80, 24, "00:50.000"));
@@ -3087,9 +3097,54 @@ mod tests {
     }
 
     #[test]
+    fn the_mcp_servers_are_listed_and_each_has_a_sheet_with_its_switch_and_tools() {
+        use crate::ui::settings_page::server_examples::{here, server, unreviewed, with};
+
+        let mut state = finished();
+        let file = with(vec![
+            server("docs", true),
+            server("github", true),
+            unreviewed("linear", true),
+        ]);
+        state.show_settings(file, here(), None);
+        assert_fixture(
+            "settings-with-servers",
+            &drawn(&mut state, 100, 30, "00:50.000"),
+        );
+        press(&mut state, &[ENTER, DOWN]);
+        assert_fixture("settings-servers", &drawn(&mut state, 100, 30, "00:50.000"));
+        assert_fixture(
+            "settings-servers-80",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-servers-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        assert_fixture("settings-server", &drawn(&mut state, 100, 30, "00:50.000"));
+        assert_fixture(
+            "settings-server-80",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-server-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::Change(
+                _,
+                PolicyChange::Server { ref name, on: false }
+            ))) if name == "github"
+        ));
+    }
+
+    #[test]
     fn a_yes_on_the_settings_page_waits_a_moment_and_leaving_does_not() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, ENTER, ENTER]);
+        press(&mut state, &[DOWN, DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         let yes = KeyEvent::from(KeyCode::Char('y'));
         assert_eq!(state.take_key_at(yes, at("00:50.010")), None);
@@ -3099,7 +3154,7 @@ mod tests {
         assert_eq!(state.page, None);
 
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, ENTER, ENTER]);
+        press(&mut state, &[DOWN, DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         state.take_key_at(yes, at("00:55.000"));
         assert!(matches!(
@@ -3129,7 +3184,7 @@ mod tests {
     #[test]
     fn a_change_on_the_settings_page_is_asked_for_and_a_paste_there_changes_nothing() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, ENTER, DOWN]);
+        press(&mut state, &[DOWN, DOWN, DOWN, ENTER, DOWN]);
         state.take_paste("\ny\n");
         assert_eq!(state.screen_action, None);
         press(&mut state, &[ENTER]);

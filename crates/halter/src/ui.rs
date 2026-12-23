@@ -50,6 +50,7 @@ mod theme;
 mod tool_question;
 mod web_question;
 
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::AsFd;
@@ -60,6 +61,7 @@ use std::sync::mpsc as std_mpsc;
 use std::thread;
 use std::time::Duration;
 
+use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::Line;
 use halter_core::extensions::OfferedSkill;
@@ -458,20 +460,24 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         extension_notices: _,
     } = ready;
     let manifest = stopped.manifest();
+    let mut in_force = in_force(
+        args,
+        Path::new(&manifest.workspace),
+        recorded_sandbox(manifest),
+        &setup.checkpoints,
+        &setup.policy,
+        setup.when_asked,
+        &setup.added_tools,
+    );
+    let first = manifest.extensions.iter().flat_map(|first| &first.servers);
+    in_force.first_servers = first.map(|server| server.name.clone()).collect();
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),
         Path::new(&manifest.workspace),
         session_id,
         args.session.session_dir.as_deref(),
-        in_force(
-            args,
-            Path::new(&manifest.workspace),
-            recorded_sandbox(manifest),
-            &setup.checkpoints,
-            &setup.policy,
-            setup.when_asked,
-        ),
+        in_force,
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
@@ -532,6 +538,7 @@ fn in_force(
     checkpoints: &CheckpointSetup,
     policy: &Policy,
     when_asked: WhenAsked,
+    tools: &[AddedTool],
 ) -> InForce {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     InForce {
@@ -539,6 +546,9 @@ fn in_force(
         host_rule: None,
         policy_hosts: policy.allowed_hosts.clone(),
         session_hosts: Vec::new(),
+        servers: servers_of(tools),
+        first_servers: servers_of(tools),
+        servers_off: BTreeSet::new(),
         sandbox,
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
@@ -548,6 +558,15 @@ fn in_force(
         },
         keep_days: policy.checkpoints.keep_days,
     }
+}
+
+/// The MCP servers that `tools` belong to.
+fn servers_of(tools: &[AddedTool]) -> Vec<String> {
+    let servers: BTreeSet<&str> = tools
+        .iter()
+        .filter_map(|tool| Some(tool.server.as_ref()?.name.as_str()))
+        .collect();
+    servers.into_iter().map(str::to_owned).collect()
 }
 
 /// Gets a new session in `workspace` ready to start.
@@ -579,6 +598,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             &setup.checkpoints,
             &setup.policy,
             setup.when_asked,
+            &setup.added_tools,
         ),
     );
     let granted = granted_values(setup.os_sandbox.as_ref());

@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Settings
+
+      This project    Now
+   ❯  MCP servers     github on, linear needs review
+      Allowed hosts   None
+
+
+      All projects    Now
+      Checkpoints     On, kept for 30 days
+      Approvals       Ask me
+      Appearance      Auto theme, spacing by window height
+
+
+      Programs and services that give the model more tools, over the Model Context Protocol. A
+      program runs in a sandbox of its own.
+
+
+
+
+
+
+      ↑ ↓      choose a row
+      return   open the MCP servers
+      e        open policy.toml in your editor
+
+   esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

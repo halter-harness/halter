@@ -1,6 +1,7 @@
 //! What the terminal UI shows, built from the session's events and the keys pressed. It holds
 //! no terminal code, so tests drive it with events and keys alone.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +27,7 @@ use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
-use halter_core::session::{Event, recorded_allowed_hosts};
+use halter_core::session::{Event, recorded_allowed_hosts, recorded_servers_off};
 use halter_core::totals::session_totals;
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call};
 use jiff::{SignedDuration, Timestamp};
@@ -305,6 +306,8 @@ pub(crate) enum SettingsAsk {
     Change(Box<Policy>, PolicyChange),
     /// Take back this host, which the user allowed for the session.
     TakeBack(String),
+    /// Switch this MCP server on or off in the open session, and leave the file as it is.
+    SwitchServer(String, bool),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -400,6 +403,9 @@ pub(crate) struct State {
     /// Whether the user changed the policy file from the settings page, or opened it there, so
     /// that a new session may go by other settings than this one.
     pub(crate) settings_changed: bool,
+    // The MCP servers that the user switched on or off on this screen. The record's line for one
+    // can come later, since a rewind that is under way comes first.
+    servers_switched: BTreeMap<String, bool>,
     // The session that was asked for, until it takes this one's place or can't start.
     replaced_by: Option<ReplacedBy>,
     /// The wait before the send key counts after a rewind.
@@ -571,6 +577,7 @@ impl State {
             rewinding: None,
             start_says: Vec::new(),
             settings_changed: false,
+            servers_switched: BTreeMap::new(),
             replaced_by: None,
             after_rewind: None,
             note: None,
@@ -1476,6 +1483,7 @@ impl State {
             }
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
+            settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -1497,6 +1505,30 @@ impl State {
             let page = SettingsPage::new(file, in_force);
             self.open_page(Page::Settings(Box::new(page)));
         }
+    }
+
+    /// The MCP servers that the user switched off in the session.
+    pub(crate) fn servers_off(&self) -> BTreeSet<String> {
+        let mut servers_off = recorded_servers_off(&self.lines);
+        for (server, is_on) in &self.servers_switched {
+            if *is_on {
+                servers_off.remove(server);
+            } else {
+                servers_off.insert(server.clone());
+            }
+        }
+        servers_off
+    }
+
+    /// Takes in that the user switched the MCP server `name` on or off, and returns what tells
+    /// the session.
+    pub(crate) fn switch_server(&mut self, name: &str, on: bool) -> Action {
+        let servers = BTreeMap::from([(name.to_owned(), on)]);
+        self.servers_switched.extend(servers.clone());
+        Action::Change(SessionChange {
+            servers,
+            ..SessionChange::default()
+        })
     }
 
     /// Takes in the hosts that the session's policy lets commands reach, which the user has
@@ -6816,5 +6848,31 @@ mod tests {
         events.push(session_resumed(7, "20:00.000", &serde_json::json!({})));
         let state = opened_again(events);
         assert_eq!(state.boundary, state.first_boundary);
+    }
+
+    #[test]
+    fn the_servers_that_are_off_are_the_records_with_what_was_switched_since() {
+        let mut state = opened_again(vec![
+            session_started(),
+            line(
+                1,
+                "00:00.000",
+                "session_changed",
+                serde_json::json!({"servers": {"docs": false, "github": false}}),
+            ),
+        ]);
+
+        let told = state.switch_server("github", true);
+        state.switch_server("wiki", false);
+
+        let off: Vec<String> = state.servers_off().into_iter().collect();
+        assert_eq!(off, ["docs", "wiki"]);
+        assert_eq!(
+            told,
+            Action::Change(SessionChange {
+                servers: [("github".to_owned(), true)].into(),
+                ..SessionChange::default()
+            })
+        );
     }
 }

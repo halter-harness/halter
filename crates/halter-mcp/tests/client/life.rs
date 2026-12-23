@@ -299,6 +299,21 @@ async fn the_first_call_starts_the_server_and_later_ones_use_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_server_at_rest_is_ended_and_the_next_call_starts_it_again_however_often() {
+    let life = Life::new([]);
+    life.server.rest().await;
+    assert_eq!(life.starter.events(), [""; 0], "nothing runs yet");
+
+    for _ in 0..3 {
+        assert_eq!(answered(life.call("echo", json!({})).await), ECHOED);
+        life.server.rest().await;
+        life.server.rest().await;
+    }
+
+    assert_eq!(life.starter.events(), ["start", "ended itself"].repeat(3));
+}
+
+#[tokio::test(start_paused = true)]
 async fn texts_are_joined_and_files_are_kept_apart() {
     let life = Life::new([]);
     let content = json!([

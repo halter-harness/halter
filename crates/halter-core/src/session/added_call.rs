@@ -7,11 +7,11 @@ use tokio::sync::oneshot;
 use super::hooks_before::HookVerdict;
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
-    only_when_sent, until_done,
+    only_when_sent, recorded_servers_off, until_done,
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
-    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
+    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, listed_names, switched_off,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
@@ -124,6 +124,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
         }
+        // The user can switch the server off while the question is open or the snapshot is taken.
+        if let Some((status, text)) = self.refused_as_off(&tool) {
+            self.write(finished(call_id, status, text)).await?;
+            return Ok(None);
+        }
         self.write(Entry::ToolCallStarted {
             call_id: call_id.clone(),
             name: name.clone(),
@@ -162,6 +167,31 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
         self.write(answer.line(call_id, lasted, after)).await?;
         Ok(ends)
+    }
+
+    /// The status and the text of the result of a call to `tool` while its server is switched off,
+    /// or none while it is on.
+    fn refused_as_off(&self, tool: &AddedTool) -> Option<(ToolStatus, String)> {
+        let server = &tool.server.as_ref()?.name;
+        recorded_servers_off(&self.log.lines)
+            .contains(server)
+            .then(|| (ToolStatus::RefusedByBoundary, switched_off(server)))
+    }
+
+    /// Ends the programs of the servers that are switched off. The first call to one that is on
+    /// again starts it.
+    pub(super) async fn rest_servers_off(&self) {
+        if self.added_tools.is_empty() {
+            return;
+        }
+        let servers_off = recorded_servers_off(&self.log.lines);
+        for tool in &self.added_tools {
+            if let Some(server) = &tool.server
+                && servers_off.contains(&server.name)
+            {
+                tool.runner.rest().await;
+            }
+        }
     }
 
     /// Whether a person answers this session's questions as they come. An editor that may say yes
@@ -280,6 +310,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let Some(tool) = self.added_tools.iter().find(|tool| tool.spec.name == name) else {
             return refused(REFUSED_NOT_SET_UP);
         };
+        if let Some(refusal) = self.refused_as_off(tool) {
+            return Err(refusal);
+        }
         if tool.word == ToolWord::Off {
             return refused(REFUSED_NOT_SET_UP);
         }

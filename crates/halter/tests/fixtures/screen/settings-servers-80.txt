@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      MCP servers
+
+      Server   Status                          Tools   Tool definitions
+      docs     Off here. On in new sessions.   1       212 tokens
+   ❯  github   On                              1       212 tokens
+      linear   Needs review                    0       Not reviewed yet
+
+
+      github runs in its own sandbox. It can reach api.github.com and gets
+      EXAMPLE_TRACKER_TOKEN.
+
+
+
+
+
+      ↑ ↓      choose a row
+      return   open github
+      e        open policy.toml in your editor
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

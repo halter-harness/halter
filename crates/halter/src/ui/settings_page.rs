@@ -1,6 +1,7 @@
 //! The page of Halter's settings: one list of rows on each of its sheets, what the chosen row
 //! does, and the second screen that asks before the agent gets more freedom.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -15,6 +16,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::listed_servers::ListedServer;
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
@@ -27,8 +29,12 @@ use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
 
 mod allowed_hosts;
+mod servers;
 
 pub(crate) use allowed_hosts::taken_back;
+pub(crate) use servers::switched_here;
+#[cfg(test)]
+pub(crate) use servers::tests as server_examples;
 
 /// The empty columns between two columns of a table.
 const COLUMN_GAP: usize = 3;
@@ -52,7 +58,8 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
         PolicyChange::Host { host, allowed } => {
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
-        PolicyChange::Search(_) | PolicyChange::Server { .. } | PolicyChange::Tool { .. } => None,
+        PolicyChange::Server { name, on } => return servers::saved_server(name, *on, in_force),
+        PolicyChange::Search(_) | PolicyChange::Tool { .. } => None,
     };
     match flag {
         None => "Saved to policy.toml. This session stays as it is, and /new starts one that \
@@ -76,6 +83,8 @@ pub(crate) struct PolicyFile {
     pub(crate) policy: Result<Policy, BrokenFile>,
     /// The file it leads to, when it is a link, with the home folder written as `~`.
     pub(crate) leads_to: Option<String>,
+    /// The MCP servers in it, with what the user has approved of each.
+    pub(crate) servers: Vec<ListedServer>,
 }
 
 /// A policy file that stops new sessions.
@@ -104,6 +113,13 @@ pub(crate) struct InForce {
     pub(crate) policy_hosts: Vec<String>,
     /// The hosts that the user allowed for the session alone.
     pub(crate) session_hosts: Vec<String>,
+    /// The MCP servers it has now, those that are switched off included.
+    pub(crate) servers: Vec<String>,
+    /// The MCP servers it had when it began. One that was off when the session was opened again
+    /// is not there now.
+    pub(crate) first_servers: Vec<String>,
+    /// The MCP servers that the user switched off in it.
+    pub(crate) servers_off: BTreeSet<String>,
     /// What is around the session's commands.
     pub(crate) sandbox: SandboxSetting,
     /// Who answers a call that needs a decision.
@@ -122,6 +138,11 @@ impl InForce {
         self.host_rule
             .as_ref()
             .map_or(HostReach::Whole, |rule| rule.reach_of(host))
+    }
+
+    /// Whether the model can call the tools of the MCP server `name`.
+    fn uses(&self, name: &str) -> bool {
+        self.servers.iter().any(|server| server == name) && !self.servers_off.contains(name)
     }
 }
 
@@ -147,6 +168,9 @@ pub(crate) enum Asked {
     Change(Box<Policy>, PolicyChange),
     /// To take back this host, which the user allowed for the session.
     TakeBack(String),
+    /// To switch this MCP server on or off in the open session alone, since the policy file has
+    /// it that way already.
+    SwitchServer(String, bool),
     /// To change how the screen looks.
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
@@ -193,6 +217,10 @@ impl OpenSheet {
 enum Sheet {
     /// Every setting.
     Settings,
+    /// The MCP servers in the policy file.
+    Servers,
+    /// One of them.
+    Server(String),
     /// The hosts that commands may reach.
     Hosts,
     /// The text field for one more, with what is typed so far.
@@ -227,7 +255,7 @@ enum Question {
 
 /// Rows that stand together, under headings where they have any.
 struct Table {
-    headings: Option<[&'static str; 2]>,
+    headings: Vec<&'static str>,
     rows: Vec<Row>,
 }
 
@@ -235,6 +263,8 @@ struct Table {
 struct Row {
     name: String,
     value: String,
+    /// What stands in the columns after the value's.
+    more: Vec<String>,
     /// What the row is or does, in full sentences.
     about: Vec<String>,
     /// What Return does on it.
@@ -242,6 +272,15 @@ struct Row {
     then: OnReturn,
     /// What `x` on it takes away, which is what the row stands for.
     removes: Option<Removal>,
+}
+
+impl Row {
+    fn cells(&self) -> impl Iterator<Item = &str> {
+        let first = [self.name.as_str(), self.value.as_str()];
+        first
+            .into_iter()
+            .chain(self.more.iter().map(String::as_str))
+    }
 }
 
 /// Something that `x` takes away.
@@ -257,6 +296,8 @@ enum Removal {
 enum OnReturn {
     Open(Sheet),
     Change(PolicyChange),
+    /// To switch an MCP server on or off in the open session alone.
+    SwitchServer(String, bool),
     Look(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
@@ -370,6 +411,14 @@ impl SettingsPage {
         if self.is_broken() {
             self.open.truncate(1);
         }
+        let servers = &self.file.servers;
+        let is_gone = |open: &OpenSheet| match &open.sheet {
+            Sheet::Server(name) => servers.iter().all(|server| server.name != *name),
+            _ => false,
+        };
+        if let Some(place) = self.open.iter().position(is_gone) {
+            self.open.truncate(place);
+        }
         let rows = self.rows(look);
         let same_row = rows.iter().position(|row| Some(&row.name) == name.as_ref());
         let last = rows.len().saturating_sub(1);
@@ -386,7 +435,15 @@ impl SettingsPage {
     fn rows(&self, look: Appearance) -> Vec<Row> {
         self.file.policy.as_ref().map_or_else(
             |_| Vec::new(),
-            |policy| rows(&self.sheet().sheet, policy, &self.in_force, look),
+            |policy| {
+                rows(
+                    &self.sheet().sheet,
+                    policy,
+                    &self.file.servers,
+                    &self.in_force,
+                    look,
+                )
+            },
         )
     }
 
@@ -444,6 +501,8 @@ impl SettingsPage {
                 return Asked::Nothing;
             }
             Sheet::Settings
+            | Sheet::Servers
+            | Sheet::Server(_)
             | Sheet::Hosts
             | Sheet::Checkpoints
             | Sheet::KeepDays
@@ -521,7 +580,7 @@ impl SettingsPage {
         match then {
             Some(OnReturn::Open(sheet)) => {
                 // A list of choices opens on the one that holds.
-                let current = rows(&sheet, &policy, &self.in_force, look)
+                let current = rows(&sheet, &policy, &self.file.servers, &self.in_force, look)
                     .iter()
                     .position(|row| matches!(row.then, OnReturn::Stay));
                 self.open
@@ -530,6 +589,7 @@ impl SettingsPage {
                 Asked::Nothing
             }
             Some(OnReturn::Change(change)) => Asked::Change(Box::new(policy), change),
+            Some(OnReturn::SwitchServer(name, on)) => Asked::SwitchServer(name, on),
             Some(OnReturn::Look(command)) => Asked::Look(command),
             Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
@@ -587,15 +647,10 @@ impl SettingsPage {
         keys
     }
 
-    /// The sheet's lines for a window `width` columns wide, which of them have to be in sight
-    /// together, and how many stand above the first row. What the last change came to is what
-    /// has to be in sight, where there is something to say of one.
-    pub(crate) fn lines(
-        &self,
-        look: Appearance,
-        width: usize,
-        theme: &Theme,
-    ) -> (Vec<Line<'static>>, Range<usize>, usize) {
+    /// The sheet's lines for a window `width` columns wide. What the last change came to is what
+    /// has to be in sight, where there is something to say of one, and else the chosen row with
+    /// what is said of it.
+    pub(crate) fn lines(&self, look: Appearance, width: usize, theme: &Theme) -> PageLines {
         let room = width.saturating_sub(TEXT_START + MARGIN).max(1);
         let policy = match &self.file.policy {
             Ok(policy) => policy,
@@ -611,7 +666,7 @@ impl SettingsPage {
                 lines.push(Line::default());
                 lines.extend(paragraph(STOPS_NEW_SESSIONS, room, theme.quiet));
                 let end = lines.len();
-                return (lines, 0..end, 0);
+                return PageLines::all_in_sight(lines, 0..end);
             }
         };
         let sheet = self.sheet();
@@ -623,24 +678,34 @@ impl SettingsPage {
                 theme.text,
             ));
             let end = lines.len();
-            return (lines, 0..end, 0);
+            return PageLines::all_in_sight(lines, 0..end);
         }
         if let Sheet::AddHost(typed) = &sheet.sheet {
             let (lines, field) = text_field(typed, self.said.as_deref(), width, room, theme);
             let end = lines.len();
-            return (lines, field..end, 0);
+            return PageLines::all_in_sight(lines, field..end);
         }
-        let tables = tables(&sheet.sheet, policy, &self.in_force, look);
-        let mut lines = vec![title(sheet.sheet.title()), Line::default()];
-        let first_row = lines.len() + usize::from(tables[0].headings.is_some());
+        let tables = tables(
+            &sheet.sheet,
+            policy,
+            &self.file.servers,
+            &self.in_force,
+            look,
+        );
+        let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
+        let first_row = lines.len() + usize::from(!tables[0].headings.is_empty());
         let chosen_row = push_tables(&mut lines, &tables, sheet.chosen, width, theme);
         let rows: Vec<Row> = tables.into_iter().flat_map(|table| table.rows).collect();
         lines.extend([Line::default(), Line::default()]);
+        let words_from = lines.len();
         if let Some(said) = &self.said {
-            let start = lines.len();
             lines.extend(paragraph(said, room, theme.quiet));
-            let end = lines.len();
-            return (lines, start..end, first_row);
+            return PageLines {
+                in_sight: words_from..lines.len(),
+                lines,
+                first_row,
+                words_from,
+            };
         }
         let words = rows.get(sheet.chosen).map(|row| row.about.clone());
         let words = words.unwrap_or_default();
@@ -655,8 +720,54 @@ impl SettingsPage {
             let words = format!("policy.toml is a link, so changes go to {target}.");
             lines.extend(paragraph(&words, room, theme.quiet));
         }
-        let end = lines.len();
-        (lines, chosen_row..end, first_row)
+        PageLines {
+            in_sight: chosen_row..lines.len(),
+            lines,
+            first_row,
+            words_from,
+        }
+    }
+}
+
+/// The lines of a sheet, and what a window that is too low for them has to show.
+pub(crate) struct PageLines {
+    /// All of them.
+    pub(crate) lines: Vec<Line<'static>>,
+    /// Which have to be in sight together.
+    pub(crate) in_sight: Range<usize>,
+    /// The line of the first row, under its heading.
+    pub(crate) first_row: usize,
+    /// Where the words under the tables start while no row is folded.
+    words_from: usize,
+}
+
+impl PageLines {
+    /// The lines of a sheet that has no table.
+    fn all_in_sight(lines: Vec<Line<'static>>, in_sight: Range<usize>) -> PageLines {
+        PageLines {
+            lines,
+            in_sight,
+            first_row: 0,
+            words_from: 0,
+        }
+    }
+
+    /// The lines for a window with room for `rows` of them. Where the chosen row and the words
+    /// about it don't both fit, a mark takes the place of the rows just above the words.
+    pub(crate) fn folded_into(mut self, rows: usize) -> PageLines {
+        let too_many = self.in_sight.len().saturating_sub(rows);
+        // One empty line stays above the words.
+        let between = self.in_sight.start + 1..self.words_from.saturating_sub(1);
+        if too_many == 0 || between.len() < 2 {
+            return self;
+        }
+        // The mark takes a line too.
+        let left_out = between.end - (too_many + 1).min(between.len())..between.end;
+        let fewer = left_out.len() - 1;
+        let mark = format!("{}{}", " ".repeat(TEXT_START), marks::FOLDED);
+        self.lines.splice(left_out, [Line::from(mark)]);
+        self.in_sight.end -= fewer;
+        self
     }
 }
 
@@ -670,32 +781,27 @@ fn push_tables(
     theme: &Theme,
 ) -> usize {
     let room = width.saturating_sub(TEXT_START + MARGIN).max(1);
-    let rows = tables.iter().flat_map(|table| &table.rows);
-    let names = rows.map(|row| display_width(&row.name));
-    let headings = tables.iter().filter_map(|table| table.headings);
-    let first_cells = names.chain(headings.map(|[first, _]| display_width(first)));
-    let second = first_cells.max().unwrap_or(0) + COLUMN_GAP;
+    let starts = column_starts(tables);
     let mut chosen_line = lines.len();
     let mut index = 0;
     for (place, table) in tables.iter().enumerate() {
         if place > 0 {
             lines.push(Line::default());
         }
-        if let Some(headings) = table.headings {
+        if !table.headings.is_empty() {
             if place > 0 {
                 lines.push(Line::default());
             }
-            let headings = headings.map(str::to_owned);
-            lines.push(cells(headings, second, room, theme.faint, theme.faint));
+            lines.push(cells(
+                table.headings.iter().copied(),
+                &starts,
+                room,
+                theme.faint,
+                theme.faint,
+            ));
         }
         for row in &table.rows {
-            let line = cells(
-                [row.name.clone(), row.value.clone()],
-                second,
-                room,
-                theme.text,
-                theme.quiet,
-            );
+            let line = cells(row.cells(), &starts, room, theme.text, theme.quiet);
             if index == chosen {
                 chosen_line = lines.len();
                 lines.push(marked(line, width, theme));
@@ -706,6 +812,28 @@ fn push_tables(
         }
     }
     chosen_line
+}
+
+/// The column of the window's text that each column of `tables` starts at, with its widest cell
+/// in all of them in sight. The last cell of a row is as wide as it likes.
+fn column_starts(tables: &[Table]) -> Vec<usize> {
+    let mut widths: Vec<usize> = Vec::new();
+    let headings = tables.iter().map(|table| table.headings.clone());
+    let rows = tables.iter().flat_map(|table| &table.rows);
+    for row in headings.chain(rows.map(|row| row.cells().collect())) {
+        let before_the_last = row.len().saturating_sub(1);
+        for (column, cell) in row.iter().take(before_the_last).enumerate() {
+            if column == widths.len() {
+                widths.push(0);
+            }
+            widths[column] = widths[column].max(display_width(cell));
+        }
+    }
+    let mut starts = vec![0];
+    for width in widths {
+        starts.push(starts[starts.len() - 1] + width + COLUMN_GAP);
+    }
+    starts
 }
 
 /// The text field a host is typed in, with what there is to say about it, and which line the
@@ -746,9 +874,11 @@ fn text_field(
 }
 
 impl Sheet {
-    fn title(&self) -> &'static str {
-        match self {
+    fn title(&self) -> String {
+        let title = match self {
+            Sheet::Server(name) => return format!("MCP server {name}"),
             Sheet::Settings => "Settings",
+            Sheet::Servers => "MCP servers",
             Sheet::Hosts => "Allowed hosts",
             Sheet::AddHost(_) => "Add a host",
             Sheet::Checkpoints => "Checkpoints",
@@ -759,36 +889,64 @@ impl Sheet {
             Sheet::Look("/spacing") => "Spacing",
             Sheet::Look(_) => "View",
             Sheet::Question(question) => question.title(),
-        }
+        };
+        title.to_owned()
     }
 }
 
 /// The rows of a sheet, from the first table to the last.
-fn rows(sheet: &Sheet, policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<Row> {
-    let tables = tables(sheet, policy, in_force, look);
+fn rows(
+    sheet: &Sheet,
+    policy: &Policy,
+    servers: &[ListedServer],
+    in_force: &InForce,
+    look: Appearance,
+) -> Vec<Row> {
+    let tables = tables(sheet, policy, servers, in_force, look);
     tables.into_iter().flat_map(|table| table.rows).collect()
 }
 
 /// The tables of a sheet. There is at least one.
-fn tables(sheet: &Sheet, policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<Table> {
-    let table = |headings, rows| Table {
-        headings: Some(headings),
+fn tables(
+    sheet: &Sheet,
+    policy: &Policy,
+    servers: &[ListedServer],
+    in_force: &InForce,
+    look: Appearance,
+) -> Vec<Table> {
+    let table = |headings: [&'static str; 2], rows| Table {
+        headings: headings.to_vec(),
         rows,
+    };
+    let no_rows = || Table {
+        headings: Vec::new(),
+        rows: Vec::new(),
     };
     match sheet {
         Sheet::Settings => vec![
             table(
                 ["This project", "Now"],
-                vec![allowed_hosts::settings_row(policy, in_force)],
+                vec![
+                    servers::settings_row(servers, in_force),
+                    allowed_hosts::settings_row(policy, in_force),
+                ],
             ),
             table(
                 ["All projects", "Now"],
                 settings_rows(policy, in_force, look),
             ),
         ],
+        Sheet::Servers => vec![servers::servers_table(servers, in_force)],
+        Sheet::Server(name) => {
+            let server = servers.iter().find(|server| server.name == *name);
+            server.map_or_else(
+                || vec![no_rows()],
+                |server| servers::server_tables(server, servers, in_force),
+            )
+        }
         Sheet::Hosts => {
             let add = Table {
-                headings: None,
+                headings: Vec::new(),
                 rows: vec![allowed_hosts::add_row(in_force)],
             };
             let hosts = allowed_hosts::host_rows(policy, in_force);
@@ -812,10 +970,7 @@ fn tables(sheet: &Sheet, policy: &Policy, in_force: &InForce, look: Appearance) 
         )],
         Sheet::Appearance => vec![table(["Setting", "Now"], appearance_rows(look))],
         Sheet::Look(command) => vec![table(["Choice", "What it does"], look_rows(command, look))],
-        Sheet::AddHost(_) | Sheet::Question(_) => vec![Table {
-            headings: None,
-            rows: Vec::new(),
-        }],
+        Sheet::AddHost(_) | Sheet::Question(_) => vec![no_rows()],
     }
 }
 
@@ -832,6 +987,7 @@ fn settings_rows(policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<R
             about: checkpoints_about(in_force),
             does: "open checkpoints".to_owned(),
             then: OnReturn::Open(Sheet::Checkpoints),
+            more: Vec::new(),
             removes: None,
         },
         Row {
@@ -844,6 +1000,7 @@ fn settings_rows(policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<R
             ],
             does: "choose who answers".to_owned(),
             then: OnReturn::Open(Sheet::Approvals),
+            more: Vec::new(),
             removes: None,
         },
         Row {
@@ -856,6 +1013,7 @@ fn settings_rows(policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<R
             ],
             does: "open appearance".to_owned(),
             then: OnReturn::Open(Sheet::Appearance),
+            more: Vec::new(),
             removes: None,
         },
     ]
@@ -922,6 +1080,7 @@ fn checkpoint_rows(new: CheckpointSettings, in_force: &InForce) -> Vec<Row> {
             about: checkpoints_about(in_force),
             does: does.to_owned(),
             then,
+            more: Vec::new(),
             removes: None,
         },
         Row {
@@ -932,6 +1091,7 @@ fn checkpoint_rows(new: CheckpointSettings, in_force: &InForce) -> Vec<Row> {
             ],
             does: "choose how long to keep them".to_owned(),
             then: OnReturn::Open(Sheet::KeepDays),
+            more: Vec::new(),
             removes: None,
         },
     ]
@@ -960,6 +1120,7 @@ fn day_rows(current: u32) -> Vec<Row> {
                 )],
                 does: format!("keep checkpoints for {}", days(kept)),
                 then,
+                more: Vec::new(),
                 removes: None,
             }
         })
@@ -1017,6 +1178,7 @@ fn approval_rows(policy: &Policy, in_force: &InForce) -> Vec<Row> {
         about: vec![about],
         does: does.to_owned(),
         then: if who == current { OnReturn::Stay } else { then },
+        more: Vec::new(),
         removes: None,
     };
     let mut rows = vec![
@@ -1060,6 +1222,7 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
         about: vec![about.to_owned()],
         does: format!("choose the {}", name.to_lowercase()),
         then: OnReturn::Open(Sheet::Look(command)),
+        more: Vec::new(),
         removes: None,
     };
     let spacing = look
@@ -1114,6 +1277,7 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
                 } else {
                     OnReturn::Look(run)
                 },
+                more: Vec::new(),
                 removes: None,
             })
         })
@@ -1207,24 +1371,38 @@ fn paragraph(words: &str, room: usize, colour: Color) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// A table's row, with its second cell `second` columns after the first, and cut where the
-/// window ends.
-fn cells(
-    [first, value]: [String; 2],
-    second: usize,
+/// A table's row, with each cell where `starts` says and cut where the next one or the end of the
+/// window is.
+fn cells<'a>(
+    row: impl Iterator<Item = &'a str>,
+    starts: &[usize],
     room: usize,
     first_colour: Color,
-    value_colour: Color,
+    other_colour: Color,
 ) -> Line<'static> {
-    let second = second.min(room);
-    let first = cut(&first, second.saturating_sub(COLUMN_GAP));
-    let gap = " ".repeat(second - display_width(&first));
-    Line::from(vec![
-        Span::raw(" ".repeat(TEXT_START)),
-        Span::styled(first, Style::new().fg(first_colour)),
-        Span::raw(gap),
-        Span::styled(cut(&value, room - second), Style::new().fg(value_colour)),
-    ])
+    let mut spans = vec![Span::raw(" ".repeat(TEXT_START))];
+    let mut row = row.enumerate().peekable();
+    let mut filled = 0;
+    while let Some((column, cell)) = row.next() {
+        let start = starts[column];
+        if start >= room {
+            break;
+        }
+        let end = match row.peek() {
+            Some(_) => starts[column + 1].min(room).saturating_sub(COLUMN_GAP),
+            None => room,
+        };
+        let cell = cut(cell, end.saturating_sub(start));
+        spans.push(Span::raw(" ".repeat(start - filled)));
+        filled = start + display_width(&cell);
+        let colour = if column == 0 {
+            first_colour
+        } else {
+            other_colour
+        };
+        spans.push(Span::styled(cell, Style::new().fg(colour)));
+    }
+    Line::from(spans)
 }
 
 /// The chosen row, with its mark and a fill to the edge of the window.
@@ -1266,6 +1444,7 @@ pub(crate) mod tests {
         PolicyFile {
             policy: policy.map_err(|error| BrokenFile::new(&error, &path, true)),
             leads_to: None,
+            servers: Vec::new(),
         }
     }
 
@@ -1276,6 +1455,9 @@ pub(crate) mod tests {
             host_rule: Some(HostRule::new(&[], &[]).unwrap()),
             policy_hosts: Vec::new(),
             session_hosts: Vec::new(),
+            servers: Vec::new(),
+            first_servers: Vec::new(),
+            servers_off: BTreeSet::new(),
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
             when_asked_is_a_flag: false,
@@ -1309,12 +1491,12 @@ pub(crate) mod tests {
     /// The page with its row for checkpoints chosen, which is the first under "All projects".
     fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file, in_force);
-        page.take_key(DOWN, LOOK);
+        press_all(&mut page, &[DOWN, DOWN]);
         page
     }
 
     pub(crate) fn text(page: &SettingsPage) -> String {
-        let (lines, _, _) = page.lines(LOOK, 100, &DARK);
+        let PageLines { lines, .. } = page.lines(LOOK, 100, &DARK);
         let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
         lines.join("\n")
     }
@@ -1340,6 +1522,18 @@ pub(crate) mod tests {
             press_all(&mut page, &[RETURN, RETURN]),
             Asked::Change(_, PolicyChange::Checkpoints(true))
         ));
+    }
+
+    #[test]
+    fn a_rows_name_stands_out_from_what_it_says() {
+        let page = SettingsPage::new(file(""), in_force());
+        let lines = page.lines(LOOK, 80, &DARK).lines;
+        let colour_of = |words: &str| {
+            let mut spans = lines.iter().flat_map(|line| &line.spans);
+            spans.find(|span| span.content == words).unwrap().style.fg
+        };
+        assert_eq!(colour_of("Checkpoints"), Some(DARK.text));
+        assert_eq!(colour_of("On, kept for 30 days"), Some(DARK.quiet));
     }
 
     #[test]
@@ -1554,6 +1748,7 @@ pub(crate) mod tests {
             PolicyFile {
                 policy,
                 leads_to: None,
+                servers: Vec::new(),
             },
             in_force(),
         );
@@ -1618,6 +1813,7 @@ pub(crate) mod tests {
             PolicyFile {
                 policy,
                 leads_to: None,
+                servers: Vec::new(),
             },
             in_force(),
         );
@@ -1684,7 +1880,9 @@ pub(crate) mod tests {
             )),
             LOOK,
         );
-        let (lines, in_sight, _) = page.lines(LOOK, 40, &DARK);
+        let PageLines {
+            lines, in_sight, ..
+        } = page.lines(LOOK, 40, &DARK);
         let seen: String = lines[in_sight].iter().map(ToString::to_string).collect();
         assert!(seen.contains("Saved to policy.toml."), "{seen}");
         press(&mut page, KeyCode::Up);

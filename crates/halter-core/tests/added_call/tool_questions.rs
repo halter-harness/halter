@@ -134,6 +134,32 @@ async fn a_tool_marked_ask_runs_once_the_person_allows_it() {
 }
 
 #[tokio::test]
+async fn a_yes_to_a_call_counts_for_nothing_once_its_server_is_switched_off() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([]);
+    let setup = asking(&scratch, ToolWord::Ask, WhenAsked::Ask, &runner);
+    let model = model(vec![vec![issue("call_1")]]);
+    let mut handle = start(setup, "read issue 413".to_owned(), model, None).unwrap();
+    question(&mut handle).await;
+
+    let allow = Command::Decide {
+        call_id: "call_1".to_owned(),
+        decision: Decision::Allowed,
+    };
+    handle.commands.send(switch_github(false)).await.unwrap();
+    handle.commands.send(allow).await.unwrap();
+    let (_, lines) = end(handle).await;
+
+    assert_eq!(steps(&lines), ["Allowed by Person", "RefusedByBoundary"]);
+    assert!(
+        results(&lines)[0]
+            .1
+            .contains("switched the MCP server github off")
+    );
+    assert_eq!(runner.calls(), []);
+}
+
+#[tokio::test]
 async fn a_refused_call_is_never_made_and_the_model_reads_who_refused_it() {
     let nobody = "this run has nobody to approve it";
     let person = "and the user refused it";

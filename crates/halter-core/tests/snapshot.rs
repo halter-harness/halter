@@ -206,6 +206,15 @@ fn set_mode(file: PathBuf, mode: u32) {
     fs::set_permissions(file, fs::Permissions::from_mode(mode)).expect("the file is ours");
 }
 
+/// Makes the file `at` a program with this `script`. Another process writes it: the system starts no
+/// program that is open for writing, and a child of a test beside this one can hold it open.
+fn write_program(at: &Path, script: &str) {
+    let mut write = Command::new("sh");
+    write.args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"]);
+    let written = write.arg(at).arg(script).status();
+    assert!(written.expect("sh starts").success());
+}
+
 fn make_pipe(at: &Path) {
     let made = Command::new("mkfifo").arg(at).status();
     assert!(made.expect("mkfifo starts").success());
@@ -981,8 +990,7 @@ fn no_path_of_the_workspace_stands_on_gits_command_line() {
         log.display()
     );
     project.git = project.root.join("git");
-    fs::write(&project.git, script).unwrap();
-    set_mode(project.git.clone(), 0o755);
+    write_program(&project.git, &script);
     project.write("a-telling-name", "a");
     project.snapshot();
     fs::remove_file(project.work.join("a-telling-name")).unwrap();

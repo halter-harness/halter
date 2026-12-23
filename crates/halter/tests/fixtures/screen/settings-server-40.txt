@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  Status         On
+      …
+
+      Turning github off takes effect
+      ↑ ↓ choose a row
+      return turn github off
+      e open policy.toml in your editor
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

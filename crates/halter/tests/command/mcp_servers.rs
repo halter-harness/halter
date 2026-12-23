@@ -118,7 +118,7 @@ pub(crate) fn approve(scratch: &Scratch, tools: &[&str]) {
     pins.write(&halter_home.join("pins.json")).unwrap();
 }
 
-const ALL_TOOLS: [&str; 3] = ["look", "fetch", "end"];
+pub(crate) const ALL_TOOLS: [&str; 3] = ["look", "fetch", "end"];
 
 /// Runs a session in Halter's own sandbox, with the credential set.
 pub(crate) fn run(scratch: &Scratch) -> Output {

@@ -2,10 +2,9 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-      Settings
-
       This project    Now
-   ❯  Allowed hosts   None
+   ❯  MCP servers     None
+      Allowed hosts   None
 
 
       All projects    Now
@@ -14,12 +13,13 @@
       Appearance      Auto theme, spacing by window height
 
 
-      The hosts that commands can reach without asking. Any other host needs
-      a yes, which lasts for the session.
+      Programs and services that give the model more tools, over the Model
+      Context Protocol. A program runs in a sandbox of its own.
 
-      ↑ ↓      choose a row
-      return   open the allowed hosts
-      e        open policy.toml in your editor
+      To set one up, add an [mcp.NAME] table to policy.toml.
+
+      ↑ ↓   choose a row
+      e     open policy.toml in your editor
 
    esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
@@ -28,9 +28,9 @@
 
 
 
-
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
 
 
 

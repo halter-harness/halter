@@ -15,6 +15,7 @@ mod web_calls;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::process::Command as Program;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,7 +30,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::context::request_sha256;
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{CalledServer, EndReason, Entry, Line, ToolStatus};
+use halter_core::event::{CalledServer, EndReason, Entry, Line, SessionChange, ToolStatus};
 use halter_core::extensions::{
     Extensions, HookTime, OfferedServer, OfferedSkill, OfferedTool, SearchService, SentNote,
     SetHook, SkillPlace,
@@ -255,6 +256,8 @@ struct StandIn {
     takes: Option<(ManualClock, Duration)>,
     /// Told when a call has begun.
     begun: Notify,
+    /// How many calls it had got at each time it was told to rest.
+    rested_after: Mutex<Vec<usize>>,
     /// How many calls it had got at each time it was ended.
     ended_after: Mutex<Vec<usize>>,
 }
@@ -305,6 +308,14 @@ impl RunTool for StandIn {
                 .unwrap()
                 .pop()
                 .expect("the stand-in has an answer left")
+        })
+    }
+
+    fn rest(&self) -> EndingTool<'_> {
+        Box::pin(async {
+            tokio::task::yield_now().await;
+            let calls = self.calls().len();
+            self.rested_after.lock().unwrap().push(calls);
         })
     }
 
@@ -808,6 +819,129 @@ async fn a_tool_that_is_off_is_refused_and_never_called() {
     assert!(text.contains("is not set up now"), "{text}");
     assert_eq!(started(&lines), 0);
     assert_eq!(runner.calls(), []);
+}
+
+/// Switches the made-up server on or off in the open session.
+fn switch_github(on: bool) -> Command {
+    Command::Change(SessionChange {
+        servers: [("github".to_owned(), on)].into(),
+        ..SessionChange::default()
+    })
+}
+
+#[tokio::test]
+async fn a_server_that_is_switched_off_gets_no_call_until_it_is_on_again_a_resume_included() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("closed")]);
+    let tools = || vec![issue_tool(&runner)];
+    let first = model(vec![vec![issue("call_1")]]);
+    let prompt = "read issue 413".to_owned();
+    let handle = start(scratch.setup(tools()), prompt, first.clone(), None).unwrap();
+    handle.commands.send(switch_github(false)).await.unwrap();
+    let (_, lines) = end(handle).await;
+
+    let (status, refused) = &results(&lines)[0];
+    assert_eq!(*status, ToolStatus::RefusedByBoundary);
+    let reason = "the user switched the MCP server github off";
+    assert!(refused.contains(reason), "{refused}");
+    assert_eq!(started(&lines), 0);
+    // The tools stay as they are, so the provider's cache still holds them.
+    for request in first.requests() {
+        assert!(request.tools.iter().any(|tool| tool.name == ISSUE));
+    }
+
+    let resumed = |id: &str| {
+        let setup = scratch.resume_setup(tools());
+        let again = model(vec![vec![issue(id)]]);
+        resume(
+            scratch.stopped(),
+            setup,
+            Some("again".to_owned()),
+            again,
+            None,
+        )
+        .unwrap()
+    };
+    let (_, lines) = end(resumed("call_2")).await;
+    assert_eq!(&results(&lines)[0].1, refused);
+    assert_eq!(runner.calls(), []);
+
+    let handle = resumed("call_3");
+    handle.commands.send(switch_github(true)).await.unwrap();
+    let (_, lines) = end(handle).await;
+    let answered = (ToolStatus::Completed, "closed".to_owned());
+    assert_eq!(results(&lines), [answered]);
+}
+
+#[tokio::test]
+async fn a_server_switched_off_while_a_snapshot_is_taken_gets_no_call() {
+    let scratch = Scratch::new();
+    let (started, go_on) = (scratch.path("started"), scratch.path("go-on"));
+    let made = Program::new("mkfifo").args([&started, &go_on]).status();
+    assert!(made.unwrap().success());
+    // The session's own first snapshot is number 1, and the call's is number 2.
+    let held = format!(
+        "echo > '{}'; cat '{}' > released\necho '{{\"answer\":{{\"Ok\":\"snapshot 2\"}}}}'\n",
+        started.display(),
+        go_on.display()
+    );
+    fs::write(scratch.path("store/answers/2"), held).unwrap();
+    let runner = StandIn::answering([]);
+    let writer = AddedTool {
+        writes_workspace: true,
+        ..issue_tool(&runner)
+    };
+    let setup = SessionSetup {
+        checkpoints: scratch.checkpoints().await,
+        ..scratch.setup(vec![writer])
+    };
+    let script = model(vec![vec![issue("call_1")]]);
+    let mut handle = start(setup, "write it".to_owned(), script, None).unwrap();
+
+    let begun = tokio::task::spawn_blocking(move || fs::read(started));
+    within_3_seconds(begun).await.unwrap().unwrap();
+    handle.commands.send(switch_github(false)).await.unwrap();
+    within_3_seconds(async {
+        while let Some(event) = handle.events.recv().await {
+            if matches!(&event, Event::Recorded(line) if matches!(line.entry, Entry::SessionChanged(_)))
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    let released = tokio::task::spawn_blocking(move || fs::write(go_on, "\n"));
+    within_3_seconds(released).await.unwrap().unwrap();
+    let (_, lines) = end(handle).await;
+
+    let results = results(&lines);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].0, ToolStatus::RefusedByBoundary);
+    assert!(results[0].1.contains("switched the MCP server github off"));
+    assert_eq!(self::started(&lines), 0);
+    assert_eq!(runner.calls(), []);
+}
+
+#[tokio::test]
+async fn a_servers_program_is_ended_while_it_is_switched_off_and_at_no_other_time() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("open")]);
+    let script = model(vec![vec![issue("call_1")]]);
+    let setup = scratch.setup(vec![issue_tool(&runner)]);
+    let mut handle = open(setup, script, None).unwrap();
+    let recorded = |wanted: fn(&Entry) -> bool| move |event: &Event| matches!(event, Event::Recorded(line) if wanted(&line.entry));
+    let prompt = Command::Message("read issue 413".to_owned());
+    handle.commands.send(prompt).await.unwrap();
+    let ended = recorded(|entry| matches!(entry, Entry::PromptEnded { .. }));
+    within_3_seconds(async { while !ended(&handle.events.recv().await.unwrap()) {} }).await;
+    assert!(runner.rested_after.lock().unwrap().is_empty());
+
+    handle.commands.send(switch_github(false)).await.unwrap();
+    handle.commands.send(Command::Close).await.unwrap();
+    within_3_seconds(async { while handle.events.recv().await.is_some() {} }).await;
+    handle.finish().await.unwrap();
+    assert_eq!(*runner.rested_after.lock().unwrap(), [1]);
+    assert_eq!(*runner.ended_after.lock().unwrap(), [1]);
 }
 
 #[tokio::test]

@@ -27,6 +27,7 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
+use crate::listed_servers::listed_servers;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
 use crate::ui::ansi_text::ansi_text;
@@ -40,7 +41,7 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, taken_back,
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, switched_here, taken_back,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -397,7 +398,7 @@ fn do_with_settings(
     let mut said = None;
     let mut changed = None;
     let mut policy = None;
-    let mut in_force = in_force_now(facts, handover);
+    let mut in_force = in_force_now(state, facts, handover);
     match ask {
         SettingsAsk::Show => {}
         SettingsAsk::Change(shown, change) => match settings.change(&shown, &change, clock) {
@@ -406,12 +407,18 @@ fn do_with_settings(
                     (&change, &handover.public_hosts)
                 {
                     hosts.update(host, &new.public_hosts);
-                    in_force = in_force_now(facts, handover);
+                    in_force = in_force_now(state, facts, handover);
                     state.policy_hosts_are(in_force.policy_hosts.clone());
                     changed = Some(Action::Change(SessionChange {
                         public_hosts: Some(hosts.as_written()),
                         ..SessionChange::default()
                     }));
+                }
+                if let PolicyChange::Server { name, on } = &change
+                    && (in_force.servers.contains(name) || in_force.servers_off.contains(name))
+                {
+                    changed = Some(state.switch_server(name, *on));
+                    in_force = in_force_now(state, facts, handover);
                 }
                 said = Some(saved(&change, &new, &in_force));
                 state.settings_changed = true;
@@ -421,12 +428,20 @@ fn do_with_settings(
                 said = Some(CHANGED_MEANWHILE.to_owned());
                 policy = Some(new);
             }
-            Err(why) => said = Some(format!("Nothing was saved: {why}.")),
+            Err(why) => {
+                changed = off_here_all_the_same(&change, state, &in_force);
+                in_force = in_force_now(state, facts, handover);
+                said = Some(if changed.is_some() {
+                    format!("Off in this session only. Nothing was saved: {why}.")
+                } else {
+                    format!("Nothing was saved: {why}.")
+                });
+            }
         },
         SettingsAsk::TakeBack(host) => {
             if let Some(hosts) = &handover.public_hosts {
                 hosts.take_back(&host);
-                in_force = in_force_now(facts, handover);
+                in_force = in_force_now(state, facts, handover);
                 said = Some(taken_back(&host, &in_force));
                 changed = Some(Action::Change(SessionChange {
                     hosts_taken_back: vec![host],
@@ -434,13 +449,23 @@ fn do_with_settings(
                 }));
             }
         }
+        SettingsAsk::SwitchServer(name, on) => {
+            changed = Some(state.switch_server(&name, on));
+            in_force = in_force_now(state, facts, handover);
+            said = Some(switched_here(&name, on));
+        }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
             state.settings_changed = true;
         }
     }
+    let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = PolicyFile {
-        policy: policy.map_or_else(|| settings.read(), Ok).map_err(|error| {
+        servers: policy.as_ref().map_or_else(
+            |_| Vec::new(),
+            |policy| listed_servers(policy, &in_force.servers),
+        ),
+        policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,
                 &settings.file,
@@ -453,9 +478,31 @@ fn do_with_settings(
     Ok(changed)
 }
 
+/// Switches off in the open session what `change` could not switch off in the policy file, and
+/// returns what tells the session. None where the change does something else.
+fn off_here_all_the_same(
+    change: &PolicyChange,
+    state: &mut State,
+    in_force: &InForce,
+) -> Option<Action> {
+    match change {
+        PolicyChange::Server { name, on: false } if in_force.servers.contains(name) => {
+            Some(state.switch_server(name, false))
+        }
+        PolicyChange::Server { .. }
+        | PolicyChange::WhenAsked(_)
+        | PolicyChange::Checkpoints(_)
+        | PolicyChange::CheckpointDays(_)
+        | PolicyChange::Search(_)
+        | PolicyChange::Tool { .. }
+        | PolicyChange::Host { .. } => None,
+    }
+}
+
 /// What the open session goes by now, with the hosts that were allowed since it started.
-fn in_force_now(facts: &Facts, handover: &Handover) -> InForce {
+fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
+    in_force.servers_off = state.servers_off();
     if let Some(hosts) = &handover.public_hosts {
         in_force.policy_hosts.extend(hosts.as_written());
         in_force.host_rule = Some(hosts.rule());
@@ -579,6 +626,27 @@ mod tests {
     use nix::pty::openpty;
 
     use super::*;
+    use crate::ui::settings_page::tests::in_force;
+
+    #[test]
+    fn a_server_that_the_session_does_not_have_is_not_switched_off_in_it() {
+        let mut session = in_force();
+        session.servers = vec!["github".to_owned()];
+        let change = |name: &str, on| PolicyChange::Server {
+            name: name.to_owned(),
+            on,
+        };
+        for (change, is_switched) in [
+            (change("github", false), true),
+            (change("github", true), false),
+            (change("wiki", false), false),
+        ] {
+            let mut state = State::new();
+            let switched = off_here_all_the_same(&change, &mut state, &session);
+            assert_eq!(switched.is_some(), is_switched, "{change:?}");
+            assert_eq!(state.servers_off().contains("github"), is_switched);
+        }
+    }
 
     #[test]
     fn a_terminal_whose_window_has_gone_is_reported() {

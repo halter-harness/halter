@@ -901,6 +901,24 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
     (session, events_receiver, commands_sender)
 }
 
+/// The MCP servers that the person switched off in the session of `lines` and has not switched on
+/// again. A rewind changes nothing about them.
+pub fn recorded_servers_off(lines: &[Line]) -> BTreeSet<String> {
+    let mut servers_off = BTreeSet::new();
+    for line in lines {
+        if let Entry::SessionChanged(change) = &line.entry {
+            for (server, is_on) in &change.servers {
+                if *is_on {
+                    servers_off.remove(server);
+                } else {
+                    servers_off.insert(server.clone());
+                }
+            }
+        }
+    }
+    servers_off
+}
+
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
 /// asked about, without the ones taken back since. A host allowed on a branch the user rewound
@@ -1112,6 +1130,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn serve(&mut self) -> Result<(), SessionError> {
         loop {
             self.checkpoints.tell_newest();
+            self.rest_servers_off().await;
             let Some(asked) = self.inbox.next_while_idle().await else {
                 return Ok(());
             };
@@ -1432,6 +1451,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs turns from `turn` on until something ends the prompt.
     async fn run_turns(&mut self, mut turn: u32) -> Result<EndReason, SessionError> {
         loop {
+            self.rest_servers_off().await;
             // Checked before each turn rather than after, so a cap of 0 allows no turn at all.
             if let Some(cap) = self.limits.reached(&self.used()) {
                 return self.end_unless_checked(cap).await;
@@ -3781,6 +3801,26 @@ mod tests {
             recorded_allowed_hosts(&lines),
             ["kept.example", "after.example"]
         );
+    }
+
+    #[test]
+    fn a_servers_last_switch_counts_whatever_a_rewind_leaves() {
+        let switched = |servers: &[(&str, bool)]| {
+            let servers = servers.iter().map(|&(name, on)| (name.to_owned(), on));
+            Entry::SessionChanged(SessionChange {
+                servers: servers.collect(),
+                ..SessionChange::default()
+            })
+        };
+        let mut lines = recorded(vec![
+            asked_hosts("w", &[]),
+            switched(&[("docs", false), ("github", false)]),
+            switched(&[("github", true)]),
+            asked_hosts("x", &[]),
+        ]);
+        // The last line follows the first, as after a rewind.
+        lines[3].parent = Some(0);
+        assert_eq!(recorded_servers_off(&lines), ["docs".to_owned()].into());
     }
 
     #[test]

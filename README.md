@@ -132,6 +132,8 @@ Then `halter mcp review github` shows you the server before anything of it is us
 
 A yes covers the exact files, settings and tools you were shown. Halter checks them each time it starts the server, so after an update the server is off until you have run the review again, which shows what changed. The words on the tools and `timeout_s` need no new yes, unless you switch on a tool that was `off`, which the review didn't show. `halter mcp` lists your servers and says why one is off.
 
+In the terminal UI, `/settings` lists them too, with what each tool adds to every request. Return on a server's status switches it off or on for the project, under `mcp_off` in the policy file, and in the open session at once where that started with it. Off costs nothing: Halter ends the server's program once a call that is already running is done, and refuses every later call to its tools, which stay in the prompt so the cache still hits. A resumed session remembers what you switched.
+
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 
 A server that someone else runs has an address in place of a command:
@@ -278,7 +280,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's allowed hosts, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers and allowed hosts, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

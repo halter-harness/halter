@@ -3894,6 +3894,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "servers": {
+          "description": "The MCP servers that the user switched on (`true`) or off (`false`), by name. The model\nkeeps the tools of one that is off, and each call to them is refused.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
         }
       }
     },

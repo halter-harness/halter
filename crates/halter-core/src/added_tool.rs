@@ -13,6 +13,14 @@ use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
 use crate::web_tools::WebTool;
 
+/// The result of a call to a tool of `server`, which the user switched off in the session.
+pub(crate) fn switched_off(server: &str) -> String {
+    format!(
+        "Halter refused this call: the user switched the MCP server {server} off. Nothing was \
+         done. Go on without it, or say what you need."
+    )
+}
+
 /// The result of a call to a tool the session started with and this process does not have.
 pub(crate) const REFUSED_NOT_SET_UP: &str = "Halter refused this call: this tool was there when \
     the session started and is not set up now. Nothing was done. Go on without it, or say what \
@@ -91,6 +99,14 @@ pub trait RunTool: Debug + Send + Sync {
         limit: Duration,
         stop: StopCall<'a>,
     ) -> RunningCall<'a>;
+
+    /// Ends what the calls left running, such as a server, until the next call starts it again.
+    /// The session calls it between two calls while the tool's server is switched off, as often
+    /// as it likes, and waits for it. Hosts that were asked for since the last call are in the
+    /// next answer.
+    fn rest(&self) -> EndingTool<'_> {
+        Box::pin(std::future::ready(()))
+    }
 
     /// Ends what the calls left running, such as a server. The session calls it once it makes no
     /// more calls, once for each of its tools, and waits for it. Hosts that are asked for after

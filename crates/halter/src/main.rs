@@ -22,6 +22,7 @@ mod hooks;
 mod hosted_servers;
 mod inherited_files;
 mod install_facts;
+mod listed_servers;
 mod mcp;
 mod mcp_list;
 mod mcp_pages;

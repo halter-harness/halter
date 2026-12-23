@@ -346,12 +346,13 @@ pub(crate) fn word(word: ToolWord) -> &'static str {
     }
 }
 
-fn tokens(bytes: usize) -> String {
+/// The tokens that `bytes` of a request come to, about.
+pub(crate) fn tokens(bytes: usize) -> String {
     grouped(bytes.div_ceil(BYTES_PER_TOKEN) as u64)
 }
 
 /// The first line of `text` that says anything, safe to print, with a sign when more follows it.
-fn first_line(text: &str) -> String {
+pub(crate) fn first_line(text: &str) -> String {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let first = safe(lines.next().unwrap_or_default());
     match lines.next() {
