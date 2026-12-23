@@ -46,32 +46,32 @@ pub(crate) enum Then {
 const COMMANDS: [Choice; 7] = [
     Choice {
         label: "/view",
-        about: "how much of each step to show: outline, folded or full",
+        about: "choose how much of each step to show",
         then: Then::Fill("/view "),
     },
     Choice {
         label: "/spacing",
-        about: "roomy or compact",
+        about: "choose how much empty space there is",
         then: Then::Fill("/spacing "),
     },
     Choice {
         label: "/theme",
-        about: "auto, dark, light or the terminal's own colours",
+        about: "choose the colours",
         then: Then::Fill("/theme "),
     },
     Choice {
         label: "/status",
-        about: "tokens, cache and cost for every turn",
+        about: "see the tokens, cache and cost of every turn",
         then: Then::Run(SlashCommand::Status),
     },
     Choice {
         label: "/rewind",
-        about: "take back what an earlier prompt changed",
+        about: "go back to an earlier prompt, with its files",
         then: Then::Run(SlashCommand::Rewind),
     },
     Choice {
         label: "/help",
-        about: "every key",
+        about: "see every key",
         then: Then::Run(SlashCommand::Help),
     },
     Choice {
@@ -90,7 +90,7 @@ const VIEWS: [Choice; 3] = [
     },
     Choice {
         label: "folded",
-        about: "long output and diffs folded",
+        about: "each step, with long output and diffs cut short",
         then: Then::Run(SlashCommand::View(View::Folded)),
     },
     Choice {
@@ -192,16 +192,16 @@ fn arguments(name: &str) -> &'static [Choice] {
 pub(crate) fn parse(text: &str) -> Result<SlashCommand, String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let Some((name, rest)) = words.split_first() else {
-        return Err(format!("{text} is not a command"));
+        return Err(format!("{text} is not a command."));
     };
     let Some(command) = COMMANDS.iter().find(|command| command.label == *name) else {
         return Err(format!(
-            "{name} is not a command · a space first sends it as words"
+            "{name} is not a command. To send it as text, type a space before it."
         ));
     };
     match (command.then, rest) {
         (Then::Run(run), []) => Ok(run),
-        (Then::Run(_), _) => Err(format!("{name} takes nothing after it")),
+        (Then::Run(_), _) => Err(format!("{name} takes nothing after it.")),
         (Then::Fill(_), [argument]) => arguments(name)
             .iter()
             .find(|choice| choice.label == *argument)
@@ -220,7 +220,7 @@ fn takes(name: &str) -> String {
     match labels.split_last() {
         Some((last, [])) => format!("{name} takes {last}"),
         Some((last, others)) => format!("{name} takes {} or {last}", others.join(", ")),
-        None => format!("{name} takes nothing after it"),
+        None => format!("{name} takes nothing after it."),
     }
 }
 
@@ -285,7 +285,9 @@ mod tests {
     fn a_wrong_command_says_why_and_how_to_send_words() {
         assert_eq!(
             parse("/usr/bin is missing"),
-            Err("/usr/bin is not a command · a space first sends it as words".to_owned())
+            Err(
+                "/usr/bin is not a command. To send it as text, type a space before it.".to_owned()
+            )
         );
         assert_eq!(
             parse("/view sideways"),
@@ -297,7 +299,7 @@ mod tests {
         );
         assert_eq!(
             parse("/quit now"),
-            Err("/quit takes nothing after it".to_owned())
+            Err("/quit takes nothing after it.".to_owned())
         );
     }
 

@@ -1,20 +1,20 @@
 
-   ◆ halter   ~/code/dates · main          deepseek-flash
+   ◆ halter   ~/code/dates  on branch main
 
    │
-   ╰─ done · 1 turn · 42 s · $0.0041
+   ╰─ Done. It took 42 s and cost $0.0041.
 
 
-      /view      how much of each step to show: outli…
-      /spacing   roomy or compact
-      /theme     auto, dark, light or the terminal's …
+      /view      choose how much of each step to show
+      /spacing   choose how much empty space there is
+      /theme     choose the colours
 
 
    ┃
    ┃  /
    ┃
 
-                context ━━━━━━━━ 2%   cache 96%   $0.0041
+           context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 

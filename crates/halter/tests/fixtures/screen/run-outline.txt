@@ -1,14 +1,14 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃  fix the failing date test                                                                   ⧉
    ●  I'll run the tests first to see what fails.                                                 ⧉
-   $  python3 -m pytest tests/test_dates.py                                      ✗ failed · 0.8 s ⧉
+   $  python3 -m pytest tests/test_dates.py                                  ✗ failed after 0.8 s ⧉
    ●  The check lets day 30 through in February. valid only compares the day with 31, so I'll ma… ⧉
    ±  src/dates.py                                                                          +1 −1
-   $  python3 -m pytest tests/test_dates.py                                          ✓ ok · 0.7 s ⧉
+   $  python3 -m pytest tests/test_dates.py                                   ✓ finished in 0.7 s ⧉
    ●  Fixed. valid now checks the day against the real length of the month, leap years included.… ⧉
-   ╰─ done · 1 turn · 42 s · $0.0041
+   ╰─ Done. It took 42 s and cost $0.0041.
 
 
 
@@ -32,10 +32,10 @@
 
 
    ┃
-   ┃    Say what you want done next
+   ┃    Type what you want done next
    ┃
 
-   view: outline · ⌃O shows more · fn↑ fn↓ scroll       context ━━━━━━━━ 2%   cache 96%   $0.0164
+   ⌃O show more   fn↑ fn↓ scroll   ? all keys      context ━━━━━━━━ 2%   cache 96%   cost $0.0164
 --- fills
 
 

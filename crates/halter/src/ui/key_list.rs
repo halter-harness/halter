@@ -13,6 +13,10 @@ const KEY_WIDTH: usize = 15;
 /// The columns one of the two side-by-side lists takes.
 const COLUMN_WIDTH: usize = 45;
 
+/// The columns that stay empty at the end of a side-by-side list, so its words never touch the
+/// keys of the next.
+const COLUMN_GAP: usize = 2;
+
 /// A heading and the keys under it.
 struct Section {
     heading: &'static str,
@@ -25,19 +29,19 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
         Section {
             heading: "Writing",
             keys: vec![
-                (keys.send.to_owned(), "send"),
-                (keys.new_line.to_owned(), "new line"),
+                (keys.send.to_owned(), "send what you typed"),
+                (keys.new_line.to_owned(), "start a new line"),
                 (
                     keys.shift_send.to_owned(),
-                    "new line, where the terminal reports it",
+                    "start a new line, if your terminal supports it",
                 ),
-                ("↑ ↓".to_owned(), "earlier prompts"),
+                ("↑ ↓".to_owned(), "bring back an earlier prompt"),
                 (keys.editor.to_owned(), "write in your editor"),
-                ("/".to_owned(), "commands"),
+                ("/".to_owned(), "list the commands"),
                 ("tab".to_owned(), "complete a command"),
                 (
                     format!("{} {}", keys.escape, keys.escape),
-                    "rewind, when nothing is typed",
+                    "rewind, if nothing is typed",
                 ),
             ],
         },
@@ -46,7 +50,7 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
             keys: vec![
                 (keys.send.to_owned(), "add a message"),
                 (format!("{} {}", keys.escape, keys.escape), "stop the run"),
-                (keys.stop.to_owned(), "stop the run at once"),
+                (keys.stop.to_owned(), "stop the run with one press"),
             ],
         },
     ]
@@ -58,28 +62,25 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
         Section {
             heading: "Reading",
             keys: vec![
-                (
-                    keys.view.to_owned(),
-                    "change the view: outline, folded or full",
-                ),
+                (keys.view.to_owned(), "show more or less of each step"),
                 (keys.wheel.to_owned(), "scroll"),
-                (keys.page.to_owned(), "scroll a page"),
-                (keys.newest.to_owned(), "back to the newest line"),
-                (keys.pager.to_owned(), "the conversation in your pager"),
+                (keys.page.to_owned(), "scroll by a page"),
+                (keys.newest.to_owned(), "go to the newest line"),
+                (keys.pager.to_owned(), "open the conversation in your pager"),
                 (keys.copy.to_owned(), "copy the latest reply"),
-                ("drag".to_owned(), "select text and copy it"),
-                ("⧉".to_owned(), "copy what is beside it"),
+                ("drag".to_owned(), "select text, which copies it"),
+                ("⧉".to_owned(), "click it to copy the text beside it"),
                 (keys.redraw.to_owned(), "redraw the screen"),
-                ("?".to_owned(), "this list"),
+                ("?".to_owned(), "show this list"),
             ],
         },
         Section {
             heading: "Leaving",
             keys: vec![
-                (keys.quit.to_owned(), "quit when nothing is typed"),
+                (keys.quit.to_owned(), "quit, if nothing is typed"),
                 (
                     format!("{} {}", keys.stop, keys.stop),
-                    "quit when nothing runs or is typed",
+                    "quit, if nothing runs or is typed",
                 ),
                 ("/quit".to_owned(), "quit"),
             ],
@@ -100,7 +101,7 @@ pub(crate) fn key_list_lines(width: usize, keys: &KeyNames, theme: &Theme) -> Ve
     ];
     let side_by_side = TEXT_START + 2 * COLUMN_WIDTH + MARGIN <= width;
     if side_by_side {
-        let words_width = COLUMN_WIDTH - KEY_WIDTH;
+        let words_width = COLUMN_WIDTH - KEY_WIDTH - COLUMN_GAP;
         let left = column(&writing_sections(keys), words_width, theme);
         let right = column(&reading_sections(keys), words_width, theme);
         let rows = left.len().max(right.len());
@@ -182,10 +183,17 @@ mod tests {
         );
         assert!(
             rows.iter().any(|row| row.contains("return         send")
-                && row.contains("⌃O             change the view")),
+                && row.contains("⌃O             show more")),
             "{rows:#?}"
         );
         assert!(rows.iter().all(|row| display_width(row) <= 100 - MARGIN));
+        // The words of the left list never touch the keys of the right one.
+        let before_the_right = TEXT_START + COLUMN_WIDTH - 1;
+        assert!(
+            rows.iter()
+                .all(|row| row.chars().nth(before_the_right).is_none_or(|c| c == ' ')),
+            "{rows:#?}"
+        );
     }
 
     #[test]
@@ -209,7 +217,7 @@ mod tests {
         assert!(writing < reading, "{rows:#?}");
         assert!(
             rows.iter()
-                .any(|row| row.trim() == "ctrl+o         change the view: outline, folded or")
+                .any(|row| row.trim() == "shift+enter    start a new line, if your terminal")
         );
         assert!(
             rows.iter().all(|row| display_width(row) <= 60 - MARGIN),
@@ -223,12 +231,16 @@ mod tests {
 
         let first = rows
             .iter()
-            .position(|row| row.contains("new line, where the"))
+            .position(|row| row.contains("start a new line, if your"))
             .expect("the shift key's row is listed");
         assert_eq!(
             &rows[first + 1][..TEXT_START + KEY_WIDTH],
             " ".repeat(TEXT_START + KEY_WIDTH)
         );
-        assert!(rows[first + 1].trim_start().starts_with("reports it"));
+        assert!(
+            rows[first + 1]
+                .trim_start()
+                .starts_with("terminal supports it")
+        );
     }
 }

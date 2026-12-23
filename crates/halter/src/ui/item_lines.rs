@@ -334,17 +334,16 @@ fn rail_row(theme: &Theme) -> Line<'static> {
     ])
 }
 
-/// The rail's end: why the prompt ended and what it used.
+/// The rail's end: why the prompt ended, how long it took and what it cost when that is known.
 fn end_row(end: &EndReason, totals: &Totals, seconds: u64, theme: &Theme) -> Line<'static> {
-    let mut facts = vec![end_words(end), turns(totals.turns), duration(seconds)];
-    if let Some(cost) = totals.cost_usd {
-        facts.push(dollars(cost));
-    }
+    let cost = totals.cost_usd.map(dollars);
+    let cost = cost.map_or_else(String::new, |cost| format!(" and cost {cost}"));
+    let words = format!("{} It took {}{cost}.", end_words(end), duration(seconds));
     Line::from(vec![
         Span::raw(" ".repeat(MARGIN)),
         Span::styled(marks::END, Style::new().fg(theme.rail)),
         Span::raw(" "),
-        Span::styled(facts.join(" · "), Style::new().fg(theme.faint)),
+        Span::styled(words, Style::new().fg(theme.quiet)),
     ])
 }
 
@@ -356,33 +355,25 @@ fn waiting_row(seconds: u64, theme: &Theme) -> Line<'static> {
         Span::raw("  "),
         Span::styled("waiting for the model", Style::new().fg(theme.teal)),
         Span::styled(
-            format!(" · {}", duration(seconds)),
+            format!(", {} so far", duration(seconds)),
             Style::new().fg(theme.faint),
         ),
     ])
 }
 
-/// Why a prompt ended, in a few plain words.
-fn end_words(end: &EndReason) -> String {
+/// Why a prompt ended, in a sentence.
+fn end_words(end: &EndReason) -> &'static str {
     match end {
-        EndReason::Completed => "done".to_owned(),
-        EndReason::TurnCap => "stopped at the turn cap".to_owned(),
-        EndReason::TimeCap => "stopped at the time cap".to_owned(),
-        EndReason::CostCap => "stopped at the cost cap".to_owned(),
-        EndReason::CostUnknown => "stopped: a reply's cost was not reported".to_owned(),
-        EndReason::Cancelled => "stopped".to_owned(),
-        EndReason::Refused => "the model declined".to_owned(),
-        EndReason::OutputLimit => "the reply was cut off at its length limit".to_owned(),
-        EndReason::ContextFull => "the context window is full".to_owned(),
-        EndReason::ModelError { .. } => "the model call failed".to_owned(),
-    }
-}
-
-fn turns(count: u32) -> String {
-    if count == 1 {
-        "1 turn".to_owned()
-    } else {
-        format!("{count} turns")
+        EndReason::Completed => "Done.",
+        EndReason::TurnCap => "Halter stopped at the limit on turns.",
+        EndReason::TimeCap => "Halter stopped at the time limit.",
+        EndReason::CostCap => "Halter stopped at the cost limit.",
+        EndReason::CostUnknown => "Halter stopped, because a reply came without its cost.",
+        EndReason::Cancelled => "Stopped.",
+        EndReason::Refused => "The model declined.",
+        EndReason::OutputLimit => "The reply was cut off at its length limit.",
+        EndReason::ContextFull => "The context window is full.",
+        EndReason::ModelError { .. } => "The model call failed.",
     }
 }
 

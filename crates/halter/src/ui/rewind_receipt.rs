@@ -64,34 +64,37 @@ pub(crate) fn place(record: &[RecordLine], target: u64) -> String {
     }
 }
 
-/// The rewind to `place` in one line.
+/// The rewind to `place` in a sentence or two.
 pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> String {
     let start = match kind {
-        RewindKind::FilesAndConversation => format!("rewound to {place}"),
+        RewindKind::FilesAndConversation => format!("Rewound to {place}."),
         RewindKind::Conversation => {
-            return format!("rewound the conversation to {place} · files left as they are");
+            return format!("Rewound the conversation to {place}. The files stay as they are.");
         }
-        RewindKind::Files => format!("rewound the files to {place}"),
+        RewindKind::Files => format!("Rewound the files to {place}."),
     };
     if let Some(why) = &receipt.files_untouched {
-        return format!("{start} · no file put back: {}", untouched_words(why));
+        return format!(
+            "{start} Halter put no file back, because {}.",
+            untouched_words(why)
+        );
     }
     if let Some(why) = &receipt.files_unfinished {
         return format!(
-            "{start} · it was cut off, and some files may not be put back: {}",
+            "{start} It was cut off, so some files may not be back: {}.",
             untouched_words(why)
         );
     }
     let restored = receipt.restored.len() as u64 + receipt.more_restored;
     let left = receipt.left_alone.len() as u64 + receipt.more_left_alone;
     let restored = match restored {
-        0 => "no file put back".to_owned(),
-        1 => "1 file put back".to_owned(),
-        more => format!("{more} files put back"),
+        0 => "no file back".to_owned(),
+        1 => "1 file back".to_owned(),
+        more => format!("{more} files back"),
     };
     match left {
-        0 => format!("{start} · {restored}"),
-        left => format!("{start} · {restored} · {left} left alone"),
+        0 => format!("{start} Halter put {restored}."),
+        left => format!("{start} Halter put {restored} and left {left} alone."),
     }
 }
 
@@ -453,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rewind_is_summed_up_in_one_line() {
+    fn a_rewind_is_summed_up_in_a_sentence_or_two() {
         let path = |path: &str| RestoredPath {
             path: path.to_owned(),
             action: RestoreAction::Removed,
@@ -463,22 +466,22 @@ mod tests {
         let said = |receipt: &Receipt, kind| summary("before prompt 2", kind, receipt);
         assert_eq!(
             said(&receipt, both),
-            "rewound to before prompt 2 · no file put back"
+            "Rewound to before prompt 2. Halter put no file back."
         );
         receipt.restored = vec![path("a")];
         assert_eq!(
             said(&receipt, RewindKind::Files),
-            "rewound the files to before prompt 2 · 1 file put back"
+            "Rewound the files to before prompt 2. Halter put 1 file back."
         );
         receipt.more_restored = 4;
         receipt.more_left_alone = 2;
         assert_eq!(
             said(&receipt, both),
-            "rewound to before prompt 2 · 5 files put back · 2 left alone"
+            "Rewound to before prompt 2. Halter put 5 files back and left 2 alone."
         );
         assert_eq!(
             said(&receipt, RewindKind::Conversation),
-            "rewound the conversation to before prompt 2 · files left as they are"
+            "Rewound the conversation to before prompt 2. The files stay as they are."
         );
         for (why, words) in [
             (
@@ -511,9 +514,16 @@ mod tests {
             receipt.files_untouched = Some(why);
             assert_eq!(
                 said(&receipt, both),
-                format!("rewound to before prompt 2 · no file put back: {words}")
+                format!("Rewound to before prompt 2. Halter put no file back, because {words}.")
             );
         }
+        receipt.files_untouched = None;
+        receipt.files_unfinished = Some(FilesUntouched::SnapshotGone);
+        assert_eq!(
+            said(&receipt, both),
+            "Rewound to before prompt 2. It was cut off, so some files may not be back: the \
+             checkpoint store no longer has the snapshots."
+        );
     }
 
     #[test]

@@ -280,8 +280,7 @@ pub(crate) enum Activity {
 }
 
 /// The note when a copy reached no clipboard.
-const NOT_COPIED: &str =
-    "nothing was copied: this terminal ignores copies from programs. Hold fn and drag to select";
+const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores programs that copy. Hold fn and drag to select.";
 
 /// Everything the screen draws.
 #[expect(
@@ -563,7 +562,7 @@ impl State {
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.cannot(to, why),
                     Some(Page::Keys | Page::Status) | None if chosen => {
-                        self.note = Some(format!("not rewound: {why}"));
+                        self.note = Some(format!("Halter didn't rewind, because {why}."));
                     }
                     // What it would do was asked, and the user has left the page since.
                     Some(Page::Keys | Page::Status) | None => {}
@@ -1170,18 +1169,18 @@ impl State {
     /// Shows the places the session can be rewound to, or says why there is none.
     fn open_rewind(&mut self) {
         if self.runs() {
-            self.note = Some("a rewind waits until Halter has stopped".to_owned());
+            self.note = Some("You can rewind once Halter has stopped.".to_owned());
             return;
         }
         if self.rewinding.is_some() {
-            self.note = Some("a rewind is still running".to_owned());
+            self.note = Some("Halter is still busy with the last rewind.".to_owned());
             return;
         }
         match rewind_targets(&self.lines) {
-            Err(why) => self.note = Some(why.to_string()),
+            Err(why) => self.note = Some(format!("Halter can't rewind: {why}.")),
             Ok(targets) => match RewindMenu::new(&targets, &self.lines) {
                 Some(menu) => self.open_page(Page::Rewind(RewindPage::new(menu))),
-                None => self.note = Some("there is no prompt to go back to yet".to_owned()),
+                None => self.note = Some("There is no prompt to go back to yet.".to_owned()),
             },
         }
     }
@@ -1513,7 +1512,7 @@ impl State {
             KeyCode::PageDown => self.page_top += PAGE_ROWS,
             KeyCode::Char('y') if control && self.page == Some(Page::Status) => {
                 self.screen_action = Some(ScreenAction::CopyMeterCommand);
-                self.note = Some("sent the halter meter command to the clipboard".to_owned());
+                self.note = Some("Sent the halter meter command to the clipboard.".to_owned());
             }
             _ => {}
         }
@@ -1591,7 +1590,7 @@ impl State {
                 self.theme = theme;
                 if self.colours() != theme.colours(self.background) {
                     self.note = Some(format!(
-                        "{} is kept, and shows on a terminal with more colours",
+                        "Halter will use the {} theme on a terminal with more colours.",
                         theme.name()
                     ));
                 }
@@ -1739,7 +1738,7 @@ impl State {
             self.selection = None;
             return;
         }
-        self.note = Some("sent the selection to the clipboard".to_owned());
+        self.note = Some("Sent the selection to the clipboard.".to_owned());
         self.screen_action = Some(ScreenAction::Copy(text));
     }
 
@@ -1765,7 +1764,7 @@ impl State {
         let Some(copy) = self.copy_rows.iter().find(hit) else {
             return false;
         };
-        self.note = Some(format!("sent {} to the clipboard", copy.what));
+        self.note = Some(format!("Sent {} to the clipboard.", copy.what));
         self.screen_action = Some(ScreenAction::Copy(copy.text.clone()));
         true
     }
@@ -1849,7 +1848,7 @@ impl State {
         });
         if let Some(text) = latest {
             self.screen_action = Some(ScreenAction::Copy(text));
-            self.note = Some("sent the latest reply to the clipboard".to_owned());
+            self.note = Some("Sent the latest reply to the clipboard.".to_owned());
         }
     }
 
@@ -2427,7 +2426,7 @@ mod tests {
         );
         assert_eq!(
             state.note.as_deref(),
-            Some("sent the latest reply to the clipboard")
+            Some("Sent the latest reply to the clipboard.")
         );
         state.take_key(press(KeyCode::Char('a')));
 
@@ -3552,7 +3551,7 @@ mod tests {
         assert_eq!(state.page, Some(Page::Status));
         assert_eq!(
             state.note.as_deref(),
-            Some("sent the halter meter command to the clipboard")
+            Some("Sent the halter meter command to the clipboard.")
         );
     }
 
@@ -3587,7 +3586,7 @@ mod tests {
         assert_eq!(state.colours(), crate::ui::theme::TERMINAL);
         assert_eq!(
             state.note.as_deref(),
-            Some("light is kept, and shows on a terminal with more colours")
+            Some("Halter will use the light theme on a terminal with more colours.")
         );
 
         typed(&mut state, "/theme terminal");
@@ -3703,7 +3702,7 @@ mod tests {
         assert_eq!(state.text(), "/usr/bin is missing");
         assert_eq!(
             state.note.as_deref(),
-            Some("/usr/bin is not a command · a space first sends it as words")
+            Some("/usr/bin is not a command. To send it as text, type a space before it.")
         );
     }
 
@@ -3836,11 +3835,11 @@ mod tests {
     fn a_copy_that_reached_no_clipboard_says_so() {
         let mut state = State::new();
         for copied in [Copied::ToTheClipboard, Copied::ToTheTerminal] {
-            state.note = Some("sent the latest reply to the clipboard".to_owned());
+            state.note = Some("Sent the latest reply to the clipboard.".to_owned());
             state.take_copied(copied);
             assert_eq!(
                 state.note.as_deref(),
-                Some("sent the latest reply to the clipboard")
+                Some("Sent the latest reply to the clipboard.")
             );
         }
 
@@ -4620,11 +4619,11 @@ mod tests {
         };
         assert_eq!(
             rewind(&mut State::new()),
-            "there is no prompt to go back to yet"
+            "There is no prompt to go back to yet."
         );
         assert_eq!(
             rewind(&mut working()),
-            "a rewind waits until Halter has stopped"
+            "You can rewind once Halter has stopped."
         );
 
         let mut old = State::new();
@@ -4920,7 +4919,10 @@ mod tests {
         state.take_key(press(KeyCode::Esc));
         state.take_key(press(KeyCode::Esc));
         assert_eq!(state.page, None);
-        assert_eq!(state.note.as_deref(), Some("a rewind is still running"));
+        assert_eq!(
+            state.note.as_deref(),
+            Some("Halter is still busy with the last rewind.")
+        );
 
         state.take_event(refused);
         let note = state.note.take().expect("the reason is shown");

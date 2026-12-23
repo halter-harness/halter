@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃
    ┃  fix the failing date test                                                                   ⧉
@@ -20,22 +20,22 @@
 
 
 
-
-
-
-
-
    ┃
    ┃  Halter stopped this command before it ran:
+   ┃
    ┃    terraform destroy -auto-approve
+   ┃
    ┃  It would tear down infrastructure (`terraform destroy`), and it uses the credential
    ┃  CLOUD_TOKEN.
-   ┃  No sandbox holds it: it can do what you can on this machine.
+   ┃  There is no sandbox, so it can do anything you can on this machine.
    ┃  It runs deploy.sh (412 bytes, changed in this session).
-   ┃  y run it once · n don't run it · v read the scripts
+   ┃
+   ┃  y   run it this once
+   ┃  n   don't run it
+   ┃  v   read the scripts first
    ┃
 
-   ↑ ↓ show more of the command · esc esc stop          context ━━━━━━━━ 2%   cache 96%   $0.0041
+   esc esc stop                                    context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 
@@ -59,11 +59,11 @@
 
 
 
-
-
-
-
-
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww

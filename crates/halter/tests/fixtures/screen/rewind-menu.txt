@@ -1,17 +1,17 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
       Choose where to rewind to
 
-   ❯  before prompt 4   run the tests once more                    just now   1 command
-      before prompt 2   also handle leap years                     just now   2 commands
-      before prompt 1   make the failing test in tests/test_dat…   just now   1 edit · 2 commands
+      Go back to        Prompt                                      Sent       Done since
+   ❯  before prompt 4   run the tests once more                     just now   1 command
+      before prompt 2   also handle leap years                      just now   2 commands
+      before prompt 1   make the failing test in tests/test_date…   just now   1 edit, 2 commands
 
-      after prompt 3    before you rewound the conversation        just now   undoes the rewind
-      after prompt 2    before you rewound                         just now   undoes the rewind
-
-
+      Undo a rewind
+      after prompt 3    before you rewound the conversation         just now
+      after prompt 2    before you rewound                          just now
 
 
 
@@ -21,7 +21,7 @@
 
       ↑ ↓ choose   return see what the rewind would change
 
-   esc closes                                                                 cache 97%   $0.0031
+   esc close                                                             cache 97%   cost $0.0031
 --- fills
 
 
@@ -29,8 +29,8 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

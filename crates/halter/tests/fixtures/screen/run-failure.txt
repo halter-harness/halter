@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃
    ┃  build the release and run the whole suite                                                   ⧉
@@ -17,7 +17,7 @@
    │                found enum `Option<u8>`
    │
    │  error: could not compile `dates` (lib) due to 1 previous error
-   │  ✗ failed · exit 101 · 41 s
+   │  ✗ failed with exit code 101 after 41 s
    │
    !  The model call failed: the provider is rate limiting. Trying again in 4 s, try 2 of 5.
    │
@@ -35,7 +35,7 @@
    ┃    Add a message. Halter reads it after this step.
    ┃
 
-   esc esc stop · return adds a message · ? keys        context ━━━━━━━━ 2%   cache 96%   $0.0082
+   esc esc stop   return add a message             context ━━━━━━━━ 2%   cache 96%   cost $0.0082
 --- fills
 
 

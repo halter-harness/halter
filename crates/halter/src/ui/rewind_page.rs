@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
+use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_receipt::{self, Tense};
@@ -302,23 +303,23 @@ impl RewindPage {
     }
 
     /// The keys the page takes now, each with what it does.
-    pub(crate) fn keys(&self, names: &KeyNames) -> Vec<(&'static str, String)> {
+    pub(crate) fn keys(&self, names: &KeyNames) -> Vec<KeyHint> {
         let Some(preview) = &self.preview else {
             return vec![
-                ("↑ ↓", "choose".to_owned()),
-                (names.send, "see what the rewind would change".to_owned()),
+                KeyHint::new("↑ ↓", "choose"),
+                KeyHint::new(names.send, "see what the rewind would change"),
             ];
         };
         let mut keys = Vec::new();
         match preview.on_return() {
             Some(RewindKind::FilesAndConversation) => {
                 let both = "rewind the files and the conversation";
-                keys.push((names.send, both.to_owned()));
-                keys.push(("c", "rewind only the conversation".to_owned()));
-                keys.push(("f", "rewind only the files".to_owned()));
+                keys.push(KeyHint::new(names.send, both));
+                keys.push(KeyHint::new("c", "rewind only the conversation"));
+                keys.push(KeyHint::new("f", "rewind only the files"));
             }
             Some(RewindKind::Conversation) => {
-                keys.push((names.send, "rewind only the conversation".to_owned()));
+                keys.push(KeyHint::new(names.send, "rewind only the conversation"));
             }
             Some(RewindKind::Files) | None => {}
         }
@@ -331,11 +332,11 @@ impl RewindPage {
                     format!("the changes can't be shown: {why}")
                 }
             };
-            keys.push(("d", words));
+            keys.push(KeyHint::new("d", words));
         }
         if preview.offers_the_cut_off() {
             let files = "the files that changed while a command was cut off";
-            keys.push((
+            keys.push(KeyHint::new(
                 "i",
                 if preview.to.include_interrupted {
                     format!("leave alone {files}")
@@ -474,8 +475,8 @@ mod tests {
     /// What the page says `key` does.
     fn on(page: &RewindPage, key: &str) -> Option<String> {
         let keys = page.keys(&MAC);
-        let mut words = keys.into_iter().filter(|(name, _)| *name == key);
-        words.next().map(|(_, words)| words)
+        let hint = keys.into_iter().find(|hint| hint.key == key);
+        hint.map(|hint| hint.does)
     }
 
     fn on_d(page: &RewindPage) -> String {
@@ -532,7 +533,7 @@ mod tests {
         assert_eq!(page.take_key(D), Asked::Nothing);
         page.would(to, Box::default());
         assert_eq!(page.take_key(D), Asked::Nothing);
-        assert!(page.keys(&MAC).iter().all(|(key, _)| *key != "d"));
+        assert!(page.keys(&MAC).iter().all(|hint| hint.key != "d"));
     }
 
     #[test]
@@ -624,7 +625,7 @@ mod tests {
         );
         assert_eq!(
             page.keys(&MAC),
-            [("return", "rewind only the conversation".to_owned())]
+            [KeyHint::new("return", "rewind only the conversation")]
         );
         assert_eq!(page.take_key(KeyCode::Char('f')), Asked::Nothing);
         assert_eq!(

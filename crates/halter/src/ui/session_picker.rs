@@ -21,13 +21,14 @@ use ratatui::text::{Line, Span};
 use crate::ui::driver::{FRAME, wait_for_the_terminal};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{MARGIN, display_width, plain};
+use crate::ui::key_hints::{KeyHint, first_that_fit};
 use crate::ui::key_names::KeyNames;
 use crate::ui::step_lines::cut;
 use crate::ui::terminal::Screen;
 use crate::ui::theme::{Theme, marks};
 
-/// The rows above the list: an empty row, the header and an empty row.
-const ABOVE: u16 = 3;
+/// The rows above the list: an empty row, the title, an empty row and the columns' headings.
+const ABOVE: u16 = 4;
 
 /// The rows below the list: an empty row, the note, an empty row and the keys.
 const BELOW: u16 = 4;
@@ -161,7 +162,8 @@ impl Picker {
                 buffer.set_line(0, row, line, area.width);
             }
         };
-        put(1, &self.header(width, look));
+        put(1, &self.title(width, look));
+        put(ABOVE - 1, &columns.headings(theme));
         let shown = self.list.sessions.iter().enumerate().skip(first);
         for (row, (index, session)) in (ABOVE..ABOVE + rows).zip(shown) {
             put(
@@ -170,7 +172,7 @@ impl Picker {
             );
         }
         put(area.height.saturating_sub(3), &self.note(theme));
-        put(area.height.saturating_sub(1), &keys_line(look));
+        put(area.height.saturating_sub(1), &keys_line(look, width));
         // The chosen row is one of the `rows` shown, so its place among them fits their type.
         let chosen = u16::try_from(self.chosen - first).unwrap_or(0);
         let margin = u16::try_from(MARGIN).unwrap_or(0);
@@ -184,20 +186,15 @@ impl Picker {
         look.glyphs.cells(buffer);
     }
 
-    /// What the list is of, and how to leave it.
-    fn header(&self, width: usize, look: &Look) -> Line<'static> {
-        let leave = format!("{} quit", look.keys.escape);
-        let title = "sessions in ";
-        let room = width.saturating_sub(2 * MARGIN + display_width(title) + leave.len() + GAP);
+    /// What the list is of.
+    fn title(&self, width: usize, look: &Look) -> Line<'static> {
+        let title = "Sessions in ";
+        let room = width.saturating_sub(2 * MARGIN + display_width(title));
         let folder = cut(&plain(&self.folder), room);
-        let used = MARGIN + display_width(title) + display_width(&folder);
-        let gap = width.saturating_sub(used + leave.len() + MARGIN);
         Line::from(vec![
             Span::raw(" ".repeat(MARGIN)),
             Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
             Span::styled(folder, Style::new().fg(look.theme.quiet)),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(leave, Style::new().fg(look.theme.faint)),
         ])
     }
 
@@ -226,15 +223,23 @@ impl Picker {
 }
 
 /// The keys, at the foot of the list.
-fn keys_line(look: &Look) -> Line<'static> {
-    Line::from(vec![
-        Span::raw(" ".repeat(MARGIN)),
-        Span::styled(
-            format!("{} open · ↑ ↓ move", look.keys.send),
-            Style::new().fg(look.theme.faint),
-        ),
-    ])
+fn keys_line(look: &Look, width: usize) -> Line<'static> {
+    let hints = [
+        KeyHint::new(look.keys.send, "open"),
+        KeyHint::new("↑ ↓", "choose"),
+        KeyHint::new(look.keys.escape, "quit"),
+    ];
+    let mut spans = vec![Span::raw(" ".repeat(MARGIN))];
+    spans.extend(first_that_fit(
+        &hints,
+        width.saturating_sub(2 * MARGIN),
+        &look.theme,
+    ));
+    Line::from(spans)
 }
+
+/// The headings of the list's columns, in their order.
+const HEADINGS: [&str; 5] = ["Last used", "Latest prompt", "Prompts", "Cost", "State"];
 
 /// How wide each column of the list is. A column of width 0 is left out.
 struct Columns {
@@ -255,19 +260,30 @@ impl Columns {
         look: &Look,
         now: Timestamp,
     ) -> Columns {
-        let widest = |words: &dyn Fn(&SessionSummary) -> String| {
-            sessions
+        // A column that has nothing to say of any session is left out with its heading.
+        let widest = |heading: &str, words: &dyn Fn(&SessionSummary) -> String| {
+            let widest = sessions
                 .iter()
                 .map(|session| display_width(&words(session)))
                 .max()
-                .unwrap_or(0)
+                .unwrap_or(0);
+            if widest == 0 {
+                0
+            } else {
+                widest.max(display_width(heading))
+            }
         };
+        let [time, _, prompts, cost, standing] = HEADINGS;
         let mut columns = Columns {
-            time: widest(&|session| time_words(session.last_used, now, &look.time_zone)),
+            time: widest(time, &|session| {
+                time_words(session.last_used, now, &look.time_zone)
+            }),
             prompt: 0,
-            prompts: widest(&|session| prompts_words(session.prompts)),
-            cost: widest(&|session| cost_words(session.cost_usd)),
-            standing: widest(&|session| standing_words(session.standing).to_owned()),
+            prompts: widest(prompts, &|session| session.prompts.to_string()),
+            cost: widest(cost, &|session| cost_words(session.cost_usd)),
+            standing: widest(standing, &|session| {
+                standing_words(session.standing).to_owned()
+            }),
         };
         columns.prompt = columns.room(width);
         if columns.prompt < PROMPT_WIDTH {
@@ -291,6 +307,26 @@ impl Columns {
             .map(|column| column + GAP)
             .sum();
         width.saturating_sub(start + right + MARGIN + 1)
+    }
+
+    /// The row of headings, each over its column.
+    fn headings(&self, theme: &Theme) -> Line<'static> {
+        let [time, prompt, prompts, cost, standing] = HEADINGS;
+        let mut words = " ".repeat(MARGIN + 2);
+        words.push_str(&left(time, self.time));
+        words.push_str(&" ".repeat(GAP));
+        words.push_str(&left(&cut(prompt, self.prompt), self.prompt));
+        for (heading, width) in [
+            (right(prompts, self.prompts), self.prompts),
+            (right(cost, self.cost), self.cost),
+            (left(standing, self.standing), self.standing),
+        ] {
+            if width > 0 {
+                words.push_str(&" ".repeat(GAP));
+                words.push_str(&heading);
+            }
+        }
+        Line::styled(words, Style::new().fg(theme.faint))
     }
 
     /// One session's row.
@@ -329,17 +365,25 @@ impl Columns {
             Span::styled(left(&cut(first_line, self.prompt), self.prompt), prompt),
         ];
         for (words, width, style) in [
-            (prompts_words(session.prompts), self.prompts, quiet),
-            (cost_words(session.cost_usd), self.cost, quiet),
             (
-                standing_words(session.standing).to_owned(),
+                right(&session.prompts.to_string(), self.prompts),
+                self.prompts,
+                quiet,
+            ),
+            (
+                right(&cost_words(session.cost_usd), self.cost),
+                self.cost,
+                quiet,
+            ),
+            (
+                left(standing_words(session.standing), self.standing),
                 self.standing,
                 Style::new().fg(standing),
             ),
         ] {
             if width > 0 {
                 spans.push(Span::raw(" ".repeat(GAP)));
-                spans.push(Span::styled(left(&words, width), style));
+                spans.push(Span::styled(words, style));
             }
         }
         Line::from(spans)
@@ -350,6 +394,12 @@ impl Columns {
 fn left(words: &str, width: usize) -> String {
     let gap = width.saturating_sub(display_width(words));
     format!("{words}{}", " ".repeat(gap))
+}
+
+/// `words` at the right of `width` columns.
+fn right(words: &str, width: usize) -> String {
+    let gap = width.saturating_sub(display_width(words));
+    format!("{}{words}", " ".repeat(gap))
 }
 
 /// When a session was last used, as seen from `now` in the user's time zone: `today 14:02`,
@@ -363,14 +413,6 @@ fn time_words(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
         then.strftime("%-d %b %H:%M").to_string()
     } else {
         then.strftime("%-d %b %Y").to_string()
-    }
-}
-
-/// How many prompts a session had.
-fn prompts_words(prompts: usize) -> String {
-    match prompts {
-        1 => "1 prompt".to_owned(),
-        more => format!("{more} prompts"),
     }
 }
 
@@ -624,7 +666,7 @@ mod tests {
         let look = look(Glyphs::Unicode, TimeZone::UTC);
         let mut picker = picker(0);
         // Room for two sessions.
-        let shown = |picker: &Picker| text(&drawn(picker, 100, 9, &look));
+        let shown = |picker: &Picker| text(&drawn(picker, 100, 10, &look));
         assert!(shown(&picker).contains("add retries"));
         assert!(!shown(&picker).contains("make the failing test"));
 
@@ -638,8 +680,8 @@ mod tests {
         assert!(!screen.contains("why does"), "{screen}");
         // The fill is on the chosen row, the second of the two shown.
         let filled: Vec<u16> = {
-            let buffer = drawn(&picker, 100, 9, &look);
-            (0..9)
+            let buffer = drawn(&picker, 100, 10, &look);
+            (0..10)
                 .filter(|row| buffer[(50, *row)].bg == DARK.chosen_fill)
                 .collect()
         };
@@ -647,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_folder_is_cut_to_leave_room_for_the_key_that_quits() {
+    fn a_long_folder_is_cut_at_the_right_margin() {
         let look = look(Glyphs::Unicode, TimeZone::UTC);
         let mut picker = picker(0);
         picker.folder = "~/work/clients/the-example-company/shop".to_owned();
@@ -656,7 +698,7 @@ mod tests {
 
         assert_eq!(
             screen.lines().nth(1),
-            Some("   sessions in ~/work/cli…   esc quit")
+            Some("   Sessions in ~/work/clients/the-ex…")
         );
     }
 

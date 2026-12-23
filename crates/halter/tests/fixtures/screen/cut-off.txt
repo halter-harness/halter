@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃
    ┃  build the site                                                                              ⧉
@@ -27,15 +27,15 @@
 
 
 
-
-
-
    ┃
-   ┃  prompt 1 was cut off 44 minutes ago while it was editing src/dates.py
-   ┃  return carry on     s stop it here     r rewind
+   ┃  Prompt 1 was cut off 44 minutes ago, while it was editing src/dates.py.
+   ┃
+   ┃  return   carry on from here
+   ┃  s        end this prompt and keep its changes
+   ┃  r        rewind to an earlier prompt
    ┃
 
-   fn↑ fn↓ scroll · ? keys                              context ━━━━━━━━ 2%   cache 96%   $0.0041
+   fn↑ fn↓ scroll   ? all keys                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 
@@ -66,9 +66,9 @@
 
 
 
-
-
-
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww

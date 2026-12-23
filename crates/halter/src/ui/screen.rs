@@ -18,16 +18,16 @@ use ratatui_textarea::WrapMode;
 use crate::meter_line::grouped;
 use crate::text_log::shown;
 use crate::ui::checkpoint_words::Checkpoints;
-use crate::ui::gate_question::{Asking, GateQuestion, READ_KEY};
+use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
 };
+use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_by_side};
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::selection::{ScreenText, Spot};
-use crate::ui::short_id::short_id;
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
 use crate::ui::status_page::{self, status_page_lines};
@@ -39,22 +39,18 @@ use crate::ui::theme::{Theme, marks};
 const SMALLEST: (u16, u16) = (40, 12);
 
 /// How many rows a window has when each key of a page gets a row of its own.
-const ROOM_FOR_KEY_ROWS: usize = 30;
+const ROOM_FOR_KEY_ROWS: u16 = 30;
 
 /// How many rows the keys of a page take in a lower window.
 const MOST_KEY_ROWS: usize = 3;
 
-/// The columns between a key and what it does.
-const KEY_GAP: usize = 3;
-
 /// The rows above the conversation: an empty row, the header and an empty row.
 const HEADER_ROWS: u16 = 3;
 
-/// The start table's columns: where its rules start, where its two dividers sit, and the
-/// furthest its rules reach.
+/// The start table's columns: where its rules start, where its divider sits, and the furthest
+/// its rules reach.
 const TABLE_LEFT: usize = 6;
-const FIRST_DIVIDER: usize = 19;
-const SECOND_DIVIDER: usize = 45;
+const DIVIDER: usize = 20;
 const TABLE_RIGHT: usize = 78;
 
 /// The cells of the context bar in the status line.
@@ -251,39 +247,39 @@ fn note_drawn(state: &mut State, bar_seen_since: Option<Timestamp>, now: Timesta
     }
 }
 
-/// The lines above the first row of a page that is a list: its heading and an empty one.
-const PAGE_HEADING: usize = 2;
+/// The lines above the first row of a page that is a list: its title, an empty one and the
+/// headings of its columns.
+const PAGE_HEADING: usize = 3;
 
 /// A page in place of the conversation and the writing area, scrolled where it is too long
-/// for the window. The key list has how it reads on the other kind of keyboard at its foot, and
-/// the rewind page the keys it takes.
+/// for the window. The rewind page has the keys it takes at its foot.
 fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp, look: &Look) {
     let area = frame.area();
     let width = usize::from(area.width);
     let buffer = frame.buffer_mut();
     let mut copy_lines = 0..0;
     let mut in_sight = None;
-    let foot_line = |text: &str| {
-        Line::from(vec![
-            Span::raw(" ".repeat(TEXT_START)),
-            Span::styled(
-                cut(text, width.saturating_sub(TEXT_START + MARGIN)),
-                Style::new().fg(look.theme.faint),
-            ),
-        ])
-    };
     let (lines, foot) = match &mut state.page {
         None => return,
-        Some(Page::Keys) => (
-            key_list_lines(width, &look.keys, &look.theme),
-            vec![foot_line(look.keys.elsewhere)],
-        ),
+        Some(Page::Keys) => (key_list_lines(width, &look.keys, &look.theme), Vec::new()),
         Some(Page::Rewind(page)) => {
             page.drawn_at(now);
             let (lines, chosen) = page.lines(now, width, &look.theme);
             in_sight = chosen;
-            let keys = key_rows(&page.keys(&look.keys), width, usize::from(area.height));
-            (lines, keys.iter().map(|keys| foot_line(keys)).collect())
+            let keys = page.keys(&look.keys);
+            let rows = if area.height >= ROOM_FOR_KEY_ROWS {
+                one_to_a_row(&keys, &look.theme)
+            } else {
+                let room = width.saturating_sub(TEXT_START + MARGIN);
+                let mut rows = side_by_side(&keys, room, &look.theme);
+                rows.truncate(MOST_KEY_ROWS);
+                rows
+            };
+            let foot = rows.into_iter().map(|mut row| {
+                row.insert(0, Span::raw(" ".repeat(TEXT_START)));
+                Line::from(row)
+            });
+            (lines, foot.collect())
         }
         Some(Page::Status) => {
             let session = status_page::Session {
@@ -429,6 +425,7 @@ fn shown_row(area: Rect, top: usize, line: usize) -> Option<u16> {
 /// The header: Halter's mark and name, the folder and branch, and the model at the right.
 fn header(facts: &Facts, width: usize, theme: &Theme) -> Line<'static> {
     let quiet = Style::new().fg(theme.quiet);
+    let faint = Style::new().fg(theme.faint);
     let mut spans = vec![
         Span::raw(" ".repeat(MARGIN)),
         Span::styled(marks::HALTER, Style::new().fg(theme.amber)),
@@ -438,132 +435,123 @@ fn header(facts: &Facts, width: usize, theme: &Theme) -> Line<'static> {
         Span::styled(shown(&facts.folder), quiet),
     ];
     if let Some(branch) = &facts.branch {
-        spans.push(Span::styled(" · ", Style::new().fg(theme.faint)));
+        spans.push(Span::styled("  on branch ", faint));
         spans.push(Span::styled(shown(branch), quiet));
     }
     let model = shown(&facts.model);
+    let label = "model ";
+    let model_width = display_width(label) + display_width(&model);
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used + MARGIN);
     // The model goes when the window is too narrow for it and a gap of two.
-    if display_width(&model) + 2 <= room {
-        spans.push(Span::raw(" ".repeat(room - display_width(&model))));
+    if model_width + 2 <= room {
+        spans.push(Span::raw(" ".repeat(room - model_width)));
+        spans.push(Span::styled(label, faint));
         spans.push(Span::styled(model, quiet));
     }
     Line::from(spans)
 }
 
-/// What became of the project's AGENTS.md, in a few words for the start table.
-fn instructions_note(instructions: Option<&ProjectInstructions>) -> String {
-    match instructions {
-        None => String::new(),
-        Some(ProjectInstructions::Read { bytes_cut: 0, .. }) => format!("{INSTRUCTIONS_FILE} read"),
-        Some(ProjectInstructions::Read { .. }) => format!("{INSTRUCTIONS_FILE} read, end cut"),
-        Some(ProjectInstructions::NotUsed { reason }) => {
-            format!("{INSTRUCTIONS_FILE} not used: {}", shown(reason))
-        }
+/// Where the project stands and what the first message brings the model of it, in full
+/// sentences: the branch, its AGENTS.md and the user's notes about it.
+fn project_words(
+    branch: Option<&str>,
+    instructions: Option<&ProjectInstructions>,
+    notes_sent: usize,
+) -> String {
+    let mut sentences = Vec::new();
+    if let Some(branch) = branch {
+        sentences.push(format!("On branch {}.", shown(branch)));
     }
-}
-
-/// What the first message holds beside the prompt, for the project's row: AGENTS.md and the notes.
-fn project_note(instructions: Option<&ProjectInstructions>, notes_sent: usize) -> String {
-    let instructions = instructions_note(instructions);
-    let notes = match notes_sent {
-        0 => return instructions,
-        1 => "1 note".to_owned(),
-        count => format!("{count} notes"),
+    let (sent, trouble) = match instructions {
+        None => (None, None),
+        Some(ProjectInstructions::Read { bytes_cut: 0, .. }) => (Some(INSTRUCTIONS_FILE), None),
+        Some(ProjectInstructions::Read { .. }) => (
+            Some(INSTRUCTIONS_FILE),
+            Some(format!(
+                "{INSTRUCTIONS_FILE} is too long, so its end is left out."
+            )),
+        ),
+        Some(ProjectInstructions::NotUsed { reason }) => (
+            None,
+            Some(format!(
+                "Halter can't use {INSTRUCTIONS_FILE}, because {}.",
+                shown(reason)
+            )),
+        ),
     };
-    if instructions.is_empty() {
-        notes
-    } else {
-        format!("{instructions} · {notes}")
+    let notes = match notes_sent {
+        0 => None,
+        1 => Some("your note about it".to_owned()),
+        count => Some(format!("your {count} notes about it")),
+    };
+    let sent: Vec<String> = sent.map(str::to_owned).into_iter().chain(notes).collect();
+    if !sent.is_empty() {
+        sentences.push(format!(
+            "Halter sends {} with your first message.",
+            sent.join(" and ")
+        ));
     }
+    sentences.extend(trouble);
+    sentences.join(" ")
 }
 
-/// The start screen: Halter's name and version, the ruled table of model, project, checkpoints
-/// and session, and one line on what to do. The project's row says what became of its AGENTS.md
-/// and how many notes were sent, once the session has started.
+/// The start screen: Halter's name and version, and the ruled table of project, model and
+/// checkpoints, each with what it means for the user under it.
 fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
-    let indent = || Span::raw(" ".repeat(TABLE_LEFT));
-    let mut project = shown(&facts.folder);
-    if let Some(branch) = &facts.branch {
-        project = format!("{project} · {}", shown(branch));
-    }
-    let session = short_id(&facts.session_id);
     let table = Table::fitting(width);
-    let (checkpoints, checkpoints_note) = checkpoints(state, facts).row(table.note_room());
+    let (checkpoints, checkpoints_words) = checkpoints(state, facts).row();
     let mut lines = vec![
         Line::default(),
         Line::from(vec![
-            indent(),
+            Span::raw(" ".repeat(TABLE_LEFT)),
             Span::styled("Halter", Style::new().add_modifier(Modifier::BOLD)),
             Span::styled(format!(" {}", facts.version), Style::new().fg(theme.faint)),
         ]),
         Line::default(),
         table.rule('┬', theme),
-        table.row(
-            "model",
-            &shown(&facts.model),
-            &format!("from {}", shown(&facts.profile)),
-            theme,
-        ),
-        table.rule('┼', theme),
-        table.row(
-            "project",
-            &project,
-            &project_note(state.instructions.as_ref(), state.notes_sent),
-            theme,
-        ),
-        table.rule('┼', theme),
-        table.row("checkpoints", &checkpoints, &checkpoints_note, theme),
-        table.rule('┼', theme),
-        table.row("session", &session, "new", theme),
-        table.rule('┴', theme),
-        Line::default(),
-        Line::default(),
     ];
-    lines.push(Line::from(vec![
-        indent(),
-        Span::raw(format!(
-            "Say what you want done and press {}.",
-            look.keys.send
-        )),
-    ]));
+    lines.extend(table.row(
+        "Project",
+        &shown(&facts.folder),
+        &project_words(
+            facts.branch.as_deref(),
+            state.instructions.as_ref(),
+            state.notes_sent,
+        ),
+        theme,
+    ));
+    lines.push(table.rule('┼', theme));
+    lines.extend(table.row(
+        "Model",
+        &shown(&facts.model),
+        &format!("Set in {}.", shown(&facts.profile)),
+        theme,
+    ));
+    lines.push(table.rule('┼', theme));
+    lines.extend(table.row("Checkpoints", checkpoints, &checkpoints_words, theme));
+    lines.push(table.rule('┴', theme));
     lines
 }
 
-/// The start table's shape for a window: open at the sides, with a column of notes when the
-/// window has room for it.
+/// The start table's shape for a window: open at the sides, with a column of labels and one of
+/// what they name.
 struct Table {
     right: usize,
-    notes: bool,
 }
 
 impl Table {
     fn fitting(width: usize) -> Table {
-        let right = TABLE_RIGHT.min(width.saturating_sub(MARGIN + 1));
         Table {
-            right,
-            notes: right > SECOND_DIVIDER + 2,
+            right: TABLE_RIGHT.min(width.saturating_sub(MARGIN + 1)),
         }
     }
 
-    /// The columns a note has.
-    fn note_room(&self) -> usize {
-        // One more stays free at its end.
-        self.right.saturating_sub(SECOND_DIVIDER + 2)
-    }
-
-    /// A rule across the table, with `junction` where it meets each divider.
+    /// A rule across the table, with `junction` where it meets the divider.
     fn rule(&self, junction: char, theme: &Theme) -> Line<'static> {
         let rule: String = (TABLE_LEFT..=self.right)
-            .map(|column| {
-                if column == FIRST_DIVIDER || (self.notes && column == SECOND_DIVIDER) {
-                    junction
-                } else {
-                    '─'
-                }
-            })
+            .map(|column| if column == DIVIDER { junction } else { '─' })
             .collect();
         Line::from(vec![
             Span::raw(" ".repeat(TABLE_LEFT)),
@@ -571,63 +559,61 @@ impl Table {
         ])
     }
 
-    /// One row: a label, a value and a note, each one cell in from its divider.
-    fn row(&self, label: &str, value: &str, note: &str, theme: &Theme) -> Line<'static> {
-        let rail = Style::new().fg(theme.rail);
-        let faint = Style::new().fg(theme.faint);
-        let value_end = if self.notes {
-            SECOND_DIVIDER
-        } else {
-            self.right + 1
-        };
-        let mut spans = vec![
-            Span::raw(" ".repeat(TABLE_LEFT + 1)),
-            Span::styled(cell(label, FIRST_DIVIDER - TABLE_LEFT - 1), faint),
-            Span::styled(marks::RAIL, rail),
-            Span::raw(" "),
-            Span::raw(cell(value, value_end - FIRST_DIVIDER - 2)),
-        ];
-        if self.notes {
-            spans.push(Span::styled(marks::RAIL, rail));
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(
-                cell(note, self.right - SECOND_DIVIDER - 1),
-                faint,
-            ));
-        }
-        Line::from(spans)
+    /// The rows of one label: beside it its value, and under that what the value means, both
+    /// wrapped to the table.
+    fn row(&self, label: &str, value: &str, words: &str, theme: &Theme) -> Vec<Line<'static>> {
+        let room = self.right.saturating_sub(DIVIDER + 1).max(1);
+        let value = wrap(value, room)
+            .into_iter()
+            .map(|text| Span::styled(text, Style::new().fg(theme.text)));
+        let words = wrap(words, room)
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .map(|text| Span::styled(text, Style::new().fg(theme.quiet)));
+        let label_width = DIVIDER - TABLE_LEFT - 1;
+        value
+            .chain(words)
+            .enumerate()
+            .map(|(row, text)| {
+                let label = if row == 0 { label } else { "" };
+                Line::from(vec![
+                    Span::raw(" ".repeat(TABLE_LEFT + 1)),
+                    Span::styled(
+                        format!("{label:<label_width$}"),
+                        Style::new().fg(theme.faint),
+                    ),
+                    Span::styled(marks::RAIL, Style::new().fg(theme.rail)),
+                    Span::raw(" "),
+                    text,
+                ])
+            })
+            .collect()
     }
 }
 
-/// Text cut or padded to exactly `width` columns, keeping a column free at its end.
-fn cell(text: &str, width: usize) -> String {
-    let room = width.saturating_sub(1);
-    let mut out = String::new();
-    for character in text.chars() {
-        if display_width(&out) + display_width(&character.to_string()) > room {
-            break;
-        }
-        out.push(character);
-    }
-    let pad = width.saturating_sub(display_width(&out));
-    out + &" ".repeat(pad)
-}
+/// The rows of the bar about a prompt that was cut off, where it is spaced roomily: what was cut
+/// off, an empty row and each of the three keys.
+const CUT_OFF_ROWS: u16 = 5;
 
-/// The rows of the bar about a prompt that was cut off: what was cut off and the keys.
-const CUT_OFF_ROWS: u16 = 2;
+/// The rows of the same bar in a low window: what was cut off and the keys side by side.
+const CUT_OFF_COMPACT_ROWS: u16 = 2;
 
 /// How many rows the writing area takes: what is written plus an empty row above and below,
 /// up to a third of the window.
 fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
     let text_width = writing_text_width(usize::from(area.width)).max(1);
     if let Some(question) = &state.question {
-        let rows = question_lines(question, text_width, question_room(area, spacing))
+        let theme = &state.colours();
+        let rows = question_lines(question, text_width, question_room(area, spacing), theme)
             .lines
             .len();
         return u16::try_from(rows).unwrap_or(u16::MAX) + 2 * spacing.padding();
     }
     if state.cut_off.is_some() {
-        return CUT_OFF_ROWS + 2 * spacing.padding();
+        return match spacing {
+            Spacing::Roomy => CUT_OFF_ROWS + 2 * spacing.padding(),
+            Spacing::Compact => CUT_OFF_COMPACT_ROWS,
+        };
     }
     let wrapped: usize = state
         .writing
@@ -653,20 +639,25 @@ fn question_room(area: Rect, spacing: Spacing) -> usize {
 /// The gate's question as drawn in `width` columns and `room` rows.
 struct QuestionView {
     /// What stopped, the command's window, why, what it reaches, its script files and the keys.
-    lines: Vec<String>,
+    lines: Vec<Vec<Span<'static>>>,
     /// The command's first row in the window, kept within the command.
     top: usize,
     /// Whether these lines show the command's last row and everything after it, so the whole
     /// command has now been in sight.
     shows_the_end: bool,
+    /// Whether some of the command's rows are out of sight.
+    scrolls: bool,
 }
 
-/// The gate's question in `width` columns and `room` rows: what stopped, the command from its
-/// `command_top` row, why, what it reaches, its script files and the keys that answer. A
-/// command too long for its rows shows a window of them, which Up and Down move, and says which
-/// rows it shows; `y` answers only once its last row has been in sight. A window too small for
-/// the rest cuts it and keeps the keys, and then only `n` answers.
-fn question_lines(question: &GateQuestion, width: usize, room: usize) -> QuestionView {
+/// The gate's question in `width` columns and `room` rows: what stopped, the command, why, what
+/// it reaches, its script files and the keys that answer. Where all of it fits with an empty
+/// row between its parts and each key in a row of its own, it is drawn so, and else tightly.
+fn question_lines(
+    question: &GateQuestion,
+    width: usize,
+    room: usize,
+    theme: &Theme,
+) -> QuestionView {
     let command: Vec<String> = question
         .command
         .split('\n')
@@ -680,20 +671,57 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     {
         after.extend(wrap(text, width));
     }
-    let read = if question.files.is_empty() {
-        String::new()
-    } else {
-        format!(" · {READ_KEY}")
+    let mut keys = vec![question.allow_key()];
+    keys.extend(question.other_keys());
+    // An empty row goes before the command, before why it was stopped and before the keys.
+    if 1 + command.len() + after.len() + keys.len() + 3 > room
+        || keys
+            .iter()
+            .any(|hint| display_width(&hint.key) + KEY_GAP + display_width(&hint.does) > width)
+    {
+        return tight_question_lines(question, command, after, width, room, theme);
+    }
+    let heading = question_heading(question.first_line().to_owned(), question, theme);
+    let mut lines = vec![heading, Vec::new()];
+    lines.extend(command.into_iter().map(|row| body_row(row, theme)));
+    lines.push(Vec::new());
+    lines.extend(after.into_iter().map(|row| body_row(row, theme)));
+    lines.push(Vec::new());
+    lines.extend(one_to_a_row(&keys, theme));
+    QuestionView {
+        lines,
+        top: 0,
+        shows_the_end: true,
+        scrolls: false,
+    }
+}
+
+/// The gate's question without empty rows, with the rows of its `command` from its
+/// `command_top` on and what stands `after` it. A command too long for its rows shows a window
+/// of them, which Up and Down move, and says which rows it shows; `y` answers only once its last
+/// row has been in sight. A window too small for the rest cuts it and keeps the keys, and then
+/// only `n` answers.
+fn tight_question_lines(
+    question: &GateQuestion,
+    command: Vec<String>,
+    after: Vec<String>,
+    width: usize,
+    room: usize,
+    theme: &Theme,
+) -> QuestionView {
+    let with_the_others = |first: KeyHint| {
+        let mut keys = vec![first];
+        keys.extend(question.other_keys());
+        side_by_side(&keys, width, theme)
     };
-    let refuse = question.refuse_key();
-    let answer_keys = format!("{}{read}", question.answer_keys());
-    let bigger_keys = format!("make the window bigger to answer y · {refuse}{read}");
-    let scroll_keys = format!("↓ to the last row to answer y · {refuse}{read}");
-    // The rows the keys take are set aside first, whichever keys end up shown, so wrapped keys
-    // never push the last line about the command out of sight.
+    let answer_keys = with_the_others(question.allow_key());
+    let bigger_keys = with_the_others(KeyHint::new("y", "needs a bigger window"));
+    let scroll_keys = with_the_others(KeyHint::new("↓", "to the last row, then y answers"));
+    // The rows the keys take are set aside first, whichever keys end up shown, so keys in two
+    // rows never push the last line about the command out of sight.
     let key_rows = [&answer_keys, &bigger_keys, &scroll_keys]
         .iter()
-        .map(|keys| wrap(keys, width).len())
+        .map(|keys| keys.len())
         .max()
         .unwrap_or(1);
     let command_rows = room
@@ -704,9 +732,10 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
         .min(command.len().saturating_sub(command_rows));
     let cut = 1 + key_rows + command_rows + after.len() > room;
     let shows_the_end = !cut && top + command_rows >= command.len();
-    let first = if command_rows < command.len() {
+    let scrolls = command_rows < command.len();
+    let first = if scrolls {
         format!(
-            "{} (rows {}-{} of {}):",
+            "{} (rows {} to {} of {}):",
             question.first_line().trim_end_matches(':'),
             top + 1,
             top + command_rows,
@@ -722,18 +751,37 @@ fn question_lines(question: &GateQuestion, width: usize, room: usize) -> Questio
     } else {
         scroll_keys
     };
-    let mut lines = vec![first];
-    lines.extend(command.into_iter().skip(top).take(command_rows));
-    lines.extend(after);
-    // The keys wrap rather than lose their end, which says how to refuse.
-    let keys = wrap(&keys, width);
+    let mut lines = vec![question_heading(first, question, theme)];
+    lines.extend(
+        command
+            .into_iter()
+            .skip(top)
+            .take(command_rows)
+            .chain(after)
+            .map(|row| body_row(row, theme)),
+    );
+    // What is cut is never the keys, which say how to refuse.
     lines.truncate(room.saturating_sub(keys.len()));
     lines.extend(keys);
     QuestionView {
         lines,
         top,
         shows_the_end,
+        scrolls,
     }
+}
+
+/// A question's first line, in the colour of what it asks about.
+fn question_heading(text: String, question: &GateQuestion, theme: &Theme) -> Vec<Span<'static>> {
+    let style = Style::new()
+        .fg(question_colour(question, theme))
+        .add_modifier(Modifier::BOLD);
+    vec![Span::styled(text, style)]
+}
+
+/// A line of a question between its first one and its keys.
+fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
+    vec![Span::styled(text, Style::new().fg(theme.text))]
 }
 
 /// The colour of a question's bar and first line: red for a command the gate stopped, green
@@ -801,31 +849,29 @@ fn draw_writing(
             lines,
             top,
             shows_the_end,
-        } = question_lines(question, width, room);
+            scrolls,
+        } = question_lines(question, width, room, theme);
         // Kept within the command as it draws, as a page's top is.
         question.command_top = top;
         question.seen_all |= shows_the_end;
-        let buffer = frame.buffer_mut();
-        for (row, line) in (text.y..text.y + text.height).zip(&lines) {
-            let style = if row == text.y {
-                fill.fg(question_colour(question, theme))
-                    .add_modifier(Modifier::BOLD)
-            } else if row + 1 == text.y + u16::try_from(lines.len()).unwrap_or(0) {
-                fill.fg(theme.faint)
-            } else {
-                fill.fg(theme.text)
-            };
-            buffer.set_line(text.x, row, &Line::styled(line.clone(), style), text.width);
-        }
+        question.scrolls = scrolls;
+        put_in_writing_area(frame.buffer_mut(), text, lines);
         return;
     }
     if let Some(cut_off) = &state.cut_off {
-        let [said, keys] = cut_off.lines(now, usize::from(text.width), &look.keys);
-        let said = Line::styled(said, fill.fg(theme.red).add_modifier(Modifier::BOLD));
-        let keys = Line::styled(keys, fill.fg(theme.faint));
-        for (row, line) in (text.y..text.bottom()).zip([said, keys]) {
-            buffer.set_line(text.x, row, &line, text.width);
+        let width = usize::from(text.width);
+        let said = Span::styled(
+            cut_off.said(now, width),
+            Style::new().fg(theme.red).add_modifier(Modifier::BOLD),
+        );
+        let mut lines = vec![vec![said]];
+        if text.height == CUT_OFF_ROWS {
+            lines.push(Vec::new());
+            lines.extend(one_to_a_row(&cut_off.keys(&look.keys), theme));
+        } else {
+            lines.extend(side_by_side(&cut_off.short_keys(&look.keys), width, theme));
         }
+        put_in_writing_area(buffer, text, lines);
         return;
     }
     let cursor = cursor_style(theme);
@@ -844,6 +890,13 @@ fn draw_writing(
     frame.render_widget(&*writing, text);
 }
 
+/// Writes rows of `lines` from the top of the writing area's `text`, on the fill that is there.
+fn put_in_writing_area(buffer: &mut Buffer, text: Rect, lines: Vec<Vec<Span<'static>>>) {
+    for (row, line) in (text.y..text.bottom()).zip(lines) {
+        buffer.set_line(text.x, row, &Line::from(line), text.width);
+    }
+}
+
 /// The writing area's cursor: a block in the text colour, or the cell's colours swapped when the
 /// theme leaves text and background to the terminal, since the same colour twice would hide it.
 fn cursor_style(theme: &Theme) -> Style {
@@ -854,12 +907,11 @@ fn cursor_style(theme: &Theme) -> Style {
     }
 }
 
-/// What an empty writing area says Enter, or a second Esc, will do.
+/// What an empty writing area is for at this moment.
 fn placeholder(state: &State) -> &'static str {
     match (state.activity, state.has_conversation()) {
-        (Activity::Idle | Activity::CutOff, false) => "Say what you want done",
-        (Activity::Idle | Activity::CutOff, true) => "Say what you want done next",
-        (Activity::Waiting(_) | Activity::Working, _) if state.stop_armed => "esc again to stop",
+        (Activity::Idle | Activity::CutOff, false) => "Type what you want done",
+        (Activity::Idle | Activity::CutOff, true) => "Type what you want done next",
         (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
         }
@@ -876,7 +928,7 @@ const WAITING_SHOWN: usize = 3;
 /// will be read.
 fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
-    let when = "waiting · Halter reads it after this step";
+    let when = "Halter reads it after this step";
     let mut lines = Vec::new();
     for (index, message) in state.waiting.iter().enumerate() {
         if index + 1 == WAITING_SHOWN && state.waiting.len() > WAITING_SHOWN {
@@ -905,145 +957,143 @@ fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>>
     lines
 }
 
-/// The keys of a page and what they do, one in a row where a window `height` rows high has
-/// room for that, and else side by side in as few rows as the `width` takes, up to
-/// `MOST_KEY_ROWS`.
-fn key_rows(keys: &[(&'static str, String)], width: usize, height: usize) -> Vec<String> {
-    if height < ROOM_FOR_KEY_ROWS {
-        let room = width.saturating_sub(TEXT_START + MARGIN);
-        let gap = " ".repeat(KEY_GAP);
-        let mut rows: Vec<String> = Vec::new();
-        for (key, words) in keys {
-            let hint = format!("{key} {words}");
-            match rows.last_mut() {
-                Some(row) if display_width(row) + KEY_GAP + display_width(&hint) <= room => {
-                    row.push_str(&gap);
-                    row.push_str(&hint);
-                }
-                _ => rows.push(hint),
-            }
-        }
-        rows.truncate(MOST_KEY_ROWS);
-        return rows;
-    }
-    let widest = keys.iter().map(|(key, _)| display_width(key)).max();
-    let widest = widest.unwrap_or(0);
-    keys.iter()
-        .map(|(key, words)| {
-            let gap = " ".repeat(widest - display_width(key) + KEY_GAP);
-            format!("{key}{gap}{words}")
-        })
-        .collect()
+/// What the left of the status line has.
+enum StatusWords {
+    /// What just happened or what the next press of a key does, in a sentence.
+    Said(String),
+    /// Keys and what each does, the one that matters most first.
+    Keys(Vec<KeyHint>),
 }
 
 /// The keys that leave a page or move in it. The menu moves its choice and scrolls by itself.
-fn page_hints(page: &Page, fits: bool, keys: &KeyNames) -> String {
+fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
-        Page::Rewind(page) if page.goes_back() => ("goes back", true),
-        Page::Rewind(_) => ("closes", false),
-        Page::Keys | Page::Status => ("closes", true),
+        Page::Rewind(page) if page.goes_back() => ("go back", true),
+        Page::Rewind(_) => ("close", false),
+        Page::Keys | Page::Status => ("close", true),
     };
-    let scroll = if scrolls && !fits {
-        format!(" · ↑ ↓ {} scroll", keys.page)
-    } else {
-        String::new()
-    };
-    format!("{} {escape}{scroll}", keys.escape)
+    let mut hints = vec![KeyHint::new(keys.escape, escape)];
+    if scrolls && !fits {
+        hints.push(KeyHint::new("↑ ↓", "scroll"));
+    }
+    hints
 }
 
-/// The status line: key hints on the left, and the meter on the right.
-fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
-    let theme = &look.theme;
-    let keys = &look.keys;
-    let hints = if state.quit_armed {
-        format!("{} again to quit", keys.stop)
-    } else if state.stop_armed {
+/// What the left of the status line has at this moment.
+fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
+    let stop = || KeyHint::new(format!("{} {}", keys.escape, keys.escape), "stop");
+    let scroll = || KeyHint::new(keys.page, "scroll");
+    let all_keys = || KeyHint::new("?", "all keys");
+    let send = |does: &str| KeyHint::new(keys.send, does);
+    let escape = |does: &str| KeyHint::new(keys.escape, does);
+    if state.quit_armed {
+        return StatusWords::Said(format!("Press {} again to quit.", keys.stop));
+    }
+    if state.stop_armed {
         let stays = if state.waiting.is_empty() {
             ""
         } else {
-            " · your message stays"
+            " Your message stays."
         };
-        format!("{} again to stop{stays}", keys.escape)
-    } else if state.rewind_armed {
-        format!("{} again to rewind", keys.escape)
-    } else if let Some(note) = &state.note {
-        plain(note)
-    } else if let Some(question) = &state.question {
-        let shown = match question.asking {
-            Asking::Command => "the command",
-            Asking::Hosts => "the hosts",
+        return StatusWords::Said(format!("Press {} again to stop.{stays}", keys.escape));
+    }
+    if state.rewind_armed {
+        return StatusWords::Said(format!("Press {} again to rewind.", keys.escape));
+    }
+    if let Some(note) = &state.note {
+        return StatusWords::Said(plain(note));
+    }
+    StatusWords::Keys(if let Some(question) = &state.question {
+        let more = match question.asking {
+            Asking::Command => "show more of the command",
+            Asking::Hosts => "show more of the hosts",
         };
-        format!(
-            "↑ ↓ show more of {shown} · {} {} stop",
-            keys.escape, keys.escape
-        )
+        let mut keys = vec![stop()];
+        if question.scrolls {
+            keys.insert(0, KeyHint::new("↑ ↓", more));
+        }
+        keys
     } else if let Some(page) = &state.page {
-        page_hints(page, state.page_fits, keys)
+        page_keys(page, state.page_fits, keys)
     } else if !state.command_list().0.is_empty() {
-        format!("↑ ↓ choose · {} run · {} close", keys.send, keys.escape)
+        vec![KeyHint::new("↑ ↓", "choose"), send("run"), escape("close")]
     } else if state.typing_command() {
-        format!("{} run · {} clear", keys.send, keys.escape)
+        vec![send("run"), escape("clear")]
     } else if state.scrolled_to.is_some() {
-        format!("scrolled up · {} back to the newest", keys.newest)
+        vec![KeyHint::new(keys.newest, "go to the newest line")]
     } else if state.view != View::Folded {
-        let what = match state.view {
-            View::Full => "folds",
-            View::Outline | View::Folded => "shows more",
+        let view = match state.view {
+            View::Full => "show less",
+            View::Outline | View::Folded => "show more",
         };
         let then = match state.activity {
-            Activity::Idle | Activity::CutOff => format!("{} scroll", keys.page),
-            Activity::Waiting(_) | Activity::Working => {
-                format!("{} {} stop", keys.escape, keys.escape)
-            }
+            Activity::Idle | Activity::CutOff => scroll(),
+            Activity::Waiting(_) | Activity::Working => stop(),
         };
-        format!(
-            "view: {} · {} {what} · {then}",
-            state.view.name(),
-            keys.view
-        )
+        vec![KeyHint::new(keys.view, view), then, all_keys()]
     } else if let Some(progress) = state.storing {
-        format!(
-            "checkpoint: {} of {} files stored",
+        return StatusWords::Said(format!(
+            "Saving your files: {} of {} so far.",
             grouped(progress.stored as u64),
             grouped(progress.files as u64)
-        )
+        ));
     } else {
         match state.activity {
-            Activity::CutOff => format!("{} scroll · ? keys", keys.page),
-            Activity::Idle => format!(
-                "{} send · {} new line · / commands · ? keys",
-                keys.send, keys.new_line
-            ),
-            Activity::Waiting(_) | Activity::Working => format!(
-                "{} {} stop · {} adds a message · ? keys",
-                keys.escape, keys.escape, keys.send
-            ),
+            Activity::CutOff => vec![scroll(), all_keys()],
+            Activity::Idle => vec![
+                send("send"),
+                all_keys(),
+                KeyHint::new("/", "commands"),
+                KeyHint::new(keys.new_line, "new line"),
+            ],
+            Activity::Waiting(_) | Activity::Working => {
+                vec![stop(), send("add a message"), all_keys()]
+            }
         }
-    };
-    // The one hint that asks for a decision stands out, as the writing area's bar does.
-    let hints = if state.stop_armed && !state.quit_armed {
-        Span::styled(
-            hints,
-            Style::new().fg(theme.amber).add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled(hints, Style::new().fg(theme.faint))
-    };
+    })
+}
+
+/// The status line: what the keys do on the left, and the meter on the right.
+fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
+    let theme = &look.theme;
+    let margin = || Span::raw(" ".repeat(MARGIN));
     let meter = meter_spans(state.meter.as_ref(), facts, theme);
     let meter_width: usize = meter.iter().map(Span::width).sum();
-    // When both don't fit with a gap of two, the meter stays, since it shows what nothing
-    // else does, and the hints are behind a key anyway. A note says what the last key did,
-    // which nothing else shows, so it stays in the meter's place.
-    let mut spans = vec![Span::raw(" ".repeat(MARGIN))];
-    if MARGIN + hints.width() + 2 + meter_width + MARGIN <= width {
-        spans.push(hints);
-    } else if state.note.is_some() || MARGIN + meter_width + MARGIN > width {
-        spans.push(hints);
-        return Line::from(spans);
+    // The columns beside the meter and a gap of two, or the whole line where it has no room.
+    let beside = width.saturating_sub(2 * MARGIN + 2 + meter_width);
+    let meter_fits = 2 * MARGIN + meter_width <= width;
+    let mut spans = vec![margin()];
+    match status_words(state, &look.keys) {
+        StatusWords::Said(said) => {
+            // The one sentence that asks for a decision stands out, as the writing area's bar
+            // does.
+            let style = if state.stop_armed && !state.quit_armed {
+                Style::new().fg(theme.amber).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(theme.quiet)
+            };
+            let said = Span::styled(said, style);
+            let fits = said.width() <= beside;
+            spans.push(said);
+            // Nothing else says this, so the meter gives way to it.
+            if !fits {
+                return Line::from(spans);
+            }
+        }
+        StatusWords::Keys(keys) => {
+            let room = if meter_fits {
+                beside
+            } else {
+                width.saturating_sub(2 * MARGIN)
+            };
+            spans.extend(first_that_fit(&keys, room, theme));
+        }
     }
-    let used: usize = spans.iter().map(Span::width).sum();
-    spans.push(Span::raw(" ".repeat(width - MARGIN - used - meter_width)));
-    spans.extend(meter);
+    if meter_fits {
+        let used: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::raw(" ".repeat(width - MARGIN - used - meter_width)));
+        spans.extend(meter);
+    }
     Line::from(spans)
 }
 
@@ -1084,7 +1134,10 @@ fn meter_spans(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Span
         None => None,
     };
     if let Some(cost) = cost {
-        parts.push(vec![Span::styled(dollars(cost), quiet)]);
+        parts.push(vec![
+            Span::styled("cost ", faint),
+            Span::styled(dollars(cost), quiet),
+        ]);
     }
     let mut spans = Vec::new();
     for (index, part) in parts.into_iter().enumerate() {
@@ -1113,7 +1166,7 @@ fn cache_spans(share: f64, cold: Option<ColdCache>, theme: &Theme) -> Vec<Span<'
             ),
             Span::styled(
                 if cold.after_clear {
-                    " after a clear".to_owned()
+                    " after clearing old output".to_owned()
                 } else {
                     format!(" after a {} pause", duration(cold.pause.as_secs()))
                 },
@@ -1153,7 +1206,7 @@ pub(crate) fn percent(share: f64) -> String {
 mod tests {
     use std::fmt::Write as _;
 
-    use crate::ui::gate_question::{ANSWER_KEYS, DONT_RUN_KEY, HOST_KEYS, HOSTS_REFUSED, STOPPED};
+    use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -1274,16 +1327,12 @@ mod tests {
         assert_eq!(window_percent(0.42), "42%");
     }
 
+    /// A store that leaves an ignored folder out.
     fn store_known() -> Event {
-        store_without("node_modules")
-    }
-
-    /// A store with the ignored folder `path` left out.
-    fn store_without(path: &str) -> Event {
         Event::CheckpointStore(Ok(Some(Box::new(StoreSummary {
             files: 1_240,
             left_out: vec![LeftOut {
-                path: WorkspacePath::new(path).expect("the path is inside"),
+                path: WorkspacePath::new("node_modules").expect("the path is inside"),
                 reason: LeftOutReason::IgnoredFolder,
             }],
             unnamed: 0,
@@ -1295,20 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_table_names_a_folder_only_where_a_space_is_left_after_it() {
-        let row = |letters: usize| {
-            let mut state = State::new();
-            state.take_event(session_started());
-            state.take_event(store_without(&"m".repeat(letters)));
-            row_text(&drawn(&mut state, 100, 38, "00:00.000"), 11)
-        };
-        assert!(row(17).ends_with(&format!("not covered: {}/", "m".repeat(17))));
-        assert_eq!(row(17).chars().count(), TABLE_RIGHT);
-        assert!(row(18).contains("1 path not covered"), "{}", row(18));
-    }
-
-    #[test]
-    fn the_start_screen_shows_the_table_and_what_to_do() {
+    fn the_start_screen_says_what_the_project_the_model_and_the_checkpoints_mean() {
         let mut state = State::new();
         state.take_event(session_started());
         state.take_event(store_known());
@@ -1319,12 +1355,12 @@ mod tests {
     }
 
     #[test]
-    fn the_start_table_drops_its_notes_in_a_narrow_window() {
+    fn the_start_table_wraps_its_sentences_in_a_narrow_window() {
         let mut state = State::new();
         assert_fixture("start-60", &drawn(&mut state, 60, 38, "00:00.000"));
-        let narrow = text(&drawn(&mut state, 44, 20, "00:00.000"));
-        assert!(!narrow.contains("from ~/"), "{narrow}");
+        let narrow = text(&drawn(&mut state, 44, 38, "00:00.000"));
         assert!(narrow.contains("deepseek-flash"), "{narrow}");
+        assert!(narrow.contains("so /rewind can undo"), "{narrow}");
     }
 
     #[test]
@@ -1347,7 +1383,7 @@ mod tests {
         let mut state = waiting();
         let buffer = drawn(&mut state, 100, 38, "00:03.900");
         assert_fixture("waiting", &buffer);
-        assert!(text(&buffer).contains("waiting for the model · 3 s"));
+        assert!(text(&buffer).contains("waiting for the model, 3 s so far"));
         let row = writing_rows(&buffer)[0];
         assert_eq!(colour_at(&buffer, 3, row).0, DARK.amber);
     }
@@ -1406,7 +1442,7 @@ mod tests {
         let status = text(&drawn(&mut state, 100, 38, "00:50.000"));
         let last = status.lines().last().expect("the screen has rows");
         assert!(
-            last.ends_with("context ━━━━━━━━ 2%   cache 96%   $0.0041"),
+            last.ends_with("context ━━━━━━━━ 2%   cache 96%   cost $0.0041"),
             "{last:?}"
         );
 
@@ -1442,7 +1478,10 @@ mod tests {
             .last()
             .expect("the screen has rows")
             .to_owned();
-        assert!(last.contains("cache 2% cold after a clear"), "{last:?}");
+        assert!(
+            last.contains("cache 2% cold after clearing old output"),
+            "{last:?}"
+        );
     }
 
     #[test]
@@ -1487,7 +1526,7 @@ mod tests {
             screen.lines().last().unwrap_or_default().to_owned()
         };
 
-        assert!(status(5_000).starts_with("   checkpoint: 5,000 of 15,000 files stored"));
+        assert!(status(5_000).starts_with("   Saving your files: 5,000 of 15,000 so far."));
         assert!(status(15_000).starts_with("   esc esc stop"));
     }
 
@@ -1499,7 +1538,7 @@ mod tests {
             idle.lines()
                 .last()
                 .unwrap_or_default()
-                .starts_with("   return send · ⌃J new line · / commands · ? keys")
+                .starts_with("   return send   ? all keys   / commands")
         );
         state.quit_armed = true;
         let armed = text(&drawn(&mut state, 100, 38, "00:50.000"));
@@ -1508,7 +1547,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap_or_default()
-                .starts_with("   ⌃C again to quit")
+                .starts_with("   Press ⌃C again to quit.")
         );
         let mut busy = waiting();
         let working = text(&drawn(&mut busy, 100, 38, "00:01.000"));
@@ -1517,7 +1556,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap_or_default()
-                .starts_with("   esc esc stop · return adds a message · ? keys  ")
+                .starts_with("   esc esc stop   return add a message   ? all keys  ")
         );
         assert!(working.contains("Add a message. Halter reads it after this step."));
         busy.take_key(KeyEvent::from(KeyCode::Esc));
@@ -1527,7 +1566,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap_or_default()
-                .starts_with("   esc again to stop  ")
+                .starts_with("   Press esc again to stop.  ")
         );
     }
 
@@ -1559,21 +1598,19 @@ mod tests {
     }
 
     #[test]
-    fn the_start_table_keeps_its_notes_while_two_columns_of_them_fit() {
-        assert!(Table::fitting(52).notes, "a note column of 5");
-        assert!(!Table::fitting(51).notes);
+    fn the_start_table_ends_at_its_right_edge_or_a_column_before_the_margin() {
         assert_eq!(Table::fitting(200).right, TABLE_RIGHT);
         assert_eq!(Table::fitting(60).right, 56);
     }
 
     #[test]
     fn the_header_drops_the_model_when_it_does_not_fit_with_a_gap_of_two() {
-        let left = "   ◆ halter   ~/code/dates · main";
-        let fits = display_width(left) + 2 + display_width("deepseek-flash") + MARGIN;
+        let left = "   ◆ halter   ~/code/dates  on branch main";
+        let fits = display_width(left) + 2 + display_width("model deepseek-flash") + MARGIN;
         let width_of = |line: &Line| line.spans.iter().map(Span::width).sum::<usize>();
         let wide = header(&facts(), fits, &DARK);
         assert_eq!(width_of(&wide), fits - MARGIN);
-        assert!(wide.to_string().ends_with("  deepseek-flash"));
+        assert!(wide.to_string().ends_with("  model deepseek-flash"));
         let narrow = header(&facts(), fits - 1, &DARK);
         assert_eq!(narrow.to_string(), left);
     }
@@ -1634,30 +1671,48 @@ mod tests {
     }
 
     #[test]
-    fn a_long_value_in_a_table_without_notes_is_cut_a_column_before_the_edge() {
-        let mut long = facts();
-        long.model = "a-model-with-a-very-long-name-indeed".to_owned();
+    fn a_long_value_in_the_start_table_goes_on_in_the_next_row() {
         let table = Table::fitting(44);
-        let row = table.row("model", &long.model, "", &DARK).to_string();
+        let rows = table.row("Model", "a-model-with-a-very-long-name", "Set here.", &DARK);
+        let rows: Vec<String> = rows.iter().map(Line::to_string).collect();
 
-        assert_eq!(row, "       model       │ a-model-with-a-very ");
-        assert_eq!(display_width(&row), table.right + 1);
+        assert_eq!(
+            rows,
+            [
+                "       Model        │ a-model-with-a-very",
+                "                    │ -long-name",
+                "                    │ Set here."
+            ]
+        );
+        assert_eq!(display_width(&rows[0]), table.right + 1);
     }
 
     #[test]
-    fn the_status_line_keeps_the_meter_and_drops_the_hints_when_both_do_not_fit() {
+    fn the_status_line_keeps_the_meter_and_as_many_keys_as_fit_beside_it() {
         let state = finished();
-        let hints = "   return send · ⌃J new line · / commands · ? keys";
-        let meter = "context ━━━━━━━━ 2%   cache 96%   $0.0041";
-        let both = display_width(hints) + 2 + display_width(meter) + MARGIN;
+        let meter = "context ━━━━━━━━ 2%   cache 96%   cost $0.0041";
         let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
-
-        assert_eq!(line(both), format!("{hints}  {meter}"));
-        assert_eq!(line(both - 1).trim_start(), meter);
-        assert_eq!(display_width(&line(both - 1)), both - 1 - MARGIN);
+        let mut hints = vec!["return send", "? all keys", "/ commands", "⌃J new line"];
+        while !hints.is_empty() {
+            let left = format!("   {}", hints.join("   "));
+            let both = display_width(&left) + 2 + display_width(meter) + MARGIN;
+            assert_eq!(line(both), format!("{left}  {meter}"));
+            assert_eq!(display_width(&line(both - 1)), both - 1 - MARGIN);
+            assert!(!line(both - 1).contains(hints.pop().unwrap()));
+        }
         let alone = MARGIN + display_width(meter) + MARGIN;
         assert_eq!(line(alone).trim_start(), meter);
-        assert_eq!(line(alone - 1), hints);
+        assert_eq!(line(alone - 1), "   return send   ? all keys   / commands");
+    }
+
+    #[test]
+    fn what_just_happened_takes_the_place_of_a_meter_it_does_not_fit_beside() {
+        let mut state = finished();
+        state.note = Some("Sent the latest reply to the clipboard.".to_owned());
+        let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+
+        assert!(line(100).contains("cost $0.0041"), "{}", line(100));
+        assert_eq!(line(60), "   Sent the latest reply to the clipboard.");
     }
 
     #[test]
@@ -1877,7 +1932,8 @@ mod tests {
             drawn_text.contains("↳  also run the linter"),
             "{drawn_text}"
         );
-        assert!(!drawn_text.contains("waiting · Halter reads it"));
+        // It is not listed as waiting any more.
+        assert_eq!(drawn_text.matches('↳').count(), 1, "{drawn_text}");
     }
 
     #[test]
@@ -1914,9 +1970,9 @@ mod tests {
         assert!(drawn_text.contains("Add another message"), "{drawn_text}");
         let buffer = drawn(&mut state, 100, 38, "00:01.000");
         assert_eq!(
-            colour_at(&buffer, 3, 37).0,
-            DARK.faint,
-            "hints are quiet with nothing to decide"
+            colour_at(&buffer, 11, 37).0,
+            DARK.quiet,
+            "what a key does is quiet with nothing to decide"
         );
     }
 
@@ -1938,7 +1994,7 @@ mod tests {
             .expect("the message has a row");
         assert_eq!(
             row,
-            "   ↳  check every date format the…  waiting · Halter reads it after this step"
+            "   ↳  check every date format the module ac…  Halter reads it after this step"
         );
     }
 
@@ -2057,7 +2113,7 @@ mod tests {
         assert!(!copied.contains('●') && !copied.contains('│'), "{copied}");
         assert_eq!(
             state.note.as_deref(),
-            Some("sent the selection to the clipboard")
+            Some("Sent the selection to the clipboard.")
         );
 
         // The highlight stays until the next key.
@@ -2225,7 +2281,7 @@ mod tests {
                 );
                 assert_eq!(
                     state.note.as_deref(),
-                    Some(format!("sent {what} to the clipboard").as_str())
+                    Some(format!("Sent {what} to the clipboard.").as_str())
                 );
                 // A click on the words themselves copies nothing.
                 state.take_mouse(left_click_at(8, row), Timestamp::UNIX_EPOCH);
@@ -2259,7 +2315,7 @@ mod tests {
         assert_fixture("run-outline", &buffer);
         let drawn_text = text(&buffer);
         assert!(
-            drawn_text.contains("view: outline · ⌃O shows more · fn↑ fn↓ scroll"),
+            drawn_text.contains("⌃O show more   fn↑ fn↓ scroll   ? all keys"),
             "{drawn_text}"
         );
     }
@@ -2273,7 +2329,7 @@ mod tests {
     }
 
     #[test]
-    fn the_full_view_says_so_and_how_to_fold() {
+    fn the_full_view_says_how_to_show_less() {
         let folder = Folder::new("full");
         let mut state = finished_run(&folder);
         state.take_key(control('o'));
@@ -2281,7 +2337,7 @@ mod tests {
         let drawn_text = text(&drawn(&mut state, 100, 38, "00:50.000"));
 
         assert!(
-            drawn_text.contains("view: full · ⌃O folds · fn↑ fn↓ scroll"),
+            drawn_text.contains("⌃O show less   fn↑ fn↓ scroll   ? all keys"),
             "{drawn_text}"
         );
     }
@@ -2356,25 +2412,52 @@ mod tests {
     }
 
     #[test]
-    fn the_project_row_says_what_became_of_agents_md_and_counts_the_notes() {
-        assert_eq!(instructions_note(None), "");
+    fn the_project_row_says_what_goes_to_the_model_with_the_first_message() {
         let read = |bytes_cut| ProjectInstructions::Read {
             text: "Run the tests.".to_owned(),
             sha256: "0".repeat(64),
             bytes_cut,
         };
-        assert_eq!(instructions_note(Some(&read(0))), "AGENTS.md read");
-        assert_eq!(instructions_note(Some(&read(9))), "AGENTS.md read, end cut");
         let refused = ProjectInstructions::NotUsed {
             reason: "it is a link".to_owned(),
         };
-        assert_eq!(
-            instructions_note(Some(&refused)),
-            "AGENTS.md not used: it is a link"
-        );
-        assert_eq!(project_note(Some(&read(0)), 0), "AGENTS.md read");
-        assert_eq!(project_note(Some(&read(0)), 1), "AGENTS.md read · 1 note");
-        assert_eq!(project_note(None, 12), "12 notes");
+        for (branch, instructions, notes, words) in [
+            (None, None, 0, ""),
+            (Some("main"), None, 0, "On branch main."),
+            (
+                Some("main"),
+                Some(read(0)),
+                0,
+                "On branch main. Halter sends AGENTS.md with your first message.",
+            ),
+            (
+                None,
+                Some(read(0)),
+                1,
+                "Halter sends AGENTS.md and your note about it with your first message.",
+            ),
+            (
+                None,
+                None,
+                12,
+                "Halter sends your 12 notes about it with your first message.",
+            ),
+            (
+                None,
+                Some(read(9)),
+                0,
+                "Halter sends AGENTS.md with your first message. AGENTS.md is too long, so its end \
+                 is left out.",
+            ),
+            (
+                None,
+                Some(refused),
+                0,
+                "Halter can't use AGENTS.md, because it is a link.",
+            ),
+        ] {
+            assert_eq!(project_words(branch, instructions.as_ref(), notes), words);
+        }
     }
 
     #[test]
@@ -2445,7 +2528,7 @@ mod tests {
             DARK.chosen_fill
         );
         assert!(
-            screen.contains("↑ ↓ choose · return run · esc close"),
+            screen.contains("↑ ↓ choose   return run   esc close"),
             "{screen}"
         );
     }
@@ -2459,11 +2542,9 @@ mod tests {
         let screen = text(&drawn(&mut state, 100, 38, "00:50.000"));
 
         assert!(
-            screen
-                .lines()
-                .last()
-                .unwrap_or_default()
-                .starts_with("   /nope is not a command · a space first sends it as words"),
+            screen.lines().last().unwrap_or_default().starts_with(
+                "   /nope is not a command. To send it as text, type a space before it."
+            ),
             "{screen}"
         );
     }
@@ -2606,7 +2687,7 @@ mod tests {
         state.take_key(KeyEvent::from(KeyCode::Enter));
         let top = text(&drawn(&mut state, 80, 14, "00:50.000"));
         assert!(top.contains("Session 6b7c8d90"), "{top}");
-        assert!(top.contains("esc closes · ↑ ↓ fn↑ fn↓ scroll"), "{top}");
+        assert!(top.contains("esc close   ↑ ↓ scroll"), "{top}");
 
         for _ in 0..5 {
             state.take_key(KeyEvent::from(KeyCode::PageDown));
@@ -2617,7 +2698,10 @@ mod tests {
         let rows: Vec<&str> = end.lines().collect();
         // The page's last line sits above an empty row and the status line.
         assert!(rows[9].contains("halter meter 0193f2a1"), "{end}");
-        assert!(rows[11].contains("click ⧉ or ⌃Y to copy it"), "{end}");
+        assert!(
+            rows[11].contains("Click ⧉ or press ⌃Y to copy it."),
+            "{end}"
+        );
         assert_eq!(rows[12].trim(), "", "{end}");
 
         // A click on the command, where the scrolled page drew it, copies it.
@@ -2725,7 +2809,7 @@ mod tests {
         );
         assert_eq!(
             state.note.as_deref(),
-            Some("sent the code block to the clipboard")
+            Some("Sent the code block to the clipboard.")
         );
     }
 
@@ -2752,7 +2836,7 @@ mod tests {
         typed(&mut state, "?");
         let top = text(&drawn(&mut state, 80, 24, "00:50.000"));
         assert!(!top.contains("/quit"), "{top}");
-        assert!(top.contains("esc closes · ↑ ↓ fn↑ fn↓ scroll"), "{top}");
+        assert!(top.contains("esc close   ↑ ↓ scroll"), "{top}");
 
         for _ in 0..5 {
             state.take_key(KeyEvent::from(KeyCode::PageDown));
@@ -2852,6 +2936,18 @@ mod tests {
         state
     }
 
+    /// The start of the row of keys once a command has been shown to its end, in a window without
+    /// a row for each key.
+    const ANSWER_KEYS: &str = "y run it this once   n don't run it";
+
+    /// A question's lines as text.
+    fn question_text(view: &QuestionView) -> Vec<String> {
+        view.lines
+            .iter()
+            .map(|line| line.iter().map(|span| span.content.as_ref()).collect())
+            .collect()
+    }
+
     #[test]
     fn keys_that_wrap_never_push_the_last_line_about_the_command_out_of_sight() {
         let file = halter_core::approval::ScriptFile {
@@ -2874,19 +2970,23 @@ mod tests {
             command_top: 0,
             shown_at: None,
             seen_all: false,
+            scrolls: false,
         };
         let last = "It runs project code that Halter can't show.";
-        for room in 4..12 {
-            let view = question_lines(&question, 45, room);
-            let text = view.lines.join("\n");
+        for room in 4..16 {
+            let view = question_lines(&question, 45, room, &DARK);
+            let text = question_text(&view).join("\n");
             assert!(view.lines.len() <= room, "{room}: {text}");
             if view.shows_the_end {
                 assert!(text.contains(last), "room {room}:\n{text}");
-                assert!(text.contains("y run it once"), "room {room}:\n{text}");
+                assert!(text.contains("run it this once"), "room {room}:\n{text}");
             }
-            assert!(
-                view.lines.join(" ").contains(DONT_RUN_KEY),
-                "room {room}:\n{text}"
+            assert!(text.contains("don't run it"), "room {room}:\n{text}");
+            // Everything stands apart once there is a row for each key and each empty row.
+            assert_eq!(
+                text.contains("\n\ny   run it"),
+                room >= 12,
+                "{room}:\n{text}"
             );
         }
     }
@@ -2909,10 +3009,13 @@ mod tests {
             screen.contains("deploy.sh (412 bytes, changed in this session)"),
             "{screen}"
         );
-        assert!(
-            screen.contains(&format!("{ANSWER_KEYS} · {READ_KEY}")),
-            "{screen}"
-        );
+        for key in [
+            "y   run it this once",
+            "n   don't run it",
+            "v   read the scripts first",
+        ] {
+            assert!(screen.contains(key), "{key:?} in {screen}");
+        }
         let first = writing_rows(&buffer)[0];
         let rows: Vec<u16> = (0..38)
             .filter(|y| colour_at(&buffer, 3, *y) == (DARK.red, DARK.writing_fill))
@@ -2963,7 +3066,10 @@ mod tests {
             screen.contains("allowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]"),
             "{screen}"
         );
-        assert!(screen.contains(HOST_KEYS), "{screen}");
+        assert!(
+            screen.contains("y   allow them for this session"),
+            "{screen}"
+        );
         assert!(!screen.contains(STOPPED), "{screen}");
         let first = writing_rows(&buffer)[0];
         assert_eq!(
@@ -3018,10 +3124,10 @@ mod tests {
             "{screen}"
         );
         for wanted in [
-            "Halter stopped this command before it ran (rows 1-7 of 40):",
+            "Halter stopped this command before it ran (rows 1 to 7 of 40):",
             "It would tear down",
             "It runs deploy.sh",
-            "↓ to the last row to answer y · n don't run it",
+            "↓ to the last row, then y answers   n don't run it",
         ] {
             assert!(screen.contains(wanted), "{wanted:?} in {screen}");
         }
@@ -3035,7 +3141,7 @@ mod tests {
             (34..=40).collect::<Vec<_>>(),
             "{screen}"
         );
-        assert!(screen.contains("(rows 34-40 of 40):"), "{screen}");
+        assert!(screen.contains("(rows 34 to 40 of 40):"), "{screen}");
         assert!(screen.contains(ANSWER_KEYS), "{screen}");
 
         // The draw kept the top within the command, so one Up moves the window one row back,
@@ -3090,7 +3196,7 @@ mod tests {
     }
 
     #[test]
-    fn the_question_says_what_stopped_in_bold_red_and_its_keys_faintly() {
+    fn the_question_says_what_stopped_in_bold_red_and_what_its_keys_do_quietly() {
         let mut state = questioned("terraform destroy -auto-approve");
         let buffer = drawn(&mut state, 100, 38, "00:03.000");
         let screen = text(&buffer);
@@ -3105,8 +3211,11 @@ mod tests {
         let command = &buffer[(column + 2, row_of("  terraform destroy"))];
         assert_eq!((command.fg, command.bg), (DARK.text, DARK.writing_fill));
         assert!(!command.modifier.contains(Modifier::BOLD));
-        let keys = &buffer[(column, row_of(ANSWER_KEYS))];
-        assert_eq!((keys.fg, keys.bg), (DARK.faint, DARK.writing_fill));
+        let keys = row_of("y   run it this once");
+        let key = &buffer[(column, keys)];
+        assert_eq!((key.fg, key.bg), (DARK.text, DARK.writing_fill));
+        let words = &buffer[(column + 4, keys)];
+        assert_eq!((words.fg, words.bg), (DARK.quiet, DARK.writing_fill));
     }
 
     #[test]
@@ -3137,7 +3246,7 @@ mod tests {
         // Too small to show the whole question, only `n` answers.
         for (width, height) in [(SMALLEST.0, SMALLEST.1), (60, 16)] {
             let screen = text(&drawn(&mut state, width, height, "00:03.000"));
-            for wanted in ["make the window bigger", "n don't run"] {
+            for wanted in ["y needs a bigger window", "n don't run"] {
                 assert!(screen.contains(wanted), "{width}x{height}:\n{screen}");
             }
             assert!(screen.contains("halter"), "{width}x{height}:\n{screen}");
@@ -3145,7 +3254,7 @@ mod tests {
             assert_eq!(state.take_key(y), None);
         }
         let screen = text(&drawn(&mut state, 100, 38, "00:03.000"));
-        assert!(screen.contains(ANSWER_KEYS), "{screen}");
+        assert!(screen.contains("y   run it this once"), "{screen}");
     }
 
     #[test]
@@ -3157,7 +3266,7 @@ mod tests {
         let screen = text(&drawn(&mut state, 100, 20, "00:03.000"));
 
         assert!(
-            screen.contains("↓ to the last row to answer y · n don't run it"),
+            screen.contains("↓ to the last row, then y answers   n don't run it"),
             "{screen}"
         );
         assert!(screen.contains("It runs deploy.sh"), "{screen}");
@@ -3184,7 +3293,7 @@ mod tests {
             let screen = text(&drawn(&mut state, 80, 24, "00:30.000"));
 
             assert!(state.question.as_ref().unwrap().seen_all, "{screen}");
-            assert!(screen.contains("y run it once"), "{screen}");
+            assert!(screen.contains("y run it this once"), "{screen}");
         }
     }
 
@@ -3211,13 +3320,16 @@ mod tests {
             shown_at: None,
             stop_armed: false,
         });
-        for (spacing, rows) in [(Spacing::Roomy, 4), (Spacing::Compact, 2)] {
+        for (spacing, rows, key) in [
+            (Spacing::Roomy, 7, "return   carry on from here"),
+            (Spacing::Compact, 2, "return carry on   s end it   r rewind"),
+        ] {
             state.spacing = Some(spacing);
             let buffer = drawn(&mut state, 100, 38, "00:30.000");
             let filled = fills(&buffer);
             let bar_rows = filled.lines().filter(|row| row.contains('w')).count();
             assert_eq!(bar_rows, rows, "{spacing:?}");
-            assert!(text(&buffer).contains("return carry on"));
+            assert!(text(&buffer).contains(key), "{}", text(&buffer));
         }
     }
 

@@ -1,11 +1,11 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃
    ┃  fix the failing date test                                                                   ⧉
    ┃
    │
-   ┆  waiting for the model · 3 s
+   ┆  waiting for the model, 3 s so far
 
 
 
@@ -35,7 +35,7 @@
    ┃    Add a message. Halter reads it after this step.
    ┃
 
-   esc esc stop · return adds a message · ? keys                    context ━━━━━━━━ 0%   $0.0000
+   esc esc stop   return add a message   ? all keys            context ━━━━━━━━ 0%   cost $0.0000
 --- fills
 
 

@@ -199,7 +199,7 @@ fn do_screen_action(
             redraw_everything(screen)?;
             match edited {
                 Ok(edited) => state.take_edited(&edited),
-                Err(error) => state.note = Some(format!("the editor gave no text back: {error}")),
+                Err(error) => state.note = Some(format!("The editor gave no text back: {error}")),
             }
         }
         ScreenAction::Remember(setting) => {
@@ -239,7 +239,7 @@ fn show_in_pager(
     terminal::take_back(handover.mouse)?;
     redraw_everything(screen)?;
     if let Err(error) = shown {
-        state.note = Some(format!("the pager could not start: {error}"));
+        state.note = Some(format!("The pager could not start: {error}"));
     }
     Ok(())
 }

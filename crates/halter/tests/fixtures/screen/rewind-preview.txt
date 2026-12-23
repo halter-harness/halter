@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
       Rewind to before prompt 4
@@ -35,7 +35,7 @@
       d        see the changes in each file
       i        also put back the files that changed while a command was cut off
 
-   esc goes back                                                              cache 97%   $0.0031
+   esc go back                                                           cache 97%   cost $0.0031
 --- fills
 
 

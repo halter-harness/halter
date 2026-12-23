@@ -313,7 +313,7 @@ fn running_row(seconds: u64, theme: &Theme) -> Line<'static> {
         Span::raw("  "),
         Span::styled("running", Style::new().fg(theme.teal)),
         Span::styled(
-            format!(" · {}", duration(seconds)),
+            format!(" for {}", duration(seconds)),
             Style::new().fg(theme.faint),
         ),
     ])
@@ -400,36 +400,38 @@ fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
     )
 }
 
-/// How a command ended: ok or failed with its exit code, or the first line of its output when
-/// it did not exit on its own, then how long it ran.
+/// How a command ended: finished or failed with its exit code, or the first line of its output
+/// when it did not exit on its own, and how long it ran.
 fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
     let (mark, words, colour) = match (end.status, end.exit_code) {
-        (ToolStatus::Completed, Some(0)) => (marks::PASSED, "ok".to_owned(), theme.green),
-        (ToolStatus::Completed, Some(_)) => (marks::FAILED, "failed".to_owned(), theme.red),
+        (ToolStatus::Completed, Some(0)) => (marks::PASSED, "finished".to_owned(), theme.green),
+        (ToolStatus::Completed, Some(code)) => (
+            marks::FAILED,
+            format!("failed with exit code {code}"),
+            theme.red,
+        ),
         _ => (
             marks::FAILED,
             plain(end.output.lines().next().unwrap_or_default()),
             theme.red,
         ),
     };
-    let mut facts = Vec::new();
-    if let Some(code) = end.exit_code {
-        facts.push(format!("exit {code}"));
+    let took = took(end, &words);
+    vec![
+        Span::styled(format!("{mark} {words}"), Style::new().fg(colour)),
+        Span::styled(took, Style::new().fg(theme.faint)),
+    ]
+}
+
+/// How long a step took, to follow the `words` on how it ended: ` in 0.8 s` for one that
+/// passed and ` after 0.8 s` for one that did not. Nothing when that is not known or the words
+/// say it themselves, as those of a time limit do.
+pub(crate) fn took(end: &StepEnd, words: &str) -> String {
+    match end.duration_ms.map(run_time) {
+        Some(time) if passed(end) => format!(" in {time}"),
+        Some(time) if !words.contains(" after ") => format!(" after {time}"),
+        Some(_) | None => String::new(),
     }
-    if let Some(milliseconds) = end.duration_ms {
-        facts.push(run_time(milliseconds));
-    }
-    let mut spans = vec![Span::styled(
-        format!("{mark} {words}"),
-        Style::new().fg(colour),
-    )];
-    if !facts.is_empty() {
-        spans.push(Span::styled(
-            format!(" · {}", facts.join(" · ")),
-            Style::new().fg(theme.faint),
-        ));
-    }
-    spans
 }
 
 /// A step's run time: tenths of a second under ten seconds, whole seconds and minutes above.
@@ -750,11 +752,14 @@ mod tests {
 
         let passed = rows(&ended(ToolStatus::Completed, Some(0), &output));
         assert_eq!(passed[1], "   │  line 1");
-        assert_eq!(passed.last().unwrap(), "   │  ✓ ok · exit 0 · 0.8 s");
+        assert_eq!(passed.last().unwrap(), "   │  ✓ finished in 0.8 s");
 
         let failed = rows(&ended(ToolStatus::Completed, Some(2), &output));
         assert_eq!(failed[1], "   │  … 10 more lines");
-        assert_eq!(failed.last().unwrap(), "   │  ✗ failed · exit 2 · 0.8 s");
+        assert_eq!(
+            failed.last().unwrap(),
+            "   │  ✗ failed with exit code 2 after 0.8 s"
+        );
 
         let timed_out = rows(&ended(
             ToolStatus::TimedOut,
@@ -764,7 +769,17 @@ mod tests {
         assert_eq!(timed_out[1], "   │  slow");
         assert_eq!(
             timed_out.last().unwrap(),
-            "   │  ✗ timed out after 30 s and was stopped · 0.8 s"
+            "   │  ✗ timed out after 30 s and was stopped"
+        );
+
+        let killed = rows(&ended(
+            ToolStatus::Completed,
+            None,
+            "stopped by signal SIGKILL",
+        ));
+        assert_eq!(
+            killed.last().unwrap(),
+            "   │  ✗ stopped by signal SIGKILL after 0.8 s"
         );
     }
 

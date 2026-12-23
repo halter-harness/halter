@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃
    ┃  fix the failing date test                                                                   ⧉
@@ -10,7 +10,7 @@
    $  python3 -m pytest tests/test_dates.py                                                       ⧉
    │  F.....
    │  E   AssertionError: assert '2026-02-30' is None
-   │  ✗ failed · exit 1 · 0.8 s
+   │  ✗ failed with exit code 1 after 0.8 s
    │
    ●  The check lets day 30 through in February. valid only compares the day with 31, so I'll  ⧉
    │  make it look up the real length of the month.
@@ -25,17 +25,17 @@
    │    44       return (year, month, day)
    │
    $  python3 -m pytest tests/test_dates.py                                                       ⧉
-   ┆  running · 3 s
+   ┆  running for 3 s
 
 
 
-   ↳  also run the linter once the tests pass           waiting · Halter reads it after this step
+   ↳  also run the linter once the tests pass                     Halter reads it after this step
 
    ┃
-   ┃    esc again to stop
+   ┃    Add another message
    ┃
 
-   esc again to stop · your message stays               context ━━━━━━━━ 2%   cache 96%   $0.0123
+   Press esc again to stop. Your message stays.    context ━━━━━━━━ 2%   cache 96%   cost $0.0123
 --- fills
 
 

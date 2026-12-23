@@ -1,11 +1,11 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃  make the failing test in tests/test_dates.py pass                                           ⧉
    ±  src/dates.py                                                                          +1 −1
    ●  days_between now returns whole days.                                                        ⧉
-   ╰─ done · 2 turns · 11 s · $0.0016
-   ↶  rewound to before prompt 2 · 1 file put back · 2 left alone
+   ╰─ Done. It took 11 s and cost $0.0016.
+   ↶  Rewound to before prompt 2. Halter put 1 file back and left 2 alone.
 
 
 
@@ -35,7 +35,7 @@
    ┃  also handle leap years
    ┃
 
-   view: outline · ⌃O shows more · fn↑ fn↓ scroll                             cache 92%   $0.0023
+   ⌃O show more   fn↑ fn↓ scroll   ? all keys                            cache 92%   cost $0.0023
 --- fills
 
 
