@@ -2,6 +2,7 @@
 
 use halter_core::policy::{Policy, PolicyChange, ServerPlace, offered_tool_name};
 use halter_core::tool_word::ToolWord;
+use halter_core::when_asked::WhenAsked;
 
 use super::{InForce, OnReturn, Question, Row, Sheet, Table, marked_as_current};
 use crate::listed_servers::{ListedServer, ListedTool, past_a_limit};
@@ -91,8 +92,11 @@ fn choice(
 ) -> Row {
     let name = &tool.name;
     let here = word_here(&server.name, name, in_force);
+    let asks_nobody = asks_nobody(in_force.when_asked);
     let what = match given {
+        ToolWord::Ask if asks_nobody.is_some() => "Each call needs approval.",
         ToolWord::Ask => "Halter asks you before each call.",
+        ToolWord::Free if asks_nobody.is_some() => "Needs approval once untrusted content is read.",
         ToolWord::Free => "Runs until untrusted content is read, then asks.",
         ToolWord::Read => "Runs without asking. Use it for read-only tools.",
         ToolWord::Off => "The model can't use this tool.",
@@ -102,7 +106,7 @@ fn choice(
     let gets_freer = is_looser(tool.word) || here.is_some_and(is_looser);
     let then = if tool.word == given && here.is_none_or(|word| word == given) {
         OnReturn::Stay
-    } else if gets_freer && runs_unasked(given) {
+    } else if gets_freer && runs_unasked(given, in_force.when_asked) {
         OnReturn::Open(Sheet::Question(Question::Unasked(set)))
     } else {
         set.to_do()
@@ -120,6 +124,9 @@ fn choice(
         ],
         ToolWord::Ask | ToolWord::Read | ToolWord::Off => Vec::new(),
     };
+    if let (ToolWord::Ask | ToolWord::Free, Some(instead)) = (given, asks_nobody) {
+        about.insert(0, instead.to_owned());
+    }
     let mut row = Row {
         name: permission(given).to_owned(),
         value: what.to_owned(),
@@ -149,11 +156,29 @@ fn freedom(word: ToolWord) -> u8 {
     }
 }
 
-/// Whether a tool with this permission can run with no question.
-fn runs_unasked(word: ToolWord) -> bool {
+/// Whether a tool with this permission can run with no question where `when_asked` says who
+/// answers one.
+fn runs_unasked(word: ToolWord, when_asked: WhenAsked) -> bool {
     match word {
         ToolWord::Free | ToolWord::Read => true,
-        ToolWord::Ask | ToolWord::Off => false,
+        ToolWord::Ask => when_asked == WhenAsked::Allow,
+        ToolWord::Off => false,
+    }
+}
+
+/// What the session does in place of asking the user about a tool's call, where it asks nobody.
+/// The reviewer model judges commands alone, so the user answers for it.
+fn asks_nobody(when_asked: WhenAsked) -> Option<&'static str> {
+    match when_asked {
+        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => None,
+        WhenAsked::Allow => Some(
+            "This session allows every call that needs approval, so such a call runs without a \
+             question.",
+        ),
+        WhenAsked::Refuse => Some(
+            "This session refuses every call that needs approval, so such a call never runs and \
+             you aren't asked.",
+        ),
     }
 }
 
@@ -229,9 +254,10 @@ impl SetTool {
     }
 
     /// What a yes to it makes possible.
-    pub(super) fn words(&self, policy: &Policy) -> String {
+    pub(super) fn words(&self, policy: &Policy, in_force: &InForce) -> String {
         let SetTool { server, tool, .. } = self;
-        let runs = if self.word == ToolWord::Read {
+        let always = in_force.when_asked == WhenAsked::Allow || self.word == ToolWord::Read;
+        let runs = if always {
             format!(
                 "The model can then call {tool} without asking you, also after it has read a web \
                  page or a tool result that carries a prompt injection."
@@ -435,6 +461,33 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_asks_nobody_says_what_it_does_with_a_call_instead() {
+        let on_off = |when_asked, word| {
+            let (listed, mut in_force) = get_issue(ToolWord::Off, Some(ToolWord::Off));
+            in_force.when_asked = when_asked;
+            choice(&listed, &listed.tools[1], word, &[], &in_force)
+        };
+        for (when_asked, words) in [
+            (WhenAsked::Allow, "runs without a question."),
+            (WhenAsked::Refuse, "never runs and you aren't asked."),
+        ] {
+            for word in [ToolWord::Ask, ToolWord::Free] {
+                let row = on_off(when_asked, word);
+                assert!(row.value.contains("eeds approval"), "{}", row.value);
+                assert!(row.about[0].ends_with(words), "{:?}", row.about);
+            }
+            let row = on_off(when_asked, ToolWord::Read);
+            assert!(row.about.iter().all(|about| !about.contains("approval")));
+        }
+        let row = on_off(WhenAsked::Review, ToolWord::Ask);
+        assert_eq!(row.value, "Halter asks you before each call.");
+        assert!(matches!(row.then, OnReturn::Change(_)));
+        // Where every call is allowed, a tool that is on runs with no question.
+        let row = on_off(WhenAsked::Allow, ToolWord::Ask);
+        assert!(matches!(row.then, OnReturn::Open(Sheet::Question(_))));
+    }
+
+    #[test]
     fn a_question_names_the_hosts_that_the_server_can_reach() {
         let policy = |hosts: &str| {
             let text = format!(
@@ -453,15 +506,21 @@ mod tests {
             ..read.clone()
         };
         let with_a_host = policy("hosts = [\"api.github.com\"]\n");
-        let words = read.words(&with_a_host);
+        let words = read.words(&with_a_host, &here());
         assert!(words.contains("carries a prompt injection"), "{words}");
         assert!(
             words.ends_with(" github can reach api.github.com."),
             "{words}"
         );
-        let words = auto.words(&policy(""));
+        let words = auto.words(&policy(""), &here());
         assert!(words.contains("until the session has read"), "{words}");
         assert!(!words.contains("can reach"), "{words}");
+        let allows_all = InForce {
+            when_asked: WhenAsked::Allow,
+            ..here()
+        };
+        let words = auto.words(&policy(""), &allows_all);
+        assert!(words.contains("carries a prompt injection"), "{words}");
     }
 
     #[test]

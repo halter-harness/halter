@@ -1,5 +1,6 @@
 //! Runs a call to a tool beyond the shell and the edit tool.
 
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -42,10 +43,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
-        let findings = tool_findings(self.word_on(&tool), &name, &input, &self.log.lines);
-        if !allowed
-            && !findings.is_empty()
-            && let Answer::Refused(ends) = self.ask_about(&call_id, &tool, &input, findings).await?
+        let mut allowed = allowed;
+        if let ControlFlow::Break(ends) =
+            self.ask_once(&call_id, &tool, &input, &mut allowed).await?
         {
             return Ok(ends);
         }
@@ -55,6 +55,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 Before::Ready(snapshot) => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
+            // The user can mark the tool as one to ask about while the snapshot is taken.
+            if let ControlFlow::Break(ends) =
+                self.ask_once(&call_id, &tool, &input, &mut allowed).await?
+            {
+                return Ok(ends);
+            }
         }
         // The user can switch the server off while the question is open or the snapshot is taken.
         if let Some((status, text)) = self.refused_as_off(&tool) {
@@ -93,6 +99,26 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let line = self.answer_line(call_id, seq, answer, asked_to_stop, lasted, after);
         self.write(line).await?;
         Ok(ends)
+    }
+
+    /// Asks about a call to `tool` with `input` where it needs an answer and has none yet, which
+    /// `allowed` says and keeps. Breaks with how the prompt goes on when the call was refused.
+    async fn ask_once(
+        &mut self,
+        call_id: &str,
+        tool: &AddedTool,
+        input: &serde_json::Value,
+        allowed: &mut bool,
+    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        let name = &tool.spec.name;
+        let findings = tool_findings(self.word_on(tool), name, input, &self.log.lines);
+        if !*allowed && !findings.is_empty() {
+            match self.ask_about(call_id, tool, input, findings).await? {
+                Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
+                Answer::Allowed(_) => *allowed = true,
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     /// The user's word on `tool` as it is now.

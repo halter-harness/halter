@@ -341,7 +341,7 @@ impl Question {
                 "Commands in {} can then send data to {host} without asking.",
                 in_force.project
             ),
-            Question::Unasked(set) => set.words(policy),
+            Question::Unasked(set) => set.words(policy, in_force),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
                 them, so /rewind can't bring files back in those sessions."
                 .to_owned(),

@@ -860,8 +860,13 @@ async fn a_server_that_is_switched_off_gets_no_call_until_it_is_on_again_a_resum
     assert_eq!(results(&lines), [answered]);
 }
 
-#[tokio::test]
-async fn a_server_switched_off_while_a_snapshot_is_taken_gets_no_call() {
+/// The lines of a session where the user makes `change` while the snapshot before the call to a
+/// tool that may write is taken. `when_asked` answers a question.
+async fn changed_during_the_snapshot(
+    change: Command,
+    when_asked: WhenAsked,
+    runner: &Arc<StandIn>,
+) -> Vec<Line> {
     let scratch = Scratch::new();
     let (started, go_on) = (scratch.path("started"), scratch.path("go-on"));
     let made = Program::new("mkfifo").args([&started, &go_on]).status();
@@ -873,12 +878,12 @@ async fn a_server_switched_off_while_a_snapshot_is_taken_gets_no_call() {
         go_on.display()
     );
     fs::write(scratch.path("store/answers/2"), held).unwrap();
-    let runner = StandIn::answering([]);
     let writer = AddedTool {
         writes_workspace: true,
-        ..issue_tool(&runner)
+        ..issue_tool(runner)
     };
     let setup = SessionSetup {
+        when_asked,
         checkpoints: scratch.checkpoints().await,
         ..scratch.setup(vec![writer])
     };
@@ -887,7 +892,7 @@ async fn a_server_switched_off_while_a_snapshot_is_taken_gets_no_call() {
 
     let begun = tokio::task::spawn_blocking(move || fs::read(started));
     within_3_seconds(begun).await.unwrap().unwrap();
-    handle.commands.send(switch_github(false)).await.unwrap();
+    handle.commands.send(change).await.unwrap();
     within_3_seconds(async {
         while let Some(event) = handle.events.recv().await {
             if matches!(&event, Event::Recorded(line) if matches!(line.entry, Entry::SessionChanged(_)))
@@ -899,13 +904,21 @@ async fn a_server_switched_off_while_a_snapshot_is_taken_gets_no_call() {
     .await;
     let released = tokio::task::spawn_blocking(move || fs::write(go_on, "\n"));
     within_3_seconds(released).await.unwrap().unwrap();
-    let (_, lines) = end(handle).await;
+    end(handle).await.1
+}
+
+#[tokio::test]
+async fn a_server_switched_off_while_a_snapshot_is_taken_gets_no_call() {
+    let runner = StandIn::answering([]);
+    let off = switch_github(false);
+
+    let lines = changed_during_the_snapshot(off, WhenAsked::Refuse, &runner).await;
 
     let results = results(&lines);
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, ToolStatus::RefusedByBoundary);
     assert!(results[0].1.contains("switched the MCP server github off"));
-    assert_eq!(self::started(&lines), 0);
+    assert_eq!(started(&lines), 0);
     assert_eq!(runner.calls(), []);
 }
 

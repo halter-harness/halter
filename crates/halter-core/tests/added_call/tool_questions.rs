@@ -209,6 +209,49 @@ async fn a_word_given_in_the_open_session_counts_from_the_next_call_until_a_resu
 }
 
 #[tokio::test]
+async fn a_tool_set_to_ask_while_a_snapshot_is_taken_asks_before_the_call() {
+    for (when_asked, calls, expected) in [
+        (
+            WhenAsked::Refuse,
+            0,
+            &["Refused by RefuseSetting", "RefusedByBoundary"][..],
+        ),
+        (
+            WhenAsked::Allow,
+            1,
+            &["Allowed by AllowSetting", "started", "Completed"],
+        ),
+    ] {
+        let runner = StandIn::answering([text("open")]);
+
+        let lines = changed_during_the_snapshot(give(ToolWord::Ask), when_asked, &runner).await;
+
+        assert_eq!(steps(&lines), [&["asked"], expected].concat());
+        assert_eq!(runner.calls().len(), calls);
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_was_allowed_is_not_asked_about_again_after_its_snapshot() {
+    let runner = StandIn::answering([text("open")]);
+    let scratch = Scratch::new();
+    let writer = AddedTool {
+        writes_workspace: true,
+        ..marked(ToolWord::Ask, &runner)
+    };
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Allow,
+        checkpoints: scratch.checkpoints().await,
+        ..scratch.setup(vec![writer])
+    };
+
+    let (lines, _) = run(setup, vec![vec![issue("call_1")]]).await;
+
+    let asked_once = ["asked", "Allowed by AllowSetting", "started", "Completed"];
+    assert_eq!(steps(&lines), asked_once);
+}
+
+#[tokio::test]
 async fn a_refused_call_is_never_made_and_the_model_reads_who_refused_it() {
     let nobody = "this run has nobody to approve it";
     let person = "and the user refused it";
