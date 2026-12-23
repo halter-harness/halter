@@ -31,7 +31,7 @@ use halter_core::session::{
 };
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
-use halter_core::web_tools::{WHAT_IS_SENT, is_first_web_call};
+use halter_core::web_tools::{WHAT_IS_SENT, is_first_web_call, search_choice};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -276,6 +276,9 @@ pub(crate) enum ScreenAction {
     Notes(NotesAsk),
     /// Read or change the user's policy file.
     Settings(SettingsAsk),
+    /// Keep this answer to a question in the user's policy file. It holds in the open session
+    /// already.
+    KeepAnswer(PolicyChange),
     /// Show the project's earlier sessions, and open the one the user picks with
     /// `open_session`.
     Sessions,
@@ -1061,8 +1064,8 @@ impl State {
         }
     }
 
-    /// Adds a line of Halter's own to the conversation.
-    fn notice(&mut self, text: String) {
+    /// Adds a line of Halter's own to the conversation, where it stays.
+    pub(crate) fn notice(&mut self, text: String) {
         self.items.push(Item::Notice { text });
     }
 
@@ -1500,6 +1503,11 @@ impl State {
         })
     }
 
+    /// What the user said in the session when they were asked whether the web search is on.
+    pub(crate) fn search_choice(&self) -> Option<Decision> {
+        search_choice(&self.lines)
+    }
+
     /// The words that the user gave tools in the open session, by the name the
     /// model calls each tool by.
     pub(crate) fn words_given(&self) -> BTreeMap<String, ToolWord> {
@@ -1857,6 +1865,12 @@ impl State {
             _ => return None,
         };
         let question = self.question.take()?;
+        // Only a key pressed under the question's own words speaks for new sessions. Stopping the
+        // prompt refuses the call too, and says nothing about the search.
+        if question.asking == Asking::Search {
+            let choice = PolicyChange::Search(decision == Decision::Allowed);
+            self.screen_action = Some(ScreenAction::KeepAnswer(choice));
+        }
         Some(Action::Decide {
             call_id: question.call_id,
             decision,
@@ -4603,6 +4617,90 @@ mod tests {
         assert_eq!(question.asking, Asking::ToolCall);
         assert_eq!(question.first_line, "ops wants to run run:");
         assert_eq!(question.command, "command   restart\nhost      web-1");
+    }
+
+    /// A state with the open question about `call_7`, a call to the web tool `name` with `input`,
+    /// asked for `finding` and shown whole at 00:02.000.
+    fn asked_about_the_web(name: &str, input: serde_json::Value, finding: &str) -> State {
+        let mut state = working();
+        state.take_event(crate::ui::sample::reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[("call_7", name, input)],
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "tool_call", "name": name, "findings": [{"finding": finding}]
+                }
+            }),
+        ));
+        let question = state.question.as_mut().unwrap();
+        question.shown_at = Some(at("00:02.000"));
+        question.seen_all = true;
+        state
+    }
+
+    fn asked_about_the_search() -> State {
+        let input = serde_json::json!({"query": "rust 1.100 release notes"});
+        asked_about_the_web("web_search", input, "search_not_chosen")
+    }
+
+    #[test]
+    fn an_answer_about_the_search_is_kept_for_new_sessions() {
+        for (pressed, allowed, decision) in [
+            ('y', true, Decision::Allowed),
+            ('n', false, Decision::Refused),
+        ] {
+            let mut state = asked_about_the_search();
+            let action = state.take_key_at(
+                key(KeyCode::Char(pressed), KeyModifiers::NONE),
+                at("00:05.000"),
+            );
+            assert_eq!(
+                action,
+                Some(Action::Decide {
+                    call_id: "call_7".to_owned(),
+                    decision
+                })
+            );
+            assert_eq!(
+                state.screen_action,
+                Some(ScreenAction::KeepAnswer(PolicyChange::Search(allowed)))
+            );
+        }
+    }
+
+    #[test]
+    fn stopping_a_prompt_at_the_question_about_the_search_keeps_no_answer() {
+        let mut state = asked_about_the_search();
+        state.take_event(line(
+            5,
+            "00:06.000",
+            "approval_decided",
+            serde_json::json!({
+                "call_id": "call_7", "decision": "refused", "decided_by": "cancel",
+                "waited_ms": 4000
+            }),
+        ));
+        assert_eq!(state.question, None);
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn an_answer_about_one_address_is_kept_nowhere() {
+        let input = serde_json::json!({"address": "https://docs.example/"});
+        let mut state = asked_about_the_web("web_fetch", input, "address_not_given");
+        let action =
+            state.take_key_at(key(KeyCode::Char('y'), KeyModifiers::NONE), at("00:05.000"));
+        assert!(action.is_some());
+        assert_eq!(state.screen_action, None);
     }
 
     #[test]

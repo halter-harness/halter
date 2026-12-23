@@ -6,9 +6,10 @@ use halter_core::policy::{Policy, PolicyChange};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
+use halter_core::when_asked::WhenAsked;
 
 use super::servers::{here_and_in_new_sessions, on_or_off};
-use super::{InForce, OnReturn, Row};
+use super::{InForce, OnReturn, Row, new_sessions_ask};
 use crate::web_search_setup::SearchProblem;
 
 /// The words that turn both web tools of an open session on or off, by the names of the tools.
@@ -19,58 +20,117 @@ pub(crate) fn words_for_the_search(on: bool) -> BTreeMap<String, ToolWord> {
         .into()
 }
 
-/// The switch. Return turns the search off where the open session has it, or where new ones alone
-/// do and this one never can, and on everywhere else. `problem` is what keeps new sessions from
-/// it.
+/// Whether the search is on in a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Search {
+    On,
+    Off,
+    /// Nobody has said yet, so Halter asks before the first search.
+    AsksFirst,
+}
+
+/// The search in the open session, as the word on it says.
+fn here(in_force: &InForce) -> Search {
+    match in_force.tools.get(WebTool::Search.name()) {
+        Some(ToolWord::Read | ToolWord::Free) => Search::On,
+        Some(ToolWord::Ask) => Search::AsksFirst,
+        Some(ToolWord::Off) | None => Search::Off,
+    }
+}
+
+/// The search in new terminal sessions, where `problem` keeps them from it or nothing does.
+fn in_new_sessions(policy: &Policy, problem: Option<&SearchProblem>) -> Search {
+    let a_person_answers = match new_sessions_ask(policy) {
+        WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Review => true,
+        WhenAsked::Refuse | WhenAsked::Allow => false,
+    };
+    match &policy.extensions.search {
+        Some(settings) if settings.enabled => Search::On,
+        None if a_person_answers && problem.is_none() => Search::AsksFirst,
+        Some(_) | None => Search::Off,
+    }
+}
+
+/// The search in the open session, and in new ones where that differs. It `is_usable` in those or
+/// not.
+fn status(here: Search, new: Search, is_usable: bool) -> &'static str {
+    match (here, new) {
+        (Search::AsksFirst, Search::AsksFirst) => "Asks first",
+        (Search::AsksFirst, Search::On) if is_usable => "Asks first here. On in new sessions.",
+        (Search::AsksFirst, Search::On) => "Asks first. New sessions can't use it.",
+        (Search::AsksFirst, Search::Off) => "Asks first here. Off in new sessions.",
+        (Search::On, Search::AsksFirst) => "On here. New sessions ask first.",
+        (Search::Off, Search::AsksFirst) => "Off here. New sessions ask first.",
+        (Search::On | Search::Off, Search::On | Search::Off) => {
+            here_and_in_new_sessions(here == Search::On, new == Search::On, is_usable)
+        }
+    }
+}
+
+/// The switch. Return turns the search off where the open session has it on, or where new ones
+/// alone do and this one never can, and on everywhere else. `problem` is what keeps new sessions
+/// from it.
 pub(super) fn settings_row(
     policy: &Policy,
     problem: Option<&SearchProblem>,
     in_force: &InForce,
 ) -> Row {
-    let settings = policy.extensions.search.as_ref();
-    let in_file = settings.is_some_and(|search| search.enabled);
-    let here = in_force.uses_the_search();
+    let (here, new) = (here(in_force), in_new_sessions(policy, problem));
     let has_it = in_force.has_the_search();
-    let turns_on = if has_it { !here } else { !in_file };
-    let blocked = problem.filter(|_| turns_on && !in_file);
+    let turns_on = if has_it { here } else { new } != Search::On;
+    let blocked = problem.filter(|_| turns_on && new != Search::On);
+    let settings = policy.extensions.search.as_ref();
     let then = if blocked.is_some() {
         OnReturn::Nothing
-    } else if turns_on == in_file {
+    } else if settings.is_some_and(|settings| settings.enabled == turns_on) {
         OnReturn::SwitchSearch(turns_on)
     } else {
         OnReturn::Change(PolicyChange::Search(turns_on))
     };
-    let effect = match (turns_on, has_it) {
-        (true, true) => {
-            "Turning it on takes effect now and costs nothing. Both tools are still in \
-             the prompt."
-                .to_owned()
-        }
-        (true, false) => new_sessions_only(in_force),
-        (false, true) => "Turning it off takes effect now and costs nothing. Halter refuses every \
-             call to both tools. They stay in the prompt so the cache still hits."
-            .to_owned(),
-        (false, false) => "This session goes on without it. Turning it off keeps it out of new \
-             sessions too."
-            .to_owned(),
-    };
     let mut about = vec![format!(
         "Gives the model web_search and web_fetch. {WHAT_IS_SENT}"
     )];
-    match (blocked, problem.filter(|_| in_file)) {
+    match (blocked, problem.filter(|_| new == Search::On)) {
         (Some(problem), _) => about.push(cannot_be_on(problem)),
-        (None, Some(problem)) => about.extend([in_new_sessions(problem), effect]),
-        (None, None) => about.push(effect),
+        (None, Some(problem)) => {
+            about.extend([
+                left_out_of_new_sessions(problem),
+                effect(turns_on, here, in_force),
+            ]);
+        }
+        (None, None) => about.push(effect(turns_on, here, in_force)),
     }
     Row {
         name: "Web search".to_owned(),
-        value: here_and_in_new_sessions(here, in_file, problem.is_none()).to_owned(),
+        value: status(here, new, problem.is_none()).to_owned(),
         more: Vec::new(),
         about,
         does: format!("turn the web search {}", on_or_off(turns_on)),
         then,
         removes: None,
     }
+}
+
+/// What the switch does in the open session, and what it costs.
+fn effect(turns_on: bool, here: Search, in_force: &InForce) -> String {
+    let effect = match (turns_on, in_force.has_the_search()) {
+        (true, true) if here == Search::AsksFirst => {
+            "Halter asks you before the first search, and your answer turns it on or off. Turning \
+             it on now costs nothing, since both tools are in the prompt already."
+        }
+        (true, true) => {
+            "Turning it on takes effect now and costs nothing. Both tools are still in the prompt."
+        }
+        (true, false) => return new_sessions_only(in_force),
+        (false, true) => {
+            "Turning it off takes effect now and costs nothing. Halter refuses every call to both \
+             tools. They stay in the prompt so the cache still hits."
+        }
+        (false, false) => {
+            "This session goes on without it. Turning it off keeps it out of new sessions too."
+        }
+    };
+    effect.to_owned()
 }
 
 /// Why the search can't be turned on.
@@ -80,7 +140,7 @@ fn cannot_be_on(problem: &SearchProblem) -> String {
 }
 
 /// What a problem does to new sessions while the search is on in the policy file.
-fn in_new_sessions(problem: &SearchProblem) -> String {
+fn left_out_of_new_sessions(problem: &SearchProblem) -> String {
     match problem {
         SearchProblem::Key(why) => format!("New sessions don't start with it on: {why}."),
         SearchProblem::Other(why) => format!("New sessions can't use it: {why}."),
@@ -121,6 +181,7 @@ pub(crate) fn search_switched_here(on: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::approval::Decision;
     use ratatui::crossterm::event::KeyCode;
 
     use super::super::tests::{file, in_force, press, press_all, text};
@@ -128,11 +189,21 @@ mod tests {
     use super::*;
 
     const ON: &str = "[search]\nenabled = true\n";
+    const OFF: &str = "[search]\nenabled = false\n";
 
     /// A session that started with the search, which is on or off in it now.
     fn started_with_it(on: bool) -> InForce {
         InForce {
             tools: words_for_the_search(on),
+            ..in_force()
+        }
+    }
+
+    /// A session that started before the user said whether the search is on.
+    fn asks() -> InForce {
+        let ask = WebTool::ALL.map(|tool| (tool.name().to_owned(), ToolWord::Ask));
+        InForce {
+            tools: ask.into(),
             ..in_force()
         }
     }
@@ -149,6 +220,19 @@ mod tests {
         page
     }
 
+    /// The page's words, wherever its rows break.
+    fn in_one_row(shown: &str) -> String {
+        shown.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// What the search's row says beside its name.
+    fn now(shown: &str) -> &str {
+        let row = shown
+            .lines()
+            .find_map(|line| line.split_once("Web search "));
+        row.unwrap().1.trim()
+    }
+
     fn unset_key() -> SearchProblem {
         SearchProblem::Key("EXAMPLE_SEARCH_KEY is not set or empty".to_owned())
     }
@@ -157,70 +241,153 @@ mod tests {
         SearchProblem::Other("the policy file refuses search.example".to_owned())
     }
 
+    /// What Return changed: the policy file, or the open session alone.
+    #[derive(Debug, PartialEq)]
+    enum Switched {
+        InTheFile(bool),
+        HereAlone(bool),
+        Nothing,
+    }
+
+    fn press_return(page: &mut SettingsPage) -> Switched {
+        match press(page, KeyCode::Enter) {
+            Asked::Change(_, PolicyChange::Search(on)) => Switched::InTheFile(on),
+            Asked::SwitchSearch(on) => Switched::HereAlone(on),
+            Asked::Nothing => Switched::Nothing,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn return_switches_the_search_where_it_is_not_that_way_yet() {
+        use Switched::{HereAlone, InTheFile};
+
         let outside = InForce {
             sandbox: SandboxSetting::Outside,
             ..in_force()
         };
-        for (written, session, value, says, wanted) in [
+        let (on, off) = (|| started_with_it(true), || started_with_it(false));
+        for (written, session, value, says, switched) in [
+            (ON, on(), "On", "refuses every call", InTheFile(false)),
             (
                 ON,
-                started_with_it(true),
-                "On",
-                "refuses every call",
-                Ok(false),
+                off(),
+                "Off here. On in new sessions.",
+                "still in the prompt",
+                HereAlone(true),
             ),
             (
                 ON,
-                started_with_it(false),
-                "Off here. On in new sessions.",
-                "costs nothing",
-                Err(true),
+                asks(),
+                "Asks first here. On in new sessions.",
+                "before the first",
+                HereAlone(true),
             ),
             (
                 ON,
                 in_force(),
                 "Off here. On in new sessions.",
                 "keeps it out",
-                Ok(false),
+                InTheFile(false),
             ),
             (
-                "",
-                started_with_it(true),
+                OFF,
+                on(),
                 "On. Off in new sessions.",
-                "costs nothing",
-                Err(false),
+                "refuses every call",
+                HereAlone(false),
             ),
-            ("", started_with_it(false), "Off", "costs nothing", Ok(true)),
-            ("", in_force(), "Off", "New sessions get it", Ok(true)),
+            (OFF, off(), "Off", "still in the prompt", InTheFile(true)),
             (
-                "[search]\nenabled = false\n",
+                OFF,
+                asks(),
+                "Asks first here. Off in new sessions.",
+                "before the first",
+                InTheFile(true),
+            ),
+            (
+                OFF,
                 outside,
                 "Off",
                 "without Halter's sandbox",
-                Ok(true),
+                InTheFile(true),
+            ),
+            (
+                "",
+                on(),
+                "On here. New sessions ask first.",
+                "refuses every call",
+                InTheFile(false),
+            ),
+            (
+                "",
+                off(),
+                "Off here. New sessions ask first.",
+                "still in the prompt",
+                InTheFile(true),
+            ),
+            (
+                "",
+                asks(),
+                "Asks first",
+                "before the first search",
+                InTheFile(true),
+            ),
+            (
+                "",
+                in_force(),
+                "Off here. New sessions ask first.",
+                "New sessions get it",
+                InTheFile(true),
             ),
         ] {
             let mut page = page(written, None, session);
 
             let shown = text(&page);
+            assert_eq!(now(&shown), value);
+            let words = in_one_row(&shown);
+            assert!(words.contains(says), "{shown}");
             assert!(
-                shown.contains(&format!("Web search    {value}\n")),
+                words.contains("go to Parallel, which may keep them"),
                 "{shown}"
             );
-            assert!(shown.contains(says), "{shown}");
-            assert!(
-                shown.contains("go to Parallel, which may keep them"),
-                "{shown}"
-            );
-            // `Ok` is a change of the file, and `Err` one of the open session alone.
-            let asked = match press(&mut page, KeyCode::Enter) {
-                Asked::Change(_, PolicyChange::Search(on)) => Ok(on),
-                Asked::SwitchSearch(on) => Err(on),
-                other => panic!("{other:?}"),
-            };
-            assert_eq!(asked, wanted, "{shown}");
+            assert_eq!(press_return(&mut page), switched, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_new_session_asks_first_only_where_a_person_answers_and_the_search_works() {
+        for (written, problem, value) in [
+            ("when_asked = \"refuse\"\n", None, "Off"),
+            (
+                "when_asked = \"wait\"\n",
+                None,
+                "Off here. New sessions ask first.",
+            ),
+            ("", Some(refused_host()), "Off"),
+        ] {
+            let shown = text(&page(written, problem, in_force()));
+            assert_eq!(now(&shown), value);
+        }
+    }
+
+    #[test]
+    fn an_answer_to_the_question_is_what_holds_where_the_session_asked_it() {
+        for (answer, value) in [
+            (Some(Decision::Allowed), "On here. New sessions ask first."),
+            (Some(Decision::Refused), "Off here. New sessions ask first."),
+            (None, "Asks first"),
+        ] {
+            let mut session = asks();
+            session.search_was_asked_about(answer);
+            let shown = text(&page("", None, session));
+            assert_eq!(now(&shown), value);
+        }
+        // Turned on in the policy file after a no, or never set up.
+        for session in [started_with_it(true), in_force()] {
+            let mut asked = session.clone();
+            asked.search_was_asked_about(Some(Decision::Refused));
+            assert_eq!(asked, session);
         }
     }
 
@@ -238,8 +405,8 @@ mod tests {
         ] {
             let mut page = page("", Some(problem), in_force());
             let shown = text(&page);
-            assert!(shown.contains(why), "{shown}");
-            assert_eq!(press(&mut page, KeyCode::Enter), Asked::Nothing);
+            assert!(in_one_row(&shown).contains(why), "{shown}");
+            assert_eq!(press_return(&mut page), Switched::Nothing);
         }
     }
 
@@ -261,11 +428,8 @@ mod tests {
         ] {
             let mut page = page(ON, Some(problem), session);
             let shown = text(&page);
-            assert!(
-                shown.contains(&format!("Web search    {value}\n")),
-                "{shown}"
-            );
-            assert!(shown.contains(why), "{shown}");
+            assert_eq!(now(&shown), value);
+            assert!(in_one_row(&shown).contains(why), "{shown}");
             let asked = press(&mut page, KeyCode::Enter);
             assert!(
                 matches!(asked, Asked::Change(_, PolicyChange::Search(false))),
@@ -274,7 +438,7 @@ mod tests {
         }
         // Turned off here alone, it can come back here, since this session holds the key.
         let mut page = page(ON, Some(unset_key()), started_with_it(false));
-        assert_eq!(press(&mut page, KeyCode::Enter), Asked::SwitchSearch(true));
+        assert_eq!(press_return(&mut page), Switched::HereAlone(true));
     }
 
     #[test]

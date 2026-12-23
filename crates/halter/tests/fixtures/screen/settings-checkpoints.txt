@@ -2,26 +2,26 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
+      Checkpoints
+
+      Setting    Now
+   ❯  Status     On
+      Kept for   30 days
 
 
-      All projects    Now
-   ❯  Web search      Off
-      Checkpoints     On, kept for 30 days
-      Approvals       Ask me. New sessions refuse the call.
-      Appearance      Auto theme, spacing by window height
+      Halter saves your files before each command and edit, so /rewind can
+      undo it.
 
 
-      Gives the model web_search and web_fetch. Searches and page addresses
-      go to Parallel, which may keep them and train models on them.
 
-      This session goes on without it. New sessions get it, such as the one
-      /new starts.
+
+
 
       ↑ ↓      choose a row
-      return   turn the web search on
+      return   turn checkpoints off
       e        open policy.toml in your editor
 
-   esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 

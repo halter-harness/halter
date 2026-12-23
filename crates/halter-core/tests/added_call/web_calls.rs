@@ -1,7 +1,12 @@
 //! Halter's own web tools in a session, with a stand-in for the search service.
 
+use halter_core::approval::{Decision, Finding, Question};
+use halter_core::resume::ResumeDecision;
+use halter_core::reviewer::Fallback;
+use halter_core::session::SessionError;
 use halter_core::web_tools::WebTool;
 
+use super::tool_questions::{findings, question, reviewer, steps};
 use super::*;
 
 /// The web tool `web`, whose calls `runner` carries out.
@@ -16,6 +21,26 @@ fn web_tool(web: WebTool, runner: &Arc<StandIn>) -> AddedTool {
 
 fn web_tools(runner: &Arc<StandIn>) -> Vec<AddedTool> {
     WebTool::ALL.map(|web| web_tool(web, runner)).to_vec()
+}
+
+/// The web tools of a session whose user has not said yet whether the search is on.
+fn not_chosen(runner: &Arc<StandIn>) -> Vec<AddedTool> {
+    let ask = |tool| AddedTool {
+        word: ToolWord::Ask,
+        ..tool
+    };
+    web_tools(runner).into_iter().map(ask).collect()
+}
+
+fn search(id: &str) -> Block {
+    call(id, "web_search", json!({"query": "rust"}))
+}
+
+fn decide(call_id: &str, decision: Decision) -> Command {
+    Command::Decide {
+        call_id: call_id.to_owned(),
+        decision,
+    }
 }
 
 fn fetch(id: &str, address: &str) -> Block {
@@ -86,25 +111,257 @@ async fn a_query_or_an_address_with_a_credential_is_never_sent() {
 }
 
 #[tokio::test]
-async fn a_web_tool_that_the_user_switched_off_makes_no_call_until_it_is_on_again() {
-    let scratch = Scratch::new();
-    let runner = StandIn::answering([text("Found one page")]);
-    let search = |id: &str| call(id, "web_search", json!({"query": "rust"}));
-    let switch = |word| {
-        let tools = WebTool::ALL.map(|web| (web.name().to_owned(), word));
-        Command::Change(SessionChange {
-            tools: tools.into(),
-            ..SessionChange::default()
-        })
-    };
-    let script = model(vec![vec![search("call_1")], vec![], vec![search("call_2")]]);
-    let setup = scratch.setup(web_tools(&runner));
-    let handle = start(setup, "search".to_owned(), script, None).unwrap();
-    handle.commands.send(switch(ToolWord::Off)).await.unwrap();
-    let (_, lines) = end(handle).await;
+async fn an_address_that_nobody_gave_opens_only_when_the_person_says_so() {
+    let address = "https://linked.example/a?b=c";
+    for (decision, sent) in [(Decision::Allowed, 1), (Decision::Refused, 0)] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([text("The page")]);
+        let setup = SessionSetup {
+            when_asked: WhenAsked::Ask,
+            ..scratch.setup(web_tools(&runner))
+        };
+        let model = model(vec![vec![fetch("call_1", address)]]);
+        let mut handle = start(setup, "read it".to_owned(), model, None).unwrap();
 
-    let (status, said) = &results(&lines)[0];
-    assert_eq!(*status, ToolStatus::RefusedByBoundary);
-    assert!(said.contains("the user switched the tool web_search off"), "{said}");
-    assert_eq!(runner.calls(), []);
+        let Entry::ApprovalRequested {
+            question: asked, ..
+        } = question(&mut handle).await
+        else {
+            panic!("the line asks");
+        };
+        assert_eq!(runner.calls(), []);
+        handle
+            .commands
+            .send(decide("call_1", decision))
+            .await
+            .unwrap();
+        let (ended, _) = end(handle).await;
+
+        assert_eq!(
+            asked,
+            Question::ToolCall {
+                name: "web_fetch".to_owned(),
+                server: None,
+                findings: vec![Finding::AddressNotGiven],
+            }
+        );
+        assert_eq!(ended, EndReason::Completed);
+        assert_eq!(runner.calls().len(), sent);
+    }
+}
+
+#[tokio::test]
+async fn an_address_that_nobody_gave_is_refused_where_no_person_answers_at_once() {
+    for (when_asked, reviewer) in [
+        (WhenAsked::Allow, None),
+        (WhenAsked::Refuse, None),
+        (WhenAsked::Wait, None),
+        (WhenAsked::Review, Some(reviewer(Fallback::Refuse))),
+        (WhenAsked::Review, Some(reviewer(Fallback::Wait))),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([]);
+        let setup = SessionSetup {
+            when_asked,
+            ..scratch.setup(web_tools(&runner))
+        };
+        let model = model(vec![vec![fetch("call_1", "https://linked.example/")]]);
+        let handle = start(setup, "read it".to_owned(), model, reviewer).unwrap();
+        let (_, lines) = end(handle).await;
+
+        assert_eq!(steps(&lines), ["RefusedByBoundary"], "{when_asked:?}");
+        let text = &results(&lines)[0].1;
+        assert!(text.contains("only when the user wrote it"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn the_first_search_asks_whether_it_is_on_and_the_answer_holds_for_the_session() {
+    for (decision, after, later) in [
+        (
+            Decision::Allowed,
+            vec![
+                "Allowed by Person",
+                "started",
+                "Completed",
+                "started",
+                "Completed",
+            ],
+            ToolStatus::Completed,
+        ),
+        (
+            Decision::Refused,
+            vec![
+                "Refused by Person",
+                "RefusedByBoundary",
+                "RefusedByBoundary",
+            ],
+            ToolStatus::RefusedByBoundary,
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([text("Ten pages"), text("Ten pages")]);
+        let setup = SessionSetup {
+            when_asked: WhenAsked::Ask,
+            ..scratch.setup(not_chosen(&runner))
+        };
+        let calls = model(vec![vec![search("call_1")], vec![search("call_2")]]);
+        let mut handle = start(setup, "look".to_owned(), calls, None).unwrap();
+        question(&mut handle).await;
+        assert_eq!(runner.calls(), []);
+        handle
+            .commands
+            .send(decide("call_1", decision))
+            .await
+            .unwrap();
+        let (_, lines) = end(handle).await;
+        assert_eq!(steps(&lines), after);
+
+        // The same holds once the session is opened again.
+        let runner = StandIn::answering([text("Ten pages")]);
+        let setup = scratch.resume_setup(not_chosen(&runner));
+        let prompt = Some("look again".to_owned());
+        let calls = model(vec![vec![search("call_3")]]);
+        let handle = resume(scratch.stopped(), setup, prompt, calls, None).unwrap();
+        let (_, lines) = end(handle).await;
+        assert_eq!(findings(&lines), Vec::<Vec<Finding>>::new());
+        assert_eq!(results(&lines)[0].0, later);
+    }
+}
+
+#[tokio::test]
+async fn an_address_that_nobody_gave_never_shares_a_question_with_the_search() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([]);
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Ask,
+        ..scratch.setup(not_chosen(&runner))
+    };
+    let calls = vec![vec![fetch("call_1", "https://linked.example/")]];
+
+    let (lines, _) = run(setup, calls).await;
+
+    assert_eq!(steps(&lines), ["RefusedByBoundary"]);
+}
+
+/// The bytes of a record that ends with an open question about `asked`, a call to one of `tools`.
+async fn record_waiting_on(scratch: &Scratch, tools: Vec<AddedTool>, asked: Block) -> Vec<u8> {
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Ask,
+        ..scratch.setup(tools)
+    };
+    let model = model(vec![vec![asked]]);
+    let mut handle = start(setup, "read it".to_owned(), model, None).unwrap();
+    question(&mut handle).await;
+    let record = std::fs::read(scratch.record()).unwrap();
+    handle
+        .commands
+        .send(decide("call_1", Decision::Refused))
+        .await
+        .unwrap();
+    end(handle).await;
+    record
+}
+
+#[tokio::test]
+async fn only_the_users_own_yes_on_a_resume_sends_what_was_asked_about() {
+    let nobody = StandIn::answering([]);
+    let address = fetch("call_1", "https://linked.example/");
+    for (tools, asked) in [
+        (web_tools as fn(&Arc<StandIn>) -> Vec<AddedTool>, address),
+        (not_chosen, search("call_1")),
+    ] {
+        let scratch = Scratch::new();
+        let waiting = record_waiting_on(&scratch, tools(&nobody), asked).await;
+
+        let runner = StandIn::answering([text("The page")]);
+        let setup = ResumeSetup {
+            decision: Some(ResumeDecision {
+                call_id: "call_1".to_owned(),
+                decision: Decision::Allowed,
+            }),
+            ..scratch.resume_setup(tools(&runner))
+        };
+        std::fs::write(scratch.record(), &waiting).unwrap();
+        end(resume(scratch.stopped(), setup, None, model(Vec::new()), None).unwrap()).await;
+        assert_eq!(
+            steps(scratch.stopped().lines()),
+            ["asked", "Allowed by ResumeFlag", "started", "Completed"]
+        );
+    }
+
+    let scratch = Scratch::new();
+    let asked = fetch("call_1", "https://linked.example/");
+    let waiting = record_waiting_on(&scratch, web_tools(&nobody), asked).await;
+    let setup = ResumeSetup {
+        when_asked: WhenAsked::Allow,
+        ..scratch.resume_setup(web_tools(&nobody))
+    };
+    std::fs::write(scratch.record(), &waiting).unwrap();
+    end(resume(scratch.stopped(), setup, None, model(Vec::new()), None).unwrap()).await;
+    assert_eq!(
+        steps(scratch.stopped().lines()),
+        ["asked", "Allowed by AllowSetting", "RefusedByBoundary"]
+    );
+}
+
+#[tokio::test]
+async fn a_search_a_setting_allowed_before_a_kill_asks_the_person_after_it() {
+    let scratch = Scratch::new();
+    let nobody = StandIn::answering([]);
+    let mut waiting = record_waiting_on(&scratch, not_chosen(&nobody), search("call_1")).await;
+    let whole = std::fs::read_to_string(scratch.record()).unwrap();
+    let decision = whole
+        .lines()
+        .find(|line| line.contains("approval_decided"))
+        .unwrap()
+        .replace("\"refused\"", "\"allowed\"")
+        .replace("\"person\"", "\"allow_setting\"");
+    waiting.extend_from_slice(format!("{decision}\n").as_bytes());
+    std::fs::write(scratch.record(), &waiting).unwrap();
+
+    let setup = ResumeSetup {
+        when_asked: WhenAsked::Wait,
+        ..scratch.resume_setup(not_chosen(&nobody))
+    };
+    let resumed = resume(scratch.stopped(), setup, None, model(Vec::new()), None);
+    let ended = within_3_seconds(resumed.unwrap().finish()).await;
+
+    assert!(matches!(
+        ended,
+        Err(SessionError::WaitingForDecision { .. })
+    ));
+    assert_eq!(
+        steps(scratch.stopped().lines()),
+        ["asked", "Allowed by AllowSetting", "asked"]
+    );
+}
+
+#[tokio::test]
+async fn the_search_switched_in_the_open_session_is_on_or_off_from_the_next_call_and_not_asked_about()
+ {
+    for (word, expected) in [
+        (ToolWord::Read, &["started", "Completed"][..]),
+        (ToolWord::Off, &["RefusedByBoundary"]),
+    ] {
+        for tools in [web_tools, not_chosen] {
+            let scratch = Scratch::new();
+            let runner = StandIn::answering([text("Ten pages")]);
+            let setup = SessionSetup {
+                when_asked: WhenAsked::Ask,
+                ..scratch.setup(tools(&runner))
+            };
+            let calls = model(vec![vec![search("call_1")]]);
+            let handle = start(setup, "look".to_owned(), calls, None).unwrap();
+            let words = WebTool::ALL.map(|web| (web.name().to_owned(), word));
+            let switch = Command::Change(SessionChange {
+                tools: words.into(),
+                ..SessionChange::default()
+            });
+            handle.commands.send(switch).await.unwrap();
+            let (_, lines) = end(handle).await;
+
+            assert_eq!(steps(&lines), expected, "{word:?}");
+        }
+    }
 }

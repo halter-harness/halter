@@ -70,13 +70,16 @@ fn why(finding: &Finding) -> String {
             "The same call was sent at {} and got no answer, so it may already have been done.",
             started_at.strftime("%Y-%m-%d %H:%M UTC")
         ),
-        // The gate finds the others in commands only.
+        // The others are found in commands or in calls to the web tools.
         Finding::Grant { .. }
         | Finding::AskRule { .. }
         | Finding::Listed { .. }
         | Finding::Unreadable { .. }
         | Finding::RepeatsCutOff { .. }
-        | Finding::SharesCutOffGrant { .. } => {
+        | Finding::SharesCutOffGrant { .. }
+        | Finding::GrantAfterOutsideText { .. }
+        | Finding::SearchNotChosen
+        | Finding::AddressNotGiven => {
             let found = findings_text(std::slice::from_ref(finding));
             with_unseen_written_out(&format!("It {found}."))
         }

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
+use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
@@ -166,10 +167,15 @@ impl InForce {
         self.tools.contains_key(WebTool::Search.name())
     }
 
-    /// Whether the model can call the web tools.
-    fn uses_the_search(&self) -> bool {
-        let word = self.tools.get(WebTool::Search.name());
-        word.is_some_and(|word| *word != ToolWord::Off)
+    /// Takes in what the user said when they were asked whether the search is on. It holds where
+    /// the session asks first, since a policy file that says more was changed after it.
+    pub(crate) fn search_was_asked_about(&mut self, choice: Option<Decision>) {
+        if let Some(choice) = choice
+            && self.tools.get(WebTool::Search.name()) == Some(&ToolWord::Ask)
+        {
+            let is_on = choice == Decision::Allowed;
+            self.tools.extend(words_for_the_search(is_on));
+        }
     }
 }
 
@@ -1556,10 +1562,10 @@ pub(crate) mod tests {
         codes.iter().map(|code| press(page, *code)).last().unwrap()
     }
 
-    /// The page with its row for checkpoints chosen, which is the first under "All projects".
+    /// The page with its row for checkpoints chosen, which is the second under "All projects".
     fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file, in_force);
-        press_all(&mut page, &[DOWN, DOWN]);
+        press_all(&mut page, &[DOWN, DOWN, DOWN]);
         page
     }
 

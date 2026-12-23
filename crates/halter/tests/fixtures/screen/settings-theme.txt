@@ -1,15 +1,17 @@
 
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
-   ┃
-   ┃  fix the failing date test                                               ⧉
-   ┃
-   │
-   ●  The check let day 30 through in February. valid only compared the day   ⧉
-   │  with 31, so it now looks up the real length of the month, and the test
-   │  passes.
-   │
-   ╰─ Done. It took 42s and cost $0.0041.
+
+      Theme
+
+      Choice     What it does
+   ❯  Auto       Dark or light, as the terminal's background is
+      Dark       Light text on dark ink
+      Light      Dark text on a pale background
+      Terminal   The terminal's own 16 colours, no fills
+
+
+      This is the current setting.
 
 
 
@@ -17,18 +19,18 @@
 
 
 
-   ┃
-   ┃    Type what you want done next
-   ┃
+      ↑ ↓   choose a row
 
-   return send   ? all keys    context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 
 
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 
@@ -42,8 +44,6 @@
 
 
 
-   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
-   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
 
 

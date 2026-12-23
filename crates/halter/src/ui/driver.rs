@@ -248,6 +248,9 @@ fn do_screen_action(
                 }
             },
         },
+        ScreenAction::KeepAnswer(choice) => {
+            state.notice(kept(handover.policy.as_ref(), &choice, clock));
+        }
         ScreenAction::Settings(ask) => match &handover.policy {
             Some(policy) => {
                 let changed = do_with_settings(screen, state, facts, handover, policy, clock, ask)?;
@@ -493,10 +496,30 @@ fn do_with_settings(
     Ok(changed)
 }
 
+/// Writes `choice`, which the user made in answer to a question, into their policy file, and says
+/// what came of it.
+fn kept(settings: Option<&PolicySettings>, choice: &PolicyChange, clock: &impl Clock) -> String {
+    let written = match settings {
+        None => Err("neither HALTER_HOME nor HOME is set".to_owned()),
+        Some(settings) => settings
+            .read()
+            .map_err(|error| error.to_string())
+            .and_then(|shown| settings.change(&shown, choice, clock)),
+    };
+    match written {
+        // A file that has it already, such as from another Halter, is as good.
+        Ok(ChangeOutcome::Written(_) | ChangeOutcome::NotWritten(_)) => {
+            "Your answer is saved to policy.toml, so new sessions don't ask.".to_owned()
+        }
+        Err(why) => format!("Your answer holds in this session only. It was not saved: {why}."),
+    }
+}
+
 /// What the open session goes by now, with the hosts that were allowed since it started.
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    in_force.search_was_asked_about(state.search_choice());
     in_force.tools.extend(state.words_given());
     if let Some(hosts) = &handover.public_hosts {
         in_force.policy_hosts.extend(hosts.as_written());

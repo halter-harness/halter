@@ -10,7 +10,7 @@
 
 
       All projects    Now
-      Web search      Off
+      Web search      Off here. New sessions ask first.
       Checkpoints     On, kept for 30 days
       Approvals       Ask me
       Appearance      Auto theme, spacing by window height

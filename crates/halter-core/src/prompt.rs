@@ -114,7 +114,10 @@ mod tests {
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
-    use crate::web_tools::{REFUSED_ADDRESS, REFUSED_PROMPT_LIMIT, REFUSED_SESSION_LIMIT, WebTool};
+    use crate::web_tools::{
+        REFUSED_ADDRESS, REFUSED_PROMPT_LIMIT, REFUSED_SEARCH_KEPT_OFF, REFUSED_SESSION_LIMIT,
+        WebTool,
+    };
 
     /// The changelog of the prompt, the tool specs and the left-out lines, newest entry first.
     const CHANGELOG: &str = include_str!("prompt/CHANGELOG.md");
@@ -286,6 +289,10 @@ mod tests {
                 REFUSED_HOLDS_A_CREDENTIAL,
             ),
             ("Refusal of an address that nobody gave", REFUSED_ADDRESS),
+            (
+                "Refusal once the user keeps the web search off",
+                REFUSED_SEARCH_KEPT_OFF,
+            ),
             (
                 "Refusal of a web call past the prompt's limit",
                 REFUSED_PROMPT_LIMIT,
