@@ -343,6 +343,13 @@ impl Shell {
         }
     }
 
+    /// Takes back `host`, which `allow_host` let later commands reach.
+    pub(crate) fn take_back_host(&self, host: &str) {
+        if let Some(proxy) = &self.proxy {
+            proxy.public_hosts().take_back(host);
+        }
+    }
+
     /// Takes back every host that `allow_host` let later commands reach.
     pub(crate) fn forget_allowed_hosts(&self) {
         if let Some(proxy) = &self.proxy {
