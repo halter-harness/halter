@@ -1,13 +1,12 @@
 //! The settings page's list of hosts that commands may reach, and the text field that adds one.
 
-use halter_core::host_rule::{HostProblem, host_problem};
+use halter_core::host_rule::{HostProblem, HostReach, HostRule};
 use halter_core::policy::{Policy, PolicyChange};
+use halter_core::sandbox::session_sandbox::commands_host_rule;
 use halter_core::sandbox_setting::SandboxSetting;
 
 use super::{InForce, OnReturn, Question, Row, Sheet};
-
-/// The longest host that can be typed: a name of 253 letters, a colon and a port.
-const LONGEST_HOST: usize = 259;
+use crate::ui::gate_question::shown_in_order;
 
 /// A host that commands may reach, and where that holds.
 #[derive(Debug, PartialEq, Eq)]
@@ -101,13 +100,32 @@ fn no_sandbox() -> String {
 pub(super) fn host_rows(policy: &Policy, in_force: &InForce) -> Vec<Row> {
     listed(policy, in_force)
         .into_iter()
-        .map(|listed| host_row(listed, in_force))
+        .map(|listed| host_row(listed, policy, in_force))
         .collect()
 }
 
-fn host_row(ListedHost { host, scope }: ListedHost, in_force: &InForce) -> Row {
+/// The rule for hosts that a new session goes by.
+fn new_sessions_rule(policy: &Policy) -> HostRule {
+    commands_host_rule(policy).expect("a policy file with a bad host is never shown")
+}
+
+fn host_row(ListedHost { host, scope }: ListedHost, policy: &Policy, in_force: &InForce) -> Row {
     let project = &in_force.project;
+    let session_only = matches!(scope, Scope::ThisSession | Scope::SinceTheStart);
+    let new_sessions_reach = new_sessions_rule(policy).reach_of(&host);
+    // A host of the session alone can go on this project's list only as a typed one could.
+    let addable = session_only.then(|| new_host(&host, policy));
     let (value, about) = match scope {
+        Scope::AllProjects | Scope::ThisProject | Scope::ThisProjectByHand
+            if new_sessions_reach == HostReach::Nothing =>
+        {
+            let scope = if scope == Scope::AllProjects {
+                "All projects"
+            } else {
+                "This project"
+            };
+            (scope, refused(&host))
+        }
         Scope::AllProjects => (
             "All projects",
             format!(
@@ -129,8 +147,8 @@ fn host_row(ListedHost { host, scope }: ListedHost, in_force: &InForce) -> Row {
         Scope::ThisSession => (
             "This session",
             format!(
-                "You allowed {host} for this session. Allowing it for {project} lets commands in \
-                 every new session there send data to it without asking."
+                "You allowed {host} for this session, so its commands can send data to it \
+                 without asking."
             ),
         ),
         Scope::SinceTheStart => (
@@ -142,26 +160,36 @@ fn host_row(ListedHost { host, scope }: ListedHost, in_force: &InForce) -> Row {
         ),
     };
     let mut about = vec![about];
+    let then = match addable {
+        Some(Ok(host)) => {
+            about.push(format!(
+                "Allowing it for {project} does the same in every new session there."
+            ));
+            OnReturn::Open(Sheet::Question(Question::AllowHost(host)))
+        }
+        Some(Err(why)) => {
+            about.push(why);
+            OnReturn::Nothing
+        }
+        None => OnReturn::Nothing,
+    };
     if in_force.sandbox == SandboxSetting::Outside {
         about.push(no_sandbox());
-    } else if !in_force.reaches(&host) {
+    } else if in_force.reach_of(&host) == HostReach::Nothing
+        && new_sessions_reach != HostReach::Nothing
+    {
         about.push(
-            "This session started before policy.toml allowed it, so only new sessions reach it \
-             without asking."
+            "This session started with other settings, so only new sessions reach it without \
+             asking."
                 .to_owned(),
         );
     }
-    let session_only = matches!(scope, Scope::ThisSession | Scope::SinceTheStart);
     Row {
         name: host.clone(),
         value: value.to_owned(),
         about,
         does: "allow it for this project".to_owned(),
-        then: if session_only {
-            OnReturn::Open(Sheet::Question(Question::AllowHost(host.clone())))
-        } else {
-            OnReturn::Nothing
-        },
+        then,
         removes: (scope == Scope::ThisProject).then_some(PolicyChange::Host {
             host,
             allowed: false,
@@ -192,19 +220,21 @@ pub(super) fn what_to_type() -> &'static str {
 
 /// Puts `letter` at the end of a host that is typed. A host holds no spaces.
 pub(super) fn typed(host: &mut String, letter: char) {
-    if letter.is_ascii_graphic() && host.len() < LONGEST_HOST {
-        host.push(letter.to_ascii_lowercase());
+    if !letter.is_whitespace() && !letter.is_control() {
+        host.push(letter);
     }
 }
 
-/// Why `host` can't be added to this project's list, in a sentence, or none when it can.
-pub(super) fn why_not(host: &str, policy: &Policy) -> Option<String> {
-    let in_file = policy.reachable_hosts();
-    if in_file.iter().any(|known| known == host) {
-        return Some(format!("policy.toml allows {host} already."));
-    }
-    let problem = host_problem(host, &policy.refused_hosts())?;
-    Some(match problem {
+fn refused(host: &str) -> String {
+    format!("A rule refuses {host}: refused_hosts in policy.toml covers it, and that rule wins.")
+}
+
+/// The host that `text` names, in the form the file gets, or why it can't be added to this
+/// project's list, in a sentence.
+pub(super) fn new_host(text: &str, policy: &Policy) -> Result<String, String> {
+    let rule = new_sessions_rule(policy);
+    let shown = shown_in_order(text);
+    let host = rule.read_new_host(text).map_err(|problem| match problem {
         HostProblem::NotAHost => {
             "That is not a host. Leave out https:// and everything after the name or the port."
                 .to_owned()
@@ -215,37 +245,44 @@ pub(super) fn why_not(host: &str, policy: &Policy) -> Option<String> {
                 .to_owned()
         }
         HostProblem::PrivateAddress => format!(
-            "{host} is not a public IP address. Only allowed_hosts in policy.toml can allow it."
+            "{shown} is not a public IP address. Only allowed_hosts in policy.toml can allow it."
         ),
-        HostProblem::Refused => {
-            format!("A rule refuses {host}: refused_hosts names it, and it wins over this list.")
-        }
-    })
+        HostProblem::Refused => refused(&shown),
+    })?;
+    match rule.reach_of(&host) {
+        HostReach::Whole => Err(format!("policy.toml allows {host} already.")),
+        HostReach::SomePorts | HostReach::Nothing => Ok(host),
+    }
 }
 
 /// What the page says once `host` is on this project's list or off it, where `policy` is the
 /// one now in the file.
 pub(super) fn saved_host(host: &str, allowed: bool, policy: &Policy, in_force: &InForce) -> String {
     let project = &in_force.project;
-    let in_file = policy.reachable_hosts().iter().any(|known| known == host);
-    let outside = in_force.sandbox == SandboxSetting::Outside;
-    match (allowed, in_file) {
-        (true, _) if outside => format!("Saved to policy.toml. {}", no_sandbox()),
-        (true, _) => format!(
-            "Saved to policy.toml. Commands in {project} can reach {host} now, in this session \
-             and in new ones."
-        ),
-        (false, true) => format!(
-            "Removed from this project's list. Another list in policy.toml still allows {host}."
-        ),
-        (false, false) if outside => format!("Removed from policy.toml. {}", no_sandbox()),
-        (false, false) if in_force.reaches(host) => {
-            format!("Removed from policy.toml. This session can still reach {host} until it ends.")
-        }
-        (false, false) => {
-            format!("Removed from policy.toml. Commands in {project} can't reach {host} any more.")
-        }
+    let done = if allowed {
+        "Saved to policy.toml."
+    } else {
+        "Removed from policy.toml."
+    };
+    if in_force.sandbox == SandboxSetting::Outside {
+        return format!("{done} {}", no_sandbox());
     }
+    let here = in_force.reach_of(host) != HostReach::Nothing;
+    let in_new_sessions = new_sessions_rule(policy).reach_of(host) != HostReach::Nothing;
+    let now = match (allowed, here) {
+        (true, true) => {
+            format!("Commands in {project} can reach {host} now, in this session and in new ones.")
+        }
+        (true, false) => format!(
+            "A rule that this session started with refuses {host}, so only new sessions reach it."
+        ),
+        (false, _) if in_new_sessions => {
+            format!("Another entry in policy.toml still allows {host}.")
+        }
+        (false, true) => format!("This session can still reach {host} until it ends."),
+        (false, false) => format!("Commands in {project} can't reach {host} any more."),
+    };
+    format!("{done} {now}")
 }
 
 #[cfg(test)]
@@ -278,6 +315,15 @@ path = "/"
 public_hosts = ["docs.example"]
 "#;
 
+    /// The rule of a session whose policy allows `hosts` and whose user allowed `since`.
+    fn allowing(hosts: &[String], since: &[String]) -> HostRule {
+        let mut rule = HostRule::new(hosts, &["dark.example".to_owned()]).unwrap();
+        for host in since {
+            rule.allow(host).unwrap();
+        }
+        rule
+    }
+
     fn policy_of(file: PolicyFile) -> Policy {
         file.policy.unwrap()
     }
@@ -289,6 +335,7 @@ public_hosts = ["docs.example"]
         here.policy_hosts = policy_of(file(HOSTS)).reachable_hosts();
         here.policy_hosts.push("old.example".to_owned());
         here.session_hosts = vec!["new.example".to_owned(), "api.example".to_owned()];
+        here.host_rule = Some(allowing(&here.policy_hosts, &here.session_hosts));
         here
     }
 
@@ -383,16 +430,16 @@ public_hosts = ["docs.example"]
             text(&page).contains("Type one host name"),
             "nothing is typed"
         );
-        for letter in "Cdn.Exx ampleé".chars() {
+        for letter in "Cdn.Exx ample\t".chars() {
             press(&mut page, KeyCode::Char(letter));
         }
-        assert!(text(&page).contains("cdn.exxample "), "{}", text(&page));
+        assert!(text(&page).contains("Cdn.Exxample "), "{}", text(&page));
         press_all(&mut page, &[KeyCode::Backspace; 6]);
         page.take_paste(" ample:8443\nother.example");
         press(&mut page, RETURN);
         assert!(text(&page).contains("send data to cdn.example:8443 without"));
         press(&mut page, KeyCode::Esc);
-        assert!(text(&page).contains("cdn.example:8443 "), "{}", text(&page));
+        assert!(text(&page).contains("Cdn.Example:8443 "), "{}", text(&page));
         press(&mut page, RETURN);
         let asked = press(&mut page, KeyCode::Char('y'));
         assert!(
@@ -430,16 +477,72 @@ public_hosts = ["docs.example"]
             press(&mut page, KeyCode::Backspace);
             assert!(!text(&page).contains(words), "it is said until a key");
         }
-        assert_eq!(why_not("new.example", &policy_of(file(HOSTS))), None);
+        let policy = policy_of(file(HOSTS));
+        assert_eq!(
+            new_host("New.Example", &policy),
+            Ok("new.example".to_owned())
+        );
+        // Only one of its ports is allowed, so the rest can still be added.
+        let one_port = policy_of(file("[network]\nallowed_hosts = [\"tls.example:443\"]\n"));
+        assert_eq!(
+            new_host("tls.example", &one_port),
+            Ok("tls.example".to_owned())
+        );
+        assert!(new_host("tls.example:443", &one_port).is_err());
     }
 
     #[test]
-    fn a_name_takes_no_more_letters_than_a_host_can_have() {
-        let mut host = "a".repeat(LONGEST_HOST - 1);
-        typed(&mut host, 'b');
-        typed(&mut host, 'c');
-        assert_eq!(host.len(), LONGEST_HOST);
-        assert!(host.ends_with('b'));
+    fn a_name_in_other_letters_is_asked_about_as_what_it_really_is() {
+        let mut page = on_hosts(here(), 6);
+        press(&mut page, RETURN);
+        // The first letter is a Cyrillic one that looks like a Latin a.
+        page.take_paste("\u{430}pi.example");
+        press(&mut page, RETURN);
+        let question = text(&page);
+        assert!(
+            question.contains("send data to xn--pi-6kc.example"),
+            "{question}"
+        );
+    }
+
+    #[test]
+    fn a_host_of_the_session_that_no_typed_one_could_be_is_offered_to_nothing() {
+        let policy = "[network]\nallowed_hosts = [\"*.cdn.example\"]\n\
+                      [rules]\nrefused_hosts = [\"dark.example\"]\n";
+        let mut here = in_force();
+        here.policy_hosts = ["*.example.org", "10.0.0.7", "dark.example"]
+            .map(str::to_owned)
+            .to_vec();
+        here.session_hosts = vec!["a.cdn.example".to_owned()];
+        here.host_rule = Some(allowing(&here.policy_hosts, &here.session_hosts));
+        for (down, host, words) in [
+            (
+                1,
+                "a.cdn.example",
+                "policy.toml allows a.cdn.example already.",
+            ),
+            (2, "*.example.org", "one host at a time"),
+            (3, "10.0.0.7", "not a public IP address"),
+            (4, "dark.example", "A rule refuses dark.example"),
+        ] {
+            let mut page = SettingsPage::new(file(policy), here.clone());
+            press(&mut page, RETURN);
+            press_all(&mut page, &vec![DOWN; down]);
+            let shown = text(&page);
+            assert!(shown.contains(&format!("❯  {host}")), "{shown}");
+            assert!(shown.contains(words), "{shown}");
+            assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+            assert_eq!(text(&page), shown, "return opens nothing");
+        }
+    }
+
+    #[test]
+    fn a_host_that_the_file_also_refuses_is_said_to_be_refused() {
+        let policy = "[network]\nallowed_hosts = [\"api.dark.example\"]\n\
+                      [rules]\nrefused_hosts = [\"*.dark.example\"]\n";
+        let rows = host_rows(&policy_of(file(policy)), &in_force());
+        assert_eq!(rows[0].value, "All projects");
+        assert_eq!(rows[0].about, [refused("api.dark.example")]);
     }
 
     #[test]
@@ -496,7 +599,7 @@ public_hosts = ["docs.example"]
                 "docs.example",
                 false,
                 here(),
-                "Another list in policy.toml still allows docs.example",
+                "Another entry in policy.toml still allows docs.example",
             ),
         ] {
             let said = saved_host(host, allowed, &policy, &in_force);

@@ -392,8 +392,7 @@ fn do_with_settings(
                 if let (PolicyChange::Host { host, .. }, Some(hosts)) =
                     (&change, &handover.public_hosts)
                 {
-                    let is_public = new.public_hosts.contains(host);
-                    change_in_session(hosts, host, is_public);
+                    hosts.update(host, &new.public_hosts);
                     in_force = in_force_now(facts, handover, state);
                     state.policy_hosts_are(in_force.policy_hosts.clone());
                 }
@@ -426,17 +425,6 @@ fn do_with_settings(
     Ok(())
 }
 
-/// Lets the open session's commands reach `host` or stops them, as the policy file now has it.
-fn change_in_session(hosts: &PublicHosts, host: &str, is_public: bool) {
-    if is_public {
-        hosts
-            .allow(host)
-            .expect("the policy file was read again with this host in it");
-    } else {
-        hosts.take_away(host);
-    }
-}
-
 /// What the open session goes by now, with the hosts that were allowed since it started.
 fn in_force_now(facts: &Facts, handover: &Handover, state: &State) -> InForce {
     let mut in_force = facts.in_force.clone();
@@ -444,6 +432,7 @@ fn in_force_now(facts: &Facts, handover: &Handover, state: &State) -> InForce {
     in_force
         .policy_hosts
         .extend(public.flat_map(PublicHosts::as_written));
+    in_force.host_rule = handover.public_hosts.as_ref().map(PublicHosts::rule);
     in_force.session_hosts = state.session_hosts();
     in_force
 }

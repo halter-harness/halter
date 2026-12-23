@@ -18,7 +18,7 @@ use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
-use crate::policy::{LocalServer, Policy};
+use crate::policy::{LocalServer, Policy, PolicyRule};
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::running_proxy::RunningProxy;
@@ -537,14 +537,26 @@ impl fmt::Debug for SessionSandbox {
     }
 }
 
-/// The rule of the proxy that commands go through.
-fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
+/// The rule of the proxy that commands go through in a session under `policy`.
+///
+/// # Errors
+///
+/// Fails when an entry does not read as a host, which no policy that was read from a file has.
+pub fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
     host_rule(&policy.allowed_hosts, policy)?.with_public_hosts(&policy.public_hosts)
 }
 
 /// A proxy's rule from the hosts it is to allow and the refused-host rules of `policy`.
 fn host_rule(allowed: &[String], policy: &Policy) -> Result<HostRule, BadHost> {
-    HostRule::new(allowed, &policy.refused_hosts())
+    let refused: Vec<String> = policy
+        .rules
+        .iter()
+        .filter_map(|sourced| match &sourced.rule {
+            PolicyRule::RefusedHost(host) => Some(host.clone()),
+            PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
+        })
+        .collect();
+    HostRule::new(allowed, &refused)
 }
 
 /// Where the session's proxy listens on Linux: beside its temporary folder `temp`, so each
@@ -575,7 +587,7 @@ fn path_text(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::network_use::HostRefusal;
-    use crate::policy::{PolicyRule, ServerWorkspace, SourcedRule};
+    use crate::policy::{ServerWorkspace, SourcedRule};
     use crate::request_target::connect_target;
 
     fn paths() -> SessionPaths {

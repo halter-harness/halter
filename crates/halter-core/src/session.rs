@@ -3454,10 +3454,8 @@ mod tests {
             os.reachable_hosts(),
             reachable(&["registry.example.org", "docs.example.org"])
         );
-        public_hosts
-            .allow("new.example.org")
-            .expect("it is a public host");
-        public_hosts.take_away("docs.example.org");
+        public_hosts.update("new.example.org", &["new.example.org".to_owned()]);
+        public_hosts.update("docs.example.org", &[]);
         assert_eq!(
             os.reachable_hosts(),
             reachable(&["registry.example.org", "new.example.org"])

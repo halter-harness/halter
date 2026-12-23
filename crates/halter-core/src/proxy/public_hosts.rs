@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::host_rule::{BadHost, HostRule};
+use crate::host_rule::HostRule;
 
 /// The `public_hosts` of a running session. Every clone changes the same session.
 ///
@@ -19,26 +19,24 @@ impl PublicHosts {
         PublicHosts { rule }
     }
 
-    /// Lets commands reach `host`, while it leads to public addresses only. A refused host of
-    /// the policy still wins over it.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the policy file could not hold `host` in `public_hosts`.
-    pub fn allow(&self, host: &str) -> Result<(), BadHost> {
+    /// Lets commands reach `host` where `written`, a policy's `public_hosts`, names it, and only
+    /// while it leads to public addresses. Where `written` doesn't name it, commands no longer
+    /// reach it, unless the session's `allowed_hosts` name it too or the user allowed it for the
+    /// session. A refused host of the session wins over it. A text that is no public host
+    /// changes nothing.
+    pub fn update(&self, host: &str, written: &[String]) {
         self.rule
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .allow_public(host)
+            .update_public(host, written);
     }
 
-    /// Stops letting commands reach `host`, unless the policy's `allowed_hosts` names it too or
-    /// the user allowed it for the session.
-    pub fn take_away(&self, host: &str) {
+    /// The rule for every host that the session's commands ask for, as it is now.
+    pub fn rule(&self) -> HostRule {
         self.rule
-            .write()
+            .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .take_away_public(host);
+            .clone()
     }
 
     /// The hosts as they were written.

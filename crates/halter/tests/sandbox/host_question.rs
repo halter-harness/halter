@@ -406,11 +406,12 @@ async fn a_public_host_changed_while_the_session_is_open_counts_for_the_next_com
                 send(&session, Command::Decide { call_id, decision }).await;
             }
             assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
-            if asked {
-                public_hosts.allow(&host).expect("it reads as a host");
+            let written = if asked {
+                vec![host.clone()]
             } else {
-                public_hosts.take_away(&host);
-            }
+                Vec::new()
+            };
+            public_hosts.update(&host, &written);
         }
         send(&session, Command::Close).await;
         session.finish().await.expect("the session ends cleanly");

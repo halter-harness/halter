@@ -6,7 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use crate::network_use::HostRefusal;
 use crate::public_address::{is_on_a_private_network, is_public, reached_address};
-use crate::request_target::{Target, TargetHost, read_host, split_port};
+use crate::request_target::{CONNECT_PORT, PLAIN_PORT, Target, TargetHost, read_host, split_port};
 
 /// The allowed and refused hosts of a session's policy, read once when the proxy starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,26 +82,15 @@ pub enum HostProblem {
     Refused,
 }
 
-/// What keeps `text` from being allowed as one public host where the policy refuses
-/// `refused_hosts`, or none. No name is looked up, so one that leads to a private address passes
-/// here, and the proxy refuses it.
-pub fn host_problem(text: &str, refused_hosts: &[String]) -> Option<HostProblem> {
-    let Some(entry) = HostEntry::read(text) else {
-        return Some(HostProblem::NotAHost);
-    };
-    let Pattern::Exact(host) = &entry.pattern else {
-        return Some(HostProblem::EveryNameUnder);
-    };
-    if !is_public_host(text) {
-        return Some(HostProblem::PrivateAddress);
-    }
-    let refused = refused_hosts
-        .iter()
-        .filter_map(|refused| HostEntry::read(refused))
-        .any(|refused| {
-            refused.pattern.matches(host) && (refused.port.is_none() || refused.port == entry.port)
-        });
-    refused.then_some(HostProblem::Refused)
+/// How much of a host a rule lets through, as far as its name and ports say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostReach {
+    /// Every port the host is written with, or the usual ones where it names none.
+    Whole,
+    /// Some of those ports.
+    SomePorts,
+    /// None of them.
+    Nothing,
 }
 
 impl HostRule {
@@ -121,29 +110,6 @@ impl HostRule {
         let entries = read_each(hosts, "public_hosts", HostEntry::read_public)?;
         self.public.extend(hosts.iter().cloned().zip(entries));
         Ok(self)
-    }
-
-    /// Allows `host` as `with_public_hosts` does, unless it is allowed so already.
-    ///
-    /// # Errors
-    ///
-    /// Fails when `host` does not read as a host, or is an address off the public internet.
-    pub(crate) fn allow_public(&mut self, host: &str) -> Result<(), BadHost> {
-        let entry = HostEntry::read_public(host).ok_or_else(|| BadHost {
-            key: "the public host".to_owned(),
-        })?;
-        if self.public.iter().all(|(_, allowed)| *allowed != entry) {
-            self.public.push((host.to_owned(), entry));
-        }
-        Ok(())
-    }
-
-    /// Takes `host` off the public hosts, however it was written there. What another list allows
-    /// stays allowed.
-    pub(crate) fn take_away_public(&mut self, host: &str) {
-        if let Some(entry) = HostEntry::read_public(host) {
-            self.public.retain(|(_, allowed)| *allowed != entry);
-        }
     }
 
     /// The public hosts, as they were written.
@@ -179,6 +145,93 @@ impl HostRule {
     /// Takes back every host that `allow` added.
     pub fn forget_allowed(&mut self) {
         self.allowed_in_session.clear();
+    }
+
+    /// Makes what the public hosts say of `host` the same as `written` says, a policy's
+    /// `public_hosts`. Every way of writing one host counts as that host.
+    pub(crate) fn update_public(&mut self, host: &str, written: &[String]) {
+        let Some(entry) = HostEntry::read_public(host) else {
+            return;
+        };
+        self.public.retain(|(_, allowed)| *allowed != entry);
+        let still_written = written
+            .iter()
+            .find(|text| HostEntry::read_public(text).as_ref() == Some(&entry));
+        if let Some(text) = still_written {
+            self.public.push((text.clone(), entry));
+        }
+    }
+
+    /// How much of `host`, written as a policy's allowed host, this rule lets through. No name is
+    /// looked up, so a host whose name leads to an address the rule refuses counts as let
+    /// through.
+    pub fn reach_of(&self, host: &str) -> HostReach {
+        let Some(asked) = HostEntry::read(host) else {
+            return HostReach::Nothing;
+        };
+        let allowed = self
+            .allowed
+            .iter()
+            .chain(self.public.iter().map(|(_, entry)| entry))
+            .chain(&self.allowed_in_session)
+            .filter(|entry| entry.pattern.covers(&asked.pattern))
+            .flat_map(HostEntry::ports)
+            .collect::<Vec<_>>();
+        let ports = asked.ports();
+        let open = ports
+            .iter()
+            .filter(|port| allowed.contains(port) && !self.refuses_entry(&asked, **port));
+        match open.count() {
+            0 => HostReach::Nothing,
+            count if count == ports.len() => HostReach::Whole,
+            _ => HostReach::SomePorts,
+        }
+    }
+
+    /// Reads a host that the user typed for the public hosts, and gives it back in its one form:
+    /// lowercase, with an international name as its `xn--` form, so that a name that only looks
+    /// like another one shows as what it is.
+    ///
+    /// # Errors
+    ///
+    /// Fails when it can't become a public host, or when a refused host covers it. No name is
+    /// looked up, so one that leads to a private address passes here, and the proxy refuses it.
+    pub fn read_new_host(&self, text: &str) -> Result<String, HostProblem> {
+        let entry = HostEntry::read(text).ok_or(HostProblem::NotAHost)?;
+        let host = match &entry.pattern {
+            Pattern::Exact(TargetHost::Name(name)) => name.clone(),
+            Pattern::Exact(TargetHost::Address(IpAddr::V4(address))) => address.to_string(),
+            Pattern::Exact(TargetHost::Address(IpAddr::V6(address))) => format!("[{address}]"),
+            Pattern::Under(_) => return Err(HostProblem::EveryNameUnder),
+        };
+        if !is_public_host(text) {
+            return Err(HostProblem::PrivateAddress);
+        }
+        if entry
+            .ports()
+            .into_iter()
+            .all(|port| self.refuses_entry(&entry, port))
+        {
+            return Err(HostProblem::Refused);
+        }
+        Ok(entry
+            .port
+            .map_or_else(|| host.clone(), |port| format!("{host}:{port}")))
+    }
+
+    /// Whether a refused host covers `asked` on `port`.
+    fn refuses_entry(&self, asked: &HostEntry, port: u16) -> bool {
+        match &asked.pattern {
+            Pattern::Exact(host) => self.refuses(&Target {
+                host: host.clone(),
+                port,
+                usual_port: port,
+            }),
+            Pattern::Under(_) => self.refused.iter().any(|entry| {
+                entry.pattern.covers(&asked.pattern)
+                    && entry.port.is_none_or(|refused| refused == port)
+            }),
+        }
     }
 
     /// Whether a refused host names `target` itself, or the IPv4 address that an IPv6 form of
@@ -331,6 +384,12 @@ impl HostEntry {
         }
     }
 
+    /// The ports it lets through: the one it names, or the usual ones.
+    fn ports(&self) -> Vec<u16> {
+        self.port
+            .map_or_else(|| vec![CONNECT_PORT, PLAIN_PORT], |port| vec![port])
+    }
+
     /// A refused host refuses every port, unless it names one.
     fn refuses(&self, target: &Target) -> bool {
         self.pattern.matches(&target.host) && self.port.is_none_or(|port| port == target.port)
@@ -342,6 +401,17 @@ impl HostEntry {
 }
 
 impl Pattern {
+    /// Whether it matches every host that `other` does.
+    fn covers(&self, other: &Pattern) -> bool {
+        match (self, other) {
+            (_, Pattern::Exact(host)) => self.matches(host),
+            (Pattern::Under(_), Pattern::Under(domain)) => {
+                self == other || self.matches(&TargetHost::Name(domain.clone()))
+            }
+            (Pattern::Exact(_), Pattern::Under(_)) => false,
+        }
+    }
+
     fn matches(&self, host: &TargetHost) -> bool {
         match (self, host) {
             (Pattern::Exact(exact), host) => exact == host,

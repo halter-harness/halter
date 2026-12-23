@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use halter_core::checkpoints::CheckpointsOff;
+use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::when_asked::WhenAsked;
@@ -93,6 +94,9 @@ pub(crate) struct BrokenFile {
 pub(crate) struct InForce {
     /// The session's project, with the home folder written as `~`.
     pub(crate) project: String,
+    /// The rule for every host that its commands ask for, or none when it runs without Halter's
+    /// sandbox, where they reach every host.
+    pub(crate) host_rule: Option<HostRule>,
     /// The hosts that its policy lets its commands reach.
     pub(crate) policy_hosts: Vec<String>,
     /// The hosts that the user allowed for the session alone.
@@ -110,11 +114,11 @@ pub(crate) struct InForce {
 }
 
 impl InForce {
-    /// Whether the session's commands reach `host` without a question.
-    fn reaches(&self, host: &str) -> bool {
-        self.sandbox == SandboxSetting::Outside
-            || self.policy_hosts.iter().any(|known| known == host)
-            || self.session_hosts.iter().any(|known| known == host)
+    /// How much of `host` the session's commands reach without a question.
+    fn reach_of(&self, host: &str) -> HostReach {
+        self.host_rule
+            .as_ref()
+            .map_or(HostReach::Whole, |rule| rule.reach_of(host))
     }
 }
 
@@ -463,10 +467,12 @@ impl SettingsPage {
                 typed.pop();
             }
             KeyCode::Enter if !typed.is_empty() => {
-                self.said = allowed_hosts::why_not(&typed, policy);
-                if self.said.is_none() {
-                    let question = Sheet::Question(Question::AllowHost(typed));
-                    self.open.push(OpenSheet::new(question, 0));
+                match allowed_hosts::new_host(&typed, policy) {
+                    Ok(host) => {
+                        let question = Sheet::Question(Question::AllowHost(host));
+                        self.open.push(OpenSheet::new(question, 0));
+                    }
+                    Err(why) => self.said = Some(why),
                 }
                 return;
             }
@@ -697,12 +703,18 @@ fn text_field(
     lines.extend(paragraph(allowed_hosts::what_to_type(), room, theme.quiet));
     lines.push(Line::default());
     // The end of a long name is the part being typed.
-    let hidden = typed.len().saturating_sub(room.saturating_sub(1));
+    let shown = shown_in_order(typed);
+    let mut end = shown.as_str();
+    while display_width(end) > room.saturating_sub(1) {
+        let mut letters = end.chars();
+        letters.next();
+        end = letters.as_str();
+    }
     let bar = format!("{}{}", " ".repeat(MARGIN), marks::BAR);
     let gap = " ".repeat(TEXT_START - display_width(&bar));
     let mut field = Line::from(vec![
         Span::styled(bar + &gap, Style::new().fg(theme.green)),
-        Span::styled(typed[hidden..].to_owned(), Style::new().fg(theme.text)),
+        Span::styled(end.to_owned(), Style::new().fg(theme.text)),
         Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED)),
     ]);
     field.push_span(Span::raw(" ".repeat(width.saturating_sub(field.width()))));
@@ -1242,6 +1254,7 @@ pub(crate) mod tests {
     pub(crate) fn in_force() -> InForce {
         InForce {
             project: "~/code/dates".to_owned(),
+            host_rule: Some(HostRule::new(&[], &[]).unwrap()),
             policy_hosts: Vec::new(),
             session_hosts: Vec::new(),
             sandbox: SandboxSetting::Os,

@@ -518,6 +518,7 @@ fn in_force(
     let home = std::env::var_os("HOME").map(PathBuf::from);
     InForce {
         project: with_home_as_tilde(workspace, home.as_deref()),
+        host_rule: None,
         policy_hosts: policy.allowed_hosts.clone(),
         session_hosts: Vec::new(),
         sandbox,

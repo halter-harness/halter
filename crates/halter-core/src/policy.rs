@@ -114,17 +114,6 @@ impl Policy {
     pub fn reachable_hosts(&self) -> Vec<String> {
         [self.allowed_hosts.as_slice(), &self.public_hosts].concat()
     }
-
-    /// Every host that no allowed host opens, as written.
-    pub fn refused_hosts(&self) -> Vec<String> {
-        self.rules
-            .iter()
-            .filter_map(|sourced| match &sourced.rule {
-                PolicyRule::RefusedHost(host) => Some(host.clone()),
-                PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
-            })
-            .collect()
-    }
 }
 
 /// The reviewer that answers under `WhenAsked::Review`.

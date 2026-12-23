@@ -14,8 +14,8 @@
 
       Commands in ~/code/dates can send data to api.dates.example without asking.
 
-      This session started before policy.toml allowed it, so only new sessions reach it without
-      asking.
+      This session started with other settings, so only new sessions reach it without asking.
+
 
 
 
