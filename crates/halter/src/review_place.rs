@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use halter_core::extension_install::ExtensionInstall;
@@ -98,16 +98,19 @@ impl ReviewPlace {
         Ok(install)
     }
 
-    /// Reads the files of a hook in the same way.
+    /// Reads the files of a hook in the same way, for a session in the project `open_in` too when
+    /// there is one, which the policy file need not name.
     pub(crate) async fn hook_install(
         &self,
         sandbox: &SessionSandbox,
         hook: &HookSettings,
+        open_in: Option<&Path>,
     ) -> Result<ExtensionInstall, String> {
         can_be_started(hook)?;
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let search_path = sandbox.hook_search_path(&search_path, &self.policy);
-        let written = sandbox.written_beside_hooks(&self.policy);
+        let mut written = sandbox.written_beside_hooks(&self.policy);
+        written.extend(open_in.map(Path::to_path_buf));
         let install = read_install(&hook.command, &hook.read, search_path, &written).await?;
         loads_from(&install, &written).map_or(Ok(()), Err)?;
         // A session makes the same sandbox, which some files can't be part of.

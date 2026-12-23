@@ -67,7 +67,9 @@ use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
-use crate::ui::settings_page::{self, Appearance, InForce, PolicyFile, SettingsPage};
+use crate::ui::settings_page::{
+    self, Appearance, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
+};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
@@ -333,6 +335,11 @@ pub(crate) enum SettingsAsk {
     SwitchSkill(String, bool),
     /// Show what this skill says to the model in the user's pager.
     ShowSkill(FoundSkill),
+    /// Show all of this in the pager, and then ask whether the user approves it, with
+    /// `ask_about`.
+    Review(ToReview),
+    /// Keep the user's yes to this and turn it on.
+    Approve(Reviewed),
     /// Show the script of a hook with this command in the user's pager.
     ShowScript(Vec<String>),
     /// Give the tool that the model calls by this name another word in the open session, and leave
@@ -1580,6 +1587,8 @@ impl State {
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
             settings_page::Asked::SwitchSkill(name, on) => SettingsAsk::SwitchSkill(name, on),
             settings_page::Asked::ShowSkill(skill) => SettingsAsk::ShowSkill(skill),
+            settings_page::Asked::Review(it) => SettingsAsk::Review(it),
+            settings_page::Asked::Approve(reviewed) => SettingsAsk::Approve(reviewed),
             settings_page::Asked::SwitchHook(hook, on) => SettingsAsk::SwitchHook(hook, on),
             settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
@@ -1605,6 +1614,13 @@ impl State {
         } else {
             let page = SettingsPage::new(file, in_force);
             self.open_page(Page::Settings(Box::new(page)));
+        }
+    }
+
+    /// Asks on the settings page whether the user approves what they were just shown.
+    pub(crate) fn ask_about(&mut self, reviewed: Reviewed) {
+        if let Some(Page::Settings(page)) = &mut self.page {
+            page.ask_about(reviewed);
         }
     }
 

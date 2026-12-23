@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Approve migrate-db?
+
+      The model will follow the text you were just shown, and it can run the
+      skill's files as commands in Halter's sandbox. Approve it only if you
+      trust all of it. Your yes covers these files as they were shown. When
+      one of them changes, Halter asks you again.
+
+
+
+
+
+
+
+
+
+
+
+      y   approve it and turn it on
+
+   esc leave it out            context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

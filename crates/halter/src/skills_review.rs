@@ -217,6 +217,42 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
     }
 }
 
+/// A skill as it was read for a review, which is what a yes to it covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadSkill {
+    /// Where it was found.
+    pub(crate) found: FoundSkill,
+    /// The files that were read.
+    pub(crate) pin: Pin,
+}
+
+impl ReadSkill {
+    /// Reads the skill that was `found` for the project in `workspace`, with all that there is to
+    /// show of it in rows of at most `width` columns. Says why where no session could use it.
+    pub(crate) fn read(
+        found: FoundSkill,
+        workspace: &Path,
+        width: usize,
+    ) -> Result<(ReadSkill, String), String> {
+        let skills = Skills::of_project(workspace)?;
+        let skill = skills.read(&found)?;
+        let pin = skill.pin();
+        let mut page = skill_page(&skill, width);
+        if let Some(yes) = skills.pins.skills.get(&found.approval_name()) {
+            page.push_str(&changes_text(&pin.changes_since(&yes.pin), width));
+        }
+        page.push_str(&other_files(&skill, width));
+        Ok((ReadSkill { found, pin }, page))
+    }
+
+    /// Keeps the user's yes to it, given at the time of `clock`.
+    pub(crate) fn approve(&self, clock: &impl Clock) -> Result<(), String> {
+        let pin = Some(self.pin.clone());
+        let kept = keep(Answer::Yes, &self.found, pin, &pins_path()?, clock);
+        kept.map_err(|error| error.to_string())
+    }
+}
+
 /// Every difference from what the user approved, in rows of at most `width` columns.
 fn changes_text(changes: &[PinChange], width: usize) -> String {
     let mut text = "\nWhat changed since you approved it:\n\n".to_owned();

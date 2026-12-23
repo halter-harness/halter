@@ -42,6 +42,7 @@ mod allowed_hosts;
 mod hooks;
 mod joining;
 mod note_proposals;
+mod reviewed;
 mod servers;
 mod skills;
 mod tool_permission;
@@ -51,15 +52,18 @@ pub(crate) use allowed_hosts::taken_back;
 use hooks::HookOff;
 #[cfg(test)]
 pub(crate) use hooks::tests as hook_examples;
-pub(crate) use hooks::{hook_stays_off, hook_switched_here};
+pub(crate) use hooks::{NEW_ONES_RUN_IT, hook_stays_off, hook_switched_here};
 pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
+pub(crate) use reviewed::{Reviewed, ToReview};
 pub(crate) use servers::server_switched_here;
 use servers::switched_here;
 #[cfg(test)]
 pub(crate) use servers::tests as server_examples;
 #[cfg(test)]
 pub(crate) use skills::tests as skill_examples;
-pub(crate) use skills::{skill_not_shown, skill_not_switched, skill_switched_here};
+pub(crate) use skills::{
+    new_sessions_only, skill_not_shown, skill_not_switched, skill_switched_here,
+};
 use tool_permission::SetTool;
 pub(crate) use tool_permission::set_here;
 pub(crate) use web_search::{search_switched_here, words_for_the_search};
@@ -257,6 +261,10 @@ pub(crate) enum Asked {
     SwitchSkill(String, bool),
     /// To show what a skill says to the model.
     ShowSkill(FoundSkill),
+    /// To show all of this and ask whether the user approves it.
+    Review(ToReview),
+    /// To keep the user's yes to what they were shown and turn it on.
+    Approve(Reviewed),
     /// To switch the hook with settings of this SHA-256 on or off in the open session alone, since
     /// the policy file has it that way already or no longer has it.
     SwitchHook(String, bool),
@@ -355,6 +363,8 @@ enum Question {
     SearchOn,
     /// Whether the web search is turned on in the open session alone.
     SearchOnHere,
+    /// Whether the user approves what they were just shown.
+    Approve(Reviewed),
     /// Whether a hook that can block calls may be turned off.
     HookOff(HookOff),
     /// Whether checkpoints may be turned off.
@@ -402,6 +412,8 @@ enum Removal {
     ProjectHost(String),
     /// A host that the user allowed for the session.
     SessionHost(String),
+    /// A hook that is on and waits for a review, from what runs. This turns it off.
+    Hook(Box<OnReturn>),
 }
 
 /// What Return on a row does.
@@ -413,6 +425,10 @@ enum OnReturn {
     SwitchServer(String, bool),
     /// To switch a skill on or off in the open session alone.
     SwitchSkill(String, bool),
+    /// To show all of this and ask whether the user approves it.
+    Review(ToReview),
+    /// To keep the user's yes to what they were shown and turn it on.
+    Approve(Reviewed),
     /// To switch a hook on or off in the open session alone, by the SHA-256 of its settings.
     SwitchHook(String, bool),
     /// To give a tool another word in the open session alone, by the name the model calls it by.
@@ -433,6 +449,7 @@ impl Question {
         let title = match self {
             Question::Unasked(set) => return set.title(),
             Question::HookOff(hook) => return hook.title(),
+            Question::Approve(reviewed) => return reviewed.title(),
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
             Question::CheckpointsOff => "Turn checkpoints off?",
@@ -450,6 +467,7 @@ impl Question {
             ),
             Question::Unasked(set) => set.words(policy, in_force),
             Question::HookOff(hook) => hook.words(),
+            Question::Approve(reviewed) => reviewed.words(),
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
             Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
@@ -486,6 +504,10 @@ impl Question {
         let (words, change) = match self {
             Question::Unasked(set) => return (set.yes(), set.to_do()),
             Question::HookOff(hook) => return ("turn it off".to_owned(), hook.to_do()),
+            Question::Approve(reviewed) => {
+                let words = reviewed.yes().to_owned();
+                return (words, OnReturn::Approve(reviewed.clone()));
+            }
             Question::AllowHost(host) => (
                 "allow it for this project",
                 PolicyChange::Host {
@@ -513,6 +535,7 @@ impl Question {
         match self {
             Question::AllowHost(_) => "go back",
             Question::HookOff(_) => "keep it on",
+            Question::Approve(reviewed) => reviewed.no(),
             Question::CheckpointsOff => "keep them on",
             Question::Unasked(_)
             | Question::SearchOn
@@ -683,6 +706,7 @@ impl SettingsPage {
                         Asked::Change(Box::new(policy), PolicyChange::Host { host, allowed })
                     }
                     Some(Removal::SessionHost(host)) => Asked::TakeBack(host),
+                    Some(Removal::Hook(off)) => self.enter(Some(*off), policy, look),
                     None => Asked::Nothing,
                 };
             }
@@ -747,6 +771,12 @@ impl SettingsPage {
         }
     }
 
+    /// Asks whether the user approves what they were just shown.
+    pub(crate) fn ask_about(&mut self, reviewed: Reviewed) {
+        let question = Sheet::Question(Question::Approve(reviewed));
+        self.open.push(OpenSheet::new(question, 0));
+    }
+
     fn go_to(&mut self, row: usize) {
         self.sheet_mut().chosen = row;
         self.said = None;
@@ -767,6 +797,8 @@ impl SettingsPage {
             Some(OnReturn::Change(change)) => Asked::Change(Box::new(policy), change),
             Some(OnReturn::SwitchServer(name, on)) => Asked::SwitchServer(name, on),
             Some(OnReturn::SwitchSkill(name, on)) => Asked::SwitchSkill(name, on),
+            Some(OnReturn::Review(it)) => Asked::Review(it),
+            Some(OnReturn::Approve(reviewed)) => Asked::Approve(reviewed),
             Some(OnReturn::SwitchHook(hook, on)) => Asked::SwitchHook(hook, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
@@ -818,8 +850,14 @@ impl SettingsPage {
             if !matches!(row.then, OnReturn::Stay | OnReturn::Nothing) {
                 keys.push(KeyHint::new(names.send, row.does.clone()));
             }
-            if row.removes.is_some() {
-                keys.push(KeyHint::new("x", "remove it"));
+            match &row.removes {
+                Some(Removal::Hook(_)) => {
+                    keys.push(KeyHint::new("x", format!("turn {} off", row.name)));
+                }
+                Some(Removal::ProjectHost(_) | Removal::SessionHost(_)) => {
+                    keys.push(KeyHint::new("x", "remove it"));
+                }
+                None => {}
             }
         }
         match self.sheet().sheet {

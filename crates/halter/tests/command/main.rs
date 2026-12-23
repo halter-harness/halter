@@ -31,6 +31,8 @@ mod meter;
 mod model_server;
 mod notes;
 mod resume;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod review_here;
 mod review_verdicts;
 mod rewind;
 mod run;
