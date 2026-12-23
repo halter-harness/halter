@@ -8,8 +8,12 @@ mod client;
 mod download;
 mod error_response;
 mod key_check;
+mod limited_body;
+mod local_servers;
+mod model_file;
 mod openai_compatible;
 mod openai_responses;
+mod picture_data;
 mod providers;
 mod request_text;
 mod setup_error;
@@ -21,7 +25,14 @@ mod turn_requests;
 pub use anthropic::{ANTHROPIC_BASE_URL, AnthropicModel};
 pub use download::{DownloadError, download_text};
 pub use key_check::{KeyCheck, KeyCheckKind, KeyVerdict, check_key};
-pub use openai_compatible::OpenaiCompatibleModel;
+pub use local_servers::{
+    CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,
+    local_servers,
+};
+pub use model_file::{
+    ChatTemplate, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart, read_model_file,
+};
+pub use openai_compatible::{OpenaiCompatibleModel, PicturePlace};
 pub use openai_responses::{OPENAI_BASE_URL, OpenaiResponsesModel};
 pub use providers::{KNOWN_PROVIDERS, KnownProvider};
 pub use setup_error::SetupError;

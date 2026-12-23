@@ -250,6 +250,20 @@ Two gaps stay open. A page can ask the model to search for words that carry priv
 
 A session with `--sandbox outside` gets no web tools, and neither does one whose `refused_hosts` names the service.
 
+## Pictures and PDFs
+
+The model has a tool, `view`, that shows it a picture (PNG, JPEG, GIF or WebP) or a PDF. A PDF comes as the text of all its pages, and the model can look at one page as a picture. A large picture is shrunk to at most 1,568 pixels a side, and the model can ask for a part of it at full size. Words in a PDF that can't be seen on the page, such as white text on white, are marked `[not visible: ...]`, since they may be meant for the model alone.
+
+The tool opens what a command could open and nothing more. A separate process with no files, no network and no other programs decodes the file, so a file made to break a decoder gets nowhere.
+
+A picture is sent only when the model reads pictures. Halter takes that from the [models.dev](https://models.dev) list. For a model that isn't there, say it in the profile, under `[model]`:
+
+```toml
+reads_pictures = true
+```
+
+A session with `--sandbox outside` gets the tool only when your policy file says `view_in_container = true`, on a line above the first table. The container is then the only boundary around the decoder, and the profile has to say `reads_pictures = true`, since Halter looks nothing up there.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.

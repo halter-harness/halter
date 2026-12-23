@@ -2,9 +2,8 @@
 
 use std::time::Duration;
 
-use futures_util::StreamExt;
-
 use crate::client::http_client;
+use crate::limited_body::{BodyError, limited_body};
 
 /// Why a download gave no text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -46,15 +45,12 @@ pub async fn download_text(
         if response.status() != reqwest::StatusCode::OK {
             return Err(DownloadError::Status(response.status().as_u16()));
         }
-        let mut body = Vec::new();
-        let mut pieces = response.bytes_stream();
-        while let Some(piece) = pieces.next().await {
-            let piece = piece.map_err(|_| DownloadError::Unreachable)?;
-            if body.len() + piece.len() > most_bytes {
-                return Err(DownloadError::TooLarge);
-            }
-            body.extend_from_slice(&piece);
-        }
+        let body = limited_body(response, most_bytes)
+            .await
+            .map_err(|error| match error {
+                BodyError::Broken => DownloadError::Unreachable,
+                BodyError::TooLarge => DownloadError::TooLarge,
+            })?;
         String::from_utf8(body).map_err(|_| DownloadError::NotText)
     };
     tokio::time::timeout(wait, download)

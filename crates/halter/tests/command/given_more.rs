@@ -98,10 +98,11 @@ fn what_is_turned_on_in_an_open_session_is_there_from_its_next_prompt() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let requests = server.requests();
-    assert_eq!(offered(&requests[0].body), ["shell", "edit"]);
+    assert_eq!(offered(&requests[0].body), ["shell", "edit", "view"]);
     let now = [
         "shell",
         "edit",
+        "view",
         "web_search",
         "web_fetch",
         "propose_note",
@@ -169,7 +170,14 @@ fn what_was_switched_off_in_the_session_alone_stays_off_when_it_is_given_more() 
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let requests = server.requests();
-    let with_the_search = ["shell", "edit", "propose_note", "web_search", "web_fetch"];
+    let with_the_search = [
+        "shell",
+        "edit",
+        "view",
+        "propose_note",
+        "web_search",
+        "web_fetch",
+    ];
     assert_eq!(offered(&requests[0].body), with_the_search);
     let read = results(&requests[1].body);
     let refused = "the user switched the tool propose_note off";
@@ -209,7 +217,10 @@ fn goes_on_without_more_under(now: &str) {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert_eq!(offered(&server.requests()[0].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&server.requests()[0].body),
+        ["shell", "edit", "view"]
+    );
     let changed = |entry: &Entry| {
         matches!(
             entry,
@@ -282,4 +293,21 @@ fn a_session_that_another_halter_takes_as_it_is_given_more_ends_with_its_convers
     let printed = String::from_utf8_lossy(&ended.stderr).into_owned() + &written;
     assert!(printed.contains("The dates are fixed."), "{printed}");
     assert!(printed.contains("in use"), "{printed}");
+}
+
+#[test]
+fn a_quit_while_a_session_is_given_more_leaves_no_folder_behind() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    set_policy(&scratch, "[notes]\npropose = false\n");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    turn_the_notes_on(&mut halter);
+
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
 }

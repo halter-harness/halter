@@ -108,6 +108,8 @@ pub struct Policy {
     pub rules: Vec<SourcedRule>,
     /// The servers, the hooks, the search and the notes, which only the user's file sets up.
     pub extensions: ExtensionSettings,
+    /// Whether the model gets the tool that shows it pictures and PDFs in the `outside` setting too.
+    pub view_in_container: bool,
     /// The files that were read, the user's first. A file that does not exist is not listed.
     pub sources: Vec<PolicySource>,
 }
@@ -284,6 +286,8 @@ struct UserFile {
     hooks: Vec<HookTable>,
     #[serde(default)]
     notes: NotesTable,
+    #[serde(default)]
+    view_in_container: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -585,6 +589,7 @@ fn apply_user_file(
         ));
     }
     policy.when_asked = file.when_asked;
+    policy.view_in_container = file.view_in_container;
     policy.checkpoints =
         checkpoint_settings(&file.checkpoints).map_err(|(key, problem)| bad(key, problem))?;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")

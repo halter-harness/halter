@@ -35,7 +35,14 @@ const LONGEST_TOOL_NAME: usize = 64;
 const NAME_SEPARATOR: &str = "__";
 
 /// Halter's own tools, which a hook may name whether or not the session offers them.
-const OWN_TOOLS: [&str; 5] = ["shell", "edit", "web_search", "web_fetch", "propose_note"];
+const OWN_TOOLS: [&str; 6] = [
+    "shell",
+    "edit",
+    "view",
+    "web_search",
+    "web_fetch",
+    "propose_note",
+];
 
 /// Programs that look up or download the code they run each time they start.
 const PACKAGE_RUNNERS: [&str; 13] = [

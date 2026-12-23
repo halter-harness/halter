@@ -335,7 +335,8 @@ fn a_reader_that_is_asked_nonsense_does_not_blame_its_memory() {
 }
 
 /// A picture of one red pixel.
-const RED_PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\
+pub(crate) const RED_PIXEL: &[u8] =
+    b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\
     \x90wS\xde\0\0\0\x0cIDATx\x9cc\xf8\xcf\xc0\0\0\x03\x01\x01\0\xc9\xfe\x92\xef\0\0\0\0IEND\
     \xaeB`\x82";
 
@@ -395,7 +396,7 @@ async fn what_a_broken_reader_calls_a_picture_is_not_taken_for_one() {
 }
 
 /// A PDF with a page that says "Total due" and, where nobody sees it, "secret".
-const PDF: &[u8] = b"%PDF-1.7
+pub(crate) const PDF: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj
 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources

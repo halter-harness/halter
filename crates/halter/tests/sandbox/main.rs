@@ -26,3 +26,4 @@ mod server;
 mod session_changes;
 mod store;
 mod support;
+mod view;
