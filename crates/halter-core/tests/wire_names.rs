@@ -488,6 +488,7 @@ fn questions_are_written_under_kind() {
         server: Some(CalledServer {
             name: "github".to_owned(),
             tool: "create_issue".to_owned(),
+            host: None,
         }),
         findings: vec![Finding::ToolAsks],
     };

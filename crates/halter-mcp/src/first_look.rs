@@ -7,8 +7,10 @@ use halter_core::clock::Clock;
 use halter_core::pins::Opening;
 
 use crate::client::{Client, ServerTool};
+use crate::fault::ServerError;
+use crate::hosted_server::HostedServer;
 use crate::server_life::{START_LIMIT, with_last_words, without_secrets};
-use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer, StartedServer};
+use crate::server_start::{NotStarted, StartServer, StartedServer};
 
 /// What a server said when it was started for the user to look at.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,7 +34,8 @@ pub enum NoOffer {
     Failed(String),
 }
 
-/// Starts the server, asks it for its tools and ends it. No tool is called.
+/// Starts the server, asks it for its tools and ends it. No tool is called. A server at an address
+/// is only connected to, with its key, and told when the connection is over.
 ///
 /// A server whose connection does not open is started a second time and opened in the older way,
 /// since some old ones end at a question they do not know. Each start gets 30 seconds. Whatever
@@ -41,7 +44,7 @@ pub enum NoOffer {
 /// Fails too when a file that is hidden from the server was replaced meanwhile, since the server
 /// can have read it, when the server lists two different tools by one name, since a call could go
 /// to either, and when the text of a tool holds a secret that the server was given. A secret that
-/// is too short to be hidden is not looked for. A server at an address is not started at all.
+/// is too short to be hidden is not looked for.
 pub async fn first_look(starter: &dyn StartServer, clock: &impl Clock) -> Result<Offer, NoOffer> {
     match started_once(starter, None, clock).await {
         Err(Problem::NotOpened(_)) => started_once(starter, Some(Opening::Initialize), clock).await,
@@ -75,19 +78,28 @@ async fn started_once(
         server = starter.start() => server.map_err(Problem::NotRun)?,
         () = &mut time_up => return Err(too_slow()),
     };
-    let StartedServer::Program {
-        output,
-        input,
-        program,
-    } = server
-    else {
-        let why = "a server at an address can't be looked at yet";
-        return Err(Problem::NotRun(NotStarted::Failed(why.to_owned())));
+    let (output, input, program) = match server {
+        StartedServer::Hosted(server) => {
+            return tokio::select! {
+                biased;
+                asked = ask_hosted(&server, known) => asked,
+                () = &mut time_up => Err(too_slow()),
+            };
+        }
+        StartedServer::Program {
+            output,
+            input,
+            program,
+        } => (output, input, program),
     };
+    let without_secrets = |said: &str| without_secrets(program.as_ref(), said);
     // The client ends with this, which closes the server's input and so tells it to end.
     let asked = tokio::select! {
         biased;
-        asked = ask(output, input, known, program.as_ref()) => asked,
+        asked = async {
+            let client = opened(Box::pin(Client::open(output, input, known))).await?;
+            offer_of(&client, &without_secrets).await
+        } => asked,
         () = &mut time_up => Err(too_slow()),
     };
     let asked = asked.and_then(|offer| match program.first_opened_path() {
@@ -103,7 +115,7 @@ async fn started_once(
             Ok(offer)
         }
         Err(problem) => {
-            let problem = problem.with(|why| without_secrets(program.as_ref(), why));
+            let problem = problem.with(without_secrets);
             let last_words = program.end().await;
             Err(problem.with(|why| with_last_words(why, &last_words)))
         }
@@ -128,20 +140,36 @@ fn too_slow() -> Problem {
     ))
 }
 
-/// Opens the connection and asks for the tools.
-async fn ask(
-    output: Box<dyn Output>,
-    input: Box<dyn Input>,
-    known: Option<Opening>,
-    program: &dyn ServerProgram,
+/// Asks a server at an address, and tells it that the connection is over.
+async fn ask_hosted(server: &HostedServer, known: Option<Opening>) -> Result<Offer, Problem> {
+    let without_key = |said: &str| server.without_key(said);
+    let opening = async move { Client::open_hosted(server, known).await };
+    let asked = match opened(Box::pin(opening)).await {
+        Ok(client) => {
+            let asked = offer_of(&client, &without_key).await;
+            client.close().await;
+            asked
+        }
+        Err(problem) => Err(problem),
+    };
+    asked.map_err(|problem| problem.with(without_key))
+}
+
+/// Waits for a connection. It is boxed as a plain type, since the compiler cannot see through the
+/// library's future that it is `Send`.
+async fn opened(
+    opening: Pin<Box<dyn Future<Output = Result<Client, ServerError>> + Send + '_>>,
+) -> Result<Client, Problem> {
+    let opened = opening.await;
+    opened.map_err(|error| Problem::NotOpened(format!("It could not be opened: {error}.")))
+}
+
+/// Asks for the tools and checks that they can be shown and used. `without_secrets` hides what the
+/// server was given in what it says.
+async fn offer_of(
+    client: &Client,
+    without_secrets: &(dyn Fn(&str) -> String + Sync),
 ) -> Result<Offer, Problem> {
-    // Boxed as a plain type, since the compiler cannot see through the library's future that it
-    // is `Send`.
-    let opening: Pin<Box<dyn Future<Output = _> + Send>> =
-        Box::pin(Client::open(output, input, known));
-    let client = opening
-        .await
-        .map_err(|error| Problem::NotOpened(format!("It could not be opened: {error}.")))?;
     let tools = client
         .tools()
         .await
@@ -152,7 +180,10 @@ async fn ask(
              call would go to."
         )));
     }
-    if let Some(tool) = tools.iter().find(|tool| holds_a_secret(tool, program)) {
+    if let Some(tool) = tools
+        .iter()
+        .find(|tool| holds_a_secret(tool, without_secrets))
+    {
         return Err(Problem::Unusable(format!(
             "What it says of its tool {} holds a credential that it was given. The model would \
              read it in every request.",
@@ -175,11 +206,11 @@ fn with_two_meanings(tools: &[ServerTool]) -> Option<&str> {
     })
 }
 
-/// Whether the name or the text of a tool holds one of the secrets that `program` was given.
-fn holds_a_secret(tool: &ServerTool, program: &dyn ServerProgram) -> bool {
+/// Whether the name or the text of a tool holds something that `without_secrets` hides.
+fn holds_a_secret(tool: &ServerTool, without_secrets: &(dyn Fn(&str) -> String + Sync)) -> bool {
     let pinned = tool.pinned();
     let schema = pinned.input_schema.to_string();
     [&tool.name, &pinned.description, &schema]
         .into_iter()
-        .any(|text| program.hide_secrets(text.as_bytes()) != text.as_bytes())
+        .any(|text| without_secrets(text) != *text)
 }

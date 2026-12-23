@@ -190,6 +190,7 @@ impl Scratch {
             gate_environment: GateEnvironment::default(),
             os_sandbox: Some(self.sandbox()),
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+            skills: None,
             decision: None,
             added_tools,
             hooks: Vec::new(),
@@ -360,6 +361,7 @@ fn issue_tool(runner: &Arc<StandIn>) -> AddedTool {
         server: Some(CalledServer {
             name: "github".to_owned(),
             tool: "get_issue".to_owned(),
+            host: None,
         }),
         own: None,
         word: ToolWord::Read,

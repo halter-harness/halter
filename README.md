@@ -132,6 +132,17 @@ Return on one of its tools sets the word on it, which the page calls its permiss
 
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 
+A server that someone else runs has an address in place of a command:
+
+```toml
+[mcp.tracker]
+url = "https://mcp.tracker.example"
+token = "TRACKER_TOKEN"                          # the variable with its key, if it needs one
+tools = { find_ticket = "read" }
+```
+
+Halter connects to that address itself and follows no redirect. No command gets the key, and a key of 8 characters or more is hidden in everything the model reads. `halter mcp review tracker` names the address and the key first, and connects only after your yes. Whoever runs such a server can change what it does at any time, and gets the arguments of every call. Halter compares its settings and the text of its tools with what you approved when a session first connects, and leaves the server off until you review a change. A server that needs you to sign in with a browser doesn't work yet. One on your own machine can have an address such as `http://127.0.0.1:8080/mcp`, without a key. In a project with `loopback = "open"`, commands can call that one too, without a question.
+
 `read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. `off` keeps a tool from the model.
 
 ## Hooks
@@ -196,7 +207,7 @@ A new session tells the model the name and the description of each skill that is
 /pdf fill in application.pdf with my details from details.txt
 ```
 
-A session works from a copy made when it starts, so a change to a skill never reaches one that is open. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
+A session works from a copy made when it starts, so a change to a skill never reaches one that is open. When you open a session again, its commands lose a skill that you no longer approve, or that you approved in another version since, and Halter names it. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
 
 ## Web search
 

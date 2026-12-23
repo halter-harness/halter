@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::extensions::SkillPlace;
+use crate::extensions::{OfferedSkill, SkillPlace};
 
 /// The folder that holds skills, in a project and in the user's home folder.
 const FOLDERS: [&str; 2] = [".agents", "skills"];
@@ -37,6 +37,28 @@ pub struct FoundSkills {
     pub unreadable: Vec<(PathBuf, io::Error)>,
 }
 
+/// Where the skill that was `offered` to a session in `workspace` came from, with the same `home`.
+/// None when it is the user's own and there is no `home` now. Nothing is read, so it may be gone.
+pub fn place_of(
+    offered: &OfferedSkill,
+    workspace: &Path,
+    home: Option<&Path>,
+) -> Option<FoundSkill> {
+    let around = match offered.from {
+        SkillPlace::Workspace => workspace,
+        SkillPlace::Home => home?,
+    };
+    Some(FoundSkill {
+        name: offered.name.clone(),
+        folder: skills_in(around).join(&offered.name),
+        from: offered.from,
+    })
+}
+
+fn skills_in(folder: &Path) -> PathBuf {
+    folder.join(FOLDERS[0]).join(FOLDERS[1])
+}
+
 /// Looks for skills in `.agents/skills/` of `workspace`, and of `home` when there is one.
 ///
 /// In the project neither `.agents` nor `skills` may be a link: a repository could lead Halter
@@ -45,10 +67,9 @@ pub struct FoundSkills {
 /// folder that does not exist holds no skills.
 pub fn find_skills(workspace: &Path, home: Option<&Path>) -> FoundSkills {
     let mut found = FoundSkills::default();
-    let inside = |folder: &Path| folder.join(FOLDERS[0]).join(FOLDERS[1]);
-    let own = home.map(inside);
+    let own = home.map(skills_in);
     let real_own = own.as_ref().and_then(|own| own.canonicalize().ok());
-    let is_own = real_own.is_some() && inside(workspace).canonicalize().ok() == real_own;
+    let is_own = real_own.is_some() && skills_in(workspace).canonicalize().ok() == real_own;
     let project = if is_own {
         Ok(None)
     } else {
