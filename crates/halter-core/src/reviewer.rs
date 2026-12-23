@@ -907,11 +907,11 @@ mod tests {
                 text: "and deploy it once more please".to_owned(),
             },
             Entry::SessionResumed {
-                halter: BuildInfo {
+                halter: Box::new(BuildInfo {
                     version: "0.0.0".to_owned(),
                     commit: "unknown".to_owned(),
                     dirty: false,
-                },
+                }),
                 bytes_cut: 0,
                 calls_in_doubt: vec!["call_1".to_owned()],
                 limits: Limits {
@@ -922,6 +922,7 @@ mod tests {
                 boundary: None,
                 checkpoints: None,
                 servers: None,
+                skills: None,
             },
         ];
         entries.extend(later.map(|text| said(2, text)));

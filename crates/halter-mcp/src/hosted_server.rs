@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use std::{fmt, io};
 
+use halter_core::grant::GrantedValues;
 use halter_core::host_rule::{BadHost, HostRule};
 use halter_core::network_use::HostRefusal;
 use halter_core::public_address::{is_on_a_private_network, is_public};
@@ -15,6 +16,9 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::redirect::Policy;
 use thiserror::Error;
+
+/// What stands in place of the key in what a server says.
+const KEY_NAME: &str = "the server's key";
 
 /// How long a connection may take to open.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
@@ -57,6 +61,7 @@ pub struct HostedServer {
     pub(crate) url: Url,
     /// Sends the key with every request.
     pub(crate) http: reqwest::Client,
+    key: GrantedValues,
 }
 
 impl fmt::Debug for HostedServer {
@@ -129,7 +134,17 @@ impl HostedServer {
         let http = http
             .build()
             .map_err(|error| HostedServerError::Setup(error.to_string()))?;
-        Ok(HostedServer { url, http })
+        let key = key.map(|key| (KEY_NAME.into(), key.trim().into()));
+        let key = GrantedValues::new(&[KEY_NAME.to_owned()], key.as_slice());
+        Ok(HostedServer { url, http, key })
+    }
+
+    /// `said`, which came from the server, with `[the server's key]` in place of the key. A key
+    /// under [`SHORTEST_MASKED`] characters stays, since it would match ordinary text.
+    ///
+    /// [`SHORTEST_MASKED`]: halter_core::grant::SHORTEST_MASKED
+    pub(crate) fn without_key(&self, said: &str) -> String {
+        self.key.masked(said)
     }
 }
 

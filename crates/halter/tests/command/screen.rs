@@ -14,8 +14,8 @@ use crate::checkpoints_off::{off, recorded};
 use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
-use crate::scratch::{Scratch, finish, output};
-use crate::skills::{LIST, PDF, put_pdf};
+use crate::scratch::{Scratch, finish, last_error_line, output};
+use crate::skills::{LIST, PDF, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
@@ -1934,6 +1934,29 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
 }
 
 #[test]
+fn a_skill_whose_yes_is_gone_is_no_command_in_a_session_opened_again() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    fs::remove_file(scratch.path().join("home/.halter/pins.json")).unwrap();
+
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    let why = "Halter leaves out the skill pdf, because you no longer approve it.";
+    halter.written.wait_for_a_row(why);
+    halter.press("/pdf again\r");
+    halter.written.wait_for_a_row("/pdf is not a command.");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
 fn a_servers_tool_marked_ask_runs_once_the_user_says_yes_and_not_after_a_no() {
     let call = |id, about| tool_call(id, "tracker__look", &json!({ "a": about }));
     let calls = vec![call("c1", "dates"), call("c2", "prices"), text("I looked.")];
@@ -2143,7 +2166,7 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
     switch_the_tracker(&mut halter, "turn tracker off", "tracker is off in this");
     let off = fs::read_to_string(&policy).unwrap();
     halter.press("look\r");
-    halter.written.wait_for("It is off.");
+    halter.written.wait_for_a_row("It is off.");
     wait_for_the_prompts_end(&mut halter, &scratch);
     switch_the_tracker(&mut halter, "turn tracker on", "tracker is on in this");
     halter.press("look again\r");
@@ -2235,7 +2258,7 @@ fn a_tools_permission_set_on_the_page_counts_from_the_next_call_in_the_open_sess
     close_from_a_tool(&mut halter);
     let with_it_off = fs::read_to_string(&policy).unwrap();
     halter.press("look\r");
-    halter.written.wait_for("It is off.");
+    halter.written.wait_for_a_row("It is off.");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let up = "\u{1b}[A";
     open_look(&mut halter);
@@ -2304,7 +2327,7 @@ fn a_server_or_a_tool_is_off_in_the_open_session_though_the_policy_file_can_not_
     halter.written.wait_for_a_row("Off in this session only");
     close_from_a_tool(&mut halter);
     halter.press("look\r");
-    halter.written.wait_for("The tool is off.");
+    halter.written.wait_for_a_row("The tool is off.");
     wait_for_the_prompts_end(&mut halter, &scratch);
     switch_the_tracker(&mut halter, "turn tracker off", "Off in this session only");
     halter.press("look again\r");

@@ -118,6 +118,13 @@ fn standing(server: &ListedServer, in_force: &InForce) -> String {
         [] => none.to_owned(),
         names => names.join(", "),
     };
+    if let Some(host) = &server.host {
+        let key = match server.credentials.as_slice() {
+            [] => String::new(),
+            names => format!(" and the value of {}", names.join(", ")),
+        };
+        return format!("{name} is at {host}. Halter sends it the arguments of each call{key}.");
+    }
     format!(
         "{name} runs in its own sandbox. It can reach {} and gets {}.",
         listed(&server.hosts, "no host"),
@@ -177,7 +184,7 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
         (Some(_), _, true) | (None, true, true) => (
             format!(
                 "Turning {name} on takes effect now and costs nothing. Its tools are still in the \
-                 prompt, and its program starts at the first call."
+                 prompt, and Halter connects to it at the first call."
             ),
             if server.is_on || blocked.is_some() {
                 OnReturn::SwitchServer(name.clone(), true)
@@ -188,8 +195,9 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
         (None, true, false) => (new_sessions_only(name, in_force), in_file(true)),
         (None, false, true) => (
             format!(
-                "Turning {name} off takes effect now and costs nothing. Halter ends its program and \
-                 refuses every call to its tools. They stay in the prompt so the cache still hits."
+                "Turning {name} off takes effect now and costs nothing. Halter refuses every \
+                 call to its tools and ends its program, if it runs one. The tools stay in the \
+                 prompt so the cache still hits."
             ),
             if server.is_on {
                 in_file(false)
@@ -301,6 +309,7 @@ pub(crate) mod tests {
                     }),
                 },
             ],
+            host: None,
             hosts: vec!["api.github.com".to_owned()],
             credentials: vec!["EXAMPLE_TRACKER_TOKEN".to_owned()],
         }
@@ -442,6 +451,22 @@ pub(crate) mod tests {
         assert!(shown.contains("in this session alone"), "{shown}");
         let asked = press(&mut page, RETURN);
         assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
+    }
+
+    #[test]
+    fn a_server_at_an_address_says_what_it_is_sent() {
+        let at = |credentials: &[&str]| ListedServer {
+            host: Some("mcp.example.com".to_owned()),
+            hosts: Vec::new(),
+            credentials: credentials.iter().map(|&name| name.to_owned()).collect(),
+            ..server("github", true)
+        };
+        let sent = "github is at mcp.example.com. Halter sends it the arguments of each call";
+        assert_eq!(standing(&at(&[]), &here()), format!("{sent}."));
+        assert_eq!(
+            standing(&at(&["EXAMPLE_TRACKER_TOKEN"]), &here()),
+            format!("{sent} and the value of EXAMPLE_TRACKER_TOKEN.")
+        );
     }
 
     #[test]

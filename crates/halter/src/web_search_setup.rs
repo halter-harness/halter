@@ -8,7 +8,7 @@ use halter_core::clock::SystemClock;
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
 use halter_core::host_rule::HostRule;
-use halter_core::policy::{Policy, PolicyRule, SearchSettings};
+use halter_core::policy::{Policy, SearchSettings};
 use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::reviewer::Fallback;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
@@ -19,8 +19,8 @@ use halter_core::when_asked::WhenAsked;
 use halter_mcp::{HostedServerError, WebSearch, search_server};
 
 use crate::exit::Outcome;
+use crate::hosted_servers::{key_in, refused_hosts};
 use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
-use crate::mcp_servers::credential_problem;
 
 /// How long one search or one page may take.
 const CALL_LIMIT: Duration = Duration::from_secs(60);
@@ -189,7 +189,8 @@ fn asking_first(policy: &Policy) -> Result<WebTools, SearchProblem> {
 
 /// Halter's two tools over the search service, which gets the user's key when the policy names one.
 fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, SearchProblem> {
-    let key = settings.key.as_deref().map(key_in).transpose()?;
+    let key = settings.key.as_deref().map(key_in).transpose();
+    let key = key.map_err(|problem| SearchProblem::Key(problem.to_string()))?;
     let refused_hosts = refused_hosts(policy);
     let service = settings.provider;
     let server =
@@ -222,31 +223,6 @@ fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, Sea
             .filter_map(|key| unmasked(key))
             .collect(),
     })
-}
-
-/// The hosts that the user or the project refuses.
-fn refused_hosts(policy: &Policy) -> Vec<String> {
-    let rules = policy.rules.iter();
-    let hosts = rules.filter_map(|sourced| match &sourced.rule {
-        PolicyRule::RefusedHost(host) => Some(host.clone()),
-        PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
-    });
-    hosts.collect()
-}
-
-/// The key in the variable `name`.
-fn key_in(name: &str) -> Result<String, SearchProblem> {
-    let value = std::env::var_os(name).unwrap_or_default();
-    if let Some(problem) = credential_problem(name, &value) {
-        return Err(SearchProblem::Key(problem.to_string()));
-    }
-    let unusable = |problem| SearchProblem::Key(format!("the value of {name} {problem}"));
-    let key = value.into_string().map_err(|_| unusable("is not text"))?;
-    // The service would get it without the space, and what hides it looks for it with the space.
-    if key.trim() != key {
-        return Err(unusable("starts or ends with a space"));
-    }
-    Ok(key)
 }
 
 /// A sentence that says so when the key in the variable `name` is too short to look for in what
