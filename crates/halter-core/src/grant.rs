@@ -153,7 +153,8 @@ impl Grants {
 
 /// The mask for a session that was granted the credentials `names`, with their values from
 /// `current`. It finds a value as it is, in the escaped text a path is shown as, and
-/// percent-encoded as in a URL, with its slashes encoded or left as they are.
+/// percent-encoded as in a URL, with its slashes encoded or left as they are. It finds each of
+/// these in lower case too, since programs write the host names they were given that way.
 ///
 /// No command gets a value by this, so nothing is refused: a name that is not set is left out.
 pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Mask {
@@ -167,9 +168,13 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
         let mut forms = vec![
             value.to_vec(),
             raw_text::escape(value).into_bytes(),
-            percent_encoded(value, b"-._~"),
-            percent_encoded(value, b"-._~/"),
+            percent_encoded(value, b"-._~", CAPITAL_HEX),
+            percent_encoded(value, b"-._~", LOWER_HEX),
+            percent_encoded(value, b"-._~/", CAPITAL_HEX),
+            percent_encoded(value, b"-._~/", LOWER_HEX),
         ];
+        let lowered: Vec<_> = forms.iter().map(|form| form.to_ascii_lowercase()).collect();
+        forms.extend(lowered);
         forms.sort();
         forms.dedup();
         for form in forms {
@@ -179,15 +184,22 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
     Mask::new(values)
 }
 
+/// The digits most programs percent-encode with.
+const CAPITAL_HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The digits some programs percent-encode with, such as those on .NET.
+const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
+
 /// `value` as it stands in a URL: every byte but letters, digits and those in `kept` becomes a
-/// percent sign with two capital hex digits.
-fn percent_encoded(value: &[u8], kept: &[u8]) -> Vec<u8> {
+/// percent sign with two of `digits`.
+fn percent_encoded(value: &[u8], kept: &[u8], digits: &[u8; 16]) -> Vec<u8> {
     let mut encoded = Vec::with_capacity(value.len());
     for &byte in value {
         if byte.is_ascii_alphanumeric() || kept.contains(&byte) {
             encoded.push(byte);
         } else {
-            encoded.extend_from_slice(format!("%{byte:02X}").as_bytes());
+            let (high, low) = (usize::from(byte >> 4), usize::from(byte & 0xf));
+            encoded.extend_from_slice(&[b'%', digits[high], digits[low]]);
         }
     }
     encoded
@@ -247,15 +259,9 @@ impl Mask {
         self.replaced(&held, true).0
     }
 
-    /// `host` with every value replaced in any case. The proxy reads a host name in lower
-    /// case, so a value a command put in a name is found whatever its case was.
+    /// `host` in lower case, with every value replaced whatever its case was.
     pub(crate) fn host(&self, host: &str) -> String {
-        let lowered = self
-            .values
-            .iter()
-            .map(|(value, replacement)| (value.to_ascii_lowercase(), replacement.clone()))
-            .collect();
-        Mask::new(lowered).text(&host.to_ascii_lowercase())
+        self.text(&host.to_ascii_lowercase())
     }
 
     /// `network` with every value replaced in the names of its hosts.
@@ -438,6 +444,15 @@ mod tests {
         assert!(grants.is_any_in("The door opens with 4711."));
         assert!(!grants.is_any_in("The door opens with 4712."));
         assert!(!grants.is_any_in(""));
+    }
+
+    #[test]
+    fn a_value_is_masked_in_lower_case_too() {
+        let mask = masking_token("MadeUp/Token42");
+        assert_eq!(
+            mask.text("MadeUp/Token42 madeup/token42 madeup%2ftoken42 MadeUp%2fToken42"),
+            "[CI_TOKEN] [CI_TOKEN] [CI_TOKEN] [CI_TOKEN]"
+        );
     }
 
     #[test]
