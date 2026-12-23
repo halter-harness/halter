@@ -272,6 +272,16 @@ fn interpreters_that_name_each_other_end() {
     assert_eq!(scratch.found(&[&one]), [one, other]);
 }
 
+/// An update of the system changes `/bin/sh`, and nobody but an administrator can.
+#[test]
+fn an_interpreter_that_comes_with_the_system_is_left_out_and_a_program_that_does_is_not() {
+    let scratch = Scratch::new();
+    let script = scratch.program("hooks/guard", "#!/bin/sh\nexit 0");
+    assert_eq!(scratch.found(&[&script]), [script]);
+    let shell = Path::new("/bin/sh");
+    assert_eq!(scratch.found(&[shell]), [shell]);
+}
+
 #[test]
 fn only_an_argument_that_names_a_file_by_its_whole_path_is_added() {
     let scratch = Scratch::new();

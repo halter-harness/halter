@@ -2,7 +2,8 @@
 //! starts it.
 //!
 //! A script is a small part of what runs: it loads its packages from the folder it was installed
-//! in, and an interpreter runs it. All of these are pinned, so an update to any is found.
+//! in, and an interpreter runs it. All of these are pinned, so an update to any is found. What
+//! comes with the system is not.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -11,6 +12,8 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+use crate::sandbox::extension_files::system_folders;
 
 /// The folder npm and its relatives put packages in.
 const NODE_PACKAGES: &str = "node_modules";
@@ -41,7 +44,8 @@ const MOST_INTERPRETERS: usize = 4;
 /// absolute path. `search_path` is the `PATH` the program will run with.
 ///
 /// They are the program, each argument that is the absolute path of a file, and the interpreter
-/// that `env` or a script's first line names. Each of them brings the install around it:
+/// that `env` or a script's first line names, unless it is one of the system's own. Each of them
+/// brings the install around it:
 ///
 /// - The Python virtual environment it lies in.
 /// - The outermost `node_modules` folder it lies in. A script outside of one that Node runs
@@ -54,8 +58,10 @@ const MOST_INTERPRETERS: usize = 4;
 /// does not exist is returned too, so that pinning it fails with its name.
 pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
-    for program in programs(command, search_path) {
-        add_with_install(&program, &mut found);
+    for (index, program) in programs(command, search_path).iter().enumerate() {
+        if index == 0 || !is_the_systems(program) {
+            add_with_install(program, &mut found);
+        }
     }
     for argument in command.iter().skip(1).map(Path::new) {
         if argument.is_absolute() && argument.is_file() {
@@ -63,6 +69,14 @@ pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
         }
     }
     found.into_iter().collect()
+}
+
+/// Whether `program` comes with the system, as `/bin/bash` does. Only an administrator can change
+/// such a program, and each update of the system does. What people install themselves goes to
+/// `/usr/local`.
+fn is_the_systems(program: &Path) -> bool {
+    let real = fs::canonicalize(program).unwrap_or_else(|_| program.to_owned());
+    system_folders().any(|folder| real.starts_with(folder)) && !real.starts_with("/usr/local")
 }
 
 /// Whether the program `file` is Node, one of its relatives or Python, by its name or the name of
