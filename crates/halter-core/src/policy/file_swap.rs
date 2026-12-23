@@ -2,8 +2,10 @@
 
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
+
+use nix::unistd::geteuid;
 
 /// The permissions of a file that did not exist before: readable by the user alone.
 const NEW_FILE_MODE: u32 = 0o600;
@@ -16,6 +18,10 @@ const OWNER_WRITES: u32 = 0o200;
 pub(super) struct FileSwap {
     target: PathBuf,
     beside: PathBuf,
+    /// The new content, open.
+    file: File,
+    /// The permissions it gets.
+    mode: u32,
 }
 
 /// Why the new content did not take the file's place. The file is then as it was.
@@ -30,45 +36,53 @@ pub(super) enum SwapError {
 }
 
 impl FileSwap {
-    /// Writes `text` beside `target`, which must not be a link, with the permissions `target`
-    /// has, and waits until the disk has it. A `target` that its owner may not write is refused.
+    /// Writes `text` beside `target`, which must not be a link, and waits until the disk has it.
+    /// Until it takes the place of `target` nobody may read it, since only the name of `target`
+    /// is hidden from commands. A `target` that is read-only or another user's is refused.
     pub(super) fn prepare(target: &Path, text: &str) -> io::Result<FileSwap> {
-        let mode = match fs::symlink_metadata(target) {
-            Ok(metadata) => metadata.permissions().mode() & 0o777,
-            Err(error) if error.kind() == ErrorKind::NotFound => NEW_FILE_MODE,
+        let replaced = match fs::symlink_metadata(target) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        if mode & OWNER_WRITES == 0 {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                "it is read-only",
-            ));
+        let mode = replaced
+            .as_ref()
+            .map_or(NEW_FILE_MODE, |file| file.mode() & 0o777);
+        let owner = replaced.as_ref().map(MetadataExt::uid);
+        if let Some(reason) = not_ours_to_write(mode, owner, geteuid().as_raw()) {
+            return Err(io::Error::new(ErrorKind::PermissionDenied, reason));
         }
         let mut beside = target.as_os_str().to_owned();
         beside.push(format!(".{}.new", std::process::id()));
-        let swap = FileSwap {
-            target: target.to_owned(),
-            beside: beside.into(),
-        };
+        let beside = PathBuf::from(beside);
         // One that a killed Halter with this number left behind.
-        match fs::remove_file(&swap.beside) {
+        match fs::remove_file(&beside) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
             _ => {}
         }
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(NEW_FILE_MODE)
-            .open(&swap.beside)?;
-        file.write_all(text.as_bytes())?;
-        file.set_permissions(Permissions::from_mode(mode))?;
-        file.sync_all()?;
+            .mode(0o0)
+            .open(&beside)?;
+        let mut swap = FileSwap {
+            target: target.to_owned(),
+            beside,
+            file,
+            mode,
+        };
+        swap.file.write_all(text.as_bytes())?;
+        if let Some(replaced) = replaced {
+            fchown(&swap.file, None, Some(replaced.gid()))?;
+        }
+        swap.file.sync_all()?;
         Ok(swap)
     }
 
-    /// Puts the new content in the file's place, and waits until the disk has the change. `old`
-    /// is what the file held when the new content was made from it, or none when it was missing.
-    /// When it holds something else by now, it is left alone.
+    /// Puts the new content in the file's place with the permissions and the group that one had,
+    /// and waits until the disk has the change. `old` is what the file held when the new content
+    /// was made from it, or none when it was missing. When it holds something else by now, it is
+    /// left alone.
     pub(super) fn put_in_place(self, old: Option<&str>) -> Result<(), SwapError> {
         let now = match fs::read(&self.target) {
             Ok(bytes) => Some(bytes),
@@ -78,9 +92,13 @@ impl FileSwap {
         if now.as_deref() != old.map(str::as_bytes) {
             return Err(SwapError::FileChanged);
         }
+        let folder = File::open(self.target.parent().unwrap_or(&self.target))?;
+        self.file
+            .set_permissions(Permissions::from_mode(self.mode))?;
         fs::rename(&self.beside, &self.target)?;
-        // Without this a power cut could bring the old file back.
-        File::open(self.target.parent().unwrap_or(&self.target))?.sync_all()?;
+        // Without this a power cut could bring the old file back. Some file systems can't do it
+        // for a folder, and the new file is in place by now, so that is no failure.
+        let _ = folder.sync_all();
         Ok(())
     }
 }
@@ -90,6 +108,20 @@ impl Drop for FileSwap {
         // After a rename there is nothing left to remove, and a file left behind harms nothing.
         let _ = fs::remove_file(&self.beside);
     }
+}
+
+/// Why the user `me` may not replace a file with the permissions `mode`, which `owner` has when it
+/// is there already.
+///
+/// The system would allow it in a folder of the user's own. The new file would then belong to
+/// `me`, and the owner of the old one could be shut out of it.
+fn not_ours_to_write(mode: u32, owner: Option<u32>, me: u32) -> Option<&'static str> {
+    if mode & OWNER_WRITES == 0 {
+        return Some("it is read-only");
+    }
+    owner
+        .is_some_and(|owner| owner != me)
+        .then_some("it belongs to another user")
 }
 
 #[cfg(test)]
@@ -135,11 +167,26 @@ mod tests {
         let scratch = Scratch::new("steps");
         let swap = FileSwap::prepare(&scratch.file(), "new").unwrap();
         assert_eq!(scratch.text(), "old");
-        assert_eq!(fs::read_to_string(&swap.beside).unwrap(), "new");
+        let beside = fs::metadata(&swap.beside).unwrap();
+        assert_eq!((beside.len(), beside.mode() & 0o777), (3, 0));
 
         swap.put_in_place(Some("old")).unwrap();
         assert_eq!(scratch.text(), "new");
         assert_eq!(scratch.names(), 1);
+    }
+
+    #[test]
+    fn a_read_only_file_and_another_users_are_left_alone() {
+        assert_eq!(not_ours_to_write(0o600, Some(501), 501), None);
+        assert_eq!(not_ours_to_write(0o600, None, 501), None);
+        assert_eq!(
+            not_ours_to_write(0o444, Some(501), 501),
+            Some("it is read-only")
+        );
+        assert_eq!(
+            not_ours_to_write(0o644, Some(0), 501),
+            Some("it belongs to another user")
+        );
     }
 
     #[test]

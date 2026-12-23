@@ -142,7 +142,7 @@ fn with_tool_word(text: &str, server: &str, tool: &str, word: ToolWord) -> Optio
     }
     let tools = server.get_mut("tools")?;
     if let Some(names) = tools.as_array_mut() {
-        // An inline table stands on one line, where a comment would end it.
+        // The words go on one line, where a comment would hide the rest.
         let mut list = names.clone();
         list.decor_mut().clear();
         if list.to_string().contains('#') {
@@ -159,8 +159,9 @@ fn with_tool_word(text: &str, server: &str, tool: &str, word: ToolWord) -> Optio
     Some(document.to_string())
 }
 
-/// Sets a key of a table, or gives none when `item` is not one. The space and the comments around
-/// the old value stay.
+/// Sets a key of a table. The space and the comments around the old value stay. None when `item`
+/// is no table, or when the key is new to one in braces over several lines, where a comment about
+/// the last value would end up behind the new one.
 fn set(item: &mut Item, key: &str, mut value: Value) -> Option<()> {
     if let Some(old) = item
         .as_table_like_mut()?
@@ -170,6 +171,12 @@ fn set(item: &mut Item, key: &str, mut value: Value) -> Option<()> {
         value.decor_mut().clone_from(old.decor());
         *old = value;
         return Some(());
+    }
+    if item
+        .as_inline_table()
+        .is_some_and(|table| table.to_string().contains('\n'))
+    {
+        return None;
     }
     // The space before the closing brace belongs after the new value.
     if let Some((_, last)) = item

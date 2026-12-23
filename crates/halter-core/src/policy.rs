@@ -445,6 +445,14 @@ fn source(path: &Path, text: &str) -> PolicySource {
     }
 }
 
+/// What is wrong with a policy file at `path` that Halter would not read to its end.
+fn too_large(path: &Path) -> PolicyError {
+    PolicyError::NotValid {
+        path: path.to_owned(),
+        problem: "it is larger than 1 MiB".to_owned(),
+    }
+}
+
 /// A file's text, or none when it does not exist.
 ///
 /// The file is opened without waiting, with `flags` added, and must be a plain file, so a pipe
@@ -479,7 +487,7 @@ fn read_file(path: &Path, flags: OFlag) -> Result<Option<String>, PolicyError> {
         .read_to_end(&mut bytes)
         .map_err(unreadable)?;
     if bytes.len() as u64 > LARGEST_FILE {
-        return Err(not_valid("it is larger than 1 MiB"));
+        return Err(too_large(path));
     }
     String::from_utf8(bytes)
         .map(Some)

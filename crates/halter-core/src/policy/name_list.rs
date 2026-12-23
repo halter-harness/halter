@@ -35,7 +35,8 @@ pub(super) fn add(list: &mut Array, name: &str) {
     list.set_trailing(after);
 }
 
-/// Takes each `name` out of `list`, with the comments about it.
+/// Takes each `name` out of `list`. The comment behind it goes too when `name` has the line to
+/// itself, and every other comment stays, since it may be about more names than this one.
 pub(super) fn remove(list: &mut Array, name: &str) {
     let position = |list: &Array| list.iter().position(|value| value.as_str() == Some(name));
     while let Some(index) = position(list) {
@@ -51,13 +52,14 @@ pub(super) fn remove(list: &mut Array, name: &str) {
             Some(next) => suffix(&removed) + &prefix(next),
             None => end,
         };
-        let line_end = before.split_once('\n').map_or("", |(line_end, _)| line_end);
-        let joined = match after.split_once('\n') {
-            Some((_, rest)) => format!("{line_end}\n{rest}"),
-            None if !is_last => before,
+        let joined = match (before.rsplit_once('\n'), after.split_once('\n')) {
+            (Some((above, _)), Some((_, below))) => format!("{above}\n{below}"),
             // A comment would hide the closing bracket.
-            None if line_end.contains('#') => format!("{line_end}\n{after}"),
-            None => after,
+            (Some((above, _)), None) if is_last && above.contains('#') => {
+                format!("{above}\n{after}")
+            }
+            (_, None) if !is_last => before,
+            (None, Some(_)) | (_, None) => after,
         };
         match list.get_mut(index) {
             Some(next) => next.decor_mut().set_prefix(joined),
