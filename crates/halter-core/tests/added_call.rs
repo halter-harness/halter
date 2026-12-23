@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use halter_core::added_tool::{AddedTool, CallEnding, RunTool, RunningCall, StopCall, ToolAnswer};
+use halter_core::added_tool::{
+    AddedTool, AnsweredFile, CallEnding, EndingTool, RunTool, RunningCall, StopCall, ToolAnswer,
+};
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use halter_core::checkpoints::CheckpointsOff;
@@ -237,6 +239,8 @@ struct StandIn {
     waits_for_the_stop: bool,
     /// Told when a call has begun.
     begun: Notify,
+    /// How many calls it had got at each time it was ended.
+    ended_after: Mutex<Vec<usize>>,
 }
 
 impl StandIn {
@@ -284,11 +288,21 @@ impl RunTool for StandIn {
                 .expect("the stand-in has an answer left")
         })
     }
+
+    fn end(&self) -> EndingTool<'_> {
+        Box::pin(async {
+            // Only a session that waits for this future gets here.
+            tokio::task::yield_now().await;
+            let calls = self.calls().len();
+            self.ended_after.lock().unwrap().push(calls);
+        })
+    }
 }
 
 fn answer(ending: CallEnding) -> ToolAnswer {
     ToolAnswer {
         ending,
+        files: Vec::new(),
         outside_text: true,
         addresses: Vec::new(),
         network: None,
@@ -578,6 +592,97 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
     assert_eq!(*addresses, ["https://example.org/?key=[CI_TOKEN]"]);
     assert_eq!(network.reached, ["[CI_TOKEN].example.org"]);
     assert_eq!(network.refused[0].host, "a.[CI_TOKEN].example.net");
+}
+
+#[tokio::test]
+async fn the_files_of_an_answer_are_saved_and_the_model_reads_where() {
+    let scratch = Scratch::new();
+    let file = |mime_type: &str, bytes: &[u8]| AnsweredFile {
+        mime_type: mime_type.to_owned(),
+        bytes: bytes.to_vec(),
+    };
+    let note = format!("key {TOKEN}");
+    let runner = StandIn::answering([ToolAnswer {
+        files: vec![
+            file("image/png", b"\x89PNG\0\xff"),
+            file("../../x", note.as_bytes()),
+            // The kind is cut in the middle of the credential.
+            file(&format!("{}{TOKEN}", "k".repeat(50)), b""),
+        ],
+        ..text("Two files.")
+    }]);
+
+    let (lines, model) = run(
+        scratch.setup(vec![issue_tool(&runner)]),
+        vec![vec![issue("call_1")]],
+    )
+    .await;
+
+    let seq = lines
+        .iter()
+        .find(|line| matches!(line.entry, Entry::ToolCallStarted { .. }))
+        .unwrap()
+        .seq;
+    assert_eq!(
+        results_read(&model)[0].output,
+        format!(
+            "Two files.\n\
+             [A file of 6 bytes, image/png, is in $HALTER_OUTPUTS/{seq}-1.png]\n\
+             [A file of 28 bytes, ../../x, is in $HALTER_OUTPUTS/{seq}-2.bin]\n\
+             [A file of 0 bytes, {}[CI_TOKEN], is in $HALTER_OUTPUTS/{seq}-3.bin]",
+            "k".repeat(50)
+        )
+    );
+    let outputs = scratch.path(&format!("halter/sessions/{SESSION}/outputs"));
+    let png = fs::read(outputs.join(format!("{seq}-1.png"))).unwrap();
+    assert_eq!(png, b"\x89PNG\0\xff");
+    let note = fs::read_to_string(outputs.join(format!("{seq}-2.bin"))).unwrap();
+    assert_eq!(note, "key [CI_TOKEN]");
+}
+
+#[tokio::test]
+async fn a_call_whose_arguments_hold_a_credential_is_refused_and_never_made() {
+    let inputs = [
+        json!({"body": format!("see {TOKEN}")}),
+        json!({"items": [1, {"deep": [TOKEN]}]}),
+        json!({TOKEN: true}),
+    ];
+    for input in inputs {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([]);
+        let (lines, _) = run(
+            scratch.setup(vec![issue_tool(&runner)]),
+            vec![vec![call("call_1", ISSUE, input)]],
+        )
+        .await;
+
+        let results = results(&lines);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, ToolStatus::RefusedByBoundary);
+        assert!(results[0].1.contains("the value of a credential"));
+        assert_eq!(runner.calls(), []);
+        assert_eq!(started(&lines), 0);
+    }
+}
+
+#[tokio::test]
+async fn every_tool_is_ended_once_the_session_makes_no_more_calls() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("one"), text("two")]);
+    run(
+        scratch.setup(vec![issue_tool(&runner)]),
+        vec![vec![issue("call_1")], vec![issue("call_2")]],
+    )
+    .await;
+    assert_eq!(*runner.ended_after.lock().unwrap(), [2]);
+
+    // A session that is carried on has tools of its own to end.
+    let again = StandIn::answering([]);
+    let setup = scratch.resume_setup(vec![issue_tool(&again)]);
+    let prompt = Some("again".to_owned());
+    let handle = resume(scratch.stopped(), setup, prompt, model(vec![]), None).unwrap();
+    end(handle).await;
+    assert_eq!(*again.ended_after.lock().unwrap(), [0]);
 }
 
 #[tokio::test]

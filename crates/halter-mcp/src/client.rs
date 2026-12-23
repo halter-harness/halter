@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use halter_core::pins::PinnedTool;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ClientCapabilities, ClientConfig, ClientRequest,
     DiscoverRequest, DiscoverRequestParams, Implementation, PingRequest, ProtocolVersion, Tool,
@@ -45,6 +46,17 @@ pub struct ServerTool {
     /// Whether the server marks the tool as one that changes nothing. A server can claim
     /// anything here, so it is for a person to see and never for a rule.
     pub claims_read_only: bool,
+}
+
+impl ServerTool {
+    /// What the user approves of the tool: all of it that the model reads. A tool with no
+    /// description is one with an empty description to the model.
+    pub fn pinned(&self) -> PinnedTool {
+        PinnedTool {
+            description: self.description.clone().unwrap_or_default(),
+            input_schema: Value::Object(self.input_schema.clone()),
+        }
+    }
 }
 
 /// How one call ended.
