@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use halter_core::added_tool::{AddedTool, RunTool};
+use halter_core::added_tool::{AddedTool, OwnTool, RunTool};
 use halter_core::clock::SystemClock;
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
@@ -207,7 +207,7 @@ fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, Sea
     let tools = WebTool::ALL.into_iter().map(|web| AddedTool {
         spec: web.spec(),
         server: None,
-        web: Some(web),
+        own: Some(OwnTool::Web(web)),
         word: ToolWord::Read,
         writes_workspace: false,
         limit: CALL_LIMIT,

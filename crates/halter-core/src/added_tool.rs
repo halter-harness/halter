@@ -57,9 +57,9 @@ pub struct AddedTool {
     pub spec: ToolSpec,
     /// The MCP server it belongs to and its name there, or none for a tool of Halter's own.
     pub server: Option<CalledServer>,
-    /// Which of Halter's web tools it is, or none for any other tool. The session limits how
-    /// often those are called, and which addresses they open.
-    pub web: Option<WebTool>,
+    /// Which of Halter's own tools it is, or none for one of an MCP server. The session holds
+    /// each of its own to rules of its own, such as how often it is called.
+    pub own: Option<OwnTool>,
     /// Whether a call runs without a question. On a web tool, `ask` means that the user has not
     /// chosen yet whether the web search is on: the first call asks, and the answer holds for the
     /// session.
@@ -70,6 +70,15 @@ pub struct AddedTool {
     pub limit: Duration,
     /// What carries its calls out.
     pub runner: Arc<dyn RunTool>,
+}
+
+/// A tool of Halter's own beyond the shell and the edit tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnTool {
+    /// One for the web.
+    Web(WebTool),
+    /// The one with which the model proposes a note about the project.
+    ProposeNote,
 }
 
 /// Resolves when the call is to stop, and never when it is not.

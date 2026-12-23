@@ -2,6 +2,8 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod hook_run;
+mod hooks_after;
 mod hooks_before;
 mod masked_line;
 mod rewinding;
@@ -1291,22 +1293,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             } => {
                 self.prompt = prompt;
                 if let Some(in_doubt) = in_doubt
-                    && let Some(NotLanded {
-                        call_id,
-                        edit,
-                        before_sha256,
-                        after_sha256,
-                        workspace_before,
-                    }) = self.close_in_doubt(*in_doubt).await?
+                    && let Some(edit) = self.close_in_doubt(*in_doubt).await?
                 {
-                    let made = self
-                        .apply_planned(&call_id, &edit, before_sha256, after_sha256)
-                        .await;
-                    let after = self
-                        .checkpoint_late(&call_id, workspace_before.is_some())
-                        .await?;
-                    let line = edit_finished(call_id, made, None);
-                    self.write(closed_late(line, after)).await?;
+                    self.make_late(edit).await?;
                 }
                 match self.run_calls(not_started).await? {
                     Some(end) => self.end_prompt(end).await,
@@ -1314,6 +1303,34 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 }
             }
         }
+    }
+
+    /// Makes an edit that an earlier process planned and never made, and runs its hooks.
+    async fn make_late(&mut self, planned: NotLanded) -> Result<(), SessionError> {
+        let NotLanded {
+            call_id,
+            name,
+            input,
+            edit,
+            before_sha256,
+            after_sha256,
+            workspace_before,
+        } = planned;
+        let mut made = self
+            .apply_planned(&call_id, &edit, before_sha256, after_sha256)
+            .await;
+        let ends = self
+            .run_hooks_after_edit(&call_id, &name, &input, &mut made)
+            .await?;
+        if ends == Some(EndReason::Cancelled) {
+            // The calls after this one are closed first, and that step ends the prompt.
+            self.inbox.cancel_waiting = true;
+        }
+        let after = self
+            .checkpoint_late(&call_id, workspace_before.is_some())
+            .await?;
+        let line = edit_finished(call_id, made, None);
+        self.write(closed_late(line, after)).await
     }
 
     /// Ends the prompt a resume would carry on from `step`, and runs nothing more of it. Each
@@ -1357,6 +1374,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         in_doubt: InDoubt,
     ) -> Result<Option<NotLanded>, SessionError> {
         let call_id = in_doubt.call.id;
+        let name = in_doubt.call.name;
         if let Some(asked_at) = in_doubt.hosts_asked_at {
             self.write(closed_question(call_id.clone(), self.since(asked_at)))
                 .await?;
@@ -1365,71 +1383,75 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Checked::Shell { .. } => {
                 let before = in_doubt.workspace_before;
                 let after = self.checkpoint_late(&call_id, before.is_some()).await?;
-                let output = self
+                let mut output = self
                     .cut_off_result(before, after.clone(), in_doubt.started)
                     .await?;
+                self.tell_of_cut_off_hooks(&name, &mut output);
                 closed_late(finished(call_id, ToolStatus::Unknown, output), after)
             }
-            Checked::Edit { edit, .. } => {
+            Checked::Edit { edit, input } => {
                 let has_before = in_doubt.workspace_before.is_some();
                 let step = EditStep::Landing {
                     before_sha256: in_doubt.before_sha256.clone(),
                     after_sha256: in_doubt.after_sha256.clone(),
                 };
-                let line = match self
+                let (status, mut output) = match self
                     .shell
                     .edit(&self.edit_request(&edit, &call_id, step))
                     .await
                 {
+                    EditReply::NotLanded if in_doubt.hook_after_ended => (
+                        ToolStatus::Unknown,
+                        "the harness stopped after this edit, and the file is as it was before \
+                         it. A hook of the user's that ran after the edit may have undone it"
+                            .to_owned(),
+                    ),
                     EditReply::NotLanded => {
                         // Not landed means the file still plans to the intent line's hashes,
                         // and an intent line without the after hash never plans that way.
                         if let Some(after_sha256) = in_doubt.after_sha256 {
                             return Ok(Some(NotLanded {
                                 call_id,
+                                name,
+                                input,
                                 edit,
                                 before_sha256: in_doubt.before_sha256,
                                 after_sha256,
                                 workspace_before: in_doubt.workspace_before,
                             }));
                         }
-                        finished(
-                            call_id.clone(),
+                        (
                             ToolStatus::Unknown,
                             "the harness stopped during this edit, and its intent line has no \
                              hash to check, so it may or may not have been made"
                                 .to_owned(),
                         )
                     }
-                    EditReply::Landed => finished(
-                        call_id.clone(),
+                    EditReply::Landed => (
                         ToolStatus::Completed,
                         format!(
                             "edited {}; the harness stopped before it could say so",
                             edit.path
                         ),
                     ),
-                    EditReply::Unknown { why } => finished(
-                        call_id.clone(),
+                    EditReply::Unknown { why } => (
                         ToolStatus::Unknown,
                         format!(
                             "the harness stopped during this edit, and {why}, so it may or may not \
                              have been made"
                         ),
                     ),
-                    other => finished(
-                        call_id.clone(),
-                        ToolStatus::Unknown,
-                        unexpected_reply(&other),
-                    ),
+                    other => (ToolStatus::Unknown, unexpected_reply(&other)),
                 };
+                self.tell_of_cut_off_hooks(&name, &mut output);
                 let after = self.checkpoint_late(&call_id, has_before).await?;
-                closed_late(line, after)
+                closed_late(finished(call_id, status, output), after)
             }
             Checked::Other { .. } => {
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
-                let text = format!("{CUT_OFF_BY_A_STOP} {MAY_HAVE_BEEN_DONE}");
+                let mut text = format!("{CUT_OFF_BY_A_STOP} {MAY_HAVE_BEEN_DONE}");
+                self.tell_of_cut_off_hooks(&name, &mut text);
                 closed_late(finished(call_id, ToolStatus::Unknown, text), after)
             }
             // A rejected call writes no intent line, so it is never in doubt.
@@ -1752,13 +1774,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         .await?;
                     return Ok(None);
                 }
-                let input_bytes =
-                    serde_json::to_vec(&input).expect("a JSON value converts to JSON");
-                let input_sha256 = sha256_hex(&input_bytes);
-                self.write(started(&call.id, call.name, input, None, before))
-                    .await?;
+                let line = started(&call.id, call.name.clone(), input.clone(), None, before);
+                self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
-                self.run_shell(call.id, input_sha256, &command, limit).await
+                self.run_shell(call.id, &call.name, &input, &command, limit)
+                    .await
             }
             Checked::Edit { input, edit } => self.run_edit(call.id, call.name, input, &edit).await,
             Checked::Other { input } => {
@@ -2239,7 +2259,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn run_shell(
         &mut self,
         call_id: String,
-        input_sha256: String,
+        name: &str,
+        input: &serde_json::Value,
         command: &str,
         limit: Duration,
     ) -> Result<Option<EndReason>, SessionError> {
@@ -2261,13 +2282,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_) => None,
         };
+        let has_run = !matches!(run.ending, Ending::CouldNotStart(_));
+        if ends.is_none() && has_run {
+            ends = self
+                .run_hooks_after(&call_id, name, input, run.status(), &mut run.output)
+                .await?;
+        }
         let after = self.checkpoint_after(&call_id).await?;
         if after.stopped {
             ends = Some(EndReason::Cancelled);
         }
         let hosts = hosts_to_ask_about(run.network.as_ref());
         if self.asks_about_hosts && ends.is_none() && !hosts.is_empty() {
-            let (allowed, cancelled) = self.ask_about_hosts(&call_id, input_sha256, hosts).await?;
+            let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
+            let (allowed, cancelled) = self
+                .ask_about_hosts(&call_id, sha256_hex(&input), hosts)
+                .await?;
             if !allowed.is_empty() {
                 run.output.push('\n');
                 run.output.push_str(&allowed_hosts_line(&allowed));
@@ -2431,15 +2461,37 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Before::Ended(end) => return self.end_before(call_id, end).await,
         };
         let hashes = Some((before_sha256.clone(), after_sha256.clone()));
-        self.write(started(&call_id, name, input, hashes, before))
-            .await?;
-        let made = self
+        let line = started(&call_id, name.clone(), input.clone(), hashes, before);
+        self.write(line).await?;
+        let mut made = self
             .apply_planned(&call_id, edit, before_sha256, after_sha256)
             .await;
+        let ends = self
+            .run_hooks_after_edit(&call_id, &name, &input, &mut made)
+            .await?;
         let after = self.checkpoint_after(&call_id).await?;
         self.write(edit_finished(call_id, made, after.snapshot))
             .await?;
-        Ok(after.stopped.then_some(EndReason::Cancelled))
+        Ok(if after.stopped {
+            Some(EndReason::Cancelled)
+        } else {
+            ends
+        })
+    }
+
+    /// Runs the hooks after an edit, unless the file changed just before it and it was not made.
+    async fn run_hooks_after_edit(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        input: &serde_json::Value,
+        made: &mut EditMade,
+    ) -> Result<Option<EndReason>, SessionError> {
+        if made.status == ToolStatus::Failed {
+            return Ok(None);
+        }
+        self.run_hooks_after(call_id, name, input, made.status, &mut made.output)
+            .await
     }
 
     /// The request for one step of `edit`, for the call `call_id`.
@@ -3163,6 +3215,8 @@ pub(crate) struct StartingCall {
 /// An edit whose intent line is on disk and which never reached its file.
 struct NotLanded {
     call_id: String,
+    name: String,
+    input: serde_json::Value,
     edit: EditInput,
     before_sha256: Option<String>,
     after_sha256: String,

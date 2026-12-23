@@ -14,7 +14,7 @@ fn web_tool(web: WebTool, runner: &Arc<StandIn>) -> AddedTool {
     AddedTool {
         spec: web.spec(),
         server: None,
-        web: Some(web),
+        own: Some(OwnTool::Web(web)),
         ..issue_tool(runner)
     }
 }

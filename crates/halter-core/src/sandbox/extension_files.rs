@@ -88,13 +88,13 @@ pub(crate) fn system_folders() -> impl Iterator<Item = &'static Path> {
 /// It may write in `temp`, which is its own, and may do with the workspace what `workspace` and
 /// the session both allow. Paths that are hidden from commands are hidden from it too.
 ///
-/// A program lives longer than a command, and the user's own Git may run meanwhile. So all of the
-/// workspace's `.git` is closed to one that may write, not only the settings and hooks in it.
+/// A server lives longer than a command, and the user's own Git may run meanwhile. So all of the
+/// workspace's `.git` is closed to a program that may write, not only the settings and hooks in it.
 ///
 /// Fails when a file of the install lies where a command can change it, since the program would
 /// then run what a command wrote, when it lies in a place that is hidden from commands, when the
 /// files lie in more places than a sandbox can show, when the program sees the workspace and its
-/// Python loads modules from there, and when it may write a workspace with no repository of its own.
+/// Python loads modules from there.
 pub(crate) fn extension_files(
     session: &FileRules,
     install: &ExtensionInstall,
@@ -153,13 +153,13 @@ pub(crate) fn extension_files(
         protected,
         hidden,
     };
-    refuse_without_repository(&rules)?;
     Ok(ExtensionFiles { rules, links })
 }
 
-/// Fails when a program with these `rules` may write a workspace whose `.git` Git would pass
-/// over. Git then asks whether the workspace itself is a repository, which the program could make
-/// it look like at any time while it runs.
+/// Fails when a server with these `rules` may write a workspace whose `.git` Git would pass over.
+/// Git then asks whether the workspace itself is a repository, which the server could make it look
+/// like at any time while it runs. A program that runs once needs no such check: what it left is
+/// looked at before the next command or program starts, as it is after a command.
 pub(crate) fn refuse_without_repository(rules: &FileRules) -> Result<(), FileRulesError> {
     let git = rules.workspace.join(".git");
     let may_write = rules.protected.contains(&git);
