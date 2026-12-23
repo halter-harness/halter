@@ -389,6 +389,21 @@ async fn nothing_is_written_when_the_file_no_longer_holds_what_was_shown() {
 }
 
 #[tokio::test]
+async fn a_yes_to_one_reviewer_puts_no_other_in_charge() {
+    let scratch = Scratch::with("[review]\nprofile = \"~/strict.toml\"\n");
+    let shown = scratch.read();
+    let theirs = "[review]\nprofile = \"~/other.toml\"\n";
+    fs::write(scratch.file(), theirs).unwrap();
+    let review = PolicyChange::WhenAsked(WhenAsked::Review);
+    let outcome = scratch.change_shown(&shown, &review).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::NotWritten(scratch.read()));
+    assert_eq!(scratch.text(), theirs);
+
+    scratch.change(&review).await.unwrap();
+    assert_eq!(scratch.read().when_asked, Some(WhenAsked::Review));
+}
+
+#[tokio::test]
 async fn a_change_a_new_session_would_refuse_is_not_written() {
     let text = "when_asked = \"ask\"\n";
     for change in [

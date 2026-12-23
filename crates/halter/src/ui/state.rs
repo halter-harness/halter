@@ -47,7 +47,7 @@ use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
-use crate::ui::settings_page::{self, Appearance, BrokenFile, InForce, PolicyFile, SettingsPage};
+use crate::ui::settings_page::{self, Appearance, InForce, PolicyFile, SettingsPage};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
 
@@ -259,10 +259,8 @@ pub(crate) enum SettingsAsk {
     Show,
     /// Change this setting, which the page showed as this policy has it.
     Change(Box<Policy>, PolicyChange),
-    /// Open the file in the user's editor.
-    OpenFile,
-    /// Open this file, which has an error, in the user's editor.
-    OpenBroken(BrokenFile),
+    /// Open the user's file in their editor, at this line where one is wrong.
+    OpenFile(Option<usize>),
 }
 
 /// A screen row that a click copies text from.
@@ -1293,6 +1291,13 @@ impl State {
             return None;
         };
         self.note = None;
+        if page.is_broken() {
+            match code {
+                KeyCode::Up => self.page_top = self.page_top.saturating_sub(1),
+                KeyCode::Down => self.page_top += 1,
+                _ => {}
+            }
+        }
         let ask = match page.take_key(code, look) {
             settings_page::Asked::Nothing => return None,
             settings_page::Asked::Close => {
@@ -1305,8 +1310,7 @@ impl State {
                 return None;
             }
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
-            settings_page::Asked::OpenFile => SettingsAsk::OpenFile,
-            settings_page::Asked::OpenBroken(broken) => SettingsAsk::OpenBroken(broken),
+            settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
         None
@@ -1320,8 +1324,9 @@ impl State {
         in_force: InForce,
         said: Option<String>,
     ) {
+        let look = self.appearance();
         if let Some(Page::Settings(page)) = &mut self.page {
-            page.file_is(file, said);
+            page.file_is(file, said, look);
         } else {
             let page = SettingsPage::new(file, in_force);
             self.open_page(Page::Settings(Box::new(page)));
@@ -1492,6 +1497,7 @@ impl State {
             call_id,
             question,
             &command,
+            &self.workspace,
             boundary.as_ref(),
         ));
         self.page = None;

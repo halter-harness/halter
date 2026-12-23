@@ -62,6 +62,7 @@ use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::record::in_use;
 use halter_core::resume::reopen;
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, sessions_of};
@@ -327,7 +328,12 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         Path::new(&manifest.workspace),
         session_id,
         args.session.session_dir.as_deref(),
-        in_force(&setup.checkpoints, &setup.policy, setup.when_asked),
+        in_force(
+            recorded_sandbox(manifest),
+            &setup.checkpoints,
+            &setup.policy,
+            setup.when_asked,
+        ),
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
@@ -371,8 +377,14 @@ fn facts(
 }
 
 /// The settings a session goes by that is set up with these.
-fn in_force(checkpoints: &CheckpointSetup, policy: &Policy, when_asked: WhenAsked) -> InForce {
+fn in_force(
+    sandbox: SandboxSetting,
+    checkpoints: &CheckpointSetup,
+    policy: &Policy,
+    when_asked: WhenAsked,
+) -> InForce {
     InForce {
+        sandbox,
         when_asked,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
@@ -405,7 +417,12 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.session_id,
         session_dir.as_deref(),
-        in_force(&setup.checkpoints, &setup.policy, setup.when_asked),
+        in_force(
+            setup.sandbox,
+            &setup.checkpoints,
+            &setup.policy,
+            setup.when_asked,
+        ),
     );
     let notes = ProjectNotes::new(&setup.workspace, granted_values(setup.os_sandbox.as_ref()));
     Ok(Opening {

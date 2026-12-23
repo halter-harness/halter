@@ -320,13 +320,10 @@ fn do_with_settings(
                 said = Some(CHANGED_MEANWHILE.to_owned());
                 policy = Some(new);
             }
-            Err(error) => said = Some(format!("Nothing was saved: {error}.")),
+            Err(why) => said = Some(format!("Nothing was saved: {why}.")),
         },
-        SettingsAsk::OpenFile => {
-            said = opened(screen, handover, &settings.file, None)?;
-        }
-        SettingsAsk::OpenBroken(broken) => {
-            said = opened(screen, handover, &broken.file, broken.line)?;
+        SettingsAsk::OpenFile(line) => {
+            said = opened(screen, handover, &settings.file, line)?;
         }
     }
     let file = PolicyFile {

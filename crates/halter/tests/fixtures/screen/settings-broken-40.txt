@@ -5,7 +5,7 @@
 
       policy.toml has an error on
       line 3, so Halter can't change
-      its settings.
+      your settings.
 
       e open policy.toml at line 3
 

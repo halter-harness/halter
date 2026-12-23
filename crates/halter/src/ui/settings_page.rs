@@ -2,10 +2,11 @@
 //! does, and the second screen that asks before the agent gets more freedom.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
@@ -53,10 +54,9 @@ pub(crate) struct PolicyFile {
 /// A policy file that stops new sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BrokenFile {
-    /// The file.
-    pub(crate) file: PathBuf,
-    /// The file as the page names it, such as `policy.toml`.
-    pub(crate) name: String,
+    /// Whether it is the user's own file. The project's one may come with the project, so the
+    /// page never opens it: a link there could lead the user's editor to any file of theirs.
+    pub(crate) is_own: bool,
     /// The line with the error, where it is known.
     pub(crate) line: Option<usize>,
     /// What is wrong.
@@ -68,6 +68,8 @@ pub(crate) struct BrokenFile {
 /// What the open session goes by, whatever the file says now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InForce {
+    /// What is around the session's commands.
+    pub(crate) sandbox: SandboxSetting,
     /// Who answers a call that needs a decision.
     pub(crate) when_asked: WhenAsked,
     /// Why the session takes no checkpoints, when it doesn't.
@@ -98,10 +100,8 @@ pub(crate) enum Asked {
     Change(Box<Policy>, PolicyChange),
     /// To change how the screen looks.
     Look(SlashCommand),
-    /// To open the policy file in the user's editor.
-    OpenFile,
-    /// To open this broken file in the user's editor.
-    OpenBroken(BrokenFile),
+    /// To open the user's policy file in their editor, at this line where one is wrong.
+    OpenFile(Option<usize>),
     /// A yes to a question that the window has no room to show whole.
     NotInSight,
 }
@@ -165,6 +165,9 @@ enum Question {
     CheckpointsOff,
     /// Whether a model may answer approvals.
     ReviewerAnswers,
+    /// Whether calls may be refused where no sandbox is around them, which also lets commands
+    /// run that Halter can't read.
+    UnreadableRuns,
 }
 
 /// A row of a sheet's table.
@@ -193,6 +196,7 @@ impl Question {
         match self {
             Question::CheckpointsOff => "Turn checkpoints off?",
             Question::ReviewerAnswers => "Let the reviewer model answer?",
+            Question::UnreadableRuns => "Let commands run that Halter can't read?",
         }
     }
 
@@ -213,6 +217,11 @@ impl Question {
                      can't decide."
                 )
             }
+            Question::UnreadableRuns => "Your sandbox setting is outside, so Halter stops a \
+                command it can't read, such as one put together while it runs. With this setting, \
+                new sessions run it without asking. They refuse every other call that needs \
+                approval."
+                .to_owned(),
         }
     }
 
@@ -222,6 +231,9 @@ impl Question {
             Question::ReviewerAnswers => {
                 ("let it answer", PolicyChange::WhenAsked(WhenAsked::Review))
             }
+            Question::UnreadableRuns => {
+                ("let them run", PolicyChange::WhenAsked(WhenAsked::Refuse))
+            }
         }
     }
 
@@ -229,7 +241,7 @@ impl Question {
     fn no(self) -> &'static str {
         match self {
             Question::CheckpointsOff => "keep them on",
-            Question::ReviewerAnswers => "keep it as it is",
+            Question::ReviewerAnswers | Question::UnreadableRuns => "keep it as it is",
         }
     }
 }
@@ -245,14 +257,37 @@ impl SettingsPage {
         }
     }
 
-    /// Takes in the policy file as it is now, and says `said` about it. The user stays where
-    /// they are, unless the file can't be used any more.
-    pub(crate) fn file_is(&mut self, file: PolicyFile, said: Option<String>) {
+    /// Takes in the policy file as it is now, and says `said` about it. The user stays on the row
+    /// they are on, wherever it is by now, unless the file can't be used any more.
+    pub(crate) fn file_is(&mut self, file: PolicyFile, said: Option<String>, look: Appearance) {
+        let name = self
+            .rows(look)
+            .into_iter()
+            .nth(self.sheet().chosen)
+            .map(|row| row.name);
         self.file = file;
         self.said = said;
-        if self.file.policy.is_err() {
+        if self.is_broken() {
             self.open.truncate(1);
         }
+        let rows = self.rows(look);
+        let same_row = rows.iter().position(|row| Some(&row.name) == name.as_ref());
+        let last = rows.len().saturating_sub(1);
+        let sheet = self.sheet_mut();
+        sheet.chosen = same_row.unwrap_or(sheet.chosen.min(last));
+    }
+
+    /// Whether the page shows only what is wrong with the policy file.
+    pub(crate) fn is_broken(&self) -> bool {
+        self.file.policy.is_err()
+    }
+
+    /// The rows of the sheet in sight, or none while the policy file can't be used.
+    fn rows(&self, look: Appearance) -> Vec<Row> {
+        self.file.policy.as_ref().map_or_else(
+            |_| Vec::new(),
+            |policy| rows(self.sheet().sheet, policy, &self.in_force, look),
+        )
     }
 
     fn sheet(&self) -> &OpenSheet {
@@ -293,21 +328,20 @@ impl SettingsPage {
         }
         let policy = match &self.file.policy {
             Ok(policy) => policy.clone(),
-            Err(broken) if matches!(code, KeyCode::Char('e' | 'E')) => {
-                return Asked::OpenBroken(broken.clone());
+            Err(broken) if broken.is_own && matches!(code, KeyCode::Char('e' | 'E')) => {
+                return Asked::OpenFile(broken.line);
             }
             Err(_) => return Asked::Nothing,
         };
         if let Sheet::Question(question) = self.sheet().sheet {
             return self.answer(question, code, policy);
         }
-        let rows = rows(self.sheet().sheet, &policy, &self.in_force, look);
+        let rows = self.rows(look);
+        let last = rows.len().saturating_sub(1);
         match code {
             KeyCode::Up => self.go_to(self.sheet().chosen.saturating_sub(1)),
-            KeyCode::Down if self.sheet().chosen + 1 < rows.len() => {
-                self.go_to(self.sheet().chosen + 1);
-            }
-            KeyCode::Char('e' | 'E') => return Asked::OpenFile,
+            KeyCode::Down => self.go_to((self.sheet().chosen + 1).min(last)),
+            KeyCode::Char('e' | 'E') => return Asked::OpenFile(None),
             KeyCode::Enter => {
                 let row = rows.get(self.sheet().chosen);
                 return self.enter(row.map(|row| row.then.clone()), policy, look);
@@ -318,10 +352,8 @@ impl SettingsPage {
     }
 
     fn go_to(&mut self, row: usize) {
-        if row != self.sheet().chosen {
-            self.sheet_mut().chosen = row;
-            self.said = None;
-        }
+        self.sheet_mut().chosen = row;
+        self.said = None;
     }
 
     fn enter(&mut self, then: Option<OnReturn>, policy: Policy, look: Appearance) -> Asked {
@@ -364,14 +396,14 @@ impl SettingsPage {
 
     /// The keys that act on the sheet in sight, each with what it does.
     pub(crate) fn keys(&self, names: &KeyNames, look: Appearance) -> Vec<KeyHint> {
-        let policy = match &self.file.policy {
-            Ok(policy) => policy,
-            Err(broken) => return vec![KeyHint::new("e", broken.opens())],
-        };
+        if let Err(broken) = &self.file.policy {
+            let opens = broken.is_own.then(|| KeyHint::new("e", broken.opens()));
+            return opens.into_iter().collect();
+        }
         if let Sheet::Question(question) = self.sheet().sheet {
             return vec![KeyHint::new("y", question.yes().0)];
         }
-        let rows = rows(self.sheet().sheet, policy, &self.in_force, look);
+        let rows = self.rows(look);
         let mut keys = vec![KeyHint::new("↑ ↓", "choose a row")];
         if let Some(row) = rows.get(self.sheet().chosen)
             && !matches!(row.then, OnReturn::Stay)
@@ -385,7 +417,8 @@ impl SettingsPage {
     }
 
     /// The sheet's lines for a window `width` columns wide, which of them have to be in sight
-    /// together, and how many stand above the first row.
+    /// together, and how many stand above the first row. What the last change came to is what
+    /// has to be in sight, where there is something to say of one.
     pub(crate) fn lines(
         &self,
         look: Appearance,
@@ -397,6 +430,10 @@ impl SettingsPage {
             Ok(policy) => policy,
             Err(broken) => {
                 let mut lines = vec![title("Settings"), Line::default()];
+                if let Some(said) = &self.said {
+                    lines.extend(paragraph(said, room, theme.text));
+                    lines.push(Line::default());
+                }
                 lines.extend(paragraph(&broken.heading(), room, theme.red));
                 lines.push(Line::default());
                 lines.extend(paragraph(&broken.problem, room, theme.quiet));
@@ -440,12 +477,15 @@ impl SettingsPage {
                 line
             });
         }
-        let words = match (&self.said, rows.get(sheet.chosen)) {
-            (Some(said), _) => vec![said.clone()],
-            (None, Some(row)) => row.about.clone(),
-            (None, None) => Vec::new(),
-        };
         lines.extend([Line::default(), Line::default()]);
+        if let Some(said) = &self.said {
+            let start = lines.len();
+            lines.extend(paragraph(said, room, theme.quiet));
+            let end = lines.len();
+            return (lines, start..end, first_row);
+        }
+        let words = rows.get(sheet.chosen).map(|row| row.about.clone());
+        let words = words.unwrap_or_default();
         for (index, words) in words.iter().enumerate() {
             if index > 0 {
                 lines.push(Line::default());
@@ -495,7 +535,7 @@ fn rows(sheet: Sheet, policy: &Policy, in_force: &InForce, look: Appearance) -> 
         Sheet::Settings => settings_rows(policy, in_force, look),
         Sheet::Checkpoints => checkpoint_rows(policy.checkpoints, in_force),
         Sheet::KeepDays => day_rows(policy.checkpoints.keep_days),
-        Sheet::Approvals => approval_rows(policy),
+        Sheet::Approvals => approval_rows(policy, in_force),
         Sheet::Appearance => appearance_rows(look),
         Sheet::Look(command) => look_rows(command, look),
         Sheet::Question(_) => Vec::new(),
@@ -672,8 +712,22 @@ fn approvals_now(new: WhenAsked, here: WhenAsked) -> String {
     format!("{now}. New sessions {later}.")
 }
 
-fn approval_rows(policy: &Policy) -> Vec<Row> {
+fn approval_rows(policy: &Policy, in_force: &InForce) -> Vec<Row> {
     let current = new_sessions_ask(policy);
+    let no_sandbox =
+        [policy.sandbox, Some(in_force.sandbox)].contains(&Some(SandboxSetting::Outside));
+    let refuse = if no_sandbox {
+        (
+            "A call that needs approval never runs. A command that Halter can't read runs without \
+             a question, since your sandbox setting is outside.",
+            OnReturn::Open(Sheet::Question(Question::UnreadableRuns)),
+        )
+    } else {
+        (
+            "The call never runs. The model gets the reason and can try something else.",
+            OnReturn::Change(PolicyChange::WhenAsked(WhenAsked::Refuse)),
+        )
+    };
     let row = |who: WhenAsked, name: &str, value: &str, about: String, does: &str, then| Row {
         name: name.to_owned(),
         value: value.to_owned(),
@@ -696,9 +750,9 @@ fn approval_rows(policy: &Policy) -> Vec<Row> {
             WhenAsked::Refuse,
             "Refuse the call",
             "refuse",
-            "The call never runs. The model gets the reason and can try something else.".to_owned(),
+            refuse.0.to_owned(),
             "refuse the call",
-            OnReturn::Change(PolicyChange::WhenAsked(WhenAsked::Refuse)),
+            refuse.1,
         ),
     ];
     if let Some(review) = &policy.review {
@@ -810,11 +864,6 @@ impl BrokenFile {
     /// What `error` says of the policy, where the user's own file is `own` and `opens_at_line`
     /// says whether their editor can open a file at a line.
     pub(crate) fn new(error: &PolicyError, own: &Path, opens_at_line: bool) -> BrokenFile {
-        let name = if error.path() == own {
-            "policy.toml"
-        } else {
-            "the project's .halter/policy.toml"
-        };
         let problem = match error {
             PolicyError::NotValid { problem, .. } => problem.clone(),
             PolicyError::Unreadable { error, .. } => error.to_string(),
@@ -824,8 +873,7 @@ impl BrokenFile {
             }
         };
         BrokenFile {
-            file: error.path().to_owned(),
-            name: name.to_owned(),
+            is_own: error.path() == own,
             line: error.line(),
             problem,
             opens_at_line,
@@ -833,20 +881,24 @@ impl BrokenFile {
     }
 
     fn heading(&self) -> String {
-        let name = &self.name;
+        let name = if self.is_own {
+            "policy.toml"
+        } else {
+            "The project's .halter/policy.toml"
+        };
         match self.line {
             Some(line) => {
-                format!("{name} has an error on line {line}, so Halter can't change its settings.")
+                format!("{name} has an error on line {line}, so Halter can't change your settings.")
             }
-            None => format!("Halter can't use {name}, so it can't change its settings."),
+            None => format!("{name} can't be used, so Halter can't change your settings."),
         }
     }
 
-    /// What the key that opens it does.
+    /// What the key that opens the user's own file does.
     fn opens(&self) -> String {
         match self.line {
-            Some(line) if self.opens_at_line => format!("open {} at line {line}", self.name),
-            _ => format!("open {} in your editor", self.name),
+            Some(line) if self.opens_at_line => format!("open policy.toml at line {line}"),
+            _ => "open policy.toml in your editor".to_owned(),
         }
     }
 }
@@ -937,6 +989,7 @@ pub(crate) mod tests {
     /// What a session goes by that nobody set up.
     pub(crate) fn in_force() -> InForce {
         InForce {
+            sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
             checkpoints_off: None,
             keep_days: 30,
@@ -1121,7 +1174,7 @@ pub(crate) mod tests {
     fn a_file_with_an_error_shows_only_the_error_and_opens_at_its_line() {
         let mut page = SettingsPage::new(file(""), in_force());
         press(&mut page, RETURN);
-        page.file_is(file("[network]\nalowed_hosts = []\n"), None);
+        page.file_is(file("[network]\nalowed_hosts = []\n"), None, LOOK);
         let shown = text(&page);
         assert!(
             shown.contains("policy.toml has an error on line 2"),
@@ -1136,20 +1189,83 @@ pub(crate) mod tests {
         );
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
         let asked = press(&mut page, KeyCode::Char('e'));
-        assert!(matches!(asked, Asked::OpenBroken(broken) if broken.line == Some(2)));
+        assert_eq!(asked, Asked::OpenFile(Some(2)));
+
+        let why = "Your editor could not start.";
+        page.file_is(page.file.clone(), Some(why.to_owned()), LOOK);
+        assert!(text(&page).contains(why));
+    }
+
+    #[test]
+    fn the_projects_own_file_is_never_opened_from_the_page() {
+        let mut broken = file("wrong\n").policy.unwrap_err();
+        broken.is_own = false;
+        let policy = Err(broken);
+        let mut page = SettingsPage::new(
+            PolicyFile {
+                policy,
+                leads_to: None,
+            },
+            in_force(),
+        );
+        assert!(text(&page).contains("The project's .halter/policy.toml has an error on line 1"));
+        assert_eq!(page.keys(&MAC, LOOK), []);
+        assert_eq!(press(&mut page, KeyCode::Char('e')), Asked::Nothing);
+    }
+
+    #[test]
+    fn after_a_change_the_same_row_is_still_chosen() {
+        let days = |kept: u32| file(&format!("[checkpoints]\nkeep_days = {kept}\n"));
+        let mut page = SettingsPage::new(days(45), in_force());
+        let asked = press_all(&mut page, &[RETURN, DOWN, RETURN, DOWN, DOWN, RETURN]);
+        assert!(matches!(
+            asked,
+            Asked::Change(_, PolicyChange::CheckpointDays(365))
+        ));
+        page.file_is(days(365), None, LOOK);
+        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+        assert!(text(&page).contains("This is the current setting."));
+
+        // The row the user was on is gone, so the last one is chosen.
+        let review = file("[review]\nprofile = \"/home/dev/reviewer.toml\"\n");
+        let mut page = SettingsPage::new(review, in_force());
+        press_all(&mut page, &[DOWN, RETURN, DOWN, DOWN]);
+        page.file_is(file(""), None, LOOK);
+        assert!(text(&page).contains("The call never runs."));
+    }
+
+    #[test]
+    fn refusing_calls_needs_a_yes_where_it_lets_unreadable_commands_run() {
+        let outside = InForce {
+            sandbox: SandboxSetting::Outside,
+            ..in_force()
+        };
+        for (policy, here) in [
+            ("sandbox = \"outside\"\n", in_force()),
+            ("sandbox = \"os\"\n", outside),
+        ] {
+            let mut page = SettingsPage::new(file(policy), here);
+            assert_eq!(
+                press_all(&mut page, &[DOWN, RETURN, DOWN, RETURN]),
+                Asked::Nothing
+            );
+            assert!(text(&page).contains("new sessions run it without asking"));
+            assert_eq!(page.escape(), "keep it as it is");
+            assert!(matches!(
+                press(&mut page, Y),
+                Asked::Change(_, PolicyChange::WhenAsked(WhenAsked::Refuse))
+            ));
+        }
     }
 
     #[test]
     fn what_a_change_came_to_is_said_until_the_user_moves_on() {
         let mut page = SettingsPage::new(file(""), in_force());
-        page.file_is(file(""), Some(SAVED.to_owned()));
-        assert!(text(&page).contains("Saved to policy.toml."));
+        page.file_is(file(""), Some(SAVED.to_owned()), LOOK);
+        let (lines, in_sight, _) = page.lines(LOOK, 40, &DARK);
+        let seen: String = lines[in_sight].iter().map(ToString::to_string).collect();
+        assert!(seen.contains("Saved to policy.toml."), "{seen}");
         press(&mut page, KeyCode::Up);
-        assert!(
-            text(&page).contains("Saved to policy.toml."),
-            "the row is the same"
-        );
-        press(&mut page, DOWN);
         assert!(!text(&page).contains("Saved to policy.toml."));
     }
 }

@@ -1427,7 +1427,9 @@ fn a_policy_file_broken_in_the_editor_shows_its_line_until_it_is_put_right() {
     // The first time it leaves an error on line 2, and the second time it takes the line out.
     let editor = "f() { if grep -q wrong \"$1\"; then printf 'when_asked = \"refuse\"\\n' > \"$1\"; \
         else echo 'wrong =' >> \"$1\"; fi; }; f";
-    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", editor)]);
+    // The editor starts in another folder, where this path would lead elsewhere.
+    let env = [("VISUAL", editor), ("HALTER_HOME", "../home/.halter")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
     halter.written.wait_for("Type what you want done");
 
     halter.press("/settings\r");

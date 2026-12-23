@@ -4,7 +4,7 @@
 
       Settings
 
-      policy.toml has an error on line 3, so Halter can't change its settings.
+      policy.toml has an error on line 3, so Halter can't change your settings.
 
       unknown field `alowed_hosts`, expected `allowed_hosts`
 

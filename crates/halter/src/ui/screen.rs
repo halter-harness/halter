@@ -326,7 +326,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         }
         Some(Page::Settings(page)) => {
             let (lines, chosen, heading) = page.lines(look_now, width, &look.theme);
-            in_sight = Some((chosen, heading));
+            in_sight = (!page.is_broken()).then_some((chosen, heading));
             let keys = page.keys(&look.keys, look_now);
             (lines, foot_keys(&keys, area, &look.theme))
         }
@@ -1041,7 +1041,7 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
         Page::Rewind(page) if page.goes_back() => ("go back", true),
         Page::Rewind(_) | Page::Notes(_) => ("close", false),
-        Page::Settings(page) => (page.escape(), false),
+        Page::Settings(page) => (page.escape(), page.is_broken()),
         Page::Keys | Page::Status => ("close", true),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
@@ -2839,6 +2839,9 @@ mod tests {
             "settings-broken-40",
             &drawn(&mut state, 40, 12, "00:50.000"),
         );
+        press(&mut state, &[DOWN; 4]);
+        let below = text(&drawn(&mut state, 40, 12, "00:50.000"));
+        assert!(below.contains("alowed_hosts"), "{below}");
     }
 
     #[test]
