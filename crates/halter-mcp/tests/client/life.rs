@@ -12,9 +12,9 @@ use std::time::Duration;
 use halter_core::added_tool::{AnsweredFile, CallEnding, RunTool, ToolAnswer};
 use halter_core::clock::ManualClock;
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
-use halter_core::pins::PinnedTool;
+use halter_core::pins::{Opening, PinnedTool};
 use halter_mcp::{
-    EndingProgram, NotStarted, Opening, ServerLife, ServerProgram, StartServer, StartedServer,
+    EndingProgram, NotStarted, ServerLife, ServerProgram, StartServer, StartedServer,
     StartingServer,
 };
 use serde_json::{Value, json};

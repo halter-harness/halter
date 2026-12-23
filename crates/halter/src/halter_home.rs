@@ -33,6 +33,11 @@ pub(crate) fn prices_dir() -> Result<PathBuf, String> {
     Ok(halter_home()?.join("prices"))
 }
 
+/// Where the user's approvals of extensions are kept: `pins.json` in Halter's home folder.
+pub(crate) fn pins_path() -> Result<PathBuf, String> {
+    Ok(halter_home()?.join("pins.json"))
+}
+
 /// The user's policy file: `policy.toml` in Halter's home folder, or none when Halter has no
 /// home folder, which leaves no place for one.
 pub(crate) fn policy_path() -> Option<PathBuf> {

@@ -57,11 +57,19 @@ pub(crate) fn checked_sandbox(
             refuse_extension_credentials(granted, policy)?;
             let sandbox = session_sandbox(places, policy, hidden_env)?
                 .granting(granted, std::env::vars_os(), &policy.grant_use, hidden_env)
-                .map_err(|error| Outcome::CannotRun(error.to_string()))?;
+                .map_err(|error| Outcome::CannotRun(error.to_string()))?
+                .hiding(&hidden_values(granted, policy), std::env::vars_os());
             check(&sandbox)?;
             Ok(Some(sandbox))
         }
     }
+}
+
+/// The variables whose values are hidden wherever a session tells of what ran: the credentials
+/// in `granted`, and those of the servers and the search, which one of them can answer with.
+pub(crate) fn hidden_values(granted: &[String], policy: &Policy) -> Vec<String> {
+    let of_extensions = policy.extensions.credentials();
+    granted.iter().chain(of_extensions).cloned().collect()
 }
 
 /// Fails when `granted` names a credential of a server or the search. A command that has it could
@@ -115,8 +123,9 @@ pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
         .map_err(|error| cannot(format!("cannot make {}: {error}", temp.display())))
 }
 
-/// Removes the session's temporary folder, once the session no longer runs commands. A failure
-/// leaves a folder in Halter's home, which the next run of the same session uses again.
+/// Removes the session's temporary folder and those of its servers, once the session no longer
+/// runs commands. A failure leaves a folder in Halter's home, which the next run of the same
+/// session uses again.
 pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
     if let Ok(halter_home) = halter_home() {
         remove_temp_unless_in_use(
@@ -127,7 +136,8 @@ pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
     }
 }
 
-/// Removes `temp`, the session's temporary folder, unless another Halter has opened the session
+/// Removes `temp`, the session's temporary folder, and what its servers had beside it, unless
+/// another Halter has opened the session
 /// since this one closed it. That one's commands need the folder.
 fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str) {
     // Held while the folder goes, so no other Halter opens the session then. A session that
@@ -137,7 +147,24 @@ fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str)
         // `remove_dir_all` does not follow links, so a link a command left there is removed
         // and not what it points at.
         let _ = fs::remove_dir_all(temp);
+        for left in left_by_servers(temp) {
+            let _ = fs::remove_dir_all(&left).or_else(|_| fs::remove_file(&left));
+        }
     }
+}
+
+/// What servers that were killed left beside `temp`: their own folders and their proxies'
+/// sockets. One that ended took its own away.
+fn left_by_servers(temp: &Path) -> Vec<PathBuf> {
+    let (Some(beside), Some(name)) = (temp.parent(), temp.file_name()) else {
+        return Vec::new();
+    };
+    let start = format!("{}.mcp-", name.to_string_lossy());
+    let entries = fs::read_dir(beside).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&start))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 fn session_sandbox(

@@ -72,6 +72,7 @@ use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
+use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::notes_setup::notes_setup;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
@@ -310,6 +311,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         model,
         reviewer,
         no_checkpoints,
+        server_notices,
     } = get_ready(
         &sessions_folder,
         session_id,
@@ -330,6 +332,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
     }
     start_notices.extend(no_checkpoints);
+    start_notices.extend(server_notices);
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),
@@ -417,6 +420,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
+    let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     // Printed before the screen is taken over, a warning would be hidden at once, so the
     // session shows it as its first notice.
@@ -444,6 +448,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     start_notices.extend(no_checkpoints);
     let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
     start_notices.extend(notes_warnings);
+    start_notices.extend(servers.notices);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -461,8 +466,8 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions,
-        added_tools: Vec::new(),
+        extensions: with_servers(extensions, servers.offered),
+        added_tools: servers.tools,
     };
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),

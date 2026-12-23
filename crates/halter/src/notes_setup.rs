@@ -8,7 +8,6 @@ use halter_core::sandbox::session_sandbox::SessionSandbox;
 
 use crate::halter_home::halter_home;
 use crate::os_sandbox::project_name;
-use crate::text_log::shown;
 
 /// Where the notes about the project in `workspace` are kept, or none when Halter has no home
 /// folder.
@@ -73,17 +72,6 @@ fn left_out_warnings(chosen: &NotesToSend) -> Vec<String> {
         ));
     }
     warnings
-}
-
-/// Prints `warnings` on standard error before the session starts.
-#[expect(
-    clippy::print_stderr,
-    reason = "the warning goes to the terminal before the session starts"
-)]
-pub(crate) fn warn_about_notes(warnings: &[String]) {
-    for warning in warnings {
-        eprintln!("halter: {}", shown(warning));
-    }
 }
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ pub struct Pins {
     version: u32,
     /// The MCP servers, by their names in the policy file.
     #[serde(default)]
-    pub servers: BTreeMap<String, ApprovedPin>,
+    pub servers: BTreeMap<String, ApprovedServer>,
     /// The hooks.
     #[serde(default)]
     pub hooks: BTreeMap<String, ApprovedPin>,
@@ -56,6 +56,30 @@ pub struct ApprovedPin {
     pub approved_at: Timestamp,
     /// What the yes covers.
     pub pin: Pin,
+}
+
+/// A server's pin, with how its connection opened when the user looked at it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedServer {
+    /// When the user said yes, in UTC to the millisecond.
+    #[serde(with = "millisecond_time")]
+    pub approved_at: Timestamp,
+    /// How to open the connection. It is no part of what the user said yes to.
+    pub opening: Opening,
+    /// What the yes covers.
+    pub pin: Pin,
+}
+
+/// How a server's connection is opened, which depends on the version of the protocol it speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Opening {
+    /// The server is asked what it speaks, and every later request stands alone. New in the
+    /// version of July 2026.
+    Discover,
+    /// The two sides agree on a version first. Every version before July 2026.
+    Initialize,
 }
 
 /// The exact content of an extension.

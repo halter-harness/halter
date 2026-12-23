@@ -9,7 +9,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use url::Url;
 
 use crate::extensions::{HookTime, SearchService};
@@ -89,6 +90,37 @@ pub struct ServerSettings {
     pub time_limit: Duration,
 }
 
+impl ServerSettings {
+    /// What the user approves of these settings, by the keys of the server's table: where it runs
+    /// and all it may use. The words on its tools and the time limit are left out, so a change of
+    /// one of those needs no new yes.
+    pub fn pinned(&self) -> BTreeMap<String, serde_json::Value> {
+        let settings = match &self.place {
+            ServerPlace::Local(local) => vec![
+                ("command", json!(local.command)),
+                ("credentials", json!(local.credentials)),
+                ("hosts", json!(local.hosts)),
+                ("workspace", json!(local.workspace)),
+                (
+                    "read",
+                    local
+                        .read
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect(),
+                ),
+            ],
+            ServerPlace::Hosted { url, token } => {
+                vec![("url", json!(url.as_str())), ("token", json!(token))]
+            }
+        };
+        settings
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect()
+    }
+}
+
 /// Where a server runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerPlace {
@@ -120,7 +152,7 @@ pub struct LocalServer {
 }
 
 /// What a server may do with the workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerWorkspace {
     /// It cannot see the workspace.

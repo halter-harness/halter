@@ -385,6 +385,8 @@ impl SessionSandbox {
         let settings = server.settings;
         let temp = beside(&self.rules.temp, &format!(".mcp-{}", server.name));
         let files = extension_files(&self.rules, server.install, settings.workspace, &temp)?;
+        let current: Vec<(OsString, OsString)> = current.into_iter().collect();
+        let mask = mask_for(&settings.credentials, &current);
         let mut environment =
             clean_environment(current, &settings.credentials, &temp.join("cache"), &temp)
                 .with_paths_that(
@@ -420,6 +422,7 @@ impl SessionSandbox {
             environment: environment.passed,
             temp,
             proxy,
+            mask,
         })
     }
 

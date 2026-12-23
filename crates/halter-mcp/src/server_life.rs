@@ -12,12 +12,12 @@ use halter_core::added_tool::{
 };
 use halter_core::clock::Clock;
 use halter_core::network_use::NetworkUse;
-use halter_core::pins::{Changed, PinChange, PinnedPart, PinnedTool};
+use halter_core::pins::{Changed, Opening, PinChange, PinnedPart, PinnedTool};
 use halter_core::policy::offered_tool_name;
 use serde_json::Value;
 
 use crate::answer::{Answer, AnswerPart};
-use crate::client::{CallEnd, Client, Opening, ServerTool};
+use crate::client::{CallEnd, Client, ServerTool};
 use crate::fault::Fault;
 use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer};
 

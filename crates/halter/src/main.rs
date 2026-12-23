@@ -13,6 +13,7 @@ mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
 mod inherited_files;
+mod mcp_servers;
 mod meter;
 mod meter_line;
 mod model_catalog;
@@ -37,10 +38,12 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
 mod signals;
 mod snapshot_entry;
+mod start_warnings;
 mod text_log;
 mod ui;
 mod when_asked_choice;

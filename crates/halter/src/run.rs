@@ -16,8 +16,9 @@ use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
+use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::model_catalog::{self, ProviderList};
-use crate::notes_setup::{notes_setup, warn_about_notes};
+use crate::notes_setup::notes_setup;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -30,6 +31,7 @@ use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
+use crate::start_warnings::warn_before_the_start;
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
@@ -78,6 +80,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
+    let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
     if let Some(sandbox) = &os_sandbox {
@@ -91,7 +94,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     );
     warn_of_no_checkpoints(no_checkpoints);
     let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
-    warn_about_notes(&notes_warnings);
+    warn_before_the_start(&notes_warnings);
+    warn_before_the_start(&servers.notices);
     let setup = SessionSetup {
         limits: args.common.caps.limits(&profile.model),
         profile,
@@ -109,8 +113,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions,
-        added_tools: Vec::new(),
+        extensions: with_servers(extensions, servers.offered),
+        added_tools: servers.tools,
     };
     let folder = setup.sessions_dir.clone();
     let outcome = run_session(
