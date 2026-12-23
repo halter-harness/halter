@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ┃  fix the failing date test       ⧉
+
+   ┃  Halter wants to open this web
+   ┃  page (rows 1 to 1 of 3):
+   ┃    https://docs.example/guides/
+   ┃  This address is in none of
+   ┃  y needs a bigger window
+   ┃  n don't open it
+   ↑ ↓ show more of the address
+--- fills
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

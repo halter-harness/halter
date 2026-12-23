@@ -196,6 +196,9 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
         | Finding::SharesCutOffGrant { .. }
         | Finding::ToolAsks
         | Finding::ToolAsksAfterOutsideText
+        | Finding::GrantAfterOutsideText { .. }
+        | Finding::SearchNotChosen
+        | Finding::AddressNotGiven
         | Finding::RepeatsUnanswered { .. } => None,
     });
     let first = rules.next()?;

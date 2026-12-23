@@ -38,6 +38,9 @@ fn effects(command: &str) -> Vec<Effect> {
                 | Finding::SharesCutOffGrant { .. }
                 | Finding::ToolAsks
                 | Finding::ToolAsksAfterOutsideText
+                | Finding::GrantAfterOutsideText { .. }
+                | Finding::SearchNotChosen
+                | Finding::AddressNotGiven
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),
@@ -739,6 +742,9 @@ fn unreadable(command: &str) -> Vec<UnreadableReason> {
                 | Finding::SharesCutOffGrant { .. }
                 | Finding::ToolAsks
                 | Finding::ToolAsksAfterOutsideText
+                | Finding::GrantAfterOutsideText { .. }
+                | Finding::SearchNotChosen
+                | Finding::AddressNotGiven
                 | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),

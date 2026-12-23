@@ -34,7 +34,7 @@ use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::start_warnings::warn_before_the_start;
-use crate::web_search_setup::{web_tools_for_a_new_session, with_search};
+use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
@@ -87,7 +87,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let hooks = hooks_for_a_session(&policy, os_sandbox.as_ref())?;
     let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
-    let web = web_tools_for_a_new_session(&policy, os_sandbox.as_ref())?;
+    let web =
+        web_tools_for_a_new_session(&policy, os_sandbox.as_ref(), AskingAboutSearch::NotPossible)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
     if let Some(sandbox) = &os_sandbox {
