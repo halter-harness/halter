@@ -428,6 +428,50 @@ fn an_editors_session_is_offered_the_approved_skills_and_can_call_them() {
 }
 
 #[test]
+fn a_session_opened_again_in_the_editor_offers_the_skills_that_are_still_approved() {
+    let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let pdf = put_pdf(&scratch, "workspace");
+    let tables = pdf.with_file_name("tables");
+    fs::create_dir(&tables).unwrap();
+    let tables_text = "---\nname: tables\ndescription: Reads tables.\n---\nPrint it first.\n";
+    fs::write(tables.join("SKILL.md"), tables_text).unwrap();
+    approve_all(&scratch);
+    let ran = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+    assert!(ran.status.success(), "{ran:?}");
+    fs::remove_dir_all(&pdf).unwrap();
+    approve_all(&scratch);
+    let mut editor = Editor::start(&scratch, &["--sandbox", "os"]);
+    editor.greet();
+
+    let session = scratch.session_id();
+    let (mut updates, _) = editor.load(&session, &scratch.workspace());
+    editor.prompt(&json!(session), "Say it again.");
+    updates.extend(editor.answer().0);
+
+    let notices: Vec<&str> = updates
+        .iter()
+        .filter(|update| update["sessionUpdate"] == "notice")
+        .filter_map(|update| update["title"].as_str())
+        .collect();
+    assert_eq!(notices.len(), 1, "{updates:?}");
+    let told = "the skill pdf, because you no longer approve it.";
+    assert!(notices[0].contains(told), "{notices:?}");
+    let listed = updates
+        .iter()
+        .find(|update| update["sessionUpdate"] == "available_commands_update")
+        .unwrap();
+    let names: Vec<_> = listed["availableCommands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| &command["name"])
+        .collect();
+    assert_eq!(names, ["tables"]);
+    editor.wait();
+}
+
+#[test]
 fn a_session_from_the_terminal_is_listed_opened_and_closed_in_the_editor() {
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": "echo listed"})),

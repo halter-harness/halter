@@ -1,0 +1,13 @@
+[package]
+name = "halter-reader"
+description = "Opens the pictures and documents of strangers for Halter, an open-source agent harness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+halter-core = { path = "../halter-core" }
+
+[lints]
+workspace = true

@@ -560,7 +560,12 @@ mod tests {
 
     #[test]
     fn what_the_switch_came_to_is_said_for_this_session_and_new_ones() {
+        let outside = InForce {
+            sandbox: SandboxSetting::Outside,
+            ..in_force()
+        };
         for (on, session, said) in [
+            (true, outside, "runs without Halter's sandbox"),
             (
                 true,
                 started_with_it(true),

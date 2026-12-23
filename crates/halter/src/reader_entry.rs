@@ -1,0 +1,108 @@
+//! The hidden mode that opens one file of a stranger. Halter starts it in a sandbox of its own,
+//! writes the request and the file's bytes on its standard input, and reads the reply as JSON on
+//! its standard output.
+
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Read, Write};
+use std::net::TcpStream;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+
+use halter_core::file_reader::OUT_OF_MEMORY_STATUS;
+use halter_core::file_reader::request::{Attempts, ReaderReply, ReaderRequest, WayOut};
+use halter_reader::file_kind;
+#[cfg(target_os = "linux")]
+use nix::sys::resource::getrlimit;
+use nix::sys::resource::{Resource, setrlimit};
+
+/// Reads one request and answers it. When there is no answer, the reason goes to standard error,
+/// which Halter shows.
+pub(crate) fn reader_entry() -> ExitCode {
+    // Before the first byte of the file is read.
+    let answered = give_up_rights()
+        .map_err(io::Error::from)
+        .and_then(|()| answer());
+    match answered {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
+            ExitCode::from(OUT_OF_MEMORY_STATUS)
+        }
+        Err(error) => {
+            // There is nowhere else to say it if standard error is gone too.
+            let _ = writeln!(io::stderr(), "{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Sets limits that this process can't raise again: no file with what its memory held when it
+/// crashed, and on Linux no new process and no more memory than a reader may use.
+///
+/// On macOS the sandbox keeps it from starting a process. That system refuses to limit the memory,
+/// so Halter watches it there.
+fn give_up_rights() -> nix::Result<()> {
+    setrlimit(Resource::RLIMIT_CORE, 0, 0)?;
+    #[cfg(target_os = "linux")]
+    {
+        // Only root may raise a limit that is lower already.
+        let (_, highest) = getrlimit(Resource::RLIMIT_AS)?;
+        let most = halter_core::file_reader::MOST_MEMORY.min(highest);
+        setrlimit(Resource::RLIMIT_NPROC, 0, 0)?;
+        setrlimit(Resource::RLIMIT_AS, most, most)?;
+    }
+    Ok(())
+}
+
+fn answer() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut line = Vec::new();
+    input.read_until(b'\n', &mut line)?;
+    let request: ReaderRequest = serde_json::from_slice(&line)?;
+    let mut file = Vec::new();
+    input.read_to_end(&mut file)?;
+    let reply = match &request {
+        ReaderRequest::Identify => ReaderReply::Identified {
+            kind: file_kind(&file),
+        },
+        ReaderRequest::TryToGetOut(attempts) => ReaderReply::GotOut {
+            ways: ways_out(attempts),
+        },
+    };
+    io::stdout().write_all(&serde_json::to_vec(&reply)?)
+}
+
+/// What of `attempts` works in this process, with starting this binary again.
+fn ways_out(attempts: &Attempts) -> Vec<WayOut> {
+    let own_program = std::env::args_os().next().unwrap_or_default();
+    let mut ways = Vec::new();
+    let folder = Path::new(OsStr::from_bytes(&attempts.folder));
+    if fs::read_dir(folder).is_ok() {
+        ways.push(WayOut::ReadFolder);
+    }
+    let file = folder.join("halter-reader-check");
+    // A new file only, so one that is there is never changed.
+    if OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .is_ok()
+    {
+        // It is empty, so it does no harm when it stays.
+        let _ = fs::remove_file(file);
+        ways.push(WayOut::WroteFile);
+    }
+    if TcpStream::connect(("127.0.0.1", attempts.port)).is_ok() {
+        ways.push(WayOut::Connected);
+    }
+    // With no `/dev/null` to open, which a sandbox may not have, so that only the start can fail.
+    let started = Command::new(own_program)
+        .arg("--version")
+        .stdin(Stdio::piped())
+        .output();
+    if started.is_ok() {
+        ways.push(WayOut::StartedProcess);
+    }
+    ways
+}
