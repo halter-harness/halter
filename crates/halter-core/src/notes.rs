@@ -117,7 +117,6 @@ impl Notes {
     ) -> Vec<(&Note, Sending)> {
         let mut count = 0;
         let mut bytes = 0;
-        let mut full = false;
         let mut sending = |note: &Note| {
             if granted.are_in(note.text.as_str()) {
                 return Sending::HoldsCredential;
@@ -127,8 +126,8 @@ impl Notes {
             }
             count += 1;
             bytes += note_line(&as_sent(note)).len();
-            full = full || count > MOST_NOTES_SENT || bytes > MOST_NOTE_BYTES_SENT;
-            if full {
+            // Both only grow, so every note after the first that is left out is left out too.
+            if count > MOST_NOTES_SENT || bytes > MOST_NOTE_BYTES_SENT {
                 Sending::PastLimit
             } else {
                 Sending::Sent
