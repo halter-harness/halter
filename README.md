@@ -102,6 +102,27 @@ In the terminal UI, `/remember` and a line of text keeps a note, and `/notes` sh
 
 A note can have 300 characters. One with a character that would not show on your screen is refused, and so is one that holds a credential the session was granted. Notes live in `~/.halter/notes`, which commands in Halter's sandbox can't see. A session with `--sandbox outside` is sent none.
 
+## Skills
+
+A skill is a folder with instructions for one kind of task, such as filling in a PDF form. Its `SKILL.md` starts with a name and a description, and scripts can sit beside it. The [format](https://agentskills.io/specification) is shared by many agents, so a skill written for another one works here unchanged. Halter looks in two places: `.agents/skills/` in the project, and `~/.agents/skills/` for the ones you want in every project.
+
+A skill tells the model what to do, and one can come with any repository you clone, so Halter uses none before you approve it:
+
+```sh
+halter skills          # every skill, and whether it is on
+halter skills review   # read each new or changed skill, then approve it or leave it out
+```
+
+A long skill is shown one screen at a time. Your approval covers the exact files you were shown. When any of them changes, the skill is off until you review it again. `halter skills review NAME` shows one you approved before, and lets you take the approval back.
+
+A new session tells the model the name and the description of each skill that is on, at most 20 of them and 8 KB. The model reads the rest when a task matches. To make sure a skill is used, type `/` and its name in the terminal UI, then what you want done:
+
+```
+/pdf fill in application.pdf with my details from details.txt
+```
+
+A session works from a copy made when it starts, so a change to a skill never reaches one that is open. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.

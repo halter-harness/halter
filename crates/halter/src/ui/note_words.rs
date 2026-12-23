@@ -6,8 +6,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::project_notes::{ListedNote, Standing};
-use crate::ui::gate_question::shown_in_order;
 use crate::ui::session_picker::time_words;
+use halter_core::unseen_characters::with_unseen_written_out;
 
 /// What Halter does with the notes of one kind, which stands over them in a list.
 pub(crate) fn group_words(standing: &Standing) -> &'static str {
@@ -71,7 +71,7 @@ fn day_words(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
 
 /// A path that a model may have named, with what would hide or reorder its characters escaped.
 fn path_words(path: &WorkspacePath) -> String {
-    shown_in_order(&path.to_string())
+    with_unseen_written_out(&path.to_string())
 }
 
 /// Two notes that wait and two that are kept, the last one out of date.

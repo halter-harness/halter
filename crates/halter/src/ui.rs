@@ -4,7 +4,7 @@
 mod ansi_text;
 mod background;
 mod changes_page;
-mod checkpoint_words;
+pub(crate) mod checkpoint_words;
 mod clipboard;
 mod code_colours;
 mod cut_off_bar;
@@ -17,7 +17,7 @@ mod foreground;
 pub(crate) mod gate_question;
 mod git_branch;
 mod glyphs;
-mod item_lines;
+pub(crate) mod item_lines;
 mod key_hints;
 mod key_list;
 mod key_names;
@@ -40,7 +40,7 @@ mod session_picker;
 mod settings;
 mod settings_page;
 mod short_id;
-mod slash_command;
+pub(crate) mod slash_command;
 mod small_file;
 mod state;
 mod status_page;
@@ -60,6 +60,8 @@ use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::{Entry, Line};
+use halter_core::extensions::{Extensions, OfferedSkill};
+use halter_core::grant::GrantedValues;
 use halter_core::manifest::Manifest;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
@@ -69,6 +71,7 @@ use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::{Command, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, last_prompt, sessions_of};
+use halter_core::skills::SKILLS_FOLDER;
 use halter_core::when_asked::WhenAsked;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -89,6 +92,7 @@ use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::SandboxChoice;
 use crate::sandbox_choice::unapplied_settings_warnings;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
+use crate::skill_commands::{SkillCommand, skill_commands};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::driver::News;
@@ -154,6 +158,10 @@ struct Opening {
     start: Box<dyn FnOnce() -> Result<OpenSessionHandle, SessionError> + Send>,
     shown: Shown,
     begins: Begins,
+    /// The skills line 0 offers the model.
+    offered: Vec<OfferedSkill>,
+    /// The credentials the session is granted.
+    granted: GrantedValues,
 }
 
 impl Opening {
@@ -162,14 +170,26 @@ impl Opening {
         let Opening {
             start,
             shown,
-            begins,
+            mut begins,
+            offered,
+            granted,
         } = self;
+        let skills_copy = sessions_dir(shown.session_dir.clone())
+            .map_err(Outcome::CannotRun)?
+            .join(&shown.facts.session_id)
+            .join(SKILLS_FOLDER);
         match start() {
-            Ok(handle) => Ok(Started {
-                handle,
-                shown,
-                begins,
-            }),
+            Ok(handle) => {
+                // The session's folder holds the copy of its skills once it has started.
+                let (skills, uncallable) = skill_commands(&offered, &skills_copy, &granted);
+                begins.start_notices.extend(uncallable);
+                Ok(Started {
+                    handle,
+                    shown,
+                    begins,
+                    skills,
+                })
+            }
             Err(error) => {
                 shown.tidy();
                 Err(error.into())
@@ -183,6 +203,8 @@ struct Started {
     handle: OpenSessionHandle,
     shown: Shown,
     begins: Begins,
+    /// The skills the user can call.
+    skills: Vec<SkillCommand>,
 }
 
 impl Started {
@@ -453,7 +475,8 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         ),
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
-    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
+    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
+    let offered = offered(manifest.extensions.as_ref());
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
     Ok(Opening {
@@ -469,6 +492,8 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
             earlier,
             notes,
         },
+        offered,
+        granted,
     })
 }
 
@@ -549,7 +574,9 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             setup.when_asked,
         ),
     );
-    let notes = ProjectNotes::new(&setup.workspace, granted_values(setup.os_sandbox.as_ref()));
+    let granted = granted_values(setup.os_sandbox.as_ref());
+    let notes = ProjectNotes::new(&setup.workspace, granted.clone());
+    let offered = offered(setup.extensions.as_ref());
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -565,7 +592,14 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             earlier: Vec::new(),
             notes,
         },
+        offered,
+        granted,
     })
+}
+
+/// The skills a session offers the model, from what its line 0 says of its `extensions`.
+fn offered(extensions: Option<&Extensions>) -> Vec<OfferedSkill> {
+    extensions.map_or_else(Vec::new, |extensions| extensions.skills.clone())
 }
 
 /// Gets the earlier session `session_id` ready to take the place of the one the screen shows. It
@@ -967,7 +1001,13 @@ struct OnScreen {
 }
 
 /// Shows a session that has just started on a thread of its own.
-fn show_session(shown: &Shown, begins: Begins, mut drawn: Drawn, mouse: Mouse) -> OnScreen {
+fn show_session(
+    shown: &Shown,
+    begins: Begins,
+    skills: Vec<SkillCommand>,
+    mut drawn: Drawn,
+    mouse: Mouse,
+) -> OnScreen {
     let facts = shown.facts.clone();
     let (news, heard) = std_mpsc::channel::<News>();
     let (asked, actions) = mpsc::channel::<Action>(16);
@@ -990,6 +1030,7 @@ fn show_session(shown: &Shown, begins: Begins, mut drawn: Drawn, mouse: Mouse) -
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };
+    drawn.state.skills = skills;
     drawn.state.start_says = begins.in_place_of;
     drawn.state.show_earlier(&begins.earlier);
     drawn.state.add_notices(begins.start_notices);
@@ -1037,6 +1078,7 @@ async fn run_both(
         mut handle,
         shown,
         begins,
+        skills,
     } = session;
     let OnScreen {
         thread,
@@ -1045,7 +1087,7 @@ async fn run_both(
         open_program,
         stop_picking,
         editor_file,
-    } = show_session(&shown, begins, drawn, mouse);
+    } = show_session(&shown, begins, skills, drawn, mouse);
     let mut getting_ready = None;
     let mut next = None;
     let mut leaving = false;
