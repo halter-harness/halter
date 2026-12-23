@@ -68,12 +68,13 @@ use halter_core::resume::reopen;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::{Command, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
-use halter_core::session_list::{SessionList, sessions_of};
+use halter_core::session_list::{SessionList, last_prompt, sessions_of};
 use halter_core::when_asked::WhenAsked;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::NewSessionArgs;
 use crate::OpenArgs;
 use crate::closed_session::tidy_closed_session;
 use crate::exit::{CANCELLED, Outcome};
@@ -85,6 +86,7 @@ use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
+use crate::sandbox_choice::SandboxChoice;
 use crate::sandbox_choice::unapplied_settings_warnings;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
@@ -103,10 +105,6 @@ use crate::when_asked_choice::{Answering, allow_warning, warn_of_allow};
 /// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
 /// its answer read as typed keys.
 const BACKGROUND_WAIT: Duration = Duration::from_secs(1);
-
-/// What a session that took the place of another says first.
-const NEW_SESSION: &str = "This is a new session. The one before it is saved, and /resume opens \
-                           it again.";
 
 /// What it says when its commands can do more than those of the session before it.
 const NO_LONGER_READ_ONLY: &str = "The session before this one was read-only. This one can change \
@@ -582,14 +580,11 @@ fn earlier_in_place_of(
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
-        if args.session.read_only && !is_read_only(&manifest) {
-            let command = with_session_dir(
-                format!("halter --resume {session_id}"),
-                args.session.session_dir.as_deref(),
-            );
+        if let Some(broken) = flag_it_breaks(&args.session, &manifest) {
+            let command = open_command(&session_id, args.session.session_dir.as_deref());
             return Err(Outcome::CannotRun(format!(
-                "Halter was started with --read-only, and that session can change files. To open \
-                 it all the same, quit and run  {command}"
+                "Halter was started with {broken}. To open it all the same, quit and run  \
+                 {command}"
             )));
         }
         let granted = granted_in_both(&args.session.grant, &manifest);
@@ -601,6 +596,23 @@ fn earlier_in_place_of(
         opening.begins.start_notices = notices;
         Ok(opening)
     })
+}
+
+/// The flag that Halter was started with to hold its sessions back and that this one would not
+/// keep to, with what the session does instead.
+fn flag_it_breaks(flags: &NewSessionArgs, manifest: &Manifest) -> Option<&'static str> {
+    if flags.read_only && !is_read_only(manifest) {
+        return Some("--read-only, and that session can change files");
+    }
+    let unboxed = recorded_sandbox(manifest) == SandboxSetting::Outside;
+    (flags.sandbox == Some(SandboxChoice::Os) && unboxed)
+        .then_some("--sandbox os, and that session runs its commands without one")
+}
+
+/// The command that opens the session on the screen from a shell, with the sessions folder when
+/// it was not the default one.
+fn open_command(session_id: &str, session_dir: Option<&Path>) -> String {
+    with_session_dir(format!("halter --resume {session_id}"), session_dir)
 }
 
 /// What the first line of the session's record says it began with.
@@ -637,13 +649,33 @@ fn new_in_place_of(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ope
     let args = Arc::clone(args);
     let workspace = shown.facts.workspace.clone();
     let limits = shown.limits();
+    let before = shown.facts.session_id.clone();
     tokio::task::spawn_blocking(move || {
         let mut opening = ready_new(&args, &workspace)?;
-        let mut said = vec![NEW_SESSION.to_owned()];
+        let session_dir = args.session.session_dir.as_deref();
+        let mut said = vec![new_session_after(&before, session_dir)];
         said.extend(freer_than(limits, &opening.shown).map(str::to_owned));
         opening.begins.in_place_of = said;
         Ok(opening)
     })
+}
+
+/// What a session that took the place of the one with this id says first. `/resume` lists only
+/// sessions whose conversation has a prompt, so any other is named with its command.
+fn new_session_after(session_id: &str, session_dir: Option<&Path>) -> String {
+    let is_listed = sessions_dir(session_dir.map(Path::to_owned)).is_ok_and(|sessions| {
+        read_lines(&sessions, session_id).is_ok_and(|lines| last_prompt(&lines).is_some())
+    });
+    if is_listed {
+        new_session("/resume")
+    } else {
+        new_session(&open_command(session_id, session_dir))
+    }
+}
+
+/// That a session is new, and that `way_back` opens the one before it.
+fn new_session(way_back: &str) -> String {
+    format!("This is a new session. The one before it is saved, and {way_back} opens it again.")
 }
 
 /// What the user should know of the session `now`: which of the limits `before` it no longer
@@ -1259,23 +1291,15 @@ mod tests {
         assert_eq!(session_command(None), Command::Close);
     }
 
-    #[test]
-    fn a_session_opened_again_gets_only_the_credentials_it_began_with() {
+    /// What a record's first line says of a session in the `os` sandbox, which was given the
+    /// credentials `A` and `B`.
+    fn boxed_session() -> Manifest {
         let record = include_str!("../../halter-core/tests/fixtures/rewound_record.jsonl");
         let first = record.lines().next().expect("the fixture has lines");
         let line: Line = serde_json::from_str(first).expect("the fixture's lines are record lines");
         let Entry::SessionStarted(mut manifest) = line.entry else {
             panic!("the first line starts the session");
         };
-        let names = |names: &[&str]| {
-            names
-                .iter()
-                .map(|&name| name.to_owned())
-                .collect::<Vec<_>>()
-        };
-        manifest.boundary = None;
-        assert_eq!(granted_in_both(&names(&["A"]), &manifest), names(&[]));
-
         manifest.boundary = serde_json::from_value(serde_json::json!({
             "sandbox": "os",
             "writable": [],
@@ -1288,8 +1312,50 @@ mod tests {
             "environment": {"passed": [], "held_back": [], "granted": ["A", "B"]}
         }))
         .expect("the boundary is one a record can hold");
+        *manifest
+    }
+
+    #[test]
+    fn an_earlier_session_is_held_to_the_flags_that_hold_sessions_back() {
+        use clap::{Args as _, FromArgMatches as _};
+
+        let flags = |flag: &str| {
+            let command = NewSessionArgs::augment_args(clap::Command::new("halter"));
+            let given = command.get_matches_from(format!("halter {flag}").split_whitespace());
+            NewSessionArgs::from_arg_matches(&given).unwrap()
+        };
+        let boxed = boxed_session();
+        let mut read_only = boxed_session();
+        read_only.boundary.as_mut().unwrap().read_only = true;
+        let mut unboxed = boxed_session();
+        unboxed.boundary.as_mut().unwrap().sandbox = SandboxSetting::Outside;
+        for (flag, kept, broken) in [
+            ("--read-only", &read_only, &boxed),
+            ("--sandbox os", &boxed, &unboxed),
+        ] {
+            assert_eq!(flag_it_breaks(&flags(flag), kept), None);
+            let said = flag_it_breaks(&flags(flag), broken).unwrap();
+            assert!(said.starts_with(flag), "{said}");
+        }
+        for flag in ["", "--sandbox outside"] {
+            assert_eq!(flag_it_breaks(&flags(flag), &unboxed), None);
+        }
+    }
+
+    #[test]
+    fn a_session_opened_again_gets_only_the_credentials_it_began_with() {
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut manifest = boxed_session();
         let granted = granted_in_both(&names(&["B", "C"]), &manifest);
         assert_eq!(granted, names(&["B"]));
+
+        manifest.boundary = None;
+        assert_eq!(granted_in_both(&names(&["A"]), &manifest), names(&[]));
     }
 
     #[test]

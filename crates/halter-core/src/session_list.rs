@@ -102,12 +102,7 @@ pub(crate) fn workspace_of(path: &Path) -> Option<PathBuf> {
 /// The session's summary, or none when it never had a prompt.
 fn summary(sessions_dir: &Path, session_id: &str) -> Result<Option<SessionSummary>, RecordError> {
     let lines = read_lines(sessions_dir, session_id)?;
-    let path = active_path(&lines);
-    let prompt = path.iter().rev().find_map(|line| match &line.entry {
-        Entry::PromptStarted { text, .. } => Some(text.clone()),
-        _ => None,
-    });
-    let (Some(prompt), Some(last)) = (prompt, lines.last()) else {
+    let (Some(prompt), Some(last)) = (last_prompt(&lines), lines.last()) else {
         return Ok(None);
     };
     let prompts = lines
@@ -129,6 +124,18 @@ fn summary(sessions_dir: &Path, session_id: &str) -> Result<Option<SessionSummar
         cost_usd: session_totals(&lines).cost_usd,
         standing,
     }))
+}
+
+/// The last prompt of the conversation in `lines`, a session's whole record. A session without
+/// one is not in the list.
+pub fn last_prompt(lines: &[Line]) -> Option<String> {
+    active_path(lines)
+        .into_iter()
+        .rev()
+        .find_map(|line| match &line.entry {
+            Entry::PromptStarted { text, .. } => Some(text.clone()),
+            _ => None,
+        })
 }
 
 /// Whether the last prompt of the conversation in `lines`, a session's whole record, has no end

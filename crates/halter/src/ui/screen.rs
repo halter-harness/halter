@@ -1478,7 +1478,7 @@ mod tests {
     fn a_new_session_says_where_the_one_before_it_is() {
         let mut state = State::new();
         state.start_says = vec![
-            crate::ui::NEW_SESSION.to_owned(),
+            crate::ui::new_session("/resume"),
             crate::ui::NO_LONGER_READ_ONLY.to_owned(),
             crate::ui::NO_LONGER_IN_THE_SANDBOX.to_owned(),
         ];
