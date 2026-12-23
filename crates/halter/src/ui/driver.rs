@@ -32,7 +32,7 @@ use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
 use crate::hook_scripts;
-use crate::listed_hooks::{in_the_session, listed_hooks};
+use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
@@ -474,9 +474,7 @@ fn do_with_settings(
             said = Some(server_switched_here(&name, on, &in_force));
         }
         SettingsAsk::SwitchHook(settings_sha256, on) => {
-            let mut hooks = in_force.hooks.iter();
-            let hook = hooks.find(|hook| hook.settings_sha256 == settings_sha256);
-            if let Some(set) = hook.map(|hook| hook.set.clone()) {
+            if let Some(set) = set_with(&in_force.hooks, &settings_sha256) {
                 said = Some(hook_switched_here(&set.command, on));
                 changed = Some(state.switch_hook(set, on));
                 in_force = in_force_now(state, facts, handover);

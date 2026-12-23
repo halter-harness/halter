@@ -38,6 +38,13 @@ pub(crate) fn session_hooks(hooks: &[Hook]) -> Vec<SessionHook> {
     hooks.collect()
 }
 
+/// What the record says of the one of the session's `hooks` with these settings.
+pub(crate) fn set_with(hooks: &[SessionHook], settings_sha256: &str) -> Option<SetHook> {
+    let mut hooks = hooks.iter();
+    let hook = hooks.find(|hook| hook.settings_sha256 == settings_sha256);
+    hook.map(|hook| hook.set.clone())
+}
+
 /// A hook of the policy file or of the open session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ListedHook {
@@ -241,6 +248,17 @@ mod tests {
         in_session: &[SessionHook],
     ) -> Vec<ListedHook> {
         in_policy_and_session(policy, |_| Vec::new(), pins, in_session)
+    }
+
+    #[test]
+    fn a_hook_of_the_session_is_found_by_its_settings() {
+        let (first, second) = (hook("/first"), hook("/second"));
+        let session = [&first, &second].map(in_session);
+
+        let found = set_with(&session, &hook_key(&second)).unwrap();
+
+        assert_eq!(found.command, ["/second"]);
+        assert_eq!(set_with(&session, &hook_key(&hook("/third"))), None);
     }
 
     #[test]
