@@ -44,6 +44,13 @@
       "description": "A prompt arrived: the task, or a later message from the user.",
       "type": "object",
       "properties": {
+        "attached": {
+          "description": "The files that came with it, in their order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageFile"
+          }
+        },
         "prompt": {
           "description": "The prompt's number in the session, counted from 1.",
           "type": "integer",
@@ -51,7 +58,7 @@
           "minimum": 0
         },
         "text": {
-          "description": "What the user asked.",
+          "description": "What the user asked, with what the model is told of the files that came with it.",
           "type": "string"
         },
         "type": {
@@ -69,6 +76,13 @@
       "description": "The user added a message while a prompt ran. It is written when it arrives, and the\nmodel sees it at the prompt's next model call, after the results of the calls running\nwhen it came.",
       "type": "object",
       "properties": {
+        "attached": {
+          "description": "The files that came with it, in their order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageFile"
+          }
+        },
         "prompt": {
           "description": "The prompt that was running.",
           "type": "integer",
@@ -76,7 +90,7 @@
           "minimum": 0
         },
         "text": {
-          "description": "What the user wrote.",
+          "description": "What the user wrote, with what the model is told of the files that came with it.",
           "type": "string"
         },
         "type": {
@@ -824,6 +838,33 @@
         "through_seq",
         "results",
         "bytes"
+      ]
+    },
+    {
+      "description": "Old pictures were cleared, since there were too many for one conversation. From here on, each\npicture of a line up to `through_seq` is replaced in each request by a line that names its\nsaved copy.",
+      "type": "object",
+      "properties": {
+        "pictures": {
+          "description": "How many pictures this line clears that were not cleared before.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "through_seq": {
+          "description": "The `seq` of the newest line whose pictures are cleared.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "pictures_cleared"
+        }
+      },
+      "required": [
+        "type",
+        "through_seq",
+        "pictures"
       ]
     },
     {
@@ -2711,6 +2752,78 @@
         "workspace"
       ]
     },
+    "MessageFile": {
+      "description": "A picture or a PDF that came with a message.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "How many bytes it has.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "original": {
+          "description": "Where a copy of the file itself was saved, as a path inside the session folder, or none when\nit is over 16 MiB or could not be saved.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file, as the user named it.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The SHA-256 of its bytes, in lowercase hex.",
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "A picture.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "picture"
+            },
+            "picture": {
+              "description": "What the model was sent, or none when it was sent the path alone: the model reads no\npictures, or the picture could not be saved.",
+              "$ref": "#/$defs/SavedPicture"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A PDF.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pdf"
+            },
+            "pages": {
+              "description": "How many pages it has.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "text_file": {
+              "description": "Where its text was saved, as a path inside the session folder, or none when it is short\nand stands in the message, or could not be saved.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "pages"
+          ]
+        }
+      ],
+      "required": [
+        "path",
+        "bytes",
+        "sha256"
+      ]
+    },
     "Mode": {
       "description": "How a session is run.",
       "oneOf": [
@@ -3952,7 +4065,7 @@
       ]
     },
     "SavedPicture": {
-      "description": "A picture saved in the session's folder, as the result of a call names it.",
+      "description": "A picture saved in the session's folder, as the result of a call or a message names it.",
       "type": "object",
       "properties": {
         "bytes": {

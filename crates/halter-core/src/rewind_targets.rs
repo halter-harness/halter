@@ -52,7 +52,7 @@ pub fn rewind_targets(lines: &[Line]) -> Result<Vec<RewindTarget>, RewindRefused
         return Err(RewindRefused::OlderRecord);
     }
     let prompts = active_path(lines).into_iter().filter_map(|line| {
-        let Entry::PromptStarted { prompt, text } = &line.entry else {
+        let Entry::PromptStarted { prompt, text, .. } = &line.entry else {
             return None;
         };
         Some(RewindTarget {

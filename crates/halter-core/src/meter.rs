@@ -113,7 +113,10 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
             latest_turn = *turn;
             call_started = line.ts;
         }
-        if let Entry::ContextCleared { .. } | Entry::PicturesMissing { .. } = &line.entry {
+        if let Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
+        | Entry::PicturesMissing { .. } = &line.entry
+        {
             cleared_since_previous = true;
         }
         // The next request holds a shorter conversation than the last one, so the provider's
@@ -249,6 +252,7 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         | Entry::GuardMessage { .. }
         | Entry::TurnStarted { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }

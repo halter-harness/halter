@@ -56,6 +56,7 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::SessionResumed { .. }
         | Entry::PromptEnded { .. } => {}

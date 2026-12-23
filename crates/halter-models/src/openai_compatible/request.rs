@@ -3,6 +3,7 @@
 use halter_core::model::{
     Block, Message, ModelRequest, PICTURES_OF_CALL_LINE, Provider, ProviderContent, ToolResult,
 };
+use halter_core::picture::Picture;
 use halter_core::tool::ToolSpec;
 use serde_json::{Value, json};
 
@@ -63,7 +64,7 @@ fn messages(system: &str, messages: &[Message], host: HostHabits) -> Vec<Value> 
     let mut written = vec![json!({"role": "system", "content": system})];
     for message in messages {
         match message {
-            Message::User { text } => add_user(&mut written, text),
+            Message::User { text, pictures } => add_user(&mut written, text, pictures),
             Message::Assistant {
                 blocks,
                 provider_content,
@@ -84,26 +85,43 @@ fn messages(system: &str, messages: &[Message], host: HostHabits) -> Vec<Value> 
 }
 
 /// Adds a user message. Two in a row, such as when a prompt ended with no complete reply and
-/// the next one followed, become one, because some servers refuse two user messages in a row.
-fn add_user(written: &mut Vec<Value>, text: &str) {
+/// the next one followed, become one, because some servers refuse two user messages in a row. Its
+/// pictures come after its text.
+fn add_user(written: &mut Vec<Value>, text: &str, pictures: &[Picture]) {
     if let Some(last) = written.last_mut()
         && last["role"] == "user"
     {
-        match last.get_mut("content") {
-            Some(Value::String(earlier)) => {
+        let content = &mut last["content"];
+        match content {
+            Value::String(earlier) => {
                 earlier.push_str("\n\n");
                 earlier.push_str(text);
+                if !pictures.is_empty() {
+                    let earlier = std::mem::take(earlier);
+                    *content = text_and_pictures(&earlier, pictures).into();
+                }
                 return;
             }
-            // The message before holds the pictures of a call.
-            Some(Value::Array(parts)) => {
-                parts.push(text_part(text));
+            // The message before holds pictures, of a call or of the user.
+            Value::Array(parts) => {
+                parts.extend(text_and_pictures(text, pictures));
                 return;
             }
             _ => {}
         }
     }
-    written.push(json!({"role": "user", "content": text}));
+    let content = if pictures.is_empty() {
+        json!(text)
+    } else {
+        text_and_pictures(text, pictures).into()
+    };
+    written.push(json!({"role": "user", "content": content}));
+}
+
+fn text_and_pictures(text: &str, pictures: &[Picture]) -> Vec<Value> {
+    std::iter::once(text_part(text))
+        .chain(pictures.iter().map(picture_part))
+        .collect()
 }
 
 /// One tool message, with `pictures` after its text. The format has no flag for a failed call, so
@@ -134,10 +152,11 @@ fn message_with_pictures(results: &[ToolResult]) -> Option<Value> {
 }
 
 fn pictures_of(result: &ToolResult) -> Vec<Value> {
-    let pictures = result.shown_pictures().iter();
-    pictures
-        .map(|picture| json!({"type": "image_url", "image_url": {"url": data_address(picture)}}))
-        .collect()
+    result.shown_pictures().iter().map(picture_part).collect()
+}
+
+fn picture_part(picture: &Picture) -> Value {
+    json!({"type": "image_url", "image_url": {"url": data_address(picture)}})
 }
 
 fn text_part(text: &str) -> Value {
@@ -282,6 +301,35 @@ mod tests {
     }
 
     #[test]
+    fn a_users_picture_follows_its_text_and_two_messages_in_a_row_stay_one() {
+        let with = |text: &str, bytes: &[u8]| Message::User {
+            text: text.to_owned(),
+            pictures: bytes
+                .iter()
+                .map(|byte| made_up_picture(PictureFormat::Png, &[*byte]))
+                .collect(),
+        };
+        let text = |text: &str| json!({"type": "text", "text": text});
+        let image = |data: &str| {
+            json!({"type": "image_url",
+                   "image_url": {"url": format!("data:image/png;base64,{data}")}})
+        };
+        let user = |content: Value| [json!({"role": "user", "content": content})];
+        let sent = |asked: &[Message]| written(asked, IN_USER_MESSAGES);
+
+        let one = with("What is wrong?", &[1, 2]);
+        let parts = json!([text("What is wrong?"), image("AQ=="), image("Ag==")]);
+        assert_eq!(sent(std::slice::from_ref(&one)), user(parts.clone()));
+        let parts = json!([parts[0], parts[1], parts[2], text("And here?")]);
+        assert_eq!(sent(&[one, ask("And here?")]), user(parts));
+        let parts = json!([text("Hello.\n\nWhat is wrong?"), image("AQ==")]);
+        assert_eq!(
+            sent(&[ask("Hello."), with("What is wrong?", &[1])]),
+            user(parts)
+        );
+    }
+
+    #[test]
     fn a_server_that_takes_none_there_gets_them_in_one_user_message_with_what_the_user_says_next() {
         let mut cleared = result_with_picture("call_c", 3);
         cleared.cleared = true;
@@ -292,6 +340,7 @@ mod tests {
         ];
         let next = Message::User {
             text: "and now?".to_owned(),
+            pictures: Vec::new(),
         };
         let sent = written(&[Message::ToolResults { results }, next], IN_USER_MESSAGES);
 
@@ -344,6 +393,7 @@ mod tests {
     fn ask(text: &str) -> Message {
         Message::User {
             text: text.to_owned(),
+            pictures: Vec::new(),
         }
     }
 

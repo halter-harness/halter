@@ -2,6 +2,7 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod file_keeper;
 mod hook_run;
 mod hooks_after;
 mod hooks_before;
@@ -20,6 +21,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+pub use self::file_keeper::{FileKeeper, KeptMessage};
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
@@ -56,6 +58,7 @@ use crate::model::{
 };
 use crate::person_at::PersonAt;
 use crate::picture::load_pictures;
+use crate::picture_clearing::pictures_to_clear;
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Profile};
 use crate::project_instructions;
@@ -245,6 +248,9 @@ pub enum Command {
     /// that prompt and carries it on, or starts the next one when only the prompt's last line
     /// was missing.
     Message(String),
+    /// Add a message from the user with pictures and PDFs. It does what `Message` does. The session's
+    /// `FileKeeper` makes it.
+    MessageWithFiles(KeptMessage),
     /// End the prompt now. A model call is dropped, a running command is stopped and its call
     /// ends as cancelled, the calls after it end as not run, and the prompt ends as cancelled.
     /// A prompt that was cut off and waits for the person ends the same way, and nothing more of
@@ -418,6 +424,8 @@ pub struct OpenSessionHandle {
     pub events: Receiver<Event>,
     /// Where a client sends prompts, messages, cancels and the close.
     pub commands: Sender<Command>,
+    /// Saves the files that go with a message.
+    pub files: FileKeeper,
     // Taken only by `finish`, which consumes the handle.
     task: Option<JoinHandle<Result<(), SessionError>>>,
 }
@@ -484,7 +492,7 @@ where
     let (parts, first_line) = create(setup, Mode::Headless, model, reviewer)?;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;
-        session.run_prompt(1, prompt).await
+        session.run_prompt(1, prompt.into()).await
     }))
 }
 
@@ -598,6 +606,7 @@ fn create<C: Clock, M>(
         SandboxSetting::Os => setup.extensions,
         SandboxSetting::Outside => None,
     };
+    let reads_pictures = manifest.profile.model.reads_pictures;
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
         record,
@@ -612,6 +621,7 @@ fn create<C: Clock, M>(
         model,
         review,
         finish_check,
+        reads_pictures,
         person: match mode {
             Mode::Interactive => setup.person,
             Mode::Headless => PersonAt::Nowhere,
@@ -742,6 +752,8 @@ pub(crate) struct Parts<C, M> {
     /// Whether the model is asked to check its work before a prompt ends as completed: the
     /// profile turns the guard on and nobody is at the terminal.
     pub(crate) finish_check: bool,
+    /// Whether the model reads pictures, or none when nobody has kept.
+    pub(crate) reads_pictures: Option<bool>,
     /// Where a person answers as the session runs.
     pub(crate) person: PersonAt,
     /// When line 0 was written.
@@ -788,7 +800,12 @@ where
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<EndReason, SessionError>> + Send + 'static,
 {
-    let (events, commands, task) = spawn_task(parts, body);
+    let Spawned {
+        events,
+        commands,
+        task,
+        ..
+    } = spawn_task(parts, body);
     SessionHandle {
         events,
         commands,
@@ -804,7 +821,12 @@ where
     F: FnOnce(Session<C, M>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), SessionError>> + Send + 'static,
 {
-    let (events, commands, task) = spawn_task(parts, |mut session| {
+    let Spawned {
+        events,
+        commands,
+        files,
+        task,
+    } = spawn_task(parts, |mut session| {
         let mask = session.mask.clone();
         session.checkpoints.keep_telling(&session.clock, mask);
         body(session)
@@ -812,16 +834,21 @@ where
     OpenSessionHandle {
         events,
         commands,
+        files,
         task: Some(task),
     }
 }
 
-/// Starts a session's task, which runs `body` on the session, and returns the two ends a
-/// client holds and the task.
-fn spawn_task<C, M, F, Fut, T>(
-    parts: Parts<C, M>,
-    body: F,
-) -> (Receiver<Event>, Sender<Command>, JoinHandle<T>)
+/// A session's task and what a client holds of the session.
+struct Spawned<T> {
+    events: Receiver<Event>,
+    commands: Sender<Command>,
+    files: FileKeeper,
+    task: JoinHandle<T>,
+}
+
+/// Starts a session's task, which runs `body` on the session.
+fn spawn_task<C, M, F, Fut, T>(parts: Parts<C, M>, body: F) -> Spawned<T>
 where
     C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
@@ -831,6 +858,7 @@ where
 {
     let (session, events, commands) = session_and_client(parts);
     let added_tools = session.added_tools.clone();
+    let files = session.files.clone();
     let body = body(session);
     let task = tokio::spawn(async move {
         let ended = body.await;
@@ -839,7 +867,12 @@ where
         }
         ended
     });
-    (events, commands, task)
+    Spawned {
+        events,
+        commands,
+        files,
+        task,
+    }
 }
 
 /// A session made from its parts, and the two ends a client holds.
@@ -854,6 +887,16 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
     let (commands_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let outputs = OutputFolder::new(parts.record.folder(), OutputLimits::DEFAULT);
     let last_prompt = last_prompt_number(&parts.lines);
+    let mask = parts
+        .sandbox
+        .as_ref()
+        .map_or_else(Mask::default, |sandbox| sandbox.mask().clone());
+    let files = FileKeeper {
+        outputs: outputs.clone(),
+        mask: mask.clone(),
+        reads_pictures: parts.reads_pictures,
+        can_view: parts.added_tools.iter().any(|tool| tool.spec.name == VIEW),
+    };
     let checkpoints = SessionCheckpoints::start(
         parts.checkpoints,
         parts.id.clone(),
@@ -874,10 +917,8 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             .sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
-        mask: parts
-            .sandbox
-            .as_ref()
-            .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
+        mask,
+        files,
         shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
@@ -1039,6 +1080,8 @@ pub(crate) struct Session<C, M> {
     /// work. A process that was not granted one again still finds it where an earlier command
     /// left it.
     mask: Mask,
+    /// Saves the files that come with a message.
+    files: FileKeeper,
     checkpoints: SessionCheckpoints,
     /// The rewind that was last previewed and what it does to the files, if it touches any.
     previewed: Option<(RewindTo, Box<PlannedFiles>)>,
@@ -1189,8 +1232,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(());
             };
             match asked {
-                WhileIdle::Prompt(text) => {
-                    self.run_prompt(self.prompt + 1, text).await?;
+                WhileIdle::Prompt(kept) => {
+                    self.run_prompt(self.prompt + 1, kept).await?;
                 }
                 WhileIdle::Preview(to) => self.preview_rewind(to).await?,
                 WhileIdle::Differences(to) => self.tell_differences(to).await,
@@ -1202,14 +1245,19 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     }
 
     /// Runs the prompt with this number until something ends it, and returns why it ended.
-    async fn run_prompt(&mut self, number: u32, text: String) -> Result<EndReason, SessionError> {
+    async fn run_prompt(
+        &mut self,
+        number: u32,
+        kept: KeptMessage,
+    ) -> Result<EndReason, SessionError> {
         self.prompt = number;
         self.prompt_started = self.clock.now();
         // A cancel taken in while the last prompt ran, after its last step, was meant for it.
         self.inbox.cancel_waiting = false;
         self.write(Entry::PromptStarted {
             prompt: self.prompt,
-            text,
+            text: kept.text,
+            attached: kept.attached,
         })
         .await?;
         self.run_turns(1).await
@@ -1249,7 +1297,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         self.carry_on(step).await?
                     }
                 },
-                Some(Choice::CarryOnWith(text)) => self.carry_on_with(step, text).await?,
+                Some(Choice::CarryOnWith(kept)) => self.carry_on_with(step, kept).await?,
                 Some(Choice::Stop) => self.stop_at(step).await?,
                 Some(Choice::Rewind(to)) => {
                     let ended = self.stop_at(step).await?;
@@ -1282,15 +1330,19 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Carries on from `step` with one more message from the person. A prompt with work left
     /// takes the message in. One that had ended in all but its last line ends first, however it
     /// ended, and the message starts the next prompt, so no message goes unanswered.
-    async fn carry_on_with(&mut self, step: Step, text: String) -> Result<EndReason, SessionError> {
+    async fn carry_on_with(
+        &mut self,
+        step: Step,
+        kept: KeptMessage,
+    ) -> Result<EndReason, SessionError> {
         match step {
             Step::EndPrompt { prompt, end } => {
                 self.end_at_last_line(prompt, end).await?;
-                self.run_prompt(self.prompt + 1, text).await
+                self.run_prompt(self.prompt + 1, kept).await
             }
             Step::NewPrompt { .. } | Step::CallModel { .. } | Step::CloseCalls { .. } => {
                 let prompt = self.prompt;
-                self.write(Entry::UserMessage { prompt, text }).await?;
+                self.write(kept.during(prompt)).await?;
                 self.carry_on(step).await
             }
         }
@@ -1312,7 +1364,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         // The prompt's time starts again in each process.
         self.prompt_started = self.clock.now();
         match step {
-            Step::NewPrompt { number, text } => self.run_prompt(number, text).await,
+            Step::NewPrompt { number, text } => self.run_prompt(number, text.into()).await,
             Step::EndPrompt { prompt, end } => {
                 self.prompt = prompt;
                 // A process stopped between the final reply and the finish check's message
@@ -1578,6 +1630,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let reply = loop {
             // Messages that came between steps go into this request rather than the next one.
             self.write_arrived().await?;
+            self.clear_pictures_if_due().await?;
             self.clear_if_due().await?;
             let request = self.next_request().await?;
             self.write(Entry::TurnStarted {
@@ -1644,6 +1697,18 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
             self.write(Entry::PicturesMissing { files }).await?;
         }
+    }
+
+    /// Writes a `pictures_cleared` line when the next request would hold too many pictures.
+    async fn clear_pictures_if_due(&mut self) -> Result<(), SessionError> {
+        let Some(batch) = pictures_to_clear(&self.log.lines) else {
+            return Ok(());
+        };
+        self.write(Entry::PicturesCleared {
+            through_seq: batch.through_seq,
+            pictures: batch.pictures,
+        })
+        .await
     }
 
     /// Writes a `context_cleared` line when the profile clears old output and a batch is due.
@@ -2155,8 +2220,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 biased;
                 arrival = self.inbox.next() => match arrival {
                     Arrival::Cancel => break (Reviewed::Cancelled, dropped(), sink.usage_seen()),
-                    Arrival::Message(text) => {
-                        let entry = Entry::UserMessage { prompt: self.prompt, text };
+                    Arrival::Message(kept) => {
+                        let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
                     }
                     Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
@@ -2323,8 +2388,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 biased;
                 arrival = self.inbox.next_while_open() => match arrival {
                     None | Some(Arrival::Cancel) => return Ok((Decision::Refused, DecidedBy::Cancel)),
-                    Some(Arrival::Message(text)) => {
-                        let entry = Entry::UserMessage { prompt: self.prompt, text };
+                    Some(Arrival::Message(kept)) => {
+                        let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
                     }
                     Some(Arrival::Changed(entry)) => self.log.write_now(&self.clock, entry)?,
@@ -2884,8 +2949,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         biased;
                         arrival = self.inbox.next() => match arrival {
                             Arrival::Cancel => return Ok(CallOutcome::Ended(EndReason::Cancelled)),
-                            Arrival::Message(text) => {
-                                let entry = Entry::UserMessage { prompt: self.prompt, text };
+                            Arrival::Message(kept) => {
+                                let entry = kept.during(self.prompt);
                                 self.log.write_now(&self.clock, entry)?;
                             }
                             Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
@@ -2952,8 +3017,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 biased;
                 arrival = self.inbox.next() => match arrival {
                     Arrival::Cancel => break AttemptEnd::Cancelled,
-                    Arrival::Message(text) => {
-                        let entry = Entry::UserMessage { prompt: self.prompt, text };
+                    Arrival::Message(kept) => {
+                        let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
                     }
                     Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
@@ -3083,6 +3148,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
@@ -3164,7 +3230,7 @@ async fn until_done<T>(
                         let _ = stop.send(());
                     }
                 }
-                Arrival::Message(text) => log.write_now(clock, Entry::UserMessage { prompt, text })?,
+                Arrival::Message(kept) => log.write_now(clock, kept.during(prompt))?,
                 Arrival::Changed(entry) => log.write_now(clock, entry)?,
                 Arrival::Decide { .. } => {}
             },
@@ -3196,7 +3262,7 @@ async fn unless_cancelled<T>(
             done = &mut work => return Ok(Some(done)),
             arrival = inbox.next() => match arrival {
                 Arrival::Cancel => return Ok(None),
-                Arrival::Message(text) => log.write_now(clock, Entry::UserMessage { prompt, text })?,
+                Arrival::Message(kept) => log.write_now(clock, kept.during(prompt))?,
                 Arrival::Changed(entry) => log.write_now(clock, entry)?,
                 // No question is open while a snapshot is taken.
                 Arrival::Decide { .. } => {}
@@ -3251,7 +3317,7 @@ fn open_question(step: &Step) -> Option<String> {
 /// What can come in while a prompt runs.
 enum Arrival {
     Cancel,
-    Message(String),
+    Message(KeptMessage),
     Decide {
         call_id: String,
         decision: Decision,
@@ -3262,8 +3328,8 @@ enum Arrival {
 
 /// What can come in while no prompt runs or waits.
 enum WhileIdle {
-    /// The next prompt's text.
-    Prompt(String),
+    /// The next prompt.
+    Prompt(KeptMessage),
     Preview(RewindTo),
     Differences(RewindTo),
     Changes,
@@ -3286,7 +3352,7 @@ enum WithCutOff {
 enum Choice {
     CarryOn,
     /// Carry on, with a message for the model.
-    CarryOnWith(String),
+    CarryOnWith(KeptMessage),
     Stop,
     /// Stop, and then take the session back.
     Rewind(RewindTo),
@@ -3351,7 +3417,7 @@ pub(crate) enum Asked {
         findings: Vec<Finding>,
         script_files: Vec<ScriptFile>,
         asked_at: Timestamp,
-        /// What the reviewer already said about it, when a review line follows the question.
+        /// What the reviewer already kept about it, when a review line follows the question.
         reviewed: Option<ReviewAnswer>,
     },
     /// An open question that a resume answers, by its flag or by the setting.
@@ -3462,7 +3528,7 @@ impl Inbox {
         let mut lines = Vec::new();
         while let Ok(command) = self.commands.try_recv() {
             match self.arrival(command) {
-                Some(Arrival::Message(text)) => lines.push(Entry::UserMessage { prompt, text }),
+                Some(Arrival::Message(kept)) => lines.push(kept.during(prompt)),
                 Some(Arrival::Changed(entry)) => lines.push(entry),
                 Some(Arrival::Cancel) => self.cancel_waiting = true,
                 // No other question is open between steps.
@@ -3489,7 +3555,8 @@ impl Inbox {
     async fn next_while_idle(&mut self) -> Option<WhileIdle> {
         while self.open && !self.closing {
             match self.commands.recv().await {
-                Some(Command::Message(text)) => return Some(WhileIdle::Prompt(text)),
+                Some(Command::Message(text)) => return Some(WhileIdle::Prompt(text.into())),
+                Some(Command::MessageWithFiles(kept)) => return Some(WhileIdle::Prompt(kept)),
                 Some(Command::PreviewRewind(to)) => return Some(WhileIdle::Preview(to)),
                 Some(Command::ReadDifferences(to)) => return Some(WhileIdle::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WhileIdle::Changes),
@@ -3510,7 +3577,8 @@ impl Inbox {
         while self.open {
             let choice = match self.commands.recv().await {
                 Some(Command::CarryOn) => Choice::CarryOn,
-                Some(Command::Message(text)) => Choice::CarryOnWith(text),
+                Some(Command::Message(text)) => Choice::CarryOnWith(text.into()),
+                Some(Command::MessageWithFiles(kept)) => Choice::CarryOnWith(kept),
                 Some(Command::Cancel) => Choice::Stop,
                 Some(Command::Rewind(to)) => Choice::Rewind(to),
                 Some(Command::PreviewRewind(to)) => return Some(WithCutOff::Preview(to)),
@@ -3531,7 +3599,8 @@ impl Inbox {
     /// What a command means while a prompt runs, or none for one that means nothing then.
     fn arrival(&mut self, command: Command) -> Option<Arrival> {
         match command {
-            Command::Message(text) => Some(Arrival::Message(text)),
+            Command::Message(text) => Some(Arrival::Message(text.into())),
+            Command::MessageWithFiles(kept) => Some(Arrival::Message(kept)),
             Command::Cancel => Some(Arrival::Cancel),
             Command::CarryOn
             | Command::PreviewRewind(_)
