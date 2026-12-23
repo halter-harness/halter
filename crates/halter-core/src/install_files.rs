@@ -17,7 +17,7 @@ use crate::sandbox::changeable_link::links_on_the_way;
 use crate::sandbox::extension_files::system_folders;
 
 /// The folder npm and its relatives put packages in.
-const NODE_PACKAGES: &str = "node_modules";
+pub(crate) const NODE_PACKAGES: &str = "node_modules";
 
 /// The file that marks a Node package's own folder.
 const NODE_MANIFEST: &str = "package.json";

@@ -15,12 +15,15 @@ use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
 use crate::extension_install::{CertificateCheck, ExtensionInstall};
+use crate::extensions::HookTime;
 use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
+use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
 use crate::manifest::PromptFacts;
-use crate::policy::{LocalServer, Policy, PolicyRule};
+use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerWorkspace};
 use crate::proxy::password::ProxyPassword;
+use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
@@ -63,6 +66,10 @@ enum Launcher {
     Bubblewrap(Bubblewrap),
     Seatbelt(Seatbelt),
 }
+
+/// What the name of the hooks' temporary folder has after that of the session's own, beside which it
+/// lies. No server's folder has this name.
+pub const HOOK_FOLDER_ENDING: &str = ".hook";
 
 /// A session's sandbox in the `os` setting.
 ///
@@ -299,6 +306,11 @@ impl SessionSandbox {
         }
     }
 
+    /// The public hosts that commands may reach, to change while the session runs.
+    pub fn public_hosts(&self) -> PublicHosts {
+        self.proxy.public_hosts()
+    }
+
     /// Runs the start-up checks: a command the sandbox must allow, then the ones it must stop.
     /// A session must not start when this fails.
     ///
@@ -392,12 +404,44 @@ impl SessionSandbox {
         paths_that(search_path, |path| self.is_out_of_reach(path, &written))
     }
 
+    /// The `PATH` that every hook gets when Halter's own is `search_path`, made as
+    /// `server_search_path` makes a server's. Read the hook's install with this one.
+    ///
+    /// The programs of one project's packages are left out too. A hook is approved once for all
+    /// its projects, and an environment that is active in one terminal is not in the next.
+    pub fn hook_search_path(&self, search_path: &OsStr, policy: &Policy) -> OsString {
+        let written = self.written_beside_hooks(policy);
+        paths_that(search_path, |path| self.is_for_hooks(path, &written))
+    }
+
+    /// The first folder of `search_path` that the hooks of this session alone don't get, since its
+    /// commands can write there. A review can't know of it, so a hook that needs a program from
+    /// there is another one here than the one that was approved.
+    pub fn hidden_from_hooks_here(&self, search_path: &OsStr, policy: &Policy) -> Option<PathBuf> {
+        let written = self.written_beside_hooks(policy);
+        std::env::split_paths(search_path).find(|path| {
+            !self.rules.is_out_of_commands_reach(path)
+                && !is_written(path, &written)
+                && !is_of_one_project(path)
+        })
+    }
+
     /// The real paths of the folders that commands may write in some session that has the server
     /// `name` by `policy`. The files of the server have to lie outside them.
     pub fn written_beside(&self, policy: &Policy, name: &str) -> Vec<PathBuf> {
+        self.of_sessions(policy.extensions.written_beside(name))
+    }
+
+    /// The real paths of the folders that commands may write in the session of any project of
+    /// `policy`. The files of a hook have to lie outside them.
+    pub fn written_beside_hooks(&self, policy: &Policy) -> Vec<PathBuf> {
+        self.of_sessions(policy.extensions.written_beside_hooks())
+    }
+
+    /// Those of the folders `written` by the sessions of project tables that a session can open in.
+    fn of_sessions(&self, mut written: Vec<PathBuf>) -> Vec<PathBuf> {
         let halter_home = fs::canonicalize(&self.halter_home);
         let halter_home = halter_home.as_ref().unwrap_or(&self.halter_home);
-        let mut written = policy.extensions.written_beside(name);
         // No session opens in a folder that holds Halter's own, such as the home folder. Its table
         // is there for the projects below it.
         written.retain(|folder| !halter_home.starts_with(folder));
@@ -406,10 +450,11 @@ impl SessionSandbox {
 
     /// Whether `path` lies outside what this session's commands may write and outside `written`.
     fn is_out_of_reach(&self, path: &Path, written: &[PathBuf]) -> bool {
-        let real = fs::canonicalize(path);
-        let real = real.as_deref().unwrap_or(path);
-        self.rules.is_out_of_commands_reach(path)
-            && !written.iter().any(|folder| real.starts_with(folder))
+        self.rules.is_out_of_commands_reach(path) && !is_written(path, written)
+    }
+
+    fn is_for_hooks(&self, path: &Path, written: &[PathBuf]) -> bool {
+        self.is_out_of_reach(path, written) && !is_of_one_project(path)
     }
 
     /// A sandbox for the program of `server`, which stays up for many calls. The program sees the
@@ -481,6 +526,53 @@ impl SessionSandbox {
         })
     }
 
+    /// A sandbox for a hook, which runs once and is made of `install`. The hook sees what a server
+    /// would: the system's own folders, the files of its install, and the workspace, which it may
+    /// change only when it runs after a call. It reaches no host and gets no credential. It starts
+    /// in a temporary folder that the session's hooks share, so only one may run at a time.
+    ///
+    /// Fails when a file of the install lies where a command can write or in a hidden place, and
+    /// when the hook may write a workspace with no repository of its own.
+    pub fn for_hook(
+        &self,
+        hook: &HookSettings,
+        install: &ExtensionInstall,
+        policy: &Policy,
+        current: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<ProgramSandbox, FileRulesError> {
+        let temp = beside(&self.rules.temp, HOOK_FOLDER_ENDING);
+        let workspace = match hook.when {
+            HookTime::BeforeCall => ServerWorkspace::Read,
+            HookTime::AfterCall => ServerWorkspace::Write,
+        };
+        let files = extension_files(&self.rules, install, workspace, &temp)?;
+        let written = self.written_beside_hooks(policy);
+        let environment = clean_environment(current, &[], &temp.join("cache"), &temp)
+            .with_paths_that(|path| self.is_for_hooks(path, &written), &[]);
+        Ok(ProgramSandbox {
+            launcher: self.offline_launcher(&files, install.certificate_check()),
+            command: hook.command.clone(),
+            environment: environment.passed,
+            temp,
+            proxy: None,
+            // It gets no credential, and can still print one that it reads in a call.
+            mask: self.mask().clone(),
+        })
+    }
+
+    /// What starts a program that sees `files` and has no way to any host.
+    fn offline_launcher(&self, files: &ExtensionFiles, check: CertificateCheck) -> ProgramLauncher {
+        match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                ProgramLauncher::Bubblewrap(bubblewrap.for_extension(files))
+            }
+            Launcher::Seatbelt(seatbelt) => ProgramLauncher::Seatbelt(
+                seatbelt.for_extension(files, None, check),
+                Box::new(files.rules.clone()),
+            ),
+        }
+    }
+
     /// What starts the server `name`, which sees `files`. With a `way_out` it has a proxy that
     /// keeps to the rule and asks for the password. The proxy comes with the port of the loopback
     /// address where the server finds it.
@@ -491,12 +583,12 @@ impl SessionSandbox {
         certificate_check: CertificateCheck,
         way_out: Option<(HostRule, ProxyPassword)>,
     ) -> io::Result<(ProgramLauncher, Option<(RunningProxy, u16)>)> {
+        let Some((rule, password)) = way_out else {
+            return Ok((self.offline_launcher(files, certificate_check), None));
+        };
         match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
                 let bubblewrap = bubblewrap.for_extension(files);
-                let Some((rule, password)) = way_out else {
-                    return Ok((ProgramLauncher::Bubblewrap(bubblewrap), None));
-                };
                 let socket = server_proxy_socket(&self.rules.temp, name);
                 let proxy = RunningProxy::at_socket_with_password(rule, password, &socket)?;
                 let bubblewrap = bubblewrap.through_proxy(socket);
@@ -506,13 +598,13 @@ impl SessionSandbox {
                 ))
             }
             Launcher::Seatbelt(seatbelt) => {
-                let proxy = way_out
-                    .map(|(rule, password)| RunningProxy::on_port_with_password(rule, password))
-                    .transpose()?;
-                let port = proxy.as_ref().map(|(_, port)| *port);
-                let seatbelt = seatbelt.for_extension(files, port, certificate_check);
+                let (proxy, port) = RunningProxy::on_port_with_password(rule, password)?;
+                let seatbelt = seatbelt.for_extension(files, Some(port), certificate_check);
                 let rules = Box::new(files.rules.clone());
-                Ok((ProgramLauncher::Seatbelt(seatbelt, rules), proxy))
+                Ok((
+                    ProgramLauncher::Seatbelt(seatbelt, rules),
+                    Some((proxy, port)),
+                ))
             }
         }
     }
@@ -571,8 +663,12 @@ impl fmt::Debug for SessionSandbox {
     }
 }
 
-/// The rule of the proxy that commands go through.
-fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
+/// The rule of the proxy that commands go through in a session under `policy`.
+///
+/// # Errors
+///
+/// Fails when an entry does not read as a host, which no policy that was read from a file has.
+pub fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
     host_rule(&policy.allowed_hosts, policy)?.with_public_hosts(&policy.public_hosts)
 }
 
@@ -613,11 +709,27 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Whether `path` leads into one of the folders `written` by commands.
+fn is_written(path: &Path, written: &[PathBuf]) -> bool {
+    let real = fs::canonicalize(path);
+    let real = real.as_deref().unwrap_or(path);
+    written.iter().any(|folder| real.starts_with(folder))
+}
+
+/// Whether the folder `path` holds the programs of a Python virtual environment or of Node
+/// packages.
+fn is_of_one_project(path: &Path) -> bool {
+    let is_environment = path
+        .parent()
+        .is_some_and(|folder| folder.join(PYTHON_ENVIRONMENT).is_file());
+    is_environment || path.iter().any(|step| step == NODE_PACKAGES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::network_use::HostRefusal;
-    use crate::policy::{ProjectServers, ServerWorkspace, SourcedRule};
+    use crate::policy::{ProjectExtensions, SourcedRule};
     use crate::request_target::connect_target;
 
     fn paths() -> SessionPaths {
@@ -699,10 +811,11 @@ mod tests {
         for folder in ["code/bin", "other/bin", "extra", "free/bin", "home/.halter"] {
             fs::create_dir_all(scratch.join(folder)).unwrap();
         }
-        let table = |folder: &str, server: &str, writable: &[&str]| ProjectServers {
+        let table = |folder: &str, server: &str, writable: &[&str]| ProjectExtensions {
             folder: scratch.join(folder),
             on: vec![server.to_owned()],
             off: Vec::new(),
+            hooks: Vec::new(),
             writable: writable.iter().map(|path| scratch.join(path)).collect(),
         };
         let mut policy = Policy::default();

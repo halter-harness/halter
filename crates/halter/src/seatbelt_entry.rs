@@ -9,7 +9,7 @@
 //! pipe before it sends one, and Halter reads the status there rather than from its exit.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitCode};
@@ -20,6 +20,8 @@ use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE}
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
+
+use crate::inherited_files::take_status_pipe;
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -81,18 +83,6 @@ fn could_not_run(problem: &str) -> ExitCode {
     // left to say it.
     let _ = writeln!(io::stderr(), "halter inside the sandbox: {problem}");
     ExitCode::from(COULD_NOT_RUN)
-}
-
-/// Opens the status pipe Halter passed at file number `number` again, as a file bash does not
-/// inherit, and closes the inherited one, so no command can write a status of its own.
-fn take_status_pipe(number: i32) -> Result<File, String> {
-    let status = OpenOptions::new()
-        .write(true)
-        .open(format!("/dev/fd/{number}"))
-        .map_err(|error| format!("cannot open the status pipe: {error}"))?;
-    nix::unistd::close(number)
-        .map_err(|error| format!("cannot close the inherited status pipe: {error}"))?;
-    Ok(status)
 }
 
 /// Checks that this process's signals stay inside the sandbox, then starts listening for
