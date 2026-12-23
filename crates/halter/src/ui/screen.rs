@@ -909,8 +909,8 @@ fn draw_writing(
         rows - 2 * pad,
     );
     if let Some(question) = &mut state.question {
-        // `writing_rows` gave the area the rows these lines need, so they fit it.
-        let room = usize::from(text.height);
+        // The same room as in `writing_rows`, so these are the lines it gave the area its rows for.
+        let room = question_room(area, spacing);
         let width = usize::from(text.width);
         let QuestionView {
             lines,
@@ -3467,6 +3467,22 @@ mod tests {
 
             assert!(state.question.as_ref().unwrap().seen_all, "{screen}");
             assert!(screen.contains("y run it this once"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_question_that_fits_can_be_answered_at_every_width() {
+        let scripts = json!([
+            {"path": "deploy.sh", "size": 412, "sha256": "ab", "changed_in_session": true}
+        ]);
+        let findings = json!([{"finding": "grant", "name": "DEPLOY_TOKEN"}]);
+        for width in 60..120 {
+            let mut state = asked_for("./deploy.sh", &findings, &scripts);
+            let screen = text(&drawn(&mut state, width, 24, "00:30.000"));
+            assert!(
+                state.question.as_ref().unwrap().seen_all,
+                "{width}:\n{screen}"
+            );
         }
     }
 
