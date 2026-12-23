@@ -432,6 +432,15 @@ mod tests {
     }
 
     #[test]
+    fn a_granted_value_is_found_in_a_text_however_short_it_is() {
+        let pairs = [("PIN", "4711"), ("EMPTY", "")];
+        let grants = granted(&pairs, &["PIN", "EMPTY"]).unwrap();
+        assert!(grants.is_any_in("The door opens with 4711."));
+        assert!(!grants.is_any_in("The door opens with 4712."));
+        assert!(!grants.is_any_in(""));
+    }
+
+    #[test]
     fn a_granted_name_takes_its_value_and_asks_by_default() {
         let grants = granted(&[("CI_TOKEN", TOKEN)], &["CI_TOKEN", "CI_TOKEN"]).unwrap();
         assert_eq!(grants.names(), ["CI_TOKEN"]);
