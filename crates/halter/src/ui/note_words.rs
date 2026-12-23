@@ -144,7 +144,7 @@ mod tests {
             let mut listed = made_up_notes().remove(0);
             listed.note.at = at.parse().unwrap();
             listed.note.writer = writer;
-            let paths = about.iter().map(|path| WorkspacePath::new(path).unwrap());
+            let paths = about.iter().map(|path| WorkspacePath::new(*path).unwrap());
             listed.note.about = paths.collect();
             listed.standing = standing;
             let now = "2026-12-22T14:05:00Z".parse().unwrap();
