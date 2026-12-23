@@ -65,32 +65,33 @@ pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
     found.into_iter().collect()
 }
 
-/// Whether Node, one of its relatives or Python runs the program that `command` starts. All of
-/// them come with their own list of the authorities they trust, and check a host's certificate
-/// by it.
-pub(crate) fn runs_in_node_or_python(command: &[String], search_path: &OsStr) -> bool {
-    programs(command, search_path).iter().any(|program| {
-        // The link `python3` may lead to `python3.13`, and any other name to either.
-        let real = fs::canonicalize(program).ok();
-        [Some(program), real.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter_map(|file| file.file_name()?.to_str())
-            .any(|name| NODE_PROGRAMS.contains(&name) || is_python(name))
-    })
+/// Whether the program `file` is Node, one of its relatives or Python, by its name or the name of
+/// the file it leads to: the link `python3` may lead to `python3.13`, and any other name to
+/// either.
+pub(crate) fn is_node_or_python(file: &Path) -> bool {
+    let real = fs::canonicalize(file).ok();
+    [Some(file), real.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.file_name()?.to_str())
+        .any(|name| NODE_PROGRAMS.contains(&name) || is_python(name))
 }
 
-/// Whether `name` is one of Python's, such as `python3.13`. The program inside a Mac's framework
-/// is called `Python`.
+/// Whether `name` is one of Python's: `python` or `pypy` with a version, such as `python3.13`.
+/// The build without a global lock is called `python3.13t`, the one without a terminal `pythonw`,
+/// and the program inside a Mac's framework `Python`.
 fn is_python(name: &str) -> bool {
-    name.to_ascii_lowercase()
-        .strip_prefix("python")
-        .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    let name = name.to_ascii_lowercase();
+    ["python", "pypy"]
+        .iter()
+        .filter_map(|python| name.strip_prefix(python))
+        .map(|rest| rest.trim_end_matches(['t', 'w']))
+        .any(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 /// The program that `command` starts, the one that `env` starts for it, and the interpreters that
 /// run it.
-fn programs(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
+pub(crate) fn programs(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
     let Some(program) = command.first().map(PathBuf::from) else {
         return Vec::new();
     };
