@@ -27,7 +27,7 @@ use halter_core::tool_word::ToolWord;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use ratatui::crossterm::event::{self, Event as TerminalEvent, KeyCode, KeyModifiers};
+use ratatui::crossterm::event::{self, Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
@@ -649,19 +649,19 @@ fn heard_meanwhile(state: &mut State) -> io::Result<Heard> {
     let mut heard = Heard::Nothing;
     while event::poll(Duration::ZERO)? {
         match event::read()? {
-            TerminalEvent::Key(key) => {
-                let control = key.modifiers.contains(KeyModifiers::CONTROL);
-                if key.code == KeyCode::Esc || (control && key.code == KeyCode::Char('c')) {
-                    return Ok(Heard::Stop);
-                }
-            }
+            TerminalEvent::Key(key) if stops_the_wait(key) => return Ok(Heard::Stop),
             TerminalEvent::FocusGained => state.focus = Focus::In,
             TerminalEvent::FocusLost => state.focus = Focus::Out,
             TerminalEvent::Resize(..) => heard = Heard::Something,
-            TerminalEvent::Paste(_) | TerminalEvent::Mouse(_) => {}
+            TerminalEvent::Key(_) | TerminalEvent::Paste(_) | TerminalEvent::Mouse(_) => {}
         }
     }
     Ok(heard)
+}
+
+fn stops_the_wait(key: KeyEvent) -> bool {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    key.code == KeyCode::Esc || (control && key.code == KeyCode::Char('c'))
 }
 
 /// What the page says when a pager that was to show something for a review ended with a failure.
@@ -1347,6 +1347,21 @@ mod tests {
                 }
                 other => panic!("{other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn only_escape_and_control_c_stop_the_wait_for_a_server() {
+        let (none, control) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
+        for (code, modifiers, stops) in [
+            (KeyCode::Esc, none, true),
+            (KeyCode::Char('c'), control, true),
+            (KeyCode::Char('c'), none, false),
+            (KeyCode::Char('x'), control, false),
+            (KeyCode::Enter, none, false),
+        ] {
+            let key = KeyEvent::new(code, modifiers);
+            assert_eq!(stops_the_wait(key), stops, "{key:?}");
         }
     }
 
