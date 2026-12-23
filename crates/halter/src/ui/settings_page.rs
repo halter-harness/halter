@@ -34,9 +34,26 @@ const DAYS_OFFERED: [u32; 5] = [7, 14, 30, 90, 365];
 const STOPS_NEW_SESSIONS: &str = "This session keeps the settings it started with. New sessions \
     won't start until the error is fixed.";
 
-/// What the page says once a setting of the policy file is changed.
-pub(crate) const SAVED: &str =
-    "Saved to policy.toml. New sessions use it, and this one stays as it is.";
+/// What the page says once `change` is in the policy file. A flag Halter was started with wins
+/// over the file in each session it starts.
+pub(crate) fn saved(change: &PolicyChange, in_force: &InForce) -> String {
+    let flag = match change {
+        PolicyChange::WhenAsked(_) => in_force.when_asked_is_a_flag.then_some("--when-asked"),
+        PolicyChange::Checkpoints(_) | PolicyChange::CheckpointDays(_) => {
+            (in_force.checkpoints_off == Some(CheckpointsOff::Flag)).then_some("--no-checkpoints")
+        }
+        PolicyChange::Search(_) | PolicyChange::Server { .. } | PolicyChange::Tool { .. } => None,
+    };
+    match flag {
+        None => "Saved to policy.toml. This session stays as it is, and /new starts one that \
+                 uses it."
+            .to_owned(),
+        Some(flag) => format!(
+            "Saved to policy.toml. Halter was started with {flag}, so this session and those \
+             /new starts keep to that. Start Halter without it to use the change."
+        ),
+    }
+}
 
 /// What the page says when the file held another value than the page showed.
 pub(crate) const CHANGED_MEANWHILE: &str = "policy.toml was changed while this page was open, so \
@@ -72,6 +89,8 @@ pub(crate) struct InForce {
     pub(crate) sandbox: SandboxSetting,
     /// Who answers a call that needs a decision.
     pub(crate) when_asked: WhenAsked,
+    /// Whether that was given as a flag, which each session Halter starts goes by.
+    pub(crate) when_asked_is_a_flag: bool,
     /// Why the session takes no checkpoints, when it doesn't.
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
@@ -994,6 +1013,7 @@ pub(crate) mod tests {
         InForce {
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
+            when_asked_is_a_flag: false,
             checkpoints_off: None,
             keep_days: 30,
         }
@@ -1228,6 +1248,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_change_that_a_flag_overrules_is_said_to_wait_for_a_start_without_it() {
+        let plain = in_force();
+        let flags = InForce {
+            when_asked_is_a_flag: true,
+            checkpoints_off: Some(CheckpointsOff::Flag),
+            ..in_force()
+        };
+        for (change, flag) in [
+            (PolicyChange::WhenAsked(WhenAsked::Ask), "--when-asked,"),
+            (PolicyChange::Checkpoints(true), "--no-checkpoints,"),
+            (PolicyChange::CheckpointDays(7), "--no-checkpoints,"),
+        ] {
+            assert!(saved(&change, &plain).ends_with("/new starts one that uses it."));
+            let held = saved(&change, &flags);
+            assert!(held.contains(flag), "{held}");
+            assert!(!held.contains("uses it"), "{held}");
+        }
+        assert!(saved(&PolicyChange::Search(true), &flags).ends_with("uses it."));
+    }
+
+    #[test]
     fn e_opens_the_file_whether_or_not_the_editor_takes_a_line() {
         let mut page = SettingsPage::new(file(""), in_force());
         let asked = press(&mut page, KeyCode::Char('e'));
@@ -1355,7 +1396,11 @@ pub(crate) mod tests {
     #[test]
     fn what_a_change_came_to_is_said_until_the_user_moves_on() {
         let mut page = SettingsPage::new(file(""), in_force());
-        page.file_is(file(""), Some(SAVED.to_owned()), LOOK);
+        page.file_is(
+            file(""),
+            Some(saved(&PolicyChange::Checkpoints(true), &in_force())),
+            LOOK,
+        );
         let (lines, in_sight, _) = page.lines(LOOK, 40, &DARK);
         let seen: String = lines[in_sight].iter().map(ToString::to_string).collect();
         assert!(seen.contains("Saved to policy.toml."), "{seen}");

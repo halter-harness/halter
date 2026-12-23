@@ -853,10 +853,13 @@ fn with_no_mouse_the_mouse_stays_with_the_terminal() {
     );
 
     halter.written.wait_for("Type what you want done");
+    halter.press("/status\r");
+    halter.written.wait_for("to copy it.");
     let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert!(!written.contains(TAKE_MOUSE), "{written:?}");
+    assert!(!written.contains("Click "), "{written:?}");
     assert!(written.contains(LEAVE_ALTERNATE_SCREEN), "{written:?}");
 }
 
@@ -1038,6 +1041,122 @@ fn a_session_picked_from_the_list_opens_as_it_was_and_takes_its_next_prompt() {
             .to_string()
             .contains("fix the dates")
     );
+}
+
+/// Each session's record as text, the oldest first.
+fn records(scratch: &Scratch) -> Vec<String> {
+    let mut folders: Vec<_> = fs::read_dir(scratch.sessions())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    folders.sort();
+    let read = |folder: &std::path::PathBuf| fs::read_to_string(folder.join("record.jsonl"));
+    folders.iter().map(|folder| read(folder).unwrap()).collect()
+}
+
+#[test]
+fn a_new_session_reads_the_files_again_and_starts_on_the_same_screen() {
+    let server = ModelServer::start(vec![text("The dates are fixed."), text("Test added.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    scratch.cap_turns_in_profile(7);
+
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("This is a new session.");
+    let shown_so_far = halter.written.seen.len();
+    halter.press("add a test\r");
+    halter.written.wait_until("the second session's end", || {
+        records(&scratch)[1].contains("prompt_ended")
+    });
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    assert_eq!(written.matches(ENTER_ALTERNATE_SCREEN).count(), 1);
+    let printed = printed_after_the_screen(&written);
+    assert!(printed.contains("Test added."), "{printed:?}");
+    assert!(!printed.contains("The dates are fixed."), "{printed:?}");
+    let records = records(&scratch);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].matches("prompt_ended").count(), 1);
+    assert!(!records[0].contains("\"max_turns\":7"));
+    assert!(records[1].contains("\"max_turns\":7"));
+    let second = server.requests()[1].body.to_string();
+    assert!(!second.contains("fix the dates"), "{second}");
+}
+
+#[test]
+fn a_new_session_that_cannot_start_leaves_the_user_in_the_one_they_had() {
+    let server = ModelServer::start(vec![text("The dates are fixed."), text("Test added.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::write(&policy, "wrong = true\n").unwrap();
+
+    halter.press("/clear\r");
+    halter
+        .written
+        .wait_for_a_row("The new session could not start");
+    halter.press("add a test\r");
+    halter.written.wait_until("the second prompt's end", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let second = server.requests()[1].body.to_string();
+    assert!(second.contains("fix the dates"), "{second}");
+}
+
+#[test]
+fn a_new_session_after_a_read_only_one_says_that_it_can_change_files() {
+    let server = ModelServer::start(vec![text("The dates are wrong.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let ran = output(scratch.run("check the dates", &["--read-only"]));
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    let usual_profile = scratch.path().join("home/.halter/profile.toml");
+    fs::copy(scratch.path().join("profile.toml"), usual_profile).unwrap();
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("The dates are wrong.");
+
+    halter.press("/new\r");
+    halter
+        .written
+        .wait_for_a_row("The session before this one was read-only.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let read_only = |record: &String| record.contains("\"read_only\":true");
+    assert_eq!(
+        records(&scratch).iter().map(read_only).collect::<Vec<_>>(),
+        [true, false]
+    );
+}
+
+#[test]
+fn a_quit_while_a_new_session_is_got_ready_leaves_halter() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let id = scratch.session_id();
+    let usual_profile = scratch.path().join("home/.halter/profile.toml");
+    fs::copy(scratch.path().join("profile.toml"), usual_profile).unwrap();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("The dates are fixed.");
+
+    let (ended, written) = halter.end_with(Last::Keys("/new\r\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    let printed = printed_after_the_screen(&written);
+    assert!(printed.contains("The dates are fixed."), "{printed:?}");
 }
 
 #[test]
@@ -1378,6 +1497,14 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
     assert_eq!(server.requests().len(), 0);
 }
 
+/// Leaves the settings page and has `/new` start a session, though this one has no prompt.
+fn start_one_with_the_new_settings(halter: &mut OnTerminal) {
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("This is a new session.");
+}
+
 #[test]
 fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     let server = ModelServer::start(Vec::new());
@@ -1405,7 +1532,10 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     halter
         .written
         .wait_for_row(PAGE_ROW + 1, "On. New sessions take none.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Approvals");
+    start_one_with_the_new_settings(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(
@@ -1442,7 +1572,8 @@ fn a_policy_file_broken_in_the_editor_shows_its_line_until_it_is_put_right() {
     halter
         .written
         .wait_for_a_row("New sessions refuse the call.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    start_one_with_the_new_settings(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

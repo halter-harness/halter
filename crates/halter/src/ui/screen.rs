@@ -561,7 +561,8 @@ fn project_words(
 }
 
 /// The start screen: Halter's name and version, and the ruled table of project, model and
-/// checkpoints, each with what it means for the user under it.
+/// checkpoints, each with what it means for the user under it. What to know about the session
+/// before this one goes below.
 fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
     let table = Table::fitting(width);
@@ -596,6 +597,22 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     lines.push(table.rule('┼', theme));
     lines.extend(table.row("Checkpoints", checkpoints, &checkpoints_words, theme));
     lines.push(table.rule('┴', theme));
+    if !state.start_says.is_empty() {
+        lines.push(Line::default());
+    }
+    for said in &state.start_says {
+        lines.push(Line::default());
+        lines.extend(
+            wrap(&plain(said), table.right.saturating_sub(TABLE_LEFT))
+                .into_iter()
+                .map(|row| {
+                    Line::from(vec![
+                        Span::raw(" ".repeat(TABLE_LEFT)),
+                        Span::styled(row, Style::new().fg(theme.text)),
+                    ])
+                }),
+        );
+    }
     lines
 }
 
@@ -1428,6 +1445,21 @@ mod tests {
         assert_fixture("start", &buffer);
         // The bar is green: it is the user's turn.
         assert_eq!(colour_at(&buffer, 3, 34), (DARK.green, DARK.writing_fill));
+    }
+
+    #[test]
+    fn a_new_session_says_where_the_one_before_it_is() {
+        let mut state = State::new();
+        state.start_says = vec![
+            crate::ui::new_session_after("0193f2a1", None),
+            crate::ui::NO_LONGER_READ_ONLY.to_owned(),
+            crate::ui::NO_LONGER_IN_THE_SANDBOX.to_owned(),
+        ];
+        state.take_event(session_started());
+        assert_fixture("new-session", &drawn(&mut state, 100, 38, "00:00.000"));
+        state.start_says.truncate(2);
+        let small = text(&drawn(&mut state, 40, 16, "00:00.000"));
+        assert!(small.contains("This is a new session."), "{small}");
     }
 
     #[test]

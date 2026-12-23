@@ -8,6 +8,8 @@ use crate::ui::theme::ThemeName;
 /// A command the writing area runs instead of sending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SlashCommand {
+    /// Starts a new session and closes this one.
+    New,
     /// Shows this view.
     View(View),
     /// Spaces the screen this way, whatever the window's size.
@@ -54,7 +56,12 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 7] = [
+static COMMANDS: [Choice; 8] = [
+    Choice {
+        label: "/new",
+        about: "start a new session, and keep this one's record",
+        then: Then::Run(SlashCommand::New),
+    },
     Choice {
         label: "/rewind",
         about: "rewind the files and the conversation to an earlier prompt",
@@ -114,7 +121,8 @@ static TYPED_COMMANDS: [Choice; 3] = [
 
 /// Names that other agents have for a command, which people type out of habit, each with the name
 /// it has here. The list never shows them.
-const OTHER_NAMES: [(&str, &str); 2] = [("/undo", "/rewind"), ("/exit", "/quit")];
+const OTHER_NAMES: [(&str, &str); 3] =
+    [("/clear", "/new"), ("/undo", "/rewind"), ("/exit", "/quit")];
 
 /// The choices after `/view`.
 static VIEWS: [Choice; 3] = [
@@ -292,6 +300,7 @@ mod tests {
         assert_eq!(
             labels("/"),
             [
+                "/new",
                 "/rewind",
                 "/status",
                 "/settings",
@@ -313,12 +322,14 @@ mod tests {
 
     #[test]
     fn names_from_other_agents_work_and_are_never_listed() {
+        assert_eq!(parse("/clear"), Ok(SlashCommand::New));
         assert_eq!(parse("/undo"), Ok(SlashCommand::Rewind));
         assert_eq!(parse("/exit"), Ok(SlashCommand::Quit));
         assert_eq!(
             parse("/exit now"),
             Err("/exit takes nothing after it.".to_owned())
         );
+        assert_eq!(labels("/c"), Vec::<&str>::new());
         assert_eq!(labels("/u"), Vec::<&str>::new());
         assert_eq!(labels("/e"), Vec::<&str>::new());
     }
@@ -350,6 +361,7 @@ mod tests {
             parse("/spacing compact"),
             Ok(SlashCommand::Spacing(Spacing::Compact))
         );
+        assert_eq!(parse("/new"), Ok(SlashCommand::New));
         assert_eq!(parse("/help"), Ok(SlashCommand::Help));
         assert_eq!(parse("/status"), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit"), Ok(SlashCommand::Quit));
