@@ -481,6 +481,12 @@ mod tests {
                 "{asked:?}"
             );
         }
+        // A session that asks first is not turned off by return, and new ones still can't use it.
+        let asks = text(&page(ON, Some(unset_key()), asks()));
+        assert_eq!(now(&asks), "Asks first. New sessions can't use it.");
+        // Off is saved also where the file has said nothing, so that no later session asks.
+        let mut unset = page("", Some(unset_key()), started_with_it(true));
+        assert_eq!(press_return(&mut unset), Switched::InTheFile(false));
         // Turned off here alone, it can come back here, since this session holds the key.
         let mut page = page(ON, Some(unset_key()), started_with_it(false));
         assert_eq!(press_return(&mut page), Switched::HereAlone(true));

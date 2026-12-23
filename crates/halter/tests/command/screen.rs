@@ -93,6 +93,11 @@ const LIGHT_BACKGROUND: &str = "\u{1b}]11;rgb:f3f3/f5f5/f2f2\u{7}\u{1b}[?62;22c"
 /// The light theme's background, as halter writes it after a text colour.
 const LIGHT_THEME_FILL: &str = "48;2;243;245;242m";
 
+/// How many milliseconds to wait between two returns that lead to a choice. Halter takes one
+/// only after a second without an early one, counted from the frame it drew after that. The rest
+/// is for a slow machine, where that frame comes late.
+const RETURN_PAUSE: u16 = 1500;
+
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
 
@@ -105,17 +110,19 @@ pub(crate) struct Written {
 }
 
 impl Written {
-    /// Waits until halter has written `wanted`.
+    /// Waits until halter has written `wanted`, or some row of the screen shows it.
+    ///
+    /// The screen library moves the cursor past the cells that already show the right character,
+    /// so words that are whole on the screen can be written in pieces. Words above the screen, or
+    /// written once it has closed, are in no row. Words that have gone from the screen since they
+    /// were written count too: use `wait_for_a_row` for what it has to show now.
     pub(crate) fn wait_for(&mut self, wanted: &str) {
         self.wait_until(wanted, || false);
     }
 
-    /// Reads until halter has written `wanted` or `done` holds. Fails after 3 seconds with no
-    /// output instead of hanging.
+    /// Waits as `wait_for` does, or until `done` holds.
     fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
-        self.wait_for_seen(wanted, |seen| {
-            String::from_utf8_lossy(seen).contains(wanted) || done()
-        });
+        self.wait_for_seen(wanted, |seen| written_or_shown(seen, wanted) || done());
     }
 
     /// Waits until row `row` of the screen, counted from 1, shows `wanted`. Unlike the written
@@ -125,17 +132,15 @@ impl Written {
         self.wait_for_seen(wanted, |seen| shown_row(seen, row).contains(wanted));
     }
 
-    /// Waits until some row of the screen shows `wanted`, for a text whose row depends on how
-    /// what is above it wraps.
+    /// Waits until some row of the screen shows `wanted` now. Unlike `wait_for`, this does not
+    /// hold for words that were written before and have gone.
     fn wait_for_a_row(&mut self, wanted: &str) {
-        self.wait_for_seen(wanted, |seen| {
-            (1..=STATUS_ROW).any(|row| shown_row(seen, row).contains(wanted))
-        });
+        self.wait_for_seen(wanted, |seen| shows(seen, wanted));
     }
 
     /// Whether some row of the screen shows `wanted` now.
     fn has_a_row(&self, wanted: &str) -> bool {
-        (1..=STATUS_ROW).any(|row| shown_row(&self.seen, row).contains(wanted))
+        shows(&self.seen, wanted)
     }
 
     /// Waits until halter has written `wanted` after the first `from` bytes.
@@ -193,6 +198,16 @@ impl Written {
             self
         })
     }
+}
+
+/// Whether `wanted` is in what was `written`, or some row of the screen shows it.
+fn written_or_shown(written: &[u8], wanted: &str) -> bool {
+    String::from_utf8_lossy(written).contains(wanted) || shows(written, wanted)
+}
+
+/// Whether some row of the screen shows `wanted` once all that is `written` has arrived.
+fn shows(written: &[u8], wanted: &str) -> bool {
+    (1..=STATUS_ROW).any(|row| shown_row(written, row).contains(wanted))
 }
 
 /// The text that `written` leaves on row `row` of the screen, counted from 1. Follows cursor
@@ -322,14 +337,14 @@ impl OnTerminal {
     }
 
     /// Presses `keys` until `done` holds, since the bar about a cut-off prompt drops the keys
-    /// pressed in its first moment. Fails after 3 seconds.
+    /// pressed in its first moment. Fails after 6 seconds.
     fn press_until(&mut self, keys: &str, done: impl Fn() -> bool) {
         self.press_every(50, keys, done);
     }
 
-    /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 3 seconds.
+    /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 6 seconds.
     fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
-        for _ in 0..3000 / pause {
+        for _ in 0..6000 / pause {
             self.press(keys);
             let next = Instant::now() + Duration::from_millis(pause.into());
             while let Some(left) = next.checked_duration_since(Instant::now()) {
@@ -341,7 +356,7 @@ impl OnTerminal {
             }
         }
         panic!(
-            "{keys:?} did nothing within 3 seconds: {:?}",
+            "{keys:?} did nothing within 6 seconds: {:?}",
             self.written.text()
         );
     }
@@ -458,6 +473,18 @@ fn printed_after_the_screen(written: &str) -> String {
         }
     }
     out
+}
+
+#[test]
+fn words_written_in_pieces_are_found_where_the_screen_shows_them_whole() {
+    let pieces = b"\x1b[7;5Hnote and\x1b[7;1HThe \x1b[7;10His here";
+    assert!(!String::from_utf8_lossy(pieces).contains("The note is here"));
+    assert!(written_or_shown(pieces, "The note is here"));
+    assert!(!written_or_shown(pieces, "The note and"));
+
+    let gone = b"\x1b[7;1HThe note is here\x1b[2J";
+    assert!(written_or_shown(gone, "The note is here"));
+    assert!(!shows(gone, "The note is here"));
 }
 
 #[test]
@@ -1388,7 +1415,9 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(RETURN_PAUSE, "\r", || {
+        scratch.record().contains("prompt_ended")
+    });
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -1403,7 +1432,9 @@ fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
 
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(RETURN_PAUSE, "\r", || {
+        scratch.record().contains("prompt_ended")
+    });
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
@@ -2888,7 +2919,9 @@ fn a_prompt_is_rewound_with_its_file_from_the_screen() {
         .written
         .wait_for_row(PAGE_ROW + 4, "it wasn't there before prompt");
     // The page takes the key once the preview has been in sight a second with no early press.
-    halter.press_every(1050, "\r", || scratch.record().contains("rewind_started"));
+    halter.press_every(RETURN_PAUSE, "\r", || {
+        scratch.record().contains("rewind_started")
+    });
     halter.written.wait_until("the rewind's end", || {
         scratch.record().contains("\"rewound\"")
     });
