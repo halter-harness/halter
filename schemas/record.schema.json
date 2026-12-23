@@ -2163,6 +2163,50 @@
           ]
         },
         {
+          "description": "The call asks for a granted credential whose use setting is `free`, and the session has\nread text from outside.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "grant_after_outside_text"
+            },
+            "name": {
+              "description": "The credential's variable name. Never its value.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "name"
+          ]
+        },
+        {
+          "description": "The call is to a web tool, and the user has not said yet whether the web search is on.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "search_not_chosen"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
+          "description": "The call would open a web address that neither the user nor a search gave.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "address_not_given"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
           "description": "The call is word for word one that was sent and got no answer, so what it asks for may\nhave been done.",
           "type": "object",
           "properties": {
