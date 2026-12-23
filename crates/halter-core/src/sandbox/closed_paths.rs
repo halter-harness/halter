@@ -150,6 +150,20 @@ mod tests {
         assert_eq!(closed.first_opened(), None);
         fs::write(&path, "text").unwrap();
         assert_eq!(closed.first_opened(), Some(path.as_path()));
+
+        let mut closed = ClosedPaths::default();
+        closed.add_missing(path.clone());
+        assert_eq!(closed.first_opened(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn a_missing_path_that_cannot_be_looked_at_any_more_counts_as_open() {
+        let scratch = Scratch::new("unknown");
+        let path = scratch.0.join(".env");
+        let closed = closing(&path);
+        // A link to itself can't be followed, and says nothing of what is there.
+        std::os::unix::fs::symlink(".env", &path).unwrap();
+        assert_eq!(closed.first_opened(), Some(path.as_path()));
     }
 
     #[test]
