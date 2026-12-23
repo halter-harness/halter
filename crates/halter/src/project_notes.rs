@@ -87,13 +87,18 @@ impl ProjectNotes {
             .map_err(|error| error.to_string())
     }
 
-    /// Writes what the user said about `note` at `now`.
+    /// Writes what the user said about `note` at `now`. A note that holds a granted credential
+    /// can't be kept, since a later session may not know to leave it out.
     pub(crate) fn answer(
         &self,
         note: &Note,
         answer: NoteAnswer,
         now: Timestamp,
     ) -> Result<(), String> {
+        match answer {
+            NoteAnswer::Keep => self.refuse_a_credential(&note.text)?,
+            NoteAnswer::Drop | NoteAnswer::Delete => {}
+        }
         self.file
             .answer(note, answer, now)
             .map_err(|error| error.to_string())
@@ -118,5 +123,123 @@ impl ProjectNotes {
             return Err("the note holds a credential this session was granted".to_owned());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The credential a made-up session was granted, too short to be masked.
+    const PIN: &str = "4711";
+
+    /// The notes in a file of the test's own, removed when the test ends.
+    struct Scratch(ProjectNotes, PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let name = format!("halter-project-notes-{}-{name}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            let notes = ProjectNotes {
+                file: NotesFile::new(folder.join("notes.jsonl")),
+                workspace: folder.clone(),
+                granted: sandbox_values(),
+            };
+            Scratch(notes, folder)
+        }
+
+        /// Writes a note of a model's, and returns the notes as they are then.
+        fn proposed(&self, text: &str) -> Vec<ListedNote> {
+            let note = NewNote {
+                text: NoteText::new(text).unwrap(),
+                writer: Writer::Model {
+                    session: "example-session".to_owned(),
+                },
+                about: Vec::new(),
+            };
+            self.0.file.write(note, at()).unwrap();
+            self.0.list().unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A drop can't report an error, and a folder left in the temporary folder is
+            // harmless.
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+
+    fn sandbox_values() -> GrantedValues {
+        GrantedValues::new(&["PIN".to_owned()], &[("PIN".into(), PIN.into())])
+    }
+
+    fn at() -> Timestamp {
+        "2027-01-10T09:00:00Z".parse().unwrap()
+    }
+
+    const REFUSED: &str = "the note holds a credential this session was granted";
+
+    #[test]
+    fn a_typed_note_with_a_credential_is_not_written() {
+        let Scratch(notes, _) = &Scratch::new("credential");
+        let text = NoteText::new("The door opens with 4711.").unwrap();
+        assert_eq!(notes.remember(&text, at()), Err(REFUSED.to_owned()));
+        assert_eq!(notes.list(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn an_answer_or_an_edit_that_is_refused_leaves_the_note_as_it_was() {
+        let scratch = Scratch::new("refused");
+        let before = scratch.proposed("The door opens with 4711.");
+        let Scratch(notes, _) = &scratch;
+        let note = &before[0].note;
+
+        let kept = notes.answer(note, NoteAnswer::Keep, at());
+        assert_eq!(kept, Err(REFUSED.to_owned()));
+        let edited = notes.reword(note, "It opens with 4711.", at());
+        assert_eq!(edited, Err(REFUSED.to_owned()));
+        let long = notes.reword(note, &"a".repeat(301), at());
+        assert!(long.unwrap_err().contains("the most is 300"));
+        assert_eq!(
+            notes.reword(note, "The door opens with 4711.\n", at()),
+            Ok(false)
+        );
+        assert_eq!(notes.list().as_ref(), Ok(&before));
+
+        assert_eq!(notes.answer(note, NoteAnswer::Drop, at()), Ok(()));
+        assert_eq!(notes.list(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_newest_kept_note_is_listed_first_and_one_about_a_gone_file_is_out_of_date() {
+        let scratch = Scratch::new("listed");
+        scratch.proposed("Waits.");
+        let Scratch(notes, folder) = &scratch;
+        std::fs::write(folder.join("here.py"), "").unwrap();
+        for (text, about) in [("Here.", "here.py"), ("Gone.", "gone.py")] {
+            let note = NewNote {
+                text: NoteText::new(text).unwrap(),
+                writer: Writer::User,
+                about: vec![WorkspacePath::new(about).unwrap()],
+            };
+            notes.file.write(note, at()).unwrap();
+        }
+
+        let listed = notes.list().unwrap();
+
+        let listed: Vec<(u64, Standing)> = listed
+            .into_iter()
+            .map(|listed| (listed.note.number, listed.standing))
+            .collect();
+        let gone = WorkspacePath::new("gone.py").unwrap();
+        assert_eq!(
+            listed,
+            [
+                (1, Standing::Waiting),
+                (3, Standing::OutOfDate(gone)),
+                (2, Standing::Kept)
+            ]
+        );
     }
 }

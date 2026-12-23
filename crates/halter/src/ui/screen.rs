@@ -26,6 +26,7 @@ use crate::ui::item_lines::{
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::notes_page;
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::short_id::short_id;
@@ -245,7 +246,7 @@ fn note_drawn(state: &mut State, bar_seen_since: Option<Timestamp>, now: Timesta
     }
 }
 
-/// The lines above the first row of a page that is a list: its heading and an empty one.
+/// The lines above the first row of the rewind page: its heading and an empty one.
 const PAGE_HEADING: usize = 2;
 
 /// A page in place of the conversation and the writing area, scrolled where it is too long
@@ -275,13 +276,13 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         Some(Page::Rewind(page)) => {
             page.drawn_at(now);
             let (lines, chosen) = page.lines(now, width, &look.theme);
-            in_sight = chosen.map(|line| line..line + 1);
+            in_sight = chosen.map(|line| (line..line + 1, PAGE_HEADING));
             let keys = page.keys(&look.keys);
             (lines, keys.iter().map(|keys| foot_line(keys)).collect())
         }
         Some(Page::Notes(page)) => {
             let (lines, chosen) = page.lines(now, &facts.time_zone, width, &look.theme);
-            in_sight = Some(chosen);
+            in_sight = Some((chosen, notes_page::HEADING));
             (lines, page.foot().map(foot_line).to_vec())
         }
         Some(Page::Status) => {
@@ -312,9 +313,9 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         bottom.saturating_sub(HEADER_ROWS + 2),
     );
     let rows = usize::from(shown.height);
-    if let Some(chosen) = in_sight {
-        // The heading comes back into sight with the first row.
-        let first = if chosen.start <= PAGE_HEADING {
+    if let Some((chosen, heading)) = in_sight {
+        // The heading comes back into sight with the first row, where both fit.
+        let first = if chosen.start <= heading && chosen.end <= rows {
             0
         } else {
             chosen.start
@@ -2599,6 +2600,11 @@ mod tests {
             state.take_key(KeyEvent::from(KeyCode::Down));
         }
         assert_fixture("notes-60", &drawn(&mut state, 60, 18, "00:50.000"));
+        for _ in 0..3 {
+            state.take_key(KeyEvent::from(KeyCode::Up));
+        }
+        let back = text(&drawn(&mut state, 60, 18, "00:50.000"));
+        assert!(back.contains("Notes about this project"), "{back}");
         state.show_notes(Vec::new());
         assert_fixture("notes-none", &drawn(&mut state, 60, 14, "00:50.000"));
     }
@@ -2607,7 +2613,8 @@ mod tests {
     fn a_note_too_long_for_the_window_is_kept_only_in_a_bigger_one() {
         let mut state = on_the_notes_page();
         let y = KeyEvent::from(KeyCode::Char('y'));
-        drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000");
+        let screen = text(&drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000"));
+        assert!(screen.contains("Tests need"), "{screen}");
         state.take_key(y);
         assert_eq!(state.screen_action, None);
         let screen = text(&drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000"));

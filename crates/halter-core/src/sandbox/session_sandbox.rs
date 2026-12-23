@@ -13,7 +13,7 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
+use crate::grant::{GrantError, GrantedValues, Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
@@ -72,7 +72,7 @@ pub struct SessionSandbox {
     loopback: LoopbackPorts,
     proxy: Arc<RunningProxy>,
     grants: Grants,
-    mask: Mask,
+    granted: GrantedValues,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -186,7 +186,7 @@ impl SessionSandbox {
             loopback,
             proxy,
             grants: Grants::default(),
-            mask: Mask::default(),
+            granted: GrantedValues::default(),
         })
     }
 
@@ -204,7 +204,7 @@ impl SessionSandbox {
         hidden_env: &[String],
     ) -> Result<SessionSandbox, GrantError> {
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
-        self.mask = mask_for(names, &current);
+        self.granted = GrantedValues::new(names, &current);
         self.grants = Grants::new(names, current, uses, hidden_env, &self.environment.passed)?;
         self.environment
             .held_back
@@ -223,13 +223,13 @@ impl SessionSandbox {
         current: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> SessionSandbox {
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
-        self.mask = mask_for(names, &current);
+        self.granted = GrantedValues::new(names, &current);
         self
     }
 
     /// The mask for the credentials the session was granted at its start.
     pub(crate) fn mask(&self) -> &Mask {
-        &self.mask
+        self.granted.mask()
     }
 
     /// The credentials granted to the session.
@@ -239,7 +239,7 @@ impl SessionSandbox {
 
     /// The values of the credentials the session was granted, now or at its start.
     pub fn granted_values(&self) -> GrantedValues {
-        GrantedValues::new(self.grants.clone(), self.mask.clone())
+        self.granted.clone()
     }
 
     /// What the session's prompt says about the grants and the workspace, with no word on added
@@ -286,7 +286,7 @@ impl SessionSandbox {
         };
         shell
             .keeping_open(Arc::clone(&self.proxy))
-            .masking(self.mask.clone())
+            .masking(self.mask().clone())
             .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
     }
 

@@ -17,6 +17,9 @@ use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, wrap};
 use crate::ui::note_words::{day_words, gone_words, proposal_words, writer_words};
 use crate::ui::theme::{Theme, marks};
 
+/// The lines above the first note: the page's name, an empty line and what the note is under.
+pub(crate) const HEADING: usize = 3;
+
 /// The columns between two columns of the page.
 const GAP: usize = 3;
 

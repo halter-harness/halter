@@ -117,16 +117,6 @@ impl Grants {
         self.0.iter().map(|grant| grant.name.clone()).collect()
     }
 
-    /// Whether `text` holds a granted value, however short it is.
-    fn is_any_in(&self, text: &str) -> bool {
-        let values = self.0.iter().map(|grant| grant.value.as_encoded_bytes());
-        values.filter(|value| !value.is_empty()).any(|value| {
-            text.as_bytes()
-                .windows(value.len())
-                .any(|part| part == value)
-        })
-    }
-
     /// Whether nothing was granted.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -205,24 +195,54 @@ pub(crate) struct Mask {
     held: Vec<u8>,
 }
 
-/// The values of the credentials a session was granted, to look for in a text the user or the
-/// model wrote. The default holds none.
-#[derive(Debug, Clone, Default)]
+/// The values of the credentials a session was granted, now or at its start, to look for in a
+/// text the user or the model wrote. The default holds none.
+#[derive(Clone, Default)]
 pub struct GrantedValues {
-    grants: Grants,
+    values: Vec<OsString>,
     mask: Mask,
 }
 
+// The values are secrets, so `Debug` shows only how many there are.
+impl fmt::Debug for GrantedValues {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GrantedValues")
+            .field("values", &self.values.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl GrantedValues {
-    /// The values of `grants` and the ones `mask` hides.
-    pub(crate) fn new(grants: Grants, mask: Mask) -> GrantedValues {
-        GrantedValues { grants, mask }
+    /// The values that the variables `names` have in `current`. One that is not set is left out.
+    pub fn new(names: &[String], current: &[(OsString, OsString)]) -> GrantedValues {
+        let values = current
+            .iter()
+            .filter(|(name, value)| {
+                !value.is_empty() && names.iter().any(|granted| name == granted.as_str())
+            })
+            .map(|(_, value)| value.clone());
+        GrantedValues {
+            values: values.collect(),
+            mask: mask_for(names, current),
+        }
+    }
+
+    /// The mask that hides them in what Halter tells of a command's work.
+    pub(crate) fn mask(&self) -> &Mask {
+        &self.mask
     }
 
     /// Whether `text` holds one of them, as it is, escaped or as it stands in a URL. One too
     /// short for the mask is found as it is.
     pub fn are_in(&self, text: &str) -> bool {
-        self.mask.text(text) != text || self.grants.is_any_in(text)
+        self.mask.text(text) != text
+            || self.values.iter().any(|value| {
+                let value = value.as_encoded_bytes();
+                text.as_bytes()
+                    .windows(value.len())
+                    .any(|part| part == value)
+            })
     }
 }
 
@@ -454,11 +474,26 @@ mod tests {
 
     #[test]
     fn a_granted_value_is_found_in_a_text_however_short_it_is() {
-        let pairs = [("PIN", "4711"), ("EMPTY", "")];
-        let grants = granted(&pairs, &["PIN", "EMPTY"]).unwrap();
-        assert!(grants.is_any_in("The door opens with 4711."));
-        assert!(!grants.is_any_in("The door opens with 4712."));
-        assert!(!grants.is_any_in(""));
+        let current = [
+            ("PIN", "4711"),
+            ("EMPTY", ""),
+            ("CI_TOKEN", TOKEN),
+            ("OTHER", "9999"),
+        ];
+        let current = current.map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let names = ["PIN", "EMPTY", "CI_TOKEN", "NOT_SET"].map(str::to_owned);
+        let granted = GrantedValues::new(&names, &current);
+        for text in [
+            "The door opens with 4711.",
+            &format!("Log in with {TOKEN}."),
+        ] {
+            assert!(granted.are_in(text), "{text}");
+        }
+        for text in ["The door opens with 4712.", "It is not 9999.", ""] {
+            assert!(!granted.are_in(text), "{text}");
+        }
+        let shown = format!("{granted:?}");
+        assert!(!shown.contains("4711") && !shown.contains(TOKEN), "{shown}");
     }
 
     #[test]

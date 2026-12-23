@@ -208,7 +208,12 @@ fn do_screen_action(
         }
         ScreenAction::Notes(ask) => match &handover.notes {
             Ok(notes) => do_with_notes(screen, state, handover, notes, clock.now(), ask)?,
-            Err(why) => state.note = Some(format!("there is nowhere to keep notes: {why}")),
+            Err(why) => match ask {
+                NotesAsk::Remember(text) => state.not_kept(text.as_str(), why),
+                NotesAsk::Show | NotesAsk::Answer(..) | NotesAsk::Edit(_) => {
+                    state.note = Some(format!("there are no notes: {why}"));
+                }
+            },
         },
         ScreenAction::Bell => {
             let out = screen.backend_mut();
@@ -233,7 +238,7 @@ fn do_with_notes(
         NotesAsk::Remember(text) => {
             match notes.remember(&text, now) {
                 Ok(()) => state.note = Some("kept · /notes lists your notes".to_owned()),
-                Err(why) => state.not_remembered(&text, &why),
+                Err(why) => state.not_kept(text.as_str(), &why),
             }
             return Ok(());
         }
@@ -248,13 +253,14 @@ fn do_with_notes(
             let Some(text) = edited(screen, state, handover, note.text.as_str())? else {
                 return Ok(());
             };
-            notes.reword(&note, &text, now).map(|changed| {
-                Some(if changed {
-                    "kept as you wrote it"
-                } else {
-                    "nothing was changed"
-                })
-            })
+            match notes.reword(&note, &text, now) {
+                Ok(true) => Ok(Some("kept as you wrote it")),
+                Ok(false) => Ok(Some("nothing was changed")),
+                Err(why) => {
+                    state.not_kept(&text, &why);
+                    return Ok(());
+                }
+            }
         }
     };
     state.note = match done {

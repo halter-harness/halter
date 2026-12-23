@@ -1240,9 +1240,11 @@ impl State {
         }
     }
 
-    /// Gives the text of a note that could not be kept back to the writing area, and says why.
-    pub(crate) fn not_remembered(&mut self, text: &NoteText, why: &str) {
-        self.set_text(&format!("/remember {}", text.as_str()));
+    /// Gives the text of a note that could not be kept to the writing area, where the user can
+    /// put it right, and says why.
+    pub(crate) fn not_kept(&mut self, text: &str, why: &str) {
+        self.page = None;
+        self.set_text(&format!("/remember {text}"));
         self.note = Some(format!("not kept: {why}"));
     }
 
@@ -3710,7 +3712,10 @@ mod tests {
         );
         assert!(state.writing.is_empty());
 
-        state.not_remembered(&text, "it holds a credential");
+        state.show_notes(made_up_notes());
+        state.not_kept(text.as_str(), "it holds a credential");
+
+        assert_eq!(state.page, None);
 
         assert_eq!(state.text(), "/remember The PIN is 4711.");
         assert_eq!(

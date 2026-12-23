@@ -1340,6 +1340,46 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
 }
 
 #[test]
+fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    propose(
+        &scratch,
+        "2027-01-11T09:00:00Z",
+        "The tests need a data base.",
+    );
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let editor = "printf 'Two lines.\\nNot one.\\n' >";
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", editor)]);
+    halter.written.wait_for("Say what you want done");
+    halter.press("/notes\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW + 1, "The tests need a data base.");
+    halter.press("e");
+    let why = "not kept: a note is one line, and this has more";
+    halter.written.wait_for_row(STATUS_ROW, why);
+    halter.written.wait_for_row(WRITING_ROW, "Not one.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(notes_file(&scratch).read().unwrap().waiting.len(), 1);
+
+    // With no home folder there is nowhere to keep a note, and its text stays too.
+    let nowhere = [("HOME", ""), ("HALTER_HOME", "")];
+    let flags = [&flags[..], &["--sandbox", "outside"]].concat();
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &nowhere);
+    halter.written.wait_for("Say what you want done");
+    halter.press("/remember Use tabs.\r");
+    halter.written.wait_for_row(STATUS_ROW, "not kept: ");
+    halter
+        .written
+        .wait_for_row(WRITING_ROW, "/remember Use tabs.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn status_says_that_a_session_from_an_older_record_format_takes_no_checkpoints() {
     let server = ModelServer::start(vec![text("Hello.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);

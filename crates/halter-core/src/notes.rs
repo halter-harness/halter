@@ -133,13 +133,11 @@ fn note_line(note: &SentNote) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::fs;
     use std::path::PathBuf;
 
     use super::*;
-    use crate::grant::{Grants, mask_for};
 
     /// An empty workspace, removed when the test ends.
     struct Workspace(PathBuf);
@@ -219,9 +217,7 @@ mod tests {
         let current = [("CI_TOKEN", "made-up-token"), ("PIN", "4711")]
             .map(|(name, value)| (OsString::from(name), OsString::from(value)));
         let names = ["CI_TOKEN", "PIN"].map(str::to_owned);
-        let mask = mask_for(&names, &current);
-        let grants = Grants::new(&names, current, &BTreeMap::new(), &[], &[]).unwrap();
-        let granted = GrantedValues::new(grants, mask);
+        let granted = GrantedValues::new(&names, &current);
 
         let chosen = notes.to_send(&workspace.0, &granted);
 
