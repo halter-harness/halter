@@ -2,6 +2,7 @@
 
 use halter_core::context::{ContextError, build_request, request_sha256};
 use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::extensions::{Extensions, SentNote};
 use halter_core::model::{
     Block, CLEARED_LINE, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
@@ -632,6 +633,38 @@ fn the_instructions_go_at_the_top_of_the_first_prompt_only() {
         )
     );
     assert_eq!(request.messages[6], user("now add a test for a leap year"));
+}
+
+#[test]
+fn the_notes_go_between_the_instructions_and_the_first_prompt_and_nowhere_else() {
+    let mut lines = fixture_with_instructions(instructions_read("Use tabs.\n", 0));
+    let without = build_request(&lines).expect("the record builds");
+    let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    manifest.extensions = Some(Extensions {
+        notes: vec![SentNote {
+            date: "2027-01-10".to_owned(),
+            text: "The tests need a database.".to_owned(),
+        }],
+        ..Extensions::default()
+    });
+
+    let with = build_request(&lines).expect("the record builds");
+
+    let Message::User { text } = &with.messages[0] else {
+        panic!("the first message is the prompt");
+    };
+    let Message::User { text: bare } = &without.messages[0] else {
+        panic!("the first message is the prompt");
+    };
+    let close = "</project_instructions>\n\n";
+    let (before, prompt) = bare.split_once(close).expect("the instructions are there");
+    let block = "<project_notes>\nThe user kept these notes about this project in earlier \
+                 sessions, newest first, each with the day it was written. The project may have \
+                 changed since.\n- 2027-01-10: The tests need a database.\n</project_notes>\n\n";
+    assert_eq!(*text, format!("{before}{close}{block}{prompt}"));
+    assert_eq!(with.messages[1..], without.messages[1..]);
 }
 
 #[test]
