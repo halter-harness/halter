@@ -14,7 +14,7 @@ use serde_json::json;
 use url::{Host, Url};
 
 use crate::extensions::{HookTime, SearchService};
-use crate::policy::project_servers::ProjectServers;
+use crate::policy::project_extensions::ProjectExtensions;
 use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
 use crate::tool_word::ToolWord;
@@ -57,9 +57,9 @@ pub struct ExtensionSettings {
     /// The names of the servers that are on in this workspace. Where the project tables that
     /// apply differ on one, the table of the deepest folder decides.
     pub project_servers: BTreeSet<String>,
-    /// What each project table says that bears on servers, in the file's order. These are all
+    /// What each project table says that bears on extensions, in the file's order. These are all
     /// tables, whichever the workspace is.
-    pub projects: Vec<ProjectServers>,
+    pub projects: Vec<ProjectExtensions>,
     /// The hooks, in the order they run: the file's own, then those of each project table that
     /// applies.
     pub hooks: Vec<HookSettings>,
@@ -102,14 +102,7 @@ impl ServerSettings {
                 ("credentials", json!(local.credentials)),
                 ("hosts", json!(local.hosts)),
                 ("workspace", json!(local.workspace)),
-                (
-                    "read",
-                    local
-                        .read
-                        .iter()
-                        .map(|path| path.to_string_lossy())
-                        .collect(),
-                ),
+                ("read", texts(&local.read)),
             ],
             ServerPlace::Hosted { url, token } => {
                 vec![("url", json!(url.as_str())), ("token", json!(token))]
@@ -185,10 +178,32 @@ pub struct HookSettings {
     /// The program, by its absolute path, and its arguments. A `~/` that starts one is
     /// expanded.
     pub command: Vec<String>,
+    /// More files and folders it may read, such as a program that the script calls, with `~`
+    /// expanded.
+    pub read: Vec<PathBuf>,
     /// How long it may take.
     pub time_limit: Duration,
     /// Whether it runs. One that is switched off keeps its place in the file.
     pub enabled: bool,
+}
+
+impl HookSettings {
+    /// What the user approves of these settings, by the keys of the hook's table. The time limit is
+    /// left out, and so is whether the hook is on, so a change of one of those needs no new yes.
+    pub fn pinned(&self) -> BTreeMap<String, serde_json::Value> {
+        [
+            ("when", json!(self.when)),
+            ("tools", json!(self.tools)),
+            ("command", json!(self.command)),
+            ("read", texts(&self.read)),
+        ]
+        .map(|(key, value)| (key.to_owned(), value))
+        .into()
+    }
+}
+
+fn texts(paths: &[PathBuf]) -> serde_json::Value {
+    paths.iter().map(|path| path.to_string_lossy()).collect()
 }
 
 /// The web search.
@@ -258,6 +273,8 @@ pub(super) struct HookTable {
     when: HookTime,
     tools: Vec<String>,
     command: Vec<String>,
+    #[serde(default)]
+    read: Vec<String>,
     timeout_s: Option<u32>,
     enabled: Option<bool>,
 }
@@ -386,18 +403,23 @@ fn local_server(
         check_variable(name).map_err(|problem| (format!("credentials[{index}]"), problem))?;
     }
     check_hosts(&hosts, "hosts")?;
-    let mut readable = Vec::new();
-    for (index, path) in read.iter().enumerate() {
-        let path = expand(path, home).map_err(|problem| (format!("read[{index}]"), problem))?;
-        readable.push(path);
-    }
     Ok(LocalServer {
         command: program_and_arguments(command, home)?,
         credentials,
         hosts,
         workspace,
-        read: readable,
+        read: readable(read, home)?,
     })
+}
+
+/// The paths of a `read` list.
+fn readable(read: &[String], home: Option<&Path>) -> Result<Vec<PathBuf>, BadValue> {
+    let mut paths = Vec::new();
+    for (index, path) in read.iter().enumerate() {
+        let path = expand(path, home).map_err(|problem| (format!("read[{index}]"), problem))?;
+        paths.push(path);
+    }
+    Ok(paths)
 }
 
 /// The hooks of a `hooks` list. A hook may name only tools that exist: Halter's
@@ -448,6 +470,7 @@ fn hook(
         when: table.when,
         tools: table.tools,
         command: program_and_arguments(&table.command, home)?,
+        read: readable(&table.read, home)?,
         time_limit: time_limit(table.timeout_s, HOOK_DEFAULT_SECONDS)?,
         enabled: table.enabled.unwrap_or(true),
     })

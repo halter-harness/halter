@@ -2,6 +2,7 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod hooks_before;
 mod masked_line;
 mod rewinding;
 
@@ -41,6 +42,7 @@ use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
+use crate::hook::Hook;
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
@@ -49,6 +51,7 @@ use crate::model::{
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
+use crate::proxy::public_hosts::PublicHosts;
 use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
@@ -64,6 +67,7 @@ use crate::rewind::{PlannedFiles, RewindRefused, RewindTo};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
+use crate::session::hooks_before::HookVerdict;
 use crate::session::masked_line::masked_line;
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
@@ -142,6 +146,8 @@ pub struct SessionSetup<C> {
     pub extensions: Option<Extensions>,
     /// The tools the model is offered after the shell and the edit tool.
     pub added_tools: Vec<AddedTool>,
+    /// The hooks, in the order they run. The `outside` setting leaves them out too.
+    pub hooks: Vec<Hook>,
     /// Whether a person is asked, while a session that stays open runs, about a host the proxy
     /// refused. Otherwise it stays refused with no question, as in a session of one prompt.
     pub asks_about_hosts: bool,
@@ -508,7 +514,14 @@ fn create<C: Clock, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<(Parts<C, M>, Line), SessionError> {
     let workspace = workspace_folder(&setup.workspace)?;
-    let review = review_setup(setup.when_asked, setup.sandbox, &setup.policy, reviewer)?;
+    let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
+    let review = review_setup(
+        setup.when_asked,
+        setup.sandbox,
+        &setup.policy,
+        public_hosts,
+        reviewer,
+    )?;
     let Some(workspace_text) = workspace.to_str() else {
         return Err(SessionError::Workspace {
             path: setup.workspace,
@@ -587,6 +600,7 @@ fn create<C: Clock, M>(
         started: first_line.ts,
         checkpoints: setup.checkpoints,
         added_tools,
+        hooks: hooks_in(setup.sandbox, setup.hooks),
     };
     Ok((parts, first_line))
 }
@@ -614,6 +628,7 @@ pub(crate) fn review_setup<M>(
     when_asked: WhenAsked,
     sandbox: SandboxSetting,
     policy: &Policy,
+    public_hosts: Option<PublicHosts>,
     reviewer: Option<Reviewer<M>>,
 ) -> Result<Option<Review<M>>, SessionError> {
     match (when_asked, reviewer) {
@@ -621,9 +636,10 @@ pub(crate) fn review_setup<M>(
         (WhenAsked::Review, Some(reviewer)) => Ok(Some(Review {
             reviewer,
             allowed_hosts: match sandbox {
-                SandboxSetting::Os => Some(policy.reachable_hosts()),
+                SandboxSetting::Os => Some(policy.allowed_hosts.clone()),
                 SandboxSetting::Outside => None,
             },
+            public_hosts,
             hosts_allowed_since: Vec::new(),
         })),
         (
@@ -654,6 +670,15 @@ pub(crate) fn os_sandbox(
 /// The tools beyond the two that a session in `setting` has: `given` in the `os` setting, and
 /// none in the `outside` setting.
 pub(crate) fn added_tools_in(setting: SandboxSetting, given: Vec<AddedTool>) -> Vec<AddedTool> {
+    match setting {
+        SandboxSetting::Os => given,
+        SandboxSetting::Outside => Vec::new(),
+    }
+}
+
+/// The hooks a session in `setting` has: `given` in the `os` setting, and none in the `outside`
+/// setting.
+pub(crate) fn hooks_in(setting: SandboxSetting, given: Vec<Hook>) -> Vec<Hook> {
     match setting {
         SandboxSetting::Os => given,
         SandboxSetting::Outside => Vec::new(),
@@ -710,6 +735,8 @@ pub(crate) struct Parts<C, M> {
     pub(crate) checkpoints: CheckpointSetup,
     /// The tools beyond the shell and the edit tool that this process has.
     pub(crate) added_tools: Vec<AddedTool>,
+    /// The hooks, in the order they run.
+    pub(crate) hooks: Vec<Hook>,
 }
 
 /// A session's reviewer and what it is told a command can reach.
@@ -718,6 +745,8 @@ pub(crate) struct Review<M> {
     pub(crate) reviewer: Reviewer<M>,
     /// The policy's hosts, or none in the `outside` setting, where nothing holds a command back.
     pub(crate) allowed_hosts: Option<Vec<String>>,
+    /// The policy's public hosts, as the person has changed them since.
+    pub(crate) public_hosts: Option<PublicHosts>,
     /// The hosts the person allowed while the session ran.
     pub(crate) hosts_allowed_since: Vec<String>,
 }
@@ -726,9 +755,10 @@ impl<M> Review<M> {
     /// Every host a command can reach, or none in the `outside` setting.
     fn reachable_hosts(&self) -> Option<Vec<String>> {
         let mut hosts = self.allowed_hosts.clone()?;
-        for host in &self.hosts_allowed_since {
-            if !hosts.contains(host) {
-                hosts.push(host.clone());
+        let public = self.public_hosts.iter().flat_map(PublicHosts::as_written);
+        for host in public.chain(self.hosts_allowed_since.iter().cloned()) {
+            if !hosts.contains(&host) {
+                hosts.push(host);
             }
         }
         Some(hosts)
@@ -858,6 +888,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         clock: parts.clock,
         started: parts.started,
         added_tools: parts.added_tools,
+        hooks: parts.hooks,
     };
     session.allow_recorded_hosts();
     (session, events_receiver, commands_sender)
@@ -866,7 +897,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
 /// asked about. A host allowed on a branch the user rewound away from is asked about again.
-fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
+pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
     // The question a decision answers: the last one asked, which is about hosts or not.
     let mut open: Option<(&str, Option<&[String]>)> = None;
     let mut allowed = Vec::new();
@@ -946,6 +977,8 @@ pub(crate) struct Session<C, M> {
     /// The tools beyond the shell and the edit tool that this process has. One that line 0 does
     /// not offer is never called.
     added_tools: Vec<AddedTool>,
+    /// The hooks, in the order they run.
+    hooks: Vec<Hook>,
 }
 
 /// The record, the lines written to it, and the client the lines go to.
@@ -1586,6 +1619,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Some(Answer::Allowed(shown)) => Some(shown),
             Some(Answer::Refused(ends)) => return Ok(ends),
         };
+        if let HookVerdict::Over(ends) = self.run_hooks_for(&call).await? {
+            return Ok(ends);
+        }
         match call.checked {
             Checked::Rejected(reason) => {
                 self.write(finished(call.id, ToolStatus::Rejected, reason))
@@ -1628,10 +1664,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 } else {
                     // The files may change while the question is open.
                     before = None;
-                    match self.ask(&call.id, &input, &command, findings).await? {
-                        Answer::Allowed(shown) => Some(shown),
+                    let shown = match self.ask(&call.id, &input, &command, findings).await? {
+                        Answer::Allowed(shown) => shown,
                         Answer::Refused(ends) => return Ok(ends),
+                    };
+                    // What a hook looks at may have changed too.
+                    let hooks = self.run_hooks_before(&call.id, &call.name, &input).await?;
+                    if let HookVerdict::Over(ends) = hooks {
+                        return Ok(ends);
                     }
+                    Some(shown)
                 };
                 if before.is_none() {
                     before = match self.checkpoint_before(&call.id).await? {
@@ -3432,7 +3474,10 @@ fn unexpected_reply(reply: &EditReply) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, RwLock};
+
     use super::*;
+    use crate::host_rule::HostRule;
 
     fn named_reviewer() -> Reviewer<()> {
         Reviewer {
@@ -3455,39 +3500,51 @@ mod tests {
             public_hosts: vec!["docs.example.org".to_owned()],
             ..Policy::default()
         };
+        let rule = HostRule::new(&policy.allowed_hosts, &[])
+            .and_then(|rule| rule.with_public_hosts(&policy.public_hosts))
+            .expect("both are hosts");
+        let public_hosts = PublicHosts::of(Arc::new(RwLock::new(rule)));
         let os = review_setup(
             WhenAsked::Review,
             SandboxSetting::Os,
             &policy,
+            Some(public_hosts.clone()),
             Some(named_reviewer()),
         )
-        .expect("a named reviewer sets up");
+        .expect("a named reviewer sets up")
+        .expect("a reviewer is kept under review");
+        let reachable = |hosts: &[&str]| Some(hosts.iter().map(|&host| host.to_owned()).collect());
         assert_eq!(
-            os.and_then(|review| review.allowed_hosts),
-            Some(vec![
-                "registry.example.org".to_owned(),
-                "docs.example.org".to_owned(),
-            ])
+            os.reachable_hosts(),
+            reachable(&["registry.example.org", "docs.example.org"])
+        );
+        public_hosts.update("new.example.org", &["new.example.org".to_owned()]);
+        public_hosts.update("docs.example.org", &[]);
+        assert_eq!(
+            os.reachable_hosts(),
+            reachable(&["registry.example.org", "new.example.org"])
         );
         let outside = review_setup(
             WhenAsked::Review,
             SandboxSetting::Outside,
             &policy,
+            None,
             Some(named_reviewer()),
         )
         .expect("a named reviewer sets up");
-        assert!(outside.is_some_and(|review| review.allowed_hosts.is_none()));
+        assert!(outside.is_some_and(|review| review.reachable_hosts().is_none()));
         for other in [
             WhenAsked::Ask,
             WhenAsked::Wait,
             WhenAsked::Refuse,
             WhenAsked::Allow,
         ] {
-            let kept = review_setup(other, SandboxSetting::Os, &policy, Some(named_reviewer()));
+            let reviewer = Some(named_reviewer());
+            let kept = review_setup(other, SandboxSetting::Os, &policy, None, reviewer);
             assert!(matches!(kept, Ok(None)), "{other:?}");
         }
         assert!(matches!(
-            review_setup::<()>(WhenAsked::Review, SandboxSetting::Os, &policy, None),
+            review_setup::<()>(WhenAsked::Review, SandboxSetting::Os, &policy, None, None),
             Err(SessionError::NoReviewer)
         ));
     }

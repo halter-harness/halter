@@ -186,6 +186,7 @@ impl Scratch {
             credential_files: CredentialFiles::default(),
             extensions: None,
             added_tools: Vec::new(),
+            hooks: Vec::new(),
             asks_about_hosts: true,
         }
     }
@@ -1065,6 +1066,7 @@ async fn stopped(
         skills: None,
         decision,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     };
     (stopped, setup)
 }

@@ -1,29 +1,22 @@
 //! What `halter mcp` and `halter mcp review` print about a server, as text of a given width.
 //!
-//! Descriptions, names and failures can be a server's own words, so all of it is escaped here.
+//! Descriptions, names and failures can be a server's own words.
 
 use halter_core::pins::PinnedTool;
 use halter_core::policy::ServerWorkspace;
 use halter_core::tool_word::ToolWord;
-use halter_core::unseen_characters::with_unseen_written_out;
 use similar::{ChangeTag, TextDiff};
 
+use crate::install_facts::InstallFacts;
 use crate::mcp_servers::MOST_TOOL_BYTES;
 use crate::meter_line::grouped;
-use crate::ui::item_lines::{display_width, wrap};
+use crate::page_lines::{GAP, LABEL, Lines, listed, or_none, quoted, safe};
+use crate::standing::Standing;
+use crate::ui::item_lines::display_width;
 use crate::ui::step_lines::cut;
-
-/// The columns of a label with the empty ones after it.
-const LABEL: usize = 14;
-
-/// The empty columns between two columns of a table.
-const GAP: &str = "   ";
 
 /// The fewest columns that a description in the table is worth.
 const LEAST_DESCRIPTION: usize = 24;
-
-/// How many changes and how many names of other tools a page lists.
-const MOST_LISTED: usize = 40;
 
 /// How many bytes of a tool's text make about one token.
 const BYTES_PER_TOKEN: usize = 4;
@@ -35,12 +28,9 @@ pub(crate) struct FilesPage {
     pub(crate) name: String,
     pub(crate) standing: Standing,
     pub(crate) command: Vec<String>,
-    /// Where its files are, and how many and how large they are together.
-    pub(crate) places: Vec<String>,
+    pub(crate) files: InstallFacts,
     /// How many compiled libraries it loads from elsewhere, and in which folder they are.
     pub(crate) libraries: Vec<(String, usize)>,
-    pub(crate) files: usize,
-    pub(crate) bytes: u64,
     /// The hash of the program when that is its only file.
     pub(crate) sha256: Option<String>,
     pub(crate) hosts: Vec<String>,
@@ -60,15 +50,6 @@ pub(crate) struct AddressPage {
     pub(crate) url: String,
     /// The variable that holds its key.
     pub(crate) key: Option<String>,
-}
-
-/// How a server stands to what the user said before.
-#[derive(Debug)]
-pub(crate) enum Standing {
-    /// The user has not said yes to it.
-    New,
-    /// The user said yes to it on `day`, and `changes` were made to its settings and files since.
-    Approved { day: String, changes: Vec<String> },
 }
 
 /// The tools of a server that was started for the user to look at.
@@ -110,7 +91,8 @@ impl FilesPage {
     /// The page, up to where the question follows.
     pub(crate) fn text(&self, width: usize) -> String {
         let mut page = Lines::new(width);
-        page.standing(&self.name, &self.standing, "Its settings and files are");
+        let same_are = "Its settings and files are";
+        add_standing(&mut page, &self.name, &self.standing, same_are);
         page.fields(&self.fields());
         page.paragraph(
             "A session gives the server these hosts, credentials and workspace. Now Halter starts \
@@ -128,13 +110,10 @@ impl FilesPage {
 
     fn fields(&self) -> Vec<(&'static str, String)> {
         let command: Vec<String> = self.command.iter().map(|word| quoted(word)).collect();
-        let count = match self.files {
-            1 => "1 file".to_owned(),
-            files => format!("{} files", grouped(files as u64)),
-        };
-        let mut files = vec![format!("{count}, {}", size_words(self.bytes))];
-        files.extend(self.places.iter().cloned());
-        let mut fields = vec![("Command", command.join(" ")), ("Files", files.join("\n"))];
+        let mut fields = vec![
+            ("Command", command.join(" ")),
+            ("Files", self.files.words()),
+        ];
         if !self.libraries.is_empty() {
             let libraries = self.libraries.iter();
             let rows = libraries.map(|(folder, count)| format!("{count} under {folder}"));
@@ -159,7 +138,7 @@ impl AddressPage {
     /// The page, up to where the question follows.
     pub(crate) fn text(&self, width: usize) -> String {
         let mut page = Lines::new(width);
-        page.standing(&self.name, &self.standing, "Its settings are");
+        add_standing(&mut page, &self.name, &self.standing, "Its settings are");
         let key = self.key.as_deref();
         page.fields(&[
             ("Address", self.url.clone()),
@@ -207,7 +186,7 @@ impl ToolsPage {
             return page.text();
         }
         page.paragraph(&format!("The model would get these tools of {name}."));
-        page.tools(&self.tools);
+        add_tools(&mut page, &self.tools);
         page.paragraph("Tokens are an estimate of what a tool adds to every request.");
         if self.tools.iter().any(|tool| tool.word == ToolWord::Read) {
             page.paragraph(
@@ -260,8 +239,7 @@ impl ToolsPage {
         let words = self.others.iter();
         let words: Vec<String> = words.map(|tool| format!("{tool} = \"ask\"")).collect();
         // Not wrapped, so that it is copied as one line.
-        page.lines
-            .push(format!("tools = {{ {} }}", words.join(", ")));
+        page.row(&format!("tools = {{ {} }}", words.join(", ")));
         page.end_group();
         page.fields(&[
             (
@@ -358,32 +336,6 @@ impl ToolRow {
     }
 }
 
-/// `title`, and a group for each server with a few facts about it.
-pub(crate) fn servers_text(
-    title: &str,
-    servers: &[(String, Vec<(&'static str, String)>)],
-    width: usize,
-) -> String {
-    let mut page = Lines::new(width);
-    page.paragraph(title);
-    for (index, (name, fields)) in servers.iter().enumerate() {
-        if index > 0 {
-            page.end_group();
-        }
-        page.paragraph(name);
-        page.fields(fields);
-    }
-    page.text()
-}
-
-/// Each of `entries` on a line of its own.
-pub(crate) fn or_none(entries: &[String]) -> String {
-    match entries {
-        [] => "none".to_owned(),
-        entries => entries.join("\n"),
-    }
-}
-
 /// The policy file's word for a tool.
 pub(crate) fn word(word: ToolWord) -> &'static str {
     match word {
@@ -408,13 +360,6 @@ fn first_line(text: &str) -> String {
     }
 }
 
-/// `text` with all that could move the cursor taken out but its line breaks. A tab is four spaces,
-/// since a terminal gives it more columns than a line is counted to have, and the rest of the line
-/// would then start at the left edge, where Halter's own words are.
-fn safe(text: &str) -> String {
-    with_unseen_written_out(text).replace('\t', "    ")
-}
-
 /// All that the model reads of a tool but its name.
 fn whole(tool: &PinnedTool) -> String {
     let schema = serde_json::to_string_pretty(&tool.input_schema)
@@ -437,207 +382,74 @@ fn difference(before: &str, now: &str) -> Vec<(&'static str, String)> {
     lines.collect()
 }
 
-/// `names` with commas between them, and how many more there are past the first few.
-fn listed(names: &[String]) -> String {
-    let first: Vec<&str> = names.iter().take(MOST_LISTED).map(String::as_str).collect();
-    match names.len() - first.len() {
-        0 => first.join(", "),
-        more => format!("{} and {more} more", first.join(", ")),
+/// Adds what the user said of the server `name` before, and what changed since. `same_are` starts
+/// the sentence about what is the same when nothing did.
+fn add_standing(page: &mut Lines, name: &str, standing: &Standing, same_are: &str) {
+    match standing {
+        Standing::New => page.paragraph(&format!(
+            "{name} is an MCP server that you have not approved yet."
+        )),
+        Standing::Approved { day, changes } if changes.is_empty() => page.paragraph(&format!(
+            "You approved the MCP server {name} on {day}. {same_are} the same."
+        )),
+        Standing::Approved { day, changes } => {
+            page.paragraph(&format!(
+                "The MCP server {name} has changed since you approved it on {day}."
+            ));
+            page.list(changes);
+        }
     }
 }
 
-/// A word of a command as a shell would take it.
-fn quoted(word: &str) -> String {
-    let is_plain = |c: char| c.is_alphanumeric() || "/._-=:,@%+~".contains(c);
-    if !word.is_empty() && word.chars().all(is_plain) {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
+/// Adds the tools as a table, or one under the other where a table has no room for their
+/// descriptions, and an empty line after them.
+fn add_tools(page: &mut Lines, tools: &[ToolRow]) {
+    let names = tools.iter().map(|tool| display_width(&tool.name));
+    let name = names.max().unwrap_or(0).max("Tool".len());
+    let start = |tool: &str, word: &str, tokens: &str, claim: &str| {
+        let after = " ".repeat(name - display_width(tool));
+        format!("{tool}{after}{GAP}{word:<4}{GAP}{tokens:>6}{GAP}{claim:<11}{GAP}")
+    };
+    let heading = start("Tool", "Word", "Tokens", "Server says");
+    let room = page.room_beside(display_width(&heading));
+    if room < LEAST_DESCRIPTION {
+        return add_tools_in_turn(page, tools);
     }
+    page.row(&format!("{heading}Description"));
+    for tool in tools {
+        let start = start(
+            &tool.name,
+            word(tool.word),
+            &tokens(tool.bytes),
+            tool.claim(),
+        );
+        page.row(&(start + &cut(&first_line(&tool.now.description), room)));
+    }
+    page.end_group();
 }
 
-/// How large something is, such as `18.4 MB`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a size of more than 2^52 bytes is never shown"
-)]
-fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} bytes"),
-        1_000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
-    }
-}
-
-/// The lines of a page, in the order they are added.
-struct Lines {
-    width: usize,
-    lines: Vec<String>,
-}
-
-impl Lines {
-    fn new(width: usize) -> Lines {
-        Lines {
-            width,
-            lines: Vec::new(),
+/// Adds the tools one under the other, for a narrow terminal.
+fn add_tools_in_turn(page: &mut Lines, tools: &[ToolRow]) {
+    let room = page.room_beside(LABEL);
+    for tool in tools {
+        page.wrapped(&tool.name);
+        let mut facts = vec![
+            ("Word", word(tool.word).to_owned()),
+            ("Tokens", tokens(tool.bytes)),
+        ];
+        if tool.claims_read_only {
+            facts.push(("Server says", tool.claim().to_owned()));
         }
+        let description = cut(&first_line(&tool.now.description), room);
+        facts.push(("Description", description));
+        page.fields(&facts);
     }
-
-    /// Adds what the user said of the server `name` before, and what changed since. `same_are`
-    /// starts the sentence about what is the same when nothing did.
-    fn standing(&mut self, name: &str, standing: &Standing, same_are: &str) {
-        match standing {
-            Standing::New => self.paragraph(&format!(
-                "{name} is an MCP server that you have not approved yet."
-            )),
-            Standing::Approved { day, changes } if changes.is_empty() => self.paragraph(&format!(
-                "You approved the MCP server {name} on {day}. {same_are} the same."
-            )),
-            Standing::Approved { day, changes } => {
-                self.paragraph(&format!(
-                    "The MCP server {name} has changed since you approved it on {day}."
-                ));
-                self.list(changes);
-            }
-        }
-    }
-
-    /// Adds `words`, wrapped, with an empty line after them.
-    fn paragraph(&mut self, words: &str) {
-        let wrapped = wrap(&safe(words), self.width);
-        self.lines
-            .extend(wrapped.iter().map(|line| line.trim_end().to_owned()));
-        self.end_group();
-    }
-
-    /// Adds a line of a server's text to the right of `mark`. Each row that it wraps to has the mark
-    /// too, so that no part of it can pass for a line with another mark or for Halter's own words.
-    fn beside(&mut self, mark: &str, line: &str) {
-        let mark = if mark.is_empty() {
-            "  ".to_owned()
-        } else {
-            format!("  {mark} ")
-        };
-        let room = self.width.saturating_sub(mark.len()).max(1);
-        for row in wrap(&safe(line), room) {
-            self.lines
-                .push(format!("{mark}{row}").trim_end().to_owned());
-        }
-    }
-
-    /// Adds the first of `entries`, each on a line of its own, with an empty line after them.
-    fn list(&mut self, entries: &[String]) {
-        let room = self.width.saturating_sub(2).max(1);
-        for entry in entries.iter().take(MOST_LISTED) {
-            let wrapped = wrap(&safe(entry), room);
-            let marks = std::iter::once("- ").chain(std::iter::repeat("  "));
-            let marked = marks
-                .zip(&wrapped)
-                .map(|(mark, line)| format!("{mark}{line}"));
-            self.lines.extend(marked);
-        }
-        if entries.len() > MOST_LISTED {
-            let more = entries.len() - MOST_LISTED;
-            self.lines.push(format!("  and {more} more"));
-        }
-        self.end_group();
-    }
-
-    /// Adds each label with its value beside it, and an empty line after them.
-    fn fields(&mut self, fields: &[(&'static str, String)]) {
-        let room = self.width.saturating_sub(LABEL).max(1);
-        for (label, value) in fields {
-            let wrapped = wrap(&safe(value), room);
-            let labels = std::iter::once(*label).chain(std::iter::repeat(""));
-            let labelled = labels
-                .zip(&wrapped)
-                .map(|(label, line)| format!("{label:<LABEL$}{line}").trim_end().to_owned());
-            self.lines.extend(labelled);
-        }
-        self.end_group();
-    }
-
-    /// Adds the tools as a table, or one under the other where a table has no room for their
-    /// descriptions, and an empty line after them.
-    fn tools(&mut self, tools: &[ToolRow]) {
-        let names = tools.iter().map(|tool| display_width(&tool.name));
-        let name = names.max().unwrap_or(0).max("Tool".len());
-        let start = |tool: &str, word: &str, tokens: &str, claim: &str| {
-            let after = " ".repeat(name - display_width(tool));
-            format!("{tool}{after}{GAP}{word:<4}{GAP}{tokens:>6}{GAP}{claim:<11}{GAP}")
-        };
-        let heading = start("Tool", "Word", "Tokens", "Server says");
-        let room = self.width.saturating_sub(display_width(&heading));
-        if room < LEAST_DESCRIPTION {
-            return self.tools_in_turn(tools);
-        }
-        self.lines.push(format!("{heading}Description"));
-        for tool in tools {
-            let start = start(
-                &tool.name,
-                word(tool.word),
-                &tokens(tool.bytes),
-                tool.claim(),
-            );
-            let row = start + &cut(&first_line(&tool.now.description), room);
-            self.lines.push(row.trim_end().to_owned());
-        }
-        self.end_group();
-    }
-
-    /// Adds the tools one under the other, for a narrow terminal.
-    fn tools_in_turn(&mut self, tools: &[ToolRow]) {
-        let room = self.width.saturating_sub(LABEL).max(1);
-        for tool in tools {
-            self.lines.extend(wrap(&safe(&tool.name), self.width));
-            let mut facts = vec![
-                ("Word", word(tool.word).to_owned()),
-                ("Tokens", tokens(tool.bytes)),
-            ];
-            if tool.claims_read_only {
-                facts.push(("Server says", tool.claim().to_owned()));
-            }
-            let description = cut(&first_line(&tool.now.description), room);
-            facts.push(("Description", description));
-            self.fields(&facts);
-        }
-    }
-
-    fn end_group(&mut self) {
-        self.lines.push(String::new());
-    }
-
-    fn text(self) -> String {
-        self.lines.join("\n") + "\n"
-    }
-}
-
-/// The foot of a page: each key on a row with what it does, and the start of the line that takes
-/// the answer.
-pub(crate) fn keys(keys: &[(&str, &str)], width: usize) -> String {
-    let mut foot = Lines::new(width);
-    for (key, does) in keys {
-        let wrapped = wrap(does, width.saturating_sub(key.len() + GAP.len()).max(1));
-        let starts = std::iter::once(*key).chain(std::iter::repeat(" "));
-        let rows = starts.zip(&wrapped);
-        foot.lines
-            .extend(rows.map(|(start, line)| format!("{start}{GAP}{line}")));
-    }
-    foot.end_group();
-    foot.text() + "Your answer: "
-}
-
-/// `words`, wrapped, with an empty line after them.
-pub(crate) fn paragraph(words: &str, width: usize) -> String {
-    let mut lines = Lines::new(width);
-    lines.paragraph(words);
-    lines.text()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page_lines::MOST_LISTED;
     use serde_json::json;
 
     fn files_page(standing: Standing) -> FilesPage {
@@ -648,10 +460,12 @@ mod tests {
                 "/usr/local/bin/github-mcp-server".to_owned(),
                 "a b".to_owned(),
             ],
-            places: vec!["/usr/local/bin/github-mcp-server".to_owned()],
+            files: InstallFacts {
+                places: vec!["/usr/local/bin/github-mcp-server".to_owned()],
+                files: 1,
+                bytes: 18_440_000,
+            },
             libraries: Vec::new(),
-            files: 1,
-            bytes: 18_440_000,
             sha256: Some("9c41e07a".repeat(8)),
             hosts: vec!["api.github.com".to_owned(), "github.com".to_owned()],
             credentials: Vec::new(),
@@ -768,7 +582,11 @@ mod tests {
     #[test]
     fn a_large_install_is_counted_and_macos_checking_certificates_is_said() {
         let page = FilesPage {
-            files: 3_204,
+            files: InstallFacts {
+                files: 3_204,
+                bytes: 18_440_000,
+                ..InstallFacts::default()
+            },
             libraries: vec![
                 ("/opt/homebrew".to_owned(), 41),
                 ("/usr/local".to_owned(), 1),
@@ -791,14 +609,6 @@ mod tests {
         }
         assert!(!text.contains("SHA-256"), "{text}");
         assert!(!files_page(Standing::New).text(100).contains("macOS"));
-    }
-
-    #[test]
-    fn two_empty_rows_stand_between_one_server_and_the_next() {
-        let server = |name: &str| (name.to_owned(), vec![("State", "off".to_owned())]);
-        let page = servers_text("The servers", &[server("one"), server("two")], 80);
-        let expected = "The servers\n\none\n\nState         off\n\n\ntwo\n\nState         off\n";
-        assert_eq!(page.trim_end(), expected.trim_end());
     }
 
     #[test]
@@ -976,30 +786,5 @@ Its text takes 4,097 bytes and a tool may take 4,096, so it is not shown.
         assert!(table.contains("Server says   Description\n"), "{table}");
         let in_turn = page.text(before_description + LEAST_DESCRIPTION - 1);
         assert!(in_turn.contains("\nDescription   Create.\n"), "{in_turn}");
-    }
-
-    #[test]
-    fn keys_wrap_beside_themselves() {
-        let foot = |width| keys(&[("y", "run it")], width);
-        assert!(foot(10).starts_with("y   run it\n"));
-        assert!(foot(9).starts_with("y   run\n    it\n"));
-        assert_eq!(
-            keys(&[("y", "start it now"), ("n", "leave it")], 13),
-            "y   start it\n    now\nn   leave it\n\nYour answer: "
-        );
-    }
-
-    #[test]
-    fn sizes_are_short_and_a_word_with_a_space_is_quoted() {
-        let sizes = [999, 1_000, 999_949, 1_000_000, 2_500_000_000].map(size_words);
-        assert_eq!(
-            sizes,
-            ["999 bytes", "1.0 KB", "999.9 KB", "1.0 MB", "2.5 GB"]
-        );
-        let words = ["/opt/serve", "--port=1", "a b", "it's", ""].map(quoted);
-        assert_eq!(
-            words,
-            ["/opt/serve", "--port=1", "'a b'", r"'it'\''s'", "''"]
-        );
     }
 }

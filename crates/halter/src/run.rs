@@ -31,6 +31,7 @@ use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
+use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
@@ -84,6 +85,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
+    let hooks = hooks_for_a_session(&policy, os_sandbox.as_ref())?;
     let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
     let web =
         web_tools_for_a_new_session(&policy, os_sandbox.as_ref(), AskingAboutSearch::NotPossible)?;
@@ -126,8 +128,12 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: with_search(with_servers(extensions, servers.offered), web.service),
+        extensions: with_hooks(
+            with_search(with_servers(extensions, servers.offered), web.service),
+            &hooks,
+        ),
         added_tools: [servers.tools, web.tools].concat(),
+        hooks,
         asks_about_hosts: false,
     };
     let folder = setup.sessions_dir.clone();

@@ -80,7 +80,7 @@ pub(crate) fn write_script(path: &Path, script: &str) {
 }
 
 /// Says yes to the server as it is now, with those of its tools that are named.
-fn approve(scratch: &Scratch, tools: &[&str]) {
+pub(crate) fn approve(scratch: &Scratch, tools: &[&str]) {
     let halter_home = scratch.path().join("home/.halter");
     let policy = halter_home.join("policy.toml");
     let policy = read_policy(Some(&policy), &scratch.workspace(), None).unwrap();

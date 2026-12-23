@@ -141,6 +141,36 @@ Halter connects to that address itself and follows no redirect. No command gets 
 
 `read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. `off` keeps a tool from the model.
 
+## Hooks
+
+A hook is a script of yours that Halter runs before a call. It can refuse the call, such as a command you never want run, and it can't approve one. Set it in your policy file, for every project or in a project's table:
+
+```toml
+[[hooks]]
+when = "before_call"
+tools = ["shell"]                          # or "edit", or a server's tool such as "github__create_issue"
+command = ["~/hooks/no-publish.sh"]
+timeout_s = 10                             # what you get without this line
+
+[[project]]
+path = "~/code/shop"
+hooks = [{ when = "before_call", tools = ["edit"], command = ["~/hooks/no-secrets.sh"] }]
+```
+
+The script reads one line of JSON on its input, with `tool`, `arguments` and `workspace`:
+
+```bash
+#!/bin/bash
+read -r call
+[[ $call != *"npm publish"* ]] || { echo "Kim publishes by hand." >&2; exit 2; }
+```
+
+Exit status 0 lets the call go on to Halter's own rules. Exit status 2 refuses it, and the model reads what the script wrote to its error output. Any other end refuses the call too: a script that crashed or took too long may have been about to say no. A call you were asked about goes through its hooks again after your yes.
+
+`halter hooks` lists your hooks and shows each new or changed script before it asks for your yes. While a hook of a project lacks one, no session starts there, so a guard never goes missing unnoticed. Set `enabled = false` to work without it.
+
+A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace and changes nothing there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A script in Python needs a Python with no package installed from a project's source, as `pip install -e` does, since a command could then put code in front of your script. Halter refuses such a hook and names the file. A session with `--sandbox outside` runs no hooks and says so.
+
 ## Skills
 
 A skill is a folder with instructions for one kind of task, such as filling in a PDF form. Its `SKILL.md` starts with a name and a description, and scripts can sit beside it. The [format](https://agentskills.io/specification) is shared by many agents, so a skill written for another one works here unchanged. Halter looks in two places: `.agents/skills/` in the project, and `~/.agents/skills/` for the ones you want in every project.
@@ -229,7 +259,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. New sessions use the change, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's allowed hosts, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 
@@ -252,7 +282,7 @@ profile = "~/.halter/reviewer.toml"
 
 The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model. It judges commands only: a question about a tool of an MCP server goes to you, waits or is refused in the same way.
 
-When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`, unless `allowed_hosts` names it too. A host on a private network goes under `allowed_hosts`.
+When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it under Allowed hosts in `/settings`, which writes it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`, unless `allowed_hosts` names it too. A host on a private network goes under `allowed_hosts`.
 
 A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read. Such a call still stops once the session has read text from the web tools or a server, since that text may hold instructions that aren't yours. A command that was cut off while it held a credential may already have run, so the same command stops for a decision when the model sends it again, whatever that setting says. This is no promise that nothing runs twice: a repeat the model reworded is not recognised.
 

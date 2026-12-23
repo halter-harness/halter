@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
+use crate::mcp_servers;
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, last_error_line, output};
@@ -51,6 +52,10 @@ const TELL_KEYS_APART: &str = "\u{1b}[>1u";
 
 /// Undoes the latest request to tell keys apart.
 const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
+
+/// Ctrl+C and Ctrl+D: Halter quits only with an empty message box, where the answer to a question
+/// stands when it was typed once too often.
+const EMPTY_THE_BOX_AND_QUIT: &str = "\u{3}\u{4}";
 
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
@@ -1342,40 +1347,6 @@ fn a_session_opened_and_opened_again_with_checkpoints_switched_off_says_so() {
     );
 }
 
-#[test]
-fn a_new_session_and_an_opened_one_say_which_tables_they_do_not_use_yet() {
-    let server = ModelServer::start(vec![text("The dates are fixed.")]);
-    let scratch = Scratch::new(&server.base_url);
-    let policy = scratch.path().join("home/.halter/policy.toml");
-    let with_a_hook = "[checkpoints]\nenabled = false\n\
-                       [[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\n\
-                       command = [\"/opt/guard\"]\n";
-    std::fs::write(&policy, with_a_hook).unwrap();
-    let warning = "this version of Halter reads the policy's hooks and does not use them yet";
-
-    let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Type what you want done");
-    halter.press("fix the dates\r");
-    wait_for_the_prompts_end(&mut halter, &scratch);
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
-
-    assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert!(
-        printed_after_the_screen(&written).contains(warning),
-        "{written:?}"
-    );
-
-    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
-    halter.written.wait_for("The dates are fixed.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
-
-    assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert!(
-        printed_after_the_screen(&written).contains(warning),
-        "{written:?}"
-    );
-}
-
 /// Cuts the folder's only session off before the reply to its prompt, and returns its id.
 fn cut_off_before_the_reply(scratch: &Scratch) -> String {
     let id = scratch.session_id();
@@ -1683,7 +1654,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
         .written
         .wait_for_a_row("Your answer is saved to policy.toml");
     wait_for_the_prompts_end(&mut halter, &scratch);
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    let (ended, written) = halter.end_with(Last::Keys(EMPTY_THE_BOX_AND_QUIT));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
@@ -1831,6 +1802,48 @@ fn a_skill_whose_yes_is_gone_is_no_command_in_a_session_opened_again() {
 }
 
 #[test]
+fn a_servers_tool_marked_ask_runs_once_the_user_says_yes_and_not_after_a_no() {
+    let call = |id, about| tool_call(id, "tracker__look", &json!({ "a": about }));
+    let calls = vec![call("c1", "dates"), call("c2", "prices"), text("I looked.")];
+    let server = ModelServer::start(calls);
+    let scratch = Scratch::on_disk(&server.base_url);
+    mcp_servers::set_up(&scratch, "");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let marked = fs::read_to_string(&policy).unwrap();
+    let marked = marked.replace("look = \"read\"", "look = \"ask\"");
+    fs::write(&policy, marked).unwrap();
+    mcp_servers::approve(&scratch, &["look", "fetch", "end"]);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with_env(
+        &scratch,
+        &["--profile", profile.to_str().unwrap()],
+        &[(mcp_servers::TOKEN_NAME, mcp_servers::TOKEN)],
+    );
+    halter.written.wait_for("Type what you want done");
+    halter.press("look at both\r");
+
+    for (answers, (about, key)) in [("dates", "y"), ("prices", "n")].into_iter().enumerate() {
+        halter.written.wait_for_a_row("tracker wants to run look:");
+        // The first question can still be there when the second is waited for.
+        halter.written.wait_for_a_row(about);
+        halter.press_every(700, key, || {
+            scratch.record().matches("approval_decided").count() == answers + 1
+        });
+    }
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys(EMPTY_THE_BOX_AND_QUIT));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let result = |request: usize| {
+        let messages = requests[request].body["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(result(1).contains("the key is "), "{}", result(1));
+    assert!(result(2).contains("refused"), "{}", result(2));
+}
+
+#[test]
 fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     let server = ModelServer::start(Vec::new());
     let scratch = Scratch::with_checkpoints(&server.base_url);
@@ -1844,10 +1857,8 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     halter.written.wait_for("Type what you want done");
 
     halter.press("/settings\r");
-    halter
-        .written
-        .wait_for_row(PAGE_ROW + 1, "On, kept for 30 days");
-    halter.press("\r\r");
+    halter.written.wait_for_a_row("On, kept for 30 days");
+    halter.press("\u{1b}[B\r\r");
     halter
         .written
         .wait_for_row(PAGE_ROW - 2, "Turn checkpoints off?");
@@ -1868,6 +1879,41 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
         format!("{before}\n[checkpoints]\nenabled = false\n")
     );
     assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn a_host_added_on_the_page_is_reached_in_the_open_session_until_it_is_removed() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "").unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[]);
+    halter.written.wait_for("Type what you want done");
+
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("On, kept for");
+    halter.press("\r\r");
+    halter.written.wait_for_a_row("Type one host name");
+    halter.press("api.example\r");
+    halter.written.wait_for_a_row("Allow this host");
+    // A yes counts only once the question has been in sight for a moment.
+    let text = || fs::read_to_string(&policy).unwrap();
+    halter.press_until("y", || text().contains("api.example"));
+    halter.written.wait_for_a_row("in this session");
+    assert!(text().ends_with("\npublic_hosts = [\"api.example\"]\n"));
+    halter.press("\u{1b}[Ax");
+    halter.written.wait_for_a_row("Removed from policy.toml.");
+    assert!(text().ends_with("\npublic_hosts = []\n"));
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(
+        !written.contains("can still"),
+        "the session still reached it"
+    );
 }
 
 #[test]

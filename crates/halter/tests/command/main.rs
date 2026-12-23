@@ -11,10 +11,15 @@ mod checkpoints_off;
 mod checkpoints_on;
 #[cfg(feature = "crash-points")]
 mod crash;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod dialog;
 mod gate_verdicts;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod hooks;
 mod instructions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_at_address;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_review;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_servers;

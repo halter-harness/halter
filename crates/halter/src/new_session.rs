@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
-use halter_core::extensions::{OfferedServer, SearchService};
+use halter_core::extensions::{Extensions, OfferedServer, SearchService};
+use halter_core::hook::Hook;
 use halter_core::policy::Policy;
 use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
@@ -29,7 +30,8 @@ use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::run::{profile, utc_day};
-use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
+use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
+use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{
@@ -107,7 +109,7 @@ pub(crate) fn ready_to_start(
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
-    notices.extend(unapplied_settings_warnings(sandbox, &policy));
+    notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
     if let Some(sandbox) = &os_sandbox {
         notices.extend(grant_warning(sandbox.grants()));
@@ -127,7 +129,7 @@ pub(crate) fn ready_to_start(
         &session_id,
     );
     notices.extend(about_extensions);
-    notices.extend(added.notices);
+    notices.extend(added.notices.iter().cloned());
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -145,8 +147,9 @@ pub(crate) fn ready_to_start(
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: with_search(with_servers(extensions, added.servers), added.search),
+        extensions: added.listed_in(extensions),
         added_tools: added.tools,
+        hooks: added.hooks,
         asks_about_hosts: match answering {
             Answering::AtTheTerminal => true,
             Answering::Later | Answering::InAnEditor => false,
@@ -169,12 +172,22 @@ struct Added {
     search: Option<SearchService>,
     /// Every tool, for the session to call.
     tools: Vec<AddedTool>,
+    /// The user's hooks, in the order they run.
+    hooks: Vec<Hook>,
     /// What the user should know of them, a sentence or two each.
     notices: Vec<String>,
 }
 
-/// The tools of the MCP servers, of the web search and for proposing notes that the session
-/// `session_id` gets, or why it can't start.
+impl Added {
+    /// What line 0 lists, when `extensions` holds the skills and the notes.
+    fn listed_in(&self, extensions: Option<Extensions>) -> Option<Extensions> {
+        let extensions = with_servers(extensions, self.servers.clone());
+        with_hooks(with_search(extensions, self.search), &self.hooks)
+    }
+}
+
+/// The hooks and the tools of the MCP servers, of the web search and for proposing notes that the
+/// session `session_id` gets, or why it can't start.
 fn added_tools(
     policy: &Policy,
     workspace: &Path,
@@ -183,6 +196,7 @@ fn added_tools(
     asking: AskingAboutSearch,
     answering: Answering,
 ) -> Result<Added, Outcome> {
+    let hooks = hooks_for_a_session(policy, sandbox)?;
     let servers = servers_for_a_new_session(policy, sandbox)?;
     let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, answering);
@@ -191,6 +205,7 @@ fn added_tools(
         servers: servers.offered,
         search: web.service,
         tools: tools.collect(),
+        hooks,
         notices: [servers.notices, web.notices].concat(),
     })
 }

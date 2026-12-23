@@ -138,6 +138,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
         skills: None,
         decision: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     };
     let rewound = wait_here(rewind_session(stopped, setup, to));
     remove_session_temp(sessions_dir, id);
