@@ -138,6 +138,16 @@ impl Project {
         runtime.block_on(tidy(&paths, keep_days, &clock))
     }
 
+    /// A git that fails when its arguments start with `step`.
+    fn git_failing_at(&self, step: &str) -> PathBuf {
+        let git = self.root.join(format!("git-{step}"));
+        let real = self.git.display();
+        let script =
+            format!("#!/bin/sh\ncase \"$*\" in '{step}'*) exit 1;; esac\nexec '{real}' \"$@\"\n");
+        write_program(&git, &script);
+        git
+    }
+
     /// How many sessions a tidying drops.
     fn dropped(&self, keep_days: u32, now: Timestamp) -> usize {
         let tidied = self.tidy(keep_days, now);
@@ -461,17 +471,13 @@ fn a_packing_that_was_killed_is_done_again_and_its_half_written_files_go() {
     let dropped = project.snapshot("old", day(0));
     project.write("a", "kept");
     let kept = project.snapshot("new", day(40));
-    let fails_at = |step: &str| {
-        let git = project.root.join(format!("git-{step}"));
-        let real = project.git.display();
-        let script =
-            format!("#!/bin/sh\ncase \"$*\" in '{step}'*) exit 1;; esac\nexec '{real}' \"$@\"\n");
-        write_program(&git, &script);
-        git
-    };
     let packs = project.store().join("objects/pack");
-    for step in ["pack-objects", "prune-packed", "repack", "prune "] {
-        assert!(project.tidy_with(fails_at(step), 30, day(40)).is_err());
+    for step in ["pack-objects", "show-index", "repack", "prune "] {
+        assert!(
+            project
+                .tidy_with(project.git_failing_at(step), 30, day(40))
+                .is_err()
+        );
         project.check(&kept);
     }
     for left in ["tmp_pack_AbCdEf", ".tmp-7-pack-1.idx", "pack-1.pack"] {
@@ -495,6 +501,52 @@ fn write_program(at: &Path, script: &str) {
     writes.args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh"]);
     let written = writes.arg(script).arg(at).status();
     assert!(written.expect("the shell starts").success());
+}
+
+/// Git moves the files of a snapshot into these folders, and loses one whose folder goes away
+/// meanwhile.
+#[test]
+fn packing_beside_snapshots_leaves_the_folders_of_the_files_it_removes() {
+    let project = Project::new();
+    project.write("a", "1");
+    let snapshot = project.snapshot("live", day(0));
+    let folder = loose(&project, &snapshot).parent().unwrap().to_owned();
+    assert!(folder.is_dir());
+
+    // This stops it before the part that no snapshot runs beside.
+    let stops = project.git_failing_at("repack");
+    assert!(project.tidy_with(stops, 30, day(0)).is_err());
+
+    assert!(
+        project
+            .objects()
+            .iter()
+            .all(|file| file.parent().unwrap().ends_with("pack"))
+    );
+    assert!(folder.is_dir());
+    project.check(&snapshot);
+}
+
+#[test]
+fn a_loose_file_that_cannot_be_removed_does_not_stop_the_tidying() {
+    let project = Project::new();
+    project.write("a", "1");
+    let snapshot = project.snapshot("live", day(0));
+    assert!(project.packs_now());
+    // Nobody can remove a folder as a file, not even root.
+    let stays = loose(&project, &snapshot);
+    fs::create_dir_all(&stays).unwrap();
+    project.write("a", "2");
+    let dropped = project.snapshot("old", day(0));
+    project.write("a", "3");
+    let kept = project.snapshot("live", day(40));
+
+    assert_eq!(project.dropped(30, day(40)), 1);
+
+    assert!(!project.has(&dropped));
+    fs::remove_dir(stays).unwrap();
+    project.check(&snapshot);
+    project.check(&kept);
 }
 
 #[test]
