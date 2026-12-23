@@ -46,7 +46,8 @@ pub enum PolicyChange {
         /// files to read.
         place: ServerPlace,
     },
-    /// The tools of a server for which the file names none yet, each of them off.
+    /// All the tools of a server that are off. Those that the file doesn't name yet are added, and
+    /// the tools with another word keep it.
     ToolsOff {
         /// The server's name.
         server: String,

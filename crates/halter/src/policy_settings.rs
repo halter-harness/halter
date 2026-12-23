@@ -26,7 +26,7 @@ pub(crate) struct PolicySettings {
     pub(crate) workspace: PathBuf,
     home: Option<PathBuf>,
     /// What holds the commands of the open session, and so of the ones after it.
-    sandbox: SandboxSetting,
+    pub(crate) sandbox: SandboxSetting,
 }
 
 impl PolicySettings {

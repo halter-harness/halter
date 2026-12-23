@@ -3,7 +3,7 @@
 use std::fs;
 
 use crate::mcp_review::{SERVE, START, pins};
-use crate::mcp_servers::write_script;
+use crate::mcp_servers::{TOKEN, TOKEN_NAME, write_script};
 use crate::model_server::ModelServer;
 use crate::scratch::Scratch;
 use crate::screen::OnTerminal;
@@ -11,7 +11,14 @@ use crate::server_review_here::{FIRST_STEP, SECOND_STEP, leave, say_yes, say_yes
 
 /// Opens a session in which no server is set up and goes to the page that adds one.
 fn on_the_page_that_adds_one(scratch: &Scratch) -> OnTerminal {
-    let mut halter = OnTerminal::start(scratch);
+    on_the_page_with(scratch, &[])
+}
+
+/// Does the same in a Halter that is started with these environment variables.
+fn on_the_page_with(scratch: &Scratch, env: &[(&str, &str)]) -> OnTerminal {
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(scratch, &flags, env);
     halter.written.wait_for("Type what you want done");
     halter.press("/settings\r");
     halter.written.wait_for_a_row("open the MCP servers");
@@ -77,13 +84,45 @@ fn a_command_is_added_with_every_tool_off_until_the_user_allows_one() {
     assert_eq!(pins(&scratch), "");
 }
 
+#[test]
+fn a_tool_that_a_new_server_has_only_with_its_key_is_listed_off_too() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
+    let program = scratch.path().join("home/tools/tracker");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    let start = SERVE.find(",\n    {\\\"name\\\":\\\"erase").unwrap();
+    let end = start + SERVE[start..].find("]}\"").unwrap();
+    let serve = format!("{}$erase{}", &SERVE[..start], &SERVE[end..]);
+    let erase = r#"[[ $has ]] && erase=',{"name":"erase","inputSchema":{"type":"object"}}'"#;
+    write_script(&program, &format!("{START}{erase}{serve}"));
+    let mut halter = on_the_page_with(&scratch, &[(TOKEN_NAME, TOKEN)]);
+
+    paste(&mut halter, &format!("{TOKEN_NAME}= ~/tools/tracker"));
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("Enter the hosts that tracker needs");
+    halter.press_until_a_row("\r", FIRST_STEP);
+    say_yes(&mut halter, SECOND_STEP);
+    let named = "[mcp.tracker.tools]\nfetch = \"off\"\nlook = \"off\"\n";
+    assert!(policy(&scratch).ends_with(named), "{}", policy(&scratch));
+
+    halter.press_slowly_until_a_row("c", "erase ");
+    halter.written.wait_for_a_row(SECOND_STEP);
+    let named = format!("{named}erase = \"off\"\n");
+    assert!(policy(&scratch).ends_with(&named), "{}", policy(&scratch));
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Not reviewed yet");
+    leave(halter, &scratch);
+    assert_eq!(pins(&scratch), "");
+}
+
 // On a Mac the key would go into the Keychain of whoever runs the tests.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_package_is_added_from_its_config_and_gets_its_key_from_the_key_file() {
     use serde_json::json;
 
-    use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, results};
+    use crate::mcp_servers::{offered, results};
     use crate::model_server::{text, tool_call};
     use crate::server_review_here::{go_back, looks_around};
 

@@ -3225,6 +3225,12 @@ mod tests {
             &drawn(&mut state, 100, 30, "00:50.000"),
         );
         press(&mut state, &[ENTER]);
+        // Where rows are few, the reason stays in sight with the row that is typed.
+        state.take_paste("{\"a\": {},\n\"b\": {},\n\"c\": {},\n\"d\": {},\n\"e\": {}\n}");
+        press(&mut state, &[ENTER]);
+        let screen = drawn(&mut state, 40, 12, "00:50.000");
+        assert_fixture("settings-add-server-refused-40", &screen);
+        press(&mut state, &[KeyCode::Backspace; 60]);
         state.take_paste(CONFIG);
         let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
         for (size, columns, rows) in sizes {

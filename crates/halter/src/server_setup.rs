@@ -1,19 +1,23 @@
 //! Finds the program that a new MCP server's config names, and stores the keys that it gets.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use halter_core::clock::Clock;
+use halter_core::grant::SHORTEST_MASKED;
 use halter_core::install_files::program_in;
 use halter_core::key_store::{KeyOwner, KeyStore, KeyStoreError};
 use halter_core::policy::{
     ChangeOutcome, LocalServer, PolicyChange, ServerPlace, ServerWorkspace, check_user_text,
-    server_table,
+    ends_like_a_credential, server_table,
 };
+use halter_core::sandbox_setting::SandboxSetting;
 use serde_json::Value;
 
 use crate::credentials::Credentials;
+use crate::halter_home::home_folder;
 use crate::mcp_servers::usable_credential;
 use crate::page_lines::{listed, safe};
 use crate::policy_settings::PolicySettings;
@@ -65,12 +69,46 @@ pub(crate) enum Added {
     OtherKeyStored(String),
 }
 
-/// Finds what runs the server of `config`, for the project in `workspace` and the user whose home
-/// folder is `home`, and starts nothing. Fails with a sentence on why the server can't be set up.
+/// The folders of a user's own programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProgramFolders {
+    home: Option<PathBuf>,
+    /// Where `uv tool install` puts the programs of a package.
+    of_uv: Option<PathBuf>,
+}
+
+impl ProgramFolders {
+    /// The ones of this user.
+    pub(crate) fn of_this_user() -> ProgramFolders {
+        ProgramFolders::with(home_folder(), |name| std::env::var_os(name))
+    }
+
+    /// The ones of the user whose home folder is `home` and whose variables `value` looks up.
+    fn with(home: Option<PathBuf>, value: impl Fn(&str) -> Option<OsString>) -> ProgramFolders {
+        let folder = |name: &str| value(name).map(PathBuf::from).filter(|it| it.is_absolute());
+        // The order is uv's own.
+        let of_uv = folder("UV_TOOL_BIN_DIR")
+            .or_else(|| folder("XDG_BIN_HOME"))
+            .or_else(|| folder("XDG_DATA_HOME").map(|data| data.join("../bin")))
+            .or_else(|| home.as_ref().map(|home| home.join(".local/bin")));
+        ProgramFolders { home, of_uv }
+    }
+
+    /// The full path of a `word` that starts with `~/`, or none for any other.
+    fn below_home(&self, word: &str) -> Option<PathBuf> {
+        let below = word.strip_prefix("~/")?.trim_start_matches('/');
+        Some(self.home.as_ref()?.join(below))
+    }
+}
+
+/// Finds what runs the server of `config`, for a session in `workspace` whose commands `sandbox`
+/// holds and the user whose programs are in `folders`, and starts nothing. Fails with a sentence on
+/// why the server can't be set up.
 pub(crate) fn find(
     config: &ServerConfig,
     workspace: &Path,
-    home: Option<&Path>,
+    sandbox: SandboxSetting,
+    folders: &ProgramFolders,
     credentials: &Credentials,
 ) -> Result<Found, String> {
     let ServerConfig {
@@ -87,53 +125,45 @@ pub(crate) fn find(
             listed(&names)
         ));
     }
-    let mut wanted: Vec<WantedKey> = Vec::new();
-    let mut given = BTreeMap::new();
-    for (variable, value) in &keys {
-        match value {
-            Some(Hidden(value)) if value.contains(['\n', '\r']) => {
-                return Err(format!(
-                    "The value of {} holds a line break, which no key of a server may have.",
-                    safe(variable)
-                ));
-            }
-            Some(value) => {
-                if usable_credential(variable, &Credentials::default())
-                    .is_ok_and(|set| set != *value.0)
-                {
-                    notes.push(format!(
-                        "{variable} is also set where Halter runs, and that value comes first."
-                    ));
-                }
-                given.insert(variable.clone(), value.clone());
-            }
-            None if usable_credential(variable, credentials).is_ok() => {}
-            None => wanted.push(WantedKey {
-                name: variable.clone(),
-                is_optional: false,
-            }),
-        }
+    let (given, mut wanted) = given_and_wanted(&keys, credentials)?;
+    let to_store = given.keys().next();
+    if let (SandboxSetting::Outside, Some(key)) =
+        (sandbox, to_store.or(wanted.first().map(|key| &key.name)))
+    {
+        return Err(format!(
+            "Halter can't store {} from here. This session runs without a sandbox, so its commands \
+             could read every stored key. Add {name} in a session with the sandbox, or set the \
+             variable where Halter runs and take its value out of the config.",
+            safe(key)
+        ));
     }
+    notes.extend(about_keys(&given));
     let place = match runs {
         Runs::Program(mut command) => {
-            let program = found_program(&command[0], home)?;
+            let program = found_program(&command[0], folders)?;
             command[0] = text_of(&program)?;
-            local(command, &keys)
+            local(command, &keys, folders)?
         }
-        Runs::Package(package) => match installed(&package, &name, home)? {
+        Runs::Package(package) => match installed(&package, &name, folders)? {
             Ok(program) => {
                 let command = [text_of(&program)?].into_iter().chain(package.arguments);
-                local(command.collect(), &keys)
+                local(command.collect(), &keys, folders)?
             }
             Err(command) => return Ok(Found::NotInstalled(command)),
         },
         Runs::Hosted(url) => {
             // A key goes only to an address where nobody on the way can read it.
-            if keys.is_empty() && url.to_ascii_lowercase().starts_with("https:") {
-                wanted.push(WantedKey {
+            let may_need_a_key = keys.is_empty() && url.to_ascii_lowercase().starts_with("https:");
+            match sandbox {
+                SandboxSetting::Os if may_need_a_key => wanted.push(WantedKey {
                     name: key_name(&name),
                     is_optional: true,
-                });
+                }),
+                SandboxSetting::Outside if may_need_a_key => notes.push(format!(
+                    "If {name} needs a key, add it in a session with the sandbox. This one has \
+                     none, so its commands could read every stored key."
+                )),
+                SandboxSetting::Os | SandboxSetting::Outside => {}
             }
             ServerPlace::Hosted {
                 url: url.parse().map_err(|_| "That is not an address.")?,
@@ -152,14 +182,82 @@ pub(crate) fn find(
     Ok(Found::Server(server))
 }
 
-fn local(command: Vec<String>, keys: &BTreeMap<String, Option<Hidden>>) -> ServerPlace {
-    ServerPlace::Local(LocalServer {
-        command,
+/// Those of `keys` that have a value in the config, and those that have none anywhere.
+fn given_and_wanted(
+    keys: &BTreeMap<String, Option<Hidden>>,
+    credentials: &Credentials,
+) -> Result<(BTreeMap<String, Hidden>, Vec<WantedKey>), String> {
+    let mut given = BTreeMap::new();
+    let mut wanted = Vec::new();
+    for (variable, value) in keys {
+        match value {
+            Some(Hidden(value)) if value.contains(['\n', '\r']) => {
+                return Err(format!(
+                    "The value of {} holds a line break, which no key of a server may have.",
+                    safe(variable)
+                ));
+            }
+            Some(value) => {
+                given.insert(variable.clone(), value.clone());
+            }
+            None if usable_credential(variable, credentials).is_ok() => {}
+            None => wanted.push(WantedKey {
+                name: variable.clone(),
+                is_optional: false,
+            }),
+        }
+    }
+    Ok((given, wanted))
+}
+
+/// What there is to know of the values that a config gives for `keys`, in sentences.
+fn about_keys(keys: &BTreeMap<String, Hidden>) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (name, key) in keys {
+        let set = usable_credential(name, &Credentials::default());
+        if set.is_ok_and(|set| set != *key.0) {
+            notes.push(format!(
+                "{name} is also set where Halter runs, and that value comes first."
+            ));
+        }
+    }
+    let is_no_key = |(name, key): &(&String, &Hidden)| {
+        key.0.len() >= SHORTEST_MASKED && !ends_like_a_credential(name)
+    };
+    let others: Vec<String> = keys
+        .iter()
+        .filter(is_no_key)
+        .map(|(name, _)| safe(name))
+        .collect();
+    if !others.is_empty() {
+        notes.push(format!(
+            "Halter can't tell a plain option from a key, so it treats {} as a credential too. In \
+             every project, it then hides that value from the model, also in files. Take it out of \
+             the config if the server works without it.",
+            listed(&others)
+        ));
+    }
+    notes
+}
+
+/// The program and arguments of `command`, as the policy file takes them for a server that gets
+/// `keys`. Fails with a sentence when a path in it is no text.
+fn local(
+    command: Vec<String>,
+    keys: &BTreeMap<String, Option<Hidden>>,
+    folders: &ProgramFolders,
+) -> Result<ServerPlace, String> {
+    let in_full = |word: String| match folders.below_home(&word) {
+        Some(path) => text_of(&path),
+        None => Ok(word),
+    };
+    Ok(ServerPlace::Local(LocalServer {
+        command: command.into_iter().map(in_full).collect::<Result<_, _>>()?,
         credentials: keys.keys().cloned().collect(),
         hosts: Vec::new(),
         workspace: ServerWorkspace::None,
         read: Vec::new(),
-    })
+    }))
 }
 
 fn text_of(program: &Path) -> Result<String, String> {
@@ -168,9 +266,9 @@ fn text_of(program: &Path) -> Result<String, String> {
 }
 
 /// The file of a program that the user names as they would in a shell.
-fn found_program(program: &str, home: Option<&Path>) -> Result<PathBuf, String> {
-    if let (Some(below), Some(home)) = (program.strip_prefix("~/"), home) {
-        return Ok(home.join(below));
+fn found_program(program: &str, folders: &ProgramFolders) -> Result<PathBuf, String> {
+    if let Some(program) = folders.below_home(program) {
+        return Ok(program);
     }
     if program.contains('/') {
         // The policy file takes a full path only, and says so.
@@ -190,9 +288,11 @@ fn found_program(program: &str, home: Option<&Path>) -> Result<PathBuf, String> 
 fn installed(
     package: &PackageProgram,
     name: &str,
-    home: Option<&Path>,
+    folders: &ProgramFolders,
 ) -> Result<Result<PathBuf, String>, String> {
-    let home = home.ok_or("HOME is not set, so Halter can't tell where the server would be.")?;
+    let (Some(home), Some(of_uv)) = (&folders.home, &folders.of_uv) else {
+        return Err("HOME is not set, so Halter can't tell where the server would be.".to_owned());
+    };
     let PackageProgram {
         package: called,
         version,
@@ -217,7 +317,7 @@ fn installed(
         }
         PackageSource::Python => {
             let command = format!("uv tool install {}", with_version("=="));
-            Ok(python_program(package, home).ok_or(command))
+            Ok(python_program(package, of_uv).ok_or(command))
         }
     }
 }
@@ -231,7 +331,8 @@ fn npm_program(package: &PackageProgram, folder: &Path) -> Result<Option<PathBuf
     let Some(about) = text.and_then(|text| serde_json::from_slice::<Value>(&text).ok()) else {
         return Ok(None);
     };
-    let is_wanted = |version: &String| about["version"].as_str() == Some(version);
+    let version = about["version"].as_str().unwrap_or_default();
+    let is_wanted = |wanted: &String| npm_version_is(version, wanted);
     if !package.version.iter().all(is_wanted) {
         return Ok(None);
     }
@@ -270,26 +371,58 @@ fn npm_program(package: &PackageProgram, folder: &Path) -> Result<Option<PathBuf
     Ok((is_inside && program.is_file()).then_some(program))
 }
 
-/// The program that `uv tool install` puts in its place for the package, or none when it is not
-/// there in the wanted version.
-fn python_program(package: &PackageProgram, home: &Path) -> Option<PathBuf> {
+/// Whether the installed `version` is what npm installs for `wanted`: that version, one of those
+/// that a part of it such as `2` stands for, or any where it is a tag such as `next`.
+fn npm_version_is(version: &str, wanted: &str) -> bool {
+    let wanted = wanted.strip_prefix('v').unwrap_or(wanted);
+    if !wanted.starts_with(|c: char| c.is_ascii_digit()) {
+        return true;
+    }
+    let parts = wanted
+        .split('.')
+        .take_while(|part| !matches!(*part, "x" | "X"));
+    let wanted = parts.collect::<Vec<_>>().join(".");
+    let after = version.strip_prefix(&wanted);
+    let is_whole = wanted.split('.').count() >= 3;
+    after.is_some_and(|after| after.is_empty() || (!is_whole && after.starts_with('.')))
+}
+
+/// The program that `uv tool install` puts in the folder `of_uv` for the package, or none when it
+/// is not there in the wanted version, or belongs to another package.
+fn python_program(package: &PackageProgram, of_uv: &Path) -> Option<PathBuf> {
     let name = package.program.as_ref().unwrap_or(&package.package);
-    let link = home.join(".local/bin").join(name);
-    let program = fs::canonicalize(link).ok()?;
-    let Some(version) = &package.version else {
-        return Some(program);
-    };
+    let program = fs::canonicalize(of_uv.join(name)).ok()?;
     // As in `tools/NAME/bin/PROGRAM`, beside `tools/NAME/lib/python3.13/site-packages`.
     let libraries = fs::read_dir(program.parent()?.parent()?.join("lib")).ok()?;
-    let normal = package
-        .package
-        .to_ascii_lowercase()
-        .replace(['-', '.'], "_");
-    let about = format!("site-packages/{normal}-{version}.dist-info");
-    let mut libraries = libraries.filter_map(Result::ok);
-    libraries
-        .any(|library| library.path().join(&about).is_dir())
-        .then_some(program)
+    let mut installed = libraries
+        .filter_map(Result::ok)
+        .filter_map(|library| fs::read_dir(library.path().join("site-packages")).ok())
+        .flat_map(|packages| packages.filter_map(Result::ok));
+    let is_it = |folder: fs::DirEntry| {
+        let folder = folder.file_name();
+        let about = folder.to_str().and_then(|it| it.strip_suffix(".dist-info"));
+        let about = about.and_then(|about| about.rsplit_once('-'));
+        about.is_some_and(|(name, version)| {
+            let wanted = package.version.as_deref();
+            plain_name(name) == plain_name(&package.package)
+                && wanted.is_none_or(|wanted| without_zeros(version) == without_zeros(wanted))
+        })
+    };
+    installed.any(is_it).then_some(program)
+}
+
+/// A Python package's name in the one form that all its spellings share.
+fn plain_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace(['-', '.'], "_")
+}
+
+/// A Python version without the zeros at its end, which change nothing: `1.2` is `1.2.0`.
+fn without_zeros(version: &str) -> &str {
+    let mut version = version;
+    while let Some(shorter) = version.strip_suffix(".0") {
+        version = shorter;
+    }
+    version
 }
 
 impl NewServer {
@@ -417,12 +550,17 @@ pub(crate) mod tests {
 
         fn find(&self, config: &str) -> Result<Found, String> {
             let config = read_config(config).unwrap();
-            find(
-                &config,
-                Path::new(PROJECT),
-                Some(&self.0),
-                &Credentials::default(),
-            )
+            self.find_with(&config, SandboxSetting::Os, &Credentials::default())
+        }
+
+        fn find_with(
+            &self,
+            config: &ServerConfig,
+            sandbox: SandboxSetting,
+            credentials: &Credentials,
+        ) -> Result<Found, String> {
+            let folders = ProgramFolders::with(Some(self.0.clone()), |_| None);
+            find(config, Path::new(PROJECT), sandbox, &folders, credentials)
         }
 
         /// The command of the server that `config` leads to.
@@ -484,6 +622,11 @@ pub(crate) mod tests {
         let below = home.0.join("bin/serve").to_str().unwrap().to_owned();
         assert_eq!(home.command("~/bin/serve"), [below]);
         assert_eq!(home.command("/opt/serve a"), ["/opt/serve", "a"]);
+        let notes = home.0.join("notes").to_str().unwrap().to_owned();
+        assert_eq!(
+            home.command("/opt/serve ~//notes ~x"),
+            ["/opt/serve", &notes, "~x"]
+        );
         let missing = home.find("halter-no-such-program").unwrap_err();
         assert!(missing.contains("no program halter-no-such-program on your PATH"));
         for (refused, part) in [
@@ -531,8 +674,17 @@ pub(crate) mod tests {
             about(bin, "1.2.0");
             assert_eq!(home.command(config), [program, "--all"], "{bin}");
         }
-        about(r#""dist/serve.js""#, "1.1.0");
+        about(r#""dist/serve.js""#, "1.12.0");
         assert_eq!(home.find(wanted), install(command));
+        for version in ["1", "v1", "1.12", "1.x", "1.12.0", "next"] {
+            let config = format!("npx @acme/tracker@{version}");
+            assert_eq!(home.command(&config), [program], "{version}");
+        }
+        for version in ["2", "1.1", "1.2.x", "1.12.01", "1.12.0-rc.1"] {
+            let config = format!("npx @acme/tracker@{version}");
+            let found = home.find(&config);
+            assert!(matches!(found, Ok(Found::NotInstalled(_))), "{version}");
+        }
         for (bin, part) in [
             (r#"{"a": "x", "b": "y"}"#, "the programs a, b"),
             ("null", "no program to start"),
@@ -565,13 +717,92 @@ pub(crate) mod tests {
         let program = home.file(&format!("{tool}/bin/serve"), "");
         fs::create_dir_all(home.0.join(".local/bin")).unwrap();
         symlink(&program, home.0.join(".local/bin/serve")).unwrap();
-        let about = format!("{tool}/lib/python3.13/site-packages/mcp_server_git-1.1.dist-info");
-        fs::create_dir_all(home.0.join(&about)).unwrap();
+        let packages = home.0.join(format!("{tool}/lib/python3.13/site-packages"));
+        let any = "uvx --from mcp-server.git serve";
+        let without_version = install("uv tool install mcp-server.git");
+        assert_eq!(home.find(any), without_version);
+        // A program of the same name that belongs to another package.
+        fs::create_dir_all(packages.join("other-1.2.dist-info")).unwrap();
+        assert_eq!(home.find(any), without_version);
+        fs::create_dir_all(packages.join("mcp_server_git-1.1.dist-info")).unwrap();
         assert_eq!(home.find(wanted), install(command));
-        fs::create_dir_all(home.0.join(about.replace("1.1", "1.2"))).unwrap();
+        fs::rename(
+            packages.join("mcp_server_git-1.1.dist-info"),
+            packages.join("MCP_server.git-1.2.0.dist-info"),
+        )
+        .unwrap();
         let program = program.to_str().unwrap();
         assert_eq!(home.command(wanted), [program, "a"]);
-        assert_eq!(home.command("uvx --from mcp-server.git serve"), [program]);
+        assert_eq!(home.command(any), [program]);
+    }
+
+    #[test]
+    fn the_folder_of_uv_is_looked_up_as_uv_does() {
+        let order = [
+            ("UV_TOOL_BIN_DIR", "/a", "/a"),
+            ("XDG_BIN_HOME", "/b", "/b"),
+            ("XDG_DATA_HOME", "/c/share", "/c/share/../bin"),
+        ];
+        let home = Some(PathBuf::from("/home/dev"));
+        for first in 0..=order.len() {
+            let value = |name: &str| {
+                let mut set = order[first..].iter();
+                let it = set.find(|(variable, ..)| *variable == name);
+                it.map(|(_, value, _)| (*value).into())
+            };
+            let folders = ProgramFolders::with(home.clone(), value);
+            let expected = order.get(first).map_or("/home/dev/.local/bin", |it| it.2);
+            assert_eq!(folders.of_uv, Some(expected.into()));
+        }
+        let relative = ProgramFolders::with(home, |_| Some("bin".into()));
+        assert_eq!(relative.of_uv, Some("/home/dev/.local/bin".into()));
+        assert_eq!(ProgramFolders::with(None, |_| None).of_uv, None);
+    }
+
+    #[test]
+    fn a_session_without_a_sandbox_stores_no_key() {
+        let home = Home::new("outside");
+        let find = |config: &str, credentials: &Credentials| {
+            let config = read_config(config).unwrap();
+            home.find_with(&config, SandboxSetting::Outside, credentials)
+        };
+        let none = Credentials::default();
+        let given = r#"{"command": "/opt/serve", "env": {"A_KEY": "made-up"}}"#;
+        let lacks = format!(r#"{{"command": "/opt/serve", "env": {{"{NEVER_SET}": ""}}}}"#);
+        for (config, key) in [(given, "A_KEY"), (lacks.as_str(), NEVER_SET)] {
+            let why = find(config, &none).unwrap_err();
+            assert!(
+                why.contains(&format!("can't store {key} from here")),
+                "{why}"
+            );
+            assert!(!why.contains("made-up"));
+        }
+        let set = r#"{"command": "/opt/serve", "env": {"PATH": ""}}"#;
+        assert!(find(set, &none).is_ok());
+        let Ok(Found::Server(hosted)) = find("https://mcp.tracker.example/mcp", &none) else {
+            panic!("a server at an address is never looked for");
+        };
+        assert_eq!(hosted.wanted, []);
+        assert!(hosted.notes[0].contains("could read every stored key"));
+        let on_this_machine = find("http://127.0.0.1:80/mcp", &none);
+        assert!(matches!(on_this_machine, Ok(Found::Server(server)) if server.notes.is_empty()));
+    }
+
+    #[test]
+    fn a_plain_option_is_said_to_count_as_a_credential() {
+        let home = Home::new("options");
+        let config = r#"{"command": "/opt/serve", "env":
+            {"NODE_ENV": "production", "PORT": "80", "A_KEY": "made-up-key"}}"#;
+        let Ok(Found::Server(server)) = home.find(config) else {
+            panic!("a full path is never looked for");
+        };
+        let [note] = server.notes.as_slice() else {
+            panic!("{:?}", server.notes);
+        };
+        assert!(
+            note.contains("so it treats NODE_ENV as a credential too"),
+            "{note}"
+        );
     }
 
     #[test]
@@ -582,10 +813,9 @@ pub(crate) mod tests {
                 "env": {{"{NEVER_SET}": "", "PATH": "made-up", "HOME": "$HOME"}}}}"#
         );
         let config = read_config(&config).unwrap();
-        let project = Path::new(PROJECT);
-        let Found::Server(server) =
-            find(&config, project, Some(&home.0), &Credentials::default()).unwrap()
-        else {
+        let find =
+            |credentials: &Credentials| home.find_with(&config, SandboxSetting::Os, credentials);
+        let Found::Server(server) = find(&Credentials::default()).unwrap() else {
             panic!("a full path is never looked for");
         };
         assert_eq!(server.wanted, [wanted(NEVER_SET, false)]);
@@ -599,7 +829,7 @@ pub(crate) mod tests {
         assert!(set_here.starts_with("PATH is also set"), "{set_here}");
 
         with_stored("server-setup", "made-up", |credentials, _| {
-            let found = find(&config, project, Some(&home.0), credentials);
+            let found = find(credentials);
             let Ok(Found::Server(server)) = found else {
                 panic!("{found:?}");
             };

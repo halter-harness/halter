@@ -673,9 +673,12 @@ impl SettingsPage {
         let servers = &self.file.servers;
         let is_gone = |open: &OpenSheet| match &open.sheet {
             Sheet::Server(name) => servers.iter().all(|server| server.name != *name),
-            // It was added.
+            // It was added. The list can also have a server that only the open session has.
             Sheet::AddServer(step) => {
-                step.is_in(|name| servers.iter().any(|server| server.name == name))
+                let policy = self.file.policy.as_ref();
+                step.is_in(|name| {
+                    policy.is_ok_and(|policy| policy.extensions.servers.contains_key(name))
+                })
             }
             Sheet::ReadServer(read) => servers.iter().all(|server| server.name != read.name),
             // It is over once the page takes in the file again.

@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use halter_core::policy::{ends_like_a_credential, server_name_for};
+use halter_core::policy::server_name_for;
 use serde_json::{Map, Value};
 
+use crate::key_in_word::before_a_key;
 use crate::page_lines::{listed, safe};
 
 /// The keys that hold the servers in the configs of other programs.
@@ -88,7 +89,10 @@ fn because<T>(why: impl AsRef<str>) -> Result<T, NoConfig> {
 pub(crate) fn read_config(text: &str) -> Result<ServerConfig, NoConfig> {
     let text = text.trim();
     if text.starts_with('{') {
-        return from_json(text);
+        return from_json(object(text)?);
+    }
+    if is_an_entry(text) {
+        return from_json(object_around(text)?);
     }
     if text.contains("://") && !text.contains(char::is_whitespace) {
         return Ok(ServerConfig {
@@ -121,18 +125,37 @@ pub(crate) fn assignment(word: &str) -> Option<(&str, &str)> {
     (!name.is_empty() && name.chars().all(is_name)).then_some((name, value))
 }
 
-fn from_json(text: &str) -> Result<ServerConfig, NoConfig> {
-    let config: Map<String, Value> = match serde_json::from_str(text) {
-        Ok(config) => config,
-        Err(error) if error.is_eof() => return Err(NoConfig::Unfinished),
-        Err(error) => {
-            return because(format!(
-                "That is not valid JSON: something is wrong at line {}, column {}.",
-                error.line(),
-                error.column()
-            ));
-        }
-    };
+/// Whether `text` is an entry of a JSON object without the braces around it, as many a README shows
+/// a server: a name in quotes and a colon.
+pub(crate) fn is_an_entry(text: &str) -> bool {
+    let name = text.trim_start().strip_prefix('"');
+    let after = name.and_then(|name| name.split_once('"'));
+    after.is_some_and(|(_, after)| after.trim_start().starts_with(':'))
+}
+
+fn object(text: &str) -> Result<Map<String, Value>, NoConfig> {
+    match serde_json::from_str(text) {
+        Ok(object) => Ok(object),
+        Err(error) if error.is_eof() => Err(NoConfig::Unfinished),
+        Err(error) => because(format!(
+            "That is not valid JSON: something is wrong at line {}, column {}.",
+            error.line(),
+            error.column()
+        )),
+    }
+}
+
+/// The object that `entry` belongs to.
+fn object_around(entry: &str) -> Result<Map<String, Value>, NoConfig> {
+    let open = format!("{{{}", entry.trim_end_matches(','));
+    match object(&open) {
+        // Only the last brace may be missing.
+        Err(NoConfig::Unfinished) => object(&(open + "}")).map_err(|_| NoConfig::Unfinished),
+        read => read,
+    }
+}
+
+fn from_json(config: Map<String, Value>) -> Result<ServerConfig, NoConfig> {
     let (name, mut server) = only_server(config)?;
     let url = text_of(&mut server, "url")?;
     let command = text_of(&mut server, "command")?;
@@ -327,28 +350,14 @@ fn given(value: &str) -> Option<Hidden> {
     (!stands_in).then(|| Hidden(value.to_owned()))
 }
 
-/// The first of `arguments` that is a flag with the name of a key and has a value, such as
-/// `--api-key=…`.
-fn flag_with_a_key(arguments: &[String]) -> Option<&str> {
-    let mut words = arguments.iter().peekable();
-    while let Some(word) = words.next() {
-        let (flag, value) = word
-            .split_once('=')
-            .map_or((word.as_str(), None), |(flag, value)| (flag, Some(value)));
-        let is_flag = flag.starts_with('-');
-        let has_value = value.is_some() || words.peek().is_some_and(|next| !next.starts_with('-'));
-        if is_flag && has_value && ends_like_a_credential(&flag.to_ascii_uppercase()) {
-            return Some(flag);
-        }
-    }
-    None
-}
-
 /// What the command `words` runs. `npx` and `uvx` are read for the package they would download.
 fn runs(words: Vec<String>) -> Result<Runs, NoConfig> {
-    if let Some(flag) = flag_with_a_key(&words) {
+    // A whole command can stand where only its program belongs.
+    let program = words.first().map(|program| program.split_whitespace());
+    let arguments = words.iter().skip(1).map(String::as_str);
+    if let Some(before) = before_a_key(program.into_iter().flatten().chain(arguments)) {
         return because(format!(
-            "That command has a key in it, after {flag}. policy.toml would hold it, and every \
+            "That command has a key in it, after {before}. policy.toml would hold it, and every \
              program on this machine could read it while the server runs. Most servers take the \
              key as a variable too: give it under env in a JSON config."
         ));
@@ -487,7 +496,26 @@ fn words(text: &str) -> Result<Vec<String>, NoConfig> {
                 quote = Some(letter);
                 word.get_or_insert_default();
             }
-            (Some('"') | None, '\\') => match letters.next() {
+            (Some('"'), '\\') => match letters.next() {
+                Some('\n') => {}
+                Some(next) => {
+                    let word = word.get_or_insert_default();
+                    // It stays before a letter that means nothing else there.
+                    if !matches!(next, '"' | '\\' | '$' | '`') {
+                        word.push('\\');
+                    }
+                    word.push(next);
+                }
+                None => return because("A quote in that command is never closed."),
+            },
+            (Some('"'), '$' | '`') => {
+                return because(format!(
+                    "Halter starts a server without a shell, so its command can't hold {letter} in \
+                     double quotes. Put the value itself there, or use single quotes if the \
+                     server is to get {letter}."
+                ));
+            }
+            (None, '\\') => match letters.next() {
                 // A long command goes on in the next line after a `\`.
                 Some('\n') => {}
                 Some(next) => word.get_or_insert_default().push(next),
@@ -497,7 +525,7 @@ fn words(text: &str) -> Result<Vec<String>, NoConfig> {
             (None, '|' | '&' | ';' | '<' | '>' | '`' | '$' | '(' | ')') => {
                 return because(format!(
                     "Halter starts a server without a shell, so its command can't hold {letter}. \
-                     Put it in quotes if it is part of a word."
+                     Put it in single quotes if it is part of a word."
                 ));
             }
             (_, letter) => word.get_or_insert_default().push(letter),
@@ -567,6 +595,9 @@ pub(crate) mod tests {
             format!(r#"{{"mcpServers": {named}}}"#),
             format!(r#"  {{"servers": {named}, "inputs": []}}"#),
             format!(r#"{{"mcp": {{"servers": {named}}}}}"#),
+            format!(r#""Linear App": {server}"#),
+            format!(r#""Linear App" : {server},"#),
+            format!(r#""mcpServers": {named}}}"#).replacen('"', r#"{""#, 1),
         ] {
             assert_eq!(read_config(&config), Ok(expected.clone()), "{config}");
         }
@@ -648,11 +679,19 @@ pub(crate) mod tests {
                 left_out: Vec::new(),
             })
         );
+        let quoted = read_config(r#"serve "\d+\$\`\"\\" '$A\d'"#).unwrap();
+        let expected = owned(&["serve", r#"\d+$`"\"#, r"$A\d"]);
+        assert_eq!(quoted.runs, Runs::Program(expected));
+        let in_two_lines = read_config("serve \"a\\\nb\"").unwrap();
+        assert_eq!(in_two_lines.runs, Runs::Program(owned(&["serve", "ab"])));
         for (command, part) in [
             ("serve 'a", "never closed"),
             ("serve \\", "in the middle"),
             ("serve | tee log", "can't hold |"),
             ("serve $HOME", "can't hold $"),
+            ("serve \"$HOME/notes\"", "can't hold $ in double quotes"),
+            ("serve \"`id`\"", "can't hold ` in double quotes"),
+            ("serve \"a\\", "never closed"),
             ("A=b", "no program"),
             ("''", "no program"),
         ] {
@@ -786,6 +825,20 @@ pub(crate) mod tests {
             ),
             ("serve --token=secret", "--token"),
             ("serve -v --token secret", "--token"),
+            (
+                r#"{"command": "npx", "args": ["a", "--header", "Authorization: Bearer secret"]}"#,
+                "after Authorization.",
+            ),
+            ("npx a -e A_TOKEN=secret", "after A_TOKEN."),
+            (
+                "serve postgresql://dev:secret@a.example",
+                "postgresql://dev.",
+            ),
+            (
+                r#"{"command": "/opt/serve --token secret"}"#,
+                "after --token.",
+            ),
+            (r#""a": {"command": "b",}"#, "not valid JSON"),
         ] {
             let why = why_not(config);
             assert!(why.contains(part), "{config}: {why}");
@@ -808,6 +861,11 @@ pub(crate) mod tests {
         for (end, _) in config.char_indices().skip(1) {
             let cut = read_config(&config[..end]);
             assert_eq!(cut, Err(NoConfig::Unfinished), "{}", &config[..end]);
+        }
+        let entry = r#""a": { "command": "serve" }"#;
+        for (end, _) in entry.char_indices().skip(4) {
+            let cut = read_config(&entry[..end]);
+            assert_eq!(cut, Err(NoConfig::Unfinished), "{}", &entry[..end]);
         }
     }
 

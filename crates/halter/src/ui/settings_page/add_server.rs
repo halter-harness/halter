@@ -250,8 +250,8 @@ impl AddServer {
     }
 
     /// The step's lines, with what there is `said` about the last key, and the first that
-    /// has to stay in sight in a small window: the text field or the command to run. The keys of a
-    /// server go to the place `keys_go_to`.
+    /// has to stay in sight in a small window: the row that is being typed or the command to run.
+    /// The keys of a server go to the place `keys_go_to`.
     pub(super) fn lines(
         &self,
         in_force: &InForce,
@@ -277,7 +277,7 @@ impl AddServer {
         };
         lines.extend(paragraph(&above, room, theme.quiet));
         lines.push(Line::default());
-        let mut acted_on = lines.len();
+        let mut acted_on = 0;
         let has_cursor = !matches!(self, AddServer::Install { .. });
         let shown = self.shown();
         let columns = room.saturating_sub(1).max(1);
@@ -288,6 +288,8 @@ impl AddServer {
         let rows = &rows[rows.len().saturating_sub(MOST_ROWS)..];
         for (index, row) in rows.iter().enumerate() {
             let is_last = index + 1 == rows.len();
+            // Where one types comes first, and the rows above it as far as there is room.
+            acted_on = lines.len();
             lines.push(writing_row(row, is_last && has_cursor, width, theme));
         }
         if let AddServer::Install {
@@ -339,7 +341,7 @@ impl AddServer {
                         .map(|wanted| wanted.name.as_str())
                         .into_iter()
                         .collect(),
-                    &[],
+                    &server.notes,
                 )
             }
             AddServer::Hosts { server, .. } => (
@@ -401,7 +403,7 @@ fn what_to_install(config: &ServerConfig) -> String {
 mod tests {
     use super::super::servers::tests::{here, server, with};
     use super::super::tests::{LOOK, at, file, press, press_all, text};
-    use super::super::{Asked, SettingsPage};
+    use super::super::{Asked, PolicyFile, SettingsPage};
     use super::*;
     use crate::server_config::tests::hidden;
     use crate::server_setup::tests::new_server;
@@ -564,6 +566,7 @@ mod tests {
         let asks = "tracker gets B_KEY, and its config has no value for it. Paste the value here.";
         assert!(flat(&page).contains(asks));
         assert!(flat(&page).contains("B_KEY goes into the key store."));
+        assert!(flat(&page).contains("Halter has no use for it."));
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
         assert!(flat(&page).contains("tracker gets B_KEY, so enter its value first."));
         page.take_paste(" made-up\n");
@@ -652,10 +655,14 @@ mod tests {
 
     #[test]
     fn the_steps_are_over_once_the_server_is_in_the_file() {
-        let tracker = || with(vec![server("tracker", false)]);
+        let tracker = || PolicyFile {
+            servers: vec![server("tracker", false)],
+            ..file("[mcp.tracker]\nurl = \"https://tracker.example\"\n")
+        };
         let mut page = adding("");
         page.file_is(tracker(), here(), None, LOOK);
         assert!(text(&page).contains("Paste the JSON config"));
+        page.file_is(file(""), here(), None, LOOK);
         typed(&mut page, "npx tracker");
         let config = config_of(&press(&mut page, RETURN)).clone();
         let mut installing = page.clone();
@@ -667,6 +674,16 @@ mod tests {
             page.file_is(tracker(), here(), None, LOOK);
             assert!(text(&page).contains("Tool definitions"), "back on the list");
         }
+    }
+
+    #[test]
+    fn a_server_that_only_the_open_session_has_can_be_added_again() {
+        let mut page = adding("");
+        typed(&mut page, "npx tracker");
+        let config = config_of(&press(&mut page, RETURN)).clone();
+        page.show_found(config, Found::NotInstalled("npm install".to_owned()));
+        page.file_is(with(vec![server("tracker", false)]), here(), None, LOOK);
+        assert!(text(&page).contains("npm install"), "{}", text(&page));
     }
 
     #[test]

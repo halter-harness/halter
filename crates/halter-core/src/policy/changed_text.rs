@@ -183,10 +183,21 @@ pub fn server_table(name: &str, place: &ServerPlace) -> String {
     lines.join("\n") + "\n"
 }
 
-/// `text` with a server's tools set, each off and on a line of its own.
+/// `text` with those of a server's `tools` added that it doesn't name yet, each off and on a line of
+/// its own.
 fn with_tools_off(text: &str, server: &str, tools: &BTreeSet<String>) -> Option<String> {
     let mut document = document(text)?;
     let server = document.get_mut("mcp")?.get_mut(server)?;
+    if server.get("tools").is_some()
+        && let Some(named) = server.get_mut("tools")
+    {
+        for tool in tools {
+            if named.as_table_like()?.get(tool).is_none() {
+                set(named, tool, written(ToolWord::Off))?;
+            }
+        }
+        return Some(document.to_string());
+    }
     let words = tools.iter().map(|tool| (tool, written(ToolWord::Off)));
     if let Some(table) = server.as_table_mut() {
         table.insert("tools", Item::Table(words.collect()));

@@ -49,10 +49,11 @@ use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
 use crate::server_config::ServerConfig;
 use crate::server_review::{ReadServer, Started};
-use crate::server_setup::{Added, Found, NewServer, find};
+use crate::server_setup::{Added, Found, NewServer, ProgramFolders, find};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
+use crate::stored_keys::stored_keys;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -616,9 +617,15 @@ fn step_of_a_review(
             }
         }
         SettingsAsk::FindServer(config) => {
-            let home = home_folder();
             let credentials = handover.credentials.borrow().clone();
-            match find(&config, &facts.workspace, home.as_deref(), &credentials) {
+            let found = find(
+                &config,
+                &facts.workspace,
+                settings.sandbox,
+                &ProgramFolders::of_this_user(),
+                &credentials,
+            );
+            match found {
                 Ok(Found::Server(server)) if !server.lacks_something() => added(
                     server,
                     &BTreeSet::new(),
@@ -651,8 +658,9 @@ fn added(
     clock: &impl Clock,
     width: usize,
 ) -> Result<Step, String> {
-    let before = handover.credentials.borrow().clone();
-    let added = server.add(settings, before.store(), replace, clock);
+    // A session whose commands could read the store has none.
+    let store = stored_keys(settings.sandbox);
+    let added = server.add(settings, store.as_ref(), replace, clock);
     if !server.keys.is_empty() {
         // The page reads the store again, which holds the server's keys now.
         handover.credentials.replace(Credentials::of_this_user());
@@ -671,47 +679,56 @@ fn added(
                 &handover.credentials.borrow(),
                 width,
             )
-            .map(Step::First)
+            .map(|mut read| {
+                read.notes.splice(..0, server.notes.iter().cloned());
+                Step::First(read)
+            })
             .map_err(|why| format!("{name} is in policy.toml now. {why}"))
         }
     }
 }
 
-/// What came of starting a server, once the policy file has its tools, each of them off, where it
-/// named none. Fails with a sentence when they can't be written there.
+/// What came of starting a server, once the policy file has its tools, each new one off, where it
+/// named none but those that Halter wrote there in this review. Fails with a sentence when they
+/// can't be written there.
 fn with_its_tools(
     started: Started,
     state: &mut State,
     settings: &PolicySettings,
     clock: &impl Clock,
 ) -> Result<Started, String> {
-    let Started::Offers(server) = &started else {
+    let Started::Offers(mut server) = started else {
         return Ok(started);
     };
-    if !server.names_none || server.named.is_empty() {
-        return Ok(started);
+    if !server.names_no_other || server.named == server.read.listed {
+        return Ok(Started::Offers(server));
     }
-    let name = &server.read.name;
+    let name = server.read.name.clone();
     let not_listed =
         |why: String| format!("Halter can't list the tools of {name} in policy.toml: {why}.");
-    let change = PolicyChange::ToolsOff {
-        server: name.clone(),
-        tools: server.named.clone(),
-    };
+    let changed = || format!("policy.toml was changed while {name} started. Review {name} again.");
     let shown = settings
         .read()
         .map_err(|error| not_listed(error.to_string()))?;
+    let words = shown.extensions.servers.get(&name).map(|it| &it.tools);
+    let words = words
+        .filter(|words| words.keys().eq(&server.read.listed))
+        .ok_or_else(changed)?;
+    let is_off = |tool: &&String| words.get(*tool).is_none_or(|word| *word == ToolWord::Off);
+    let change = PolicyChange::ToolsOff {
+        server: name.clone(),
+        tools: server.named.iter().filter(is_off).cloned().collect(),
+    };
     match settings
         .change(&shown, &change, clock)
         .map_err(not_listed)?
     {
         ChangeOutcome::Written(_) => {
             state.settings_changed = true;
-            Ok(started)
+            server.read.listed.clone_from(&server.named);
+            Ok(Started::Offers(server))
         }
-        ChangeOutcome::NotWritten(_) => Err(format!(
-            "policy.toml was changed while {name} started. Review {name} again."
-        )),
+        ChangeOutcome::NotWritten(_) => Err(changed()),
     }
 }
 
@@ -1423,6 +1440,7 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
 
+    use halter_core::clock::SystemClock;
     use halter_core::extensions::{HookTime, SetHook};
     use halter_core::pins::Pin;
     use halter_core::policy::HookSettings;
@@ -1461,6 +1479,59 @@ mod tests {
     fn hook(program: &str, on: bool) -> PolicyChange {
         let hook = [("command".to_owned(), serde_json::json!([program]))].into();
         PolicyChange::Hook { hook, on }
+    }
+
+    #[test]
+    fn a_permission_that_the_user_gives_while_a_server_starts_stays() {
+        use crate::server_review::tests::{offering, tool};
+
+        let folder = std::env::temp_dir().join(format!("halter-its-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = PolicySettings::at(&folder.join("policy.toml"), &folder, &folder);
+        let server = "[mcp.tracker]\nurl = \"https://tracker.example\"\n";
+        let mut first = offering(vec![tool("look", 10, "Looks."), tool("send", 10, "Sends.")]);
+        first.names_no_other = true;
+        let mut again = first.clone();
+        again.read.listed = ["look".to_owned()].into();
+        for (before, started, after) in [
+            (
+                "",
+                &first,
+                Some("\n[mcp.tracker.tools]\nlook = \"off\"\nsend = \"off\"\n"),
+            ),
+            ("tools = { look = \"read\" }\n", &first, None),
+            (
+                "tools = { look = \"read\" }\n",
+                &again,
+                Some("tools = { look = \"read\", send = \"off\" }\n"),
+            ),
+            ("", &again, None),
+            ("tools = { send = \"off\" }\n", &again, None),
+        ] {
+            let text = format!("{server}{before}");
+            std::fs::write(&settings.file, &text).unwrap();
+            let mut state = State::new();
+            let started = Started::Offers(Box::new(started.clone()));
+            let listed = with_its_tools(started, &mut state, &settings, &SystemClock);
+            let written = std::fs::read_to_string(&settings.file).unwrap();
+            assert_eq!(
+                state.settings_changed,
+                after.is_some(),
+                "{before}{listed:?}"
+            );
+            match (listed, after) {
+                (Ok(Started::Offers(listed)), Some(after)) => {
+                    assert_eq!(written, format!("{server}{after}"));
+                    assert_eq!(listed.read.listed, listed.named);
+                }
+                (Err(why), None) => {
+                    assert_eq!(written, text);
+                    assert!(why.contains("Review tracker again"), "{why}");
+                }
+                (listed, _) => panic!("{before} leads to {listed:?}"),
+            }
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

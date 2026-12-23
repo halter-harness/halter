@@ -572,6 +572,17 @@ async fn the_tools_of_a_server_that_has_none_are_written_each_off() {
     )
     .await;
 
+    // Those that are named keep their word and their place.
+    let named = "\n[mcp.docs.tools]\nlook = \"off\" # mine\nread = \"ask\"\n";
+    assert_change(
+        &format!("{docs}{named}{rest}"),
+        change.clone(),
+        &format!("{docs}{named}erase = \"off\"\n{rest}"),
+    )
+    .await;
+    let as_names = "[mcp.docs]\nurl = \"https://docs.example\"\ntools = [\"read\"]\n";
+    assert_left_alone(&Scratch::with(as_names), &change).await;
+
     // The user gave one of them a word meanwhile.
     let scratch = Scratch::with(&before);
     let shown = scratch.read();
