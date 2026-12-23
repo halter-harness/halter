@@ -378,4 +378,47 @@ mod tests {
             "{why}"
         );
     }
+    /// What a session says of its skills when Halter adds no sandbox.
+    fn without_a_sandbox(found: FoundSkills, pins: Result<Pins, String>) -> Vec<String> {
+        let skills = FoundAndApproved { found, pins };
+        let (offered, notices) = skills_setup(&skills, None, Path::new("/no-such-place"), "s1");
+        assert_eq!(offered, []);
+        notices
+    }
+
+    #[test]
+    fn a_session_without_a_sandbox_says_so_only_when_that_costs_a_skill() {
+        let scratch = Scratch::new("no-sandbox");
+        scratch.skill("project", "pdf", "Fills in forms.");
+        let approved = yes_to_all(&scratch.found());
+
+        assert_eq!(
+            without_a_sandbox(scratch.found(), Ok(approved)),
+            ["Your skills are off, because Halter adds no sandbox here."]
+        );
+        let none = without_a_sandbox(scratch.found(), Ok(Pins::default()));
+        assert_eq!(none, Vec::<String>::new());
+    }
+
+    #[test]
+    fn approvals_that_can_not_be_read_are_told_only_when_there_are_skills() {
+        let scratch = Scratch::new("unreadable");
+        let problem = || Err("cannot read pins.json".to_owned());
+        let none = without_a_sandbox(scratch.found(), problem());
+        assert_eq!(none, Vec::<String>::new());
+
+        scratch.skill("project", "pdf", "Fills in forms.");
+        assert_eq!(
+            without_a_sandbox(scratch.found(), problem()),
+            ["Halter leaves out every skill: cannot read pins.json."]
+        );
+    }
+
+    #[test]
+    fn five_names_are_all_said_and_a_sixth_is_counted() {
+        let names: Vec<String> = ('a'..='f').map(String::from).collect();
+        assert_eq!(names_in_words(&names[..1]), "a");
+        assert_eq!(names_in_words(&names[..5]), "a, b, c, d and e");
+        assert_eq!(names_in_words(&names), "a, b, c, d, e and 1 more");
+    }
 }
