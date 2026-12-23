@@ -106,7 +106,7 @@ Before line 0 of the record is written, Halter checks the sandbox by running com
 
 When a container or a virtual machine already holds Halter, pass `--sandbox outside`, or set `sandbox = "outside"` in your policy file. Halter then adds no sandbox, no proxy and no clean environment, and says which of your policy's settings it leaves unapplied. Your `refuse` and `ask` rules still apply, since the gate reads every command in both settings. A rule matches only words Halter can read before the command runs: in the `outside` setting a command whose words are built at run time stops for a decision, and with `--when-asked refuse` or `allow` it runs. Nothing outside keeps a command from editing your policy file either. A stock Docker container blocks what bubblewrap needs, so inside one this is the setting to use. The Harbor adapter uses it, since each benchmark task runs in its own container.
 
-Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. In the `os` setting commands can't see that folder, so the agent can't loosen its own rules:
+Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. In the `os` setting commands can't see that folder, so the agent can't loosen its own rules. The file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it. An example:
 
 ```toml
 when_asked = "ask"                    # who answers a command the gate stops: ask, wait, refuse or review
@@ -124,7 +124,7 @@ hidden = ["~/notes"]                  # more paths commands can't read
 path = "~/code/shop"                  # these lines apply only to this workspace
 writable = ["~/.cache/shop"]
 allowed_hosts = ["staging.shop.example"]
-public_hosts = ["api.shop.example"]     # the same, and never a private address
+public_hosts = ["api.shop.example"]   # more hosts, reached only at public addresses
 loopback = "open"                     # let commands reach the machine's own ports (closed by default)
 
 [rules]
@@ -156,7 +156,7 @@ profile = "~/.halter/reviewer.toml"
 
 The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model.
 
-When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`. Put it in `allowed_hosts` when it is on a private network.
+When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`, unless `allowed_hosts` names it too. A host on a private network goes under `allowed_hosts`.
 
 A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read. A command that was cut off while it held a credential may already have run, so the same command stops for a decision when the model sends it again, whatever that setting says. This is no promise that nothing runs twice: a repeat the model reworded is not recognised.
 

@@ -142,7 +142,7 @@ fn a_policy_file_that_leads_into_the_workspace_stops_the_session() {
     assert_ne!(run.status.code(), Some(0));
     let error = last_error_line(&run);
     assert!(
-        error.contains("could change the policy of the next session"),
+        error.contains("which a command could change for the next session"),
         "{error}"
     );
 }

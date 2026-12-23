@@ -342,9 +342,9 @@ fn a_projects_public_hosts_are_reachable_there_and_hold_no_private_address() {
     assert_eq!(sibling.reachable_hosts(), ["pypi.org"]);
 
     for (host, wanted) in [
-        ("10.0.0.7", "goes under allowed_hosts"),
-        ("127.0.0.1:8080", "goes under allowed_hosts"),
-        ("[::1]", "goes under allowed_hosts"),
+        ("10.0.0.7", "not a public address"),
+        ("127.0.0.1:8080", "not a public address"),
+        ("[::1]", "not a public address"),
         ("https://pypi.org", "not a host name"),
     ] {
         scratch.write_user(&format!(
@@ -599,8 +599,15 @@ fn a_reviewer_profile_a_command_could_write_is_refused() {
         scratch.home().join("dangling-file.toml"),
     )
     .unwrap();
+    // A command could make this one lead somewhere else.
+    std::os::unix::fs::symlink(
+        scratch.home().join("elsewhere"),
+        scratch.workspace().join("to-elsewhere"),
+    )
+    .unwrap();
     let project = "[[project]]\npath = \"~/code/shop\"\nwritable = [\"~/data/shop\"]\n";
     for profile in [
+        "~/shop-link/to-elsewhere/reviewer.toml",
         "~/code/shop/reviewer.toml",
         "~/code/shop/.halter/reviewer.toml",
         "~/data/shop/reviewer.toml",

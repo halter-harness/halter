@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use crate::grant_use::GrantUse;
 use crate::host_rule::{check_host, is_public_host};
 use crate::profile::{is_variable_name, toml_problem, type_problem};
+use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::sandbox::stand_in::is_left_stand_in;
 use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
@@ -74,8 +75,8 @@ pub struct Policy {
     /// The hosts commands may reach, as written: the file's own and those of each project table
     /// that applies.
     pub allowed_hosts: Vec<String>,
-    /// More hosts commands may reach, as written in the project tables that apply. Unlike an
-    /// allowed host, a name here never leads to this machine or a private network.
+    /// More hosts commands may reach, as written in the project tables that apply. A name
+    /// here never leads to this machine or a private network, unless an allowed host names it too.
     pub public_hosts: Vec<String>,
     /// The environment variables passed to every command beyond Halter's own list.
     pub pass: Vec<String>,
@@ -649,7 +650,7 @@ fn checkpoint_settings(
 }
 
 /// Whether `profile` lies outside the workspace and each of `writable`, once links are followed
-/// as far as each path exists. A profile path with `..` in it, or one that passes through a link
+/// as far as each path exists, and no link on the way to it lies in one. A profile path with `..` in it, or one that passes through a link
 /// that leads nowhere, is never taken, since where it ends cannot be known.
 fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBuf]) -> bool {
     if profile
@@ -658,13 +659,19 @@ fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBu
     {
         return false;
     }
-    let Some(profile) = resolved(profile) else {
+    // A folder whose place can't be known could be any folder.
+    let Some(folders) = writable
+        .iter()
+        .map(|folder| resolved(folder))
+        .collect::<Option<Vec<_>>>()
+    else {
         return false;
     };
-    !profile.starts_with(workspace)
-        && writable
-            .iter()
-            .all(|folder| resolved(folder).is_some_and(|folder| !profile.starts_with(folder)))
+    let is_written = |place: &Path| {
+        place.starts_with(workspace) || folders.iter().any(|folder| place.starts_with(folder))
+    };
+    resolved(profile).is_some_and(|place| !is_written(&place))
+        && follow_unchangeable(profile, is_written).is_ok()
 }
 
 /// `path` with the links of its longest part that exists followed, and the rest as written, so a
@@ -801,8 +808,7 @@ fn check_public_hosts(hosts: &[String]) -> Result<(), BadValue> {
     match hosts.iter().position(|host| !is_public_host(host)) {
         Some(index) => Err((
             format!("public_hosts[{index}]"),
-            "it is an address of this machine or a private network; one that commands may reach \
-             goes under allowed_hosts"
+            "it is not a public address, and this list takes only names and public addresses"
                 .to_owned(),
         )),
         None => Ok(()),
