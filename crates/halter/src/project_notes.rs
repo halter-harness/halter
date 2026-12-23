@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use halter_core::added_tool::CallEnding;
 use halter_core::grant::GrantedValues;
 use halter_core::notes::{
-    NewNote, Note, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Sending, Writer,
+    NewNote, Note, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Proposal, Sending, Writer,
 };
 use jiff::Timestamp;
 
@@ -12,6 +13,7 @@ use crate::halter_home::halter_home;
 use crate::os_sandbox::project_name;
 
 /// The notes of the project in one workspace.
+#[derive(Debug)]
 pub(crate) struct ProjectNotes {
     file: NotesFile,
     workspace: PathBuf,
@@ -84,6 +86,45 @@ impl ProjectNotes {
             .map_err(|error| undone(NOT_KEPT, &error))
     }
 
+    /// Writes `proposal`, a note that the model of `session` proposes at `now`. It waits for the
+    /// user's yes. One that was not written comes back as why, in a sentence for the model.
+    pub(crate) fn propose(
+        &self,
+        proposal: Proposal,
+        session: &str,
+        now: Timestamp,
+    ) -> Result<(), CallEnding> {
+        let not_sent = |why: String| CallEnding::NotSent { why };
+        let Proposal { text, about } = proposal;
+        self.refuse_a_credential(&text, NOT_PROPOSED)
+            .map_err(not_sent)?;
+        let failed = |error: &NotesError| not_sent(format!("{NOT_PROPOSED}: {error}."));
+        let notes = self.read().map_err(|error| failed(&error))?;
+        let mut others = notes.waiting.iter().chain(&notes.kept);
+        if others.any(|note| note.text == text) {
+            return Err(not_sent(format!("{NOT_PROPOSED}: it is there already.")));
+        }
+        let note = NewNote {
+            text,
+            writer: Writer::Model {
+                session: session.to_owned(),
+            },
+            about,
+        };
+        if let Some(path) = note.gone(&self.workspace) {
+            return Err(not_sent(format!(
+                "{NOT_PROPOSED}: nothing is at {path} in the workspace."
+            )));
+        }
+        match self.file.write(note, now) {
+            Ok(_) => Ok(()),
+            Err(error @ NotesError::MayBeWritten { .. }) => Err(CallEnding::NoAnswer {
+                why: undone(NOT_PROPOSED, &error),
+            }),
+            Err(error) => Err(failed(&error)),
+        }
+    }
+
     /// Writes what the user said about `note` at `now`. A note that holds a granted credential
     /// can't be kept, since a later session may not know to leave it out. An answer that was not
     /// written comes back as a sentence on why.
@@ -131,6 +172,7 @@ impl ProjectNotes {
     }
 }
 
+const NOT_PROPOSED: &str = "The note was not proposed";
 const NOT_KEPT: &str = "The note was not kept";
 const NOT_CHANGED: &str = "The note was not changed";
 
@@ -252,6 +294,63 @@ mod tests {
             undone(NOT_KEPT, &answered),
             "The note was not kept: note 3 is no longer there to keep."
         );
+    }
+
+    fn proposal(text: &str, about: &[&str]) -> Proposal {
+        let about = about.iter().map(|path| WorkspacePath::new(*path).unwrap());
+        Proposal {
+            text: NoteText::new(text).unwrap(),
+            about: about.collect(),
+        }
+    }
+
+    #[test]
+    fn a_proposed_note_waits_and_names_its_session_and_what_it_is_about() {
+        let Scratch(notes, folder) = &Scratch::new("proposed");
+        std::fs::create_dir_all(folder.join("tests")).unwrap();
+
+        let text = "Tests need the database first.";
+        notes
+            .propose(proposal(text, &["tests"]), "example-session", at())
+            .unwrap();
+
+        let all = notes.read().unwrap();
+        assert_eq!(all.kept, []);
+        let [note] = all.waiting.as_slice() else {
+            panic!("{:?}", all.waiting);
+        };
+        assert_eq!(note.text.as_str(), text);
+        assert_eq!(note.about, [WorkspacePath::new("tests").unwrap()]);
+        let writer = Writer::Model {
+            session: "example-session".to_owned(),
+        };
+        assert_eq!(note.writer, writer);
+    }
+
+    #[test]
+    fn a_proposal_that_no_note_should_come_of_is_not_written_and_says_why() {
+        let scratch = Scratch::new("not-proposed");
+        scratch.proposed("Dates are in UTC.");
+        let Scratch(notes, _) = &scratch;
+        for (proposal, why) in [
+            (
+                proposal("The door opens with 4711.", &[]),
+                "The note was not proposed: it holds a credential this session was granted.",
+            ),
+            (
+                proposal("Dates are in UTC.", &[]),
+                "The note was not proposed: it is there already.",
+            ),
+            (
+                proposal("The client is generated.", &["src/client.py"]),
+                "The note was not proposed: nothing is at src/client.py in the workspace.",
+            ),
+        ] {
+            let not_written = notes.propose(proposal, "example-session", at());
+            let why = why.to_owned();
+            assert_eq!(not_written, Err(CallEnding::NotSent { why }));
+        }
+        assert_eq!(notes.list().unwrap().len(), 1);
     }
 
     #[test]

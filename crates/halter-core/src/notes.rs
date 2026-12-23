@@ -11,9 +11,11 @@ use crate::workspace_path::WorkspacePath;
 
 mod note_text;
 mod notes_file;
+pub(crate) mod proposal;
 
 pub use note_text::{BadNoteText, MAX_NOTE_CHARACTERS, NoteText};
 pub use notes_file::{NewNote, NoteAnswer, NotesError, NotesFile, Writer};
+pub use proposal::{MOST_PATHS, PROPOSE_NOTE, Proposal};
 
 /// The most notes a session is sent.
 pub const MOST_NOTES_SENT: usize = 40;
@@ -67,12 +69,24 @@ pub struct NotesToSend {
     pub past_limit: usize,
 }
 
+impl NewNote {
+    /// The first path the note is about that is not in `workspace`.
+    pub fn gone(&self, workspace: &Path) -> Option<&WorkspacePath> {
+        first_gone(&self.about, workspace)
+    }
+}
+
 impl Note {
     /// The first path the note is about that is no longer in `workspace`, which makes the note out
     /// of date.
     pub fn gone(&self, workspace: &Path) -> Option<&WorkspacePath> {
-        self.about.iter().find(|path| is_gone(workspace, path))
+        first_gone(&self.about, workspace)
     }
+}
+
+/// The first of the paths `about` that is not in `workspace`.
+fn first_gone<'a>(about: &'a [WorkspacePath], workspace: &Path) -> Option<&'a WorkspacePath> {
+    about.iter().find(|path| is_gone(workspace, path))
 }
 
 /// Whether a session is sent a kept note, and if not, why.

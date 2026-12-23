@@ -6,6 +6,8 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+#[path = "added_call/note_proposals.rs"]
+mod note_proposals;
 #[path = "added_call/tool_questions.rs"]
 mod tool_questions;
 #[path = "added_call/web_calls.rs"]
@@ -19,7 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use halter_core::added_tool::{
-    AddedTool, AnsweredFile, CallEnding, EndingTool, RunTool, RunningCall, StopCall, ToolAnswer,
+    AddedTool, AnsweredFile, CallEnding, EndingTool, OwnTool, RunTool, RunningCall, StopCall,
+    ToolAnswer,
 };
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
@@ -340,7 +343,7 @@ fn issue_tool(runner: &Arc<StandIn>) -> AddedTool {
             name: "github".to_owned(),
             tool: "get_issue".to_owned(),
         }),
-        web: None,
+        own: None,
         word: ToolWord::Read,
         writes_workspace: false,
         limit: Duration::from_secs(60),
@@ -498,7 +501,7 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
     assert_eq!(names, ["shell", "edit", ISSUE]);
     assert_eq!(manifest.extensions, Some(extensions));
     assert_eq!(model.requests()[0].tools, manifest.tools);
-    let more = "The user added more tools to this session.";
+    let more = "This session has more tools than those.";
     assert!(manifest.prompt.text.contains(more));
     assert_eq!(
         runner.calls(),

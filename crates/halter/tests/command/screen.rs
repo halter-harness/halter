@@ -18,7 +18,7 @@ use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
-use halter_core::notes::Note;
+use halter_core::notes::{Note, Writer};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::pty::{Winsize, openpty};
@@ -1688,7 +1688,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
     assert!(policy.contains("[search]\nenabled = false"), "{policy}");
-    let with_both = ["shell", "edit", "web_search", "web_fetch"];
+    let with_both = ["shell", "edit", "web_search", "web_fetch", "propose_note"];
     assert_eq!(offered(&server.requests()[0].body), with_both);
 
     let mut halter = OnTerminal::start(&scratch);
@@ -1698,7 +1698,8 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     halter.written.wait_for(PROMPT_END_MARK);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert_eq!(offered(&server.requests()[2].body), ["shell", "edit"]);
+    let without = ["shell", "edit", "propose_note"];
+    assert_eq!(offered(&server.requests()[2].body), without);
 }
 
 #[test]
@@ -1875,6 +1876,47 @@ fn a_policy_file_broken_in_the_editor_shows_its_line_until_it_is_put_right() {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_note_the_model_proposes_waits_in_notes_and_goes_to_the_next_session_once_kept() {
+    let note = "Tests need the database first, or they hang.";
+    let server = ModelServer::start(vec![
+        tool_call("c1", "propose_note", &json!({ "text": note })),
+        text("The dates are fixed."),
+        text("Hello."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "[search]\nenabled = false");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    halter
+        .written
+        .wait_for_a_row("The model proposed a note about this project.");
+    let waiting = notes_file(&scratch).read().unwrap().waiting;
+    assert_eq!(waiting.len(), 1);
+    let session = scratch.session_id();
+    assert_eq!(waiting[0].writer, Writer::Model { session });
+
+    halter.press("/notes\r");
+    halter.written.wait_for_row(PAGE_ROW + 2, note);
+    halter.press("y");
+    halter.written.wait_until("the yes", || {
+        notes_file(&scratch).read().unwrap().kept.len() == 1
+    });
+    let (ended, written) = halter.end_with(Last::Keys("q\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    // Nobody reads /notes in a run without the terminal UI, so its model proposes none.
+    let run = output(scratch.run("say hello", &["--sandbox", "os"]));
+    assert_eq!(run.status.code(), Some(0));
+    let requests = server.requests();
+    let with_the_tool = ["shell", "edit", "propose_note"];
+    assert_eq!(offered(&requests[0].body), with_the_tool);
+    assert_eq!(offered(&requests[2].body), ["shell", "edit"]);
+    let sent = user_texts(&requests[2].body);
+    assert!(sent[0].contains(note), "{sent:?}");
 }
 
 #[test]

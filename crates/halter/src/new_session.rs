@@ -3,9 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
+use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
+use halter_core::extensions::{OfferedServer, SearchService};
+use halter_core::policy::Policy;
 use halter_core::reviewer::Reviewer;
+use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionSetup;
 use uuid::Uuid;
 
@@ -19,6 +23,7 @@ use crate::gate_environment::gate_environment;
 use crate::grant_warning::grant_warning;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::{servers_for_a_new_session, with_servers};
+use crate::note_proposals::note_proposals;
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, clear_left_stand_ins, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
@@ -91,14 +96,14 @@ pub(crate) fn ready_to_start(
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
-    let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
-    let web = web_tools_for_a_new_session(
+    let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
+    let added = added_tools(
         &policy,
+        &workspace,
         os_sandbox.as_ref(),
-        AskingAboutSearch::in_a_session(
-            who_answers,
-            reviewer.as_ref().map(|reviewer| reviewer.fallback),
-        ),
+        &session_id,
+        AskingAboutSearch::in_a_session(who_answers, fallback),
+        answering,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
@@ -122,8 +127,7 @@ pub(crate) fn ready_to_start(
         &session_id,
     );
     notices.extend(about_extensions);
-    notices.extend(servers.notices);
-    notices.extend(web.notices);
+    notices.extend(added.notices);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -141,8 +145,8 @@ pub(crate) fn ready_to_start(
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: with_search(with_servers(extensions, servers.offered), web.service),
-        added_tools: [servers.tools, web.tools].concat(),
+        extensions: with_search(with_servers(extensions, added.servers), added.search),
+        added_tools: added.tools,
         asks_about_hosts: match answering {
             Answering::AtTheTerminal => true,
             Answering::Later | Answering::InAnEditor => false,
@@ -154,6 +158,40 @@ pub(crate) fn ready_to_start(
         reviewer,
         notices,
         profile_file,
+    })
+}
+
+/// What a new session has beyond the shell and the edit tool, its skills and its notes.
+struct Added {
+    /// The MCP servers, for line 0.
+    servers: Vec<OfferedServer>,
+    /// The service behind the web tools, for line 0.
+    search: Option<SearchService>,
+    /// Every tool, for the session to call.
+    tools: Vec<AddedTool>,
+    /// What the user should know of them, a sentence or two each.
+    notices: Vec<String>,
+}
+
+/// The tools of the MCP servers, of the web search and for proposing notes that the session
+/// `session_id` gets, or why it can't start.
+fn added_tools(
+    policy: &Policy,
+    workspace: &Path,
+    sandbox: Option<&SessionSandbox>,
+    session_id: &str,
+    asking: AskingAboutSearch,
+    answering: Answering,
+) -> Result<Added, Outcome> {
+    let servers = servers_for_a_new_session(policy, sandbox)?;
+    let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
+    let proposals = note_proposals(policy, workspace, sandbox, session_id, answering);
+    let tools = servers.tools.into_iter().chain(web.tools).chain(proposals);
+    Ok(Added {
+        servers: servers.offered,
+        search: web.service,
+        tools: tools.collect(),
+        notices: [servers.notices, web.notices].concat(),
     })
 }
 
