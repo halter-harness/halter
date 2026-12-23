@@ -627,6 +627,7 @@ fn resume_setup(
         os_sandbox: None,
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         skills: None,
+        person: PersonAt::Terminal,
         decision,
         added_tools: Vec::new(),
         hooks: Vec::new(),

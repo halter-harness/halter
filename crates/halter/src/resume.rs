@@ -5,6 +5,7 @@ use std::path::Path;
 use halter_core::approval::Decision;
 use halter_core::clock::SystemClock;
 use halter_core::event::Entry;
+use halter_core::extensions::OfferedSkill;
 use halter_core::manifest::Manifest;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -22,7 +23,7 @@ use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
-use crate::grant_warning::{warn_of_grants, warn_of_unhidden};
+use crate::grant_warning::{grant_warning, unhidden_warning, warn_of_grants, warn_of_unhidden};
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
 use crate::note_proposals::note_proposals;
@@ -34,10 +35,13 @@ use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::resumed_skills::skills_for_a_resume;
-use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
+use crate::reviewer_choice::{
+    fallback, hidden_keys, reviewer, reviewer_warnings, warn_about_reviewer,
+};
 use crate::run::utc_day;
-use crate::sandbox_choice::warn_of_unapplied_settings;
+use crate::sandbox_choice::{unapplied_settings_warning, warn_of_unapplied_settings};
 use crate::session_hooks::hooks_for_a_session;
+use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
@@ -108,6 +112,32 @@ pub(crate) struct ReadyToResume {
     pub(crate) no_checkpoints: Option<String>,
     /// A sentence for the user about each extension of the session that is off now.
     pub(crate) extension_notices: Vec<String>,
+}
+
+impl ReadyToResume {
+    /// What the user should know before the session carries on, a sentence or two each.
+    pub(crate) fn start_notices(&self) -> Vec<String> {
+        let manifest = self.stopped.manifest();
+        let unapplied = unapplied_settings_warning(recorded_sandbox(manifest), &self.setup.policy);
+        let mut notices = Vec::from_iter(unapplied);
+        notices.extend(reviewer_warnings(
+            self.reviewer.as_ref(),
+            &manifest.profile.model.id,
+        ));
+        if let Some(sandbox) = &self.setup.os_sandbox {
+            notices.extend(grant_warning(sandbox.grants()));
+            notices.extend(unhidden_warning(manifest, sandbox.grants()));
+        }
+        notices.extend(self.no_checkpoints.clone());
+        notices.extend_from_slice(&self.extension_notices);
+        notices
+    }
+
+    /// The skills its commands can still read.
+    pub(crate) fn offered_skills(&self) -> Vec<OfferedSkill> {
+        let usable = self.setup.skills.clone();
+        usable.unwrap_or_else(|| offered_skills(self.stopped.manifest().extensions.as_ref()))
+    }
 }
 
 /// What the user asks of the process that takes a session over.
@@ -215,6 +245,7 @@ pub(crate) fn get_ready(
         os_sandbox,
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
+        person,
         decision,
         skills: skills.usable,
         added_tools: servers

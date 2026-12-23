@@ -9,7 +9,7 @@ use jiff::Timestamp;
 
 use crate::active_path::active_path;
 use crate::added_tool::AddedTool;
-use crate::approval::{DecidedBy, Decision, Question};
+use crate::approval::{DecidedBy, Decision, Question, need_a_certain_person};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
@@ -88,6 +88,8 @@ pub struct ResumeSetup<C> {
     pub skills: Option<Vec<OfferedSkill>>,
     /// The hooks this process runs, in order. The `outside` setting leaves them unused.
     pub hooks: Vec<Hook>,
+    /// Where a person answers in the session that `reopen` opens. The others have nobody.
+    pub person: PersonAt,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -185,9 +187,10 @@ where
 ///   leaves it cut off.
 /// - A question about a command or a tool call that was open when the session stopped is
 ///   answered, under `ask`, with a `Decide` sent any time after the prompt is carried on. The
-///   setup's `decision` is not used, since the person is there to give one. A question about
-///   hosts is closed without an answer along with its command, and asked again when a later
-///   command reaches those hosts.
+///   setup's `decision` is not used, since the person is there to give one. One that only a
+///   certain person can answer, about the web search or an address, is refused when the setup's
+///   `person` is not certain. A question about hosts is closed without an answer along with its
+///   command, and asked again when a later command reaches those hosts.
 /// - From then on the session is one that `session::open` started: the prompts keep counting
 ///   from the record's last, and the hosts the person allowed, the reviewer's denials and the
 ///   totals are the record's.
@@ -209,18 +212,25 @@ where
     M: ModelClient + Send + Sync + 'static,
 {
     let cut_off = cut_off_step(stopped.lines()).and_then(|mut step| {
-        // Under `ask` the question stays open, and the person answers it in the open session.
-        if let Some(step) = &mut step
-            && setup.when_asked != WhenAsked::Ask
-        {
-            answer_open_question(step, None, setup.when_asked)?;
+        if let Some(step) = &mut step {
+            // An editor that may say yes by itself gets no question it could not have been asked.
+            let when_asked = if needs_a_person(step) && !setup.person.is_certain() {
+                WhenAsked::Refuse
+            } else {
+                setup.when_asked
+            };
+            // Under `ask` the question stays open, and the person answers it in the open session.
+            if when_asked != WhenAsked::Ask {
+                answer_open_question(step, None, when_asked)?;
+            }
         }
         let in_doubt = step.as_ref().and_then(call_in_doubt);
         Ok((step, in_doubt))
     });
+    let person = setup.person.clone();
     let (mut parts, resumed, cut_off) = take_over(stopped, setup, cut_off, model, reviewer)?;
     parts.finish_check = false;
-    parts.person = PersonAt::Terminal;
+    parts.person = person;
     Ok(spawn_open(parts, move |mut session| async move {
         session.reopen(resumed, cut_off).await
     }))
@@ -474,6 +484,20 @@ fn changed_servers(line_0: &Manifest, added_tools: &[AddedTool]) -> Option<Vec<O
         })
         .collect();
     (now != *at_start).then_some(now)
+}
+
+/// Whether the question that `step` waits on is one that only a person can answer.
+fn needs_a_person(step: &Step) -> bool {
+    let Step::CloseCalls { not_started, .. } = step else {
+        return false;
+    };
+    not_started.iter().any(|starting| match &starting.asked {
+        Asked::Open { findings, .. } => need_a_certain_person(findings),
+        Asked::Nothing
+        | Asked::Allowed(_)
+        | Asked::Refused { .. }
+        | Asked::AnsweredOnResume { .. } => false,
+    })
 }
 
 /// Answers the question the record waits on with `given`, or else with the `refuse` or

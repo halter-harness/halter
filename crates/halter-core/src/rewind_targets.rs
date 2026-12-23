@@ -94,7 +94,10 @@ pub fn rewind_targets(lines: &[Line]) -> Result<Vec<RewindTarget>, RewindRefused
 }
 
 /// The `rewind_started` line of a rewind that was cut off, if the record's last rewind was.
-pub(crate) fn unfinished_rewind(lines: &[Line]) -> Option<&Line> {
+///
+/// The process that opens the session next finishes it before anything else.
+#[must_use]
+pub fn unfinished_rewind(lines: &[Line]) -> Option<&Line> {
     lines
         .iter()
         .rev()

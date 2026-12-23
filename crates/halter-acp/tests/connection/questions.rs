@@ -7,29 +7,41 @@ use halter_core::policy::{PolicyRule, SourcedRule};
 use super::*;
 
 /// An editor whose sessions ask before `echo deploy`.
-fn asking(scratch: &Arc<Scratch>, model: ScriptedModel) -> Editor {
+pub(crate) fn asking(scratch: &Arc<Scratch>, model: ScriptedModel) -> Editor {
     let scratch = Arc::clone(scratch);
     let open = move |opening: Opening| {
         let mut setup = setup(&scratch, "s1", opening.workspace);
         setup.when_asked = WhenAsked::Ask;
         setup.person = PersonAt::PerhapsEditor(opening.editor.unwrap());
-        setup.policy.rules = vec![SourcedRule {
-            rule: PolicyRule::Ask(vec!["echo".to_owned(), "deploy".to_owned()]),
-            from: PathBuf::from("/home/example/.halter/policy.toml"),
-        }];
+        setup.policy.rules = vec![ask_before_deploys()];
         let handle = open(setup, model.clone(), None).unwrap();
-        std::future::ready(Ok(NewSession {
-            questions: Questions {
-                words: in_words,
-                answered: Box::new(|_, decision| {
-                    let said = format!("Taken in: {decision:?}.");
-                    Box::pin(std::future::ready(Some(said)))
-                }),
-            },
+        std::future::ready(Ok(OpenedSession {
+            questions: put_in_words(),
             ..new_session("s1", handle)
         }))
     };
     Editor::new(open, pending())
+}
+
+/// A rule of the user's to ask before `echo deploy`.
+pub(crate) fn ask_before_deploys() -> SourcedRule {
+    SourcedRule {
+        rule: PolicyRule::Ask(vec!["echo".to_owned(), "deploy".to_owned()]),
+        from: PathBuf::from("/home/example/.halter/policy.toml"),
+    }
+}
+
+/// Puts a question in short words, and says what answer was taken in.
+pub(crate) fn put_in_words() -> Questions {
+    Questions {
+        when_asked: WhenAsked::Ask,
+        certain_person: false,
+        words: in_words,
+        answered: Box::new(|_, decision| {
+            let said = format!("Taken in: {decision:?}.");
+            Box::pin(std::future::ready(Some(said)))
+        }),
+    }
 }
 
 fn in_words(asked: &AskedQuestion) -> QuestionWords {
@@ -43,14 +55,14 @@ fn in_words(asked: &AskedQuestion) -> QuestionWords {
 }
 
 /// `deploys` calls to `echo deploy`, one in each reply, and then the last words.
-fn deploying(deploys: usize) -> ScriptedModel {
+pub(crate) fn deploying(deploys: usize) -> ScriptedModel {
     let deploys = (0..deploys).map(|_| Ok(shell("echo deploy")));
     ScriptedModel::new(deploys.chain([Ok(done("Done."))]).collect())
 }
 
 impl Editor {
     /// Reads up to the next request to ask the user, and returns it.
-    async fn question(&mut self) -> Value {
+    pub(crate) async fn question(&mut self) -> Value {
         loop {
             let message = self.next().await;
             if message["method"] == "session/request_permission" {
@@ -66,14 +78,14 @@ impl Editor {
             .await;
     }
 
-    async fn choose(&mut self, question: &Value, option: &str) {
+    pub(crate) async fn choose(&mut self, question: &Value, option: &str) {
         let outcome = json!({"outcome": {"outcome": "selected", "optionId": option}});
         self.answer_question(question, outcome).await;
     }
 }
 
 /// Who decided what in the session, with the editor each answer came through.
-fn decisions(scratch: &Scratch) -> Vec<(Decision, DecidedBy, Option<String>)> {
+pub(crate) fn decisions(scratch: &Scratch) -> Vec<(Decision, DecidedBy, Option<String>)> {
     let decided = |entry| match entry {
         Entry::ApprovalDecided {
             decision,
@@ -90,7 +102,7 @@ fn decisions(scratch: &Scratch) -> Vec<(Decision, DecidedBy, Option<String>)> {
         .collect()
 }
 
-fn by_the_editor(decision: Decision) -> (Decision, DecidedBy, Option<String>) {
+pub(crate) fn by_the_editor(decision: Decision) -> (Decision, DecidedBy, Option<String>) {
     let name = "Example Editor 1.2".to_owned();
     (decision, DecidedBy::Editor, Some(name))
 }
