@@ -50,5 +50,5 @@ The cost rule asks for two things, and low effort met one.
 ## What we learned
 
 - Low effort is a cheaper setting for deepseek-flash that may cost a little score. Someone who cares more about the bill than about a few points can choose it. A run for the best score should not.
-- Terminal-Bench says little about the cost of effort, since its sessions are short. Nearly all of the saving, $4.74 of $5.04, came from DeepSWE.
+- Terminal-Bench says little about the cost of effort, since its sessions are short. Nearly all of the saving, $4.75 of $5.04, came from DeepSWE.
 - `result.json` marks the change as worth a confirm. With this run's spread between tasks, a confirm on the 126 held-out tasks at three tries would meet the 2-point limit about 8 times in 10 if the true score loss is 0, and about 4 in 10 if it is the 2.5 points seen here.
