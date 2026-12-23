@@ -10,14 +10,15 @@ use super::{
     only_when_sent, until_done,
 };
 use crate::added_tool::{
-    ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
-    REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
+    ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
+    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
+use crate::notes::proposal;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
 use crate::tool_findings::tool_findings;
@@ -48,12 +49,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         // Only the user's own yes sends something to the web. The yes of a setting before a resume
         // doesn't.
-        let (findings, allowed) = match tool.web {
-            Some(web) => (
+        let (findings, allowed) = match tool.own {
+            Some(OwnTool::Web(web)) => (
                 web.findings(tool.word, &input, &self.log.lines),
                 allowed && the_user_answered_last(&self.log.lines),
             ),
-            None => (
+            Some(OwnTool::ProposeNote) | None => (
                 tool_findings(tool.word, &name, &input, &self.log.lines),
                 allowed,
             ),
@@ -252,10 +253,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if tool.word == ToolWord::Off {
             return refused(REFUSED_NOT_SET_UP);
         }
-        match tool
-            .web
-            .and_then(|web| web.refusal(tool.word, input, &self.log.lines))
-        {
+        let refusal = match tool.own {
+            Some(OwnTool::Web(web)) => web.refusal(tool.word, input, &self.log.lines),
+            Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
+            None => None,
+        };
+        match refusal {
             Some(refusal) => Err(refusal),
             None => Ok(tool.clone()),
         }
