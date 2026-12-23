@@ -1,8 +1,7 @@
 //! One editor's connection: what it asks, the sessions it opened and what each one answers.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::future::poll_fn;
+use std::future::{Future, pending, poll_fn};
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,17 +10,19 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, CancelNotification, ContentChunk, Implementation, InitializeRequest,
-    InitializeResponse, McpServer, NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity,
-    PromptCapabilities, PromptRequest, PromptResponse, SessionId, SessionNotification,
-    SessionUpdate,
+    AgentCapabilities, AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate,
+    CancelNotification, ContentChunk, Implementation, InitializeRequest, InitializeResponse,
+    NewSessionRequest, NewSessionResponse, Notice, NoticeSeverity, PromptCapabilities,
+    PromptRequest, PromptResponse, RequestPermissionResponse, SessionId, SessionNotification,
+    SessionUpdate, UnstructuredCommandInput,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
     Agent, Client, Error, ErrorCode, on_receive_notification, on_receive_request,
 };
 use futures_util::FutureExt as _;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
+use halter_core::approval::{Decision, Question};
 use halter_core::clock::Clock;
 use halter_core::event::{EndReason, Entry};
 use halter_core::session::{Command, Event, OpenSessionHandle};
@@ -33,23 +34,59 @@ use tokio::task::JoinSet;
 
 use crate::editor_lines::{Room, editor_lines};
 use crate::event_updates::{EventUpdates, Told, prompt_end};
-use crate::prompt_words::prompt_words;
+use crate::offered_servers::server_notices;
+use crate::prompt_words::{prompt_words, with_called_skill};
+use crate::question::{AskedQuestion, QuestionWords, permission_request, picked};
 
 /// How long an editor that stops Halter, or closes its end, may leave a line unread. One that
 /// has gone without closing the connection must not keep Halter alive.
 const LONGEST_UNREAD: Duration = Duration::from_secs(5);
 
+/// What an editor asks for when it opens a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    /// The folder the session works in, by an absolute path.
+    pub workspace: PathBuf,
+    /// What the editor calls itself, with its version, or none when it doesn't say.
+    pub editor: Option<String>,
+}
+
 /// A session opened for the editor.
-#[derive(Debug)]
 pub struct NewSession {
     /// The session's id.
     pub id: String,
-    /// The running session. One that asks a person anything waits for an answer that never
-    /// comes, so it is set up to refuse in place of asking.
+    /// The running session.
     pub handle: OpenSessionHandle,
     /// What the user should know before the first prompt, one sentence or two each.
     pub notices: Vec<String>,
+    /// The skills the user can call with a slash and their names.
+    pub skills: Vec<CallableSkill>,
+    /// How its questions are put and what an answer changes beyond the session.
+    pub questions: Questions,
 }
+
+/// A skill that the user calls by its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallableSkill {
+    /// Its name, without the slash.
+    pub name: String,
+    /// What it is for.
+    pub description: String,
+    /// Its whole `SKILL.md`, which is sent with the words of a prompt that calls it.
+    pub instructions: String,
+}
+
+/// What a session's questions need from the program that opened it.
+pub struct Questions {
+    /// Puts a question into the words the user reads.
+    pub words: fn(&AskedQuestion) -> QuestionWords,
+    /// Takes in the answer the user gave to a question, once it is on the record.
+    pub answered: TakesAnAnswer,
+}
+
+/// Takes in an answer. The text its future gives is told to the user.
+pub type TakesAnAnswer =
+    Box<dyn Fn(&Question, Decision) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// The connection to the editor failed. An editor that closes it is no failure.
 #[derive(Debug, thiserror::Error)]
@@ -59,11 +96,13 @@ pub struct ConnectionError(String);
 /// Serves the editor at the other end of `input` and `output` until it closes the connection or
 /// `stop` resolves.
 ///
-/// `open` opens a session in the folder the editor names, or says why it can't. `version` is
-/// Halter's own.
+/// `open` opens a session as the editor asks, or says why it can't. `version` is Halter's own.
 ///
 /// A caller can rely on this:
 /// - Each prompt gets one answer, sent after everything the session did for it.
+/// - Each question a session waits on is put to the editor once. Only the answer that allows is a
+///   yes. A refusal, a failure, an answer Halter did not offer and an editor that goes away are
+///   all a no. An editor that never answers holds up its own prompt until that is cancelled.
 /// - Updates wait for an editor that reads slowly, and then the session waits too.
 /// - A prompt that runs when the editor closes its end, or when `stop` resolves, is cancelled
 ///   and still answered, unless the editor leaves a line unread for 5 seconds of `clock`.
@@ -84,7 +123,7 @@ pub async fn serve<O, F>(
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ConnectionError>
 where
-    O: Fn(PathBuf) -> F + Send + Sync + 'static,
+    O: Fn(Opening) -> F + Send + Sync + 'static,
     F: Future<Output = Result<NewSession, String>> + Send + 'static,
 {
     let room = Room::new();
@@ -117,7 +156,7 @@ async fn connect<O, F>(
     open: O,
 ) -> Result<(), Error>
 where
-    O: Fn(PathBuf) -> F + Send + Sync + 'static,
+    O: Fn(Opening) -> F + Send + Sync + 'static,
     F: Future<Output = Result<NewSession, String>> + Send + 'static,
 {
     let greeted = Arc::clone(&sessions);
@@ -129,7 +168,7 @@ where
         .name("halter")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _editor| {
-                greeted.note_capabilities(&request);
+                greeted.note_the_editor(&request);
                 responder.respond(introduction(&version))
             },
             on_receive_request!(),
@@ -140,7 +179,10 @@ where
                     return responder.respond_with_error(refused("cwd must be an absolute path"));
                 }
                 // Opening one can take seconds, and a cancel for another session must not wait.
-                let opened = open(request.cwd.clone());
+                let opened = open(Opening {
+                    workspace: request.cwd.clone(),
+                    editor: locked(&opening.editor).clone(),
+                });
                 let sessions = Arc::clone(&opening);
                 let connection = editor.clone();
                 editor.spawn(async move {
@@ -205,11 +247,14 @@ struct Sessions {
     room: Room,
     /// Whether the editor can show a notice apart from the conversation.
     shows_notices: AtomicBool,
+    /// What the editor calls itself.
+    editor: Mutex<Option<String>>,
 }
 
 /// The part of a session that the editor's messages reach.
 struct OpenSession {
     commands: Sender<Command>,
+    skills: Vec<CallableSkill>,
     /// The answer to the prompt that runs, until it is sent.
     answer: Mutex<Option<Responder<PromptResponse>>>,
 }
@@ -223,10 +268,13 @@ impl Sessions {
             tasks: Mutex::default(),
             room,
             shows_notices: AtomicBool::new(false),
+            editor: Mutex::default(),
         }
     }
 
-    fn note_capabilities(&self, request: &InitializeRequest) {
+    fn note_the_editor(&self, request: &InitializeRequest) {
+        let editor = request.client_info.as_ref();
+        *locked(&self.editor) = editor.map(|editor| format!("{} {}", editor.name, editor.version));
         let session = request.client_capabilities.session.as_ref();
         let shown = session.is_some_and(|session| session.notices.is_some());
         self.shows_notices.store(shown, Ordering::Relaxed);
@@ -243,6 +291,7 @@ impl Sessions {
         let id = SessionId::new(new.id);
         let session = Arc::new(OpenSession {
             commands: new.handle.commands.clone(),
+            skills: new.skills,
             answer: Mutex::new(None),
         });
         locked(&self.open).insert(id.clone(), Arc::clone(&session));
@@ -257,9 +306,10 @@ impl Sessions {
             session,
             id,
             editor,
+            questions: new.questions,
         };
         let mut notices = new.notices;
-        notices.extend(server_notices(&request.mcp_servers));
+        notices.extend(server_notices(&request.mcp_servers, &request.cwd));
         let updates = EventUpdates::new(request.cwd);
         locked(&self.tasks).spawn(telling.run(new.handle, updates, notices));
         answered
@@ -277,6 +327,7 @@ impl Sessions {
             Ok(words) => words,
             Err(problem) => return responder.respond_with_error(refused(problem.to_string())),
         };
+        let words = with_called_skill(words, &session.skills);
         {
             let mut answer = locked(&session.answer);
             if answer.is_some() {
@@ -347,6 +398,14 @@ struct Telling {
     session: Arc<OpenSession>,
     id: SessionId,
     editor: ConnectionTo<Client>,
+    questions: Questions,
+}
+
+/// The question that the editor's user has not answered yet.
+struct OpenQuestion {
+    asked: AskedQuestion,
+    /// The editor's answer. Dropping it tells the editor that none is needed any more.
+    answer: BoxFuture<'static, Result<RequestPermissionResponse, Error>>,
 }
 
 impl Telling {
@@ -356,10 +415,26 @@ impl Telling {
         mut updates: EventUpdates,
         notices: Vec<String>,
     ) {
+        self.offer_skills().await;
         for notice in notices {
-            self.tell(Told::Notice(notice)).await;
+            self.say(notice).await;
         }
-        while let Some(event) = handle.events.recv().await {
+        let mut open: Option<OpenQuestion> = None;
+        let mut answered: Option<Question> = None;
+        loop {
+            let event = tokio::select! {
+                event = handle.events.recv() => event,
+                answer = answer_to(&mut open) => {
+                    if let Some(OpenQuestion { asked, .. }) = open.take() {
+                        // Only what the user picked says anything about later sessions.
+                        let choice = self.picked(answer).await;
+                        self.decide(asked.call_id, choice.unwrap_or(Decision::Refused));
+                        answered = choice.map(|_| asked.question);
+                    }
+                    continue;
+                }
+            };
+            let Some(event) = event else { break };
             let end = match &event {
                 Event::Recorded(line) => match &line.entry {
                     Entry::PromptEnded { end, .. } => Some(end.clone()),
@@ -368,7 +443,21 @@ impl Telling {
                 _ => None,
             };
             for told in updates.of(event) {
-                self.tell(told).await;
+                match told {
+                    Told::Update(update) => self.tell(*update).await,
+                    Told::Notice(text) => self.say(text).await,
+                    Told::Question(asked) => open = Some(self.ask(*asked).await),
+                    Told::Decided { in_the_editor } => {
+                        // Stopped before the user answered, the question is not theirs any more.
+                        open = None;
+                        if let Some(question) = answered.take()
+                            && let Some(decision) = in_the_editor
+                            && let Some(text) = (self.questions.answered)(&question, decision).await
+                        {
+                            self.say(text).await;
+                        }
+                    }
+                }
             }
             if let Some(end) = end {
                 self.answer(&end).await;
@@ -395,7 +484,7 @@ impl Telling {
         let answer = match prompt_end(end) {
             Ok((stop, words)) => {
                 if let Some(words) = words {
-                    self.tell(Told::Notice(words.to_owned())).await;
+                    self.say(words.to_owned()).await;
                 }
                 Ok(PromptResponse::new(stop))
             }
@@ -407,19 +496,68 @@ impl Telling {
             .answer_with(|responder| responder.respond_with_result(answer));
     }
 
-    /// Sends the editor one update, once it has read enough of the ones before.
-    async fn tell(&self, told: Told) {
-        let update = match told {
-            Told::Update(update) => *update,
-            Told::Notice(text) if self.sessions.shows_notices.load(Ordering::Relaxed) => {
-                SessionUpdate::Notice(Notice::new(NoticeSeverity::Info, text))
+    /// Tells the editor the skills its user can call with a slash.
+    async fn offer_skills(&self) {
+        if self.session.skills.is_empty() {
+            return;
+        }
+        let commands = self.session.skills.iter().map(|skill| {
+            let input = UnstructuredCommandInput::new("what to use it for");
+            AvailableCommand::new(skill.name.clone(), skill.description.clone())
+                .input(AvailableCommandInput::Unstructured(input))
+        });
+        let update = AvailableCommandsUpdate::new(commands.collect::<Vec<_>>());
+        self.tell(SessionUpdate::AvailableCommandsUpdate(update))
+            .await;
+    }
+
+    /// Has the editor put the question to its user, once it has read enough of what came before.
+    async fn ask(&self, asked: AskedQuestion) -> OpenQuestion {
+        let words = (self.questions.words)(&asked);
+        let request = permission_request(self.id.clone(), &asked, &words);
+        self.sessions.room.take().await;
+        let answer = self.editor.send_request(request).block_task().boxed();
+        OpenQuestion { asked, answer }
+    }
+
+    /// The answer the user picked. None when they picked none, or their editor could not ask.
+    async fn picked(&self, answer: Result<RequestPermissionResponse, Error>) -> Option<Decision> {
+        match answer {
+            Ok(answer) => picked(&answer.outcome),
+            Err(error) => {
+                self.say(format!(
+                    "Your editor could not ask you about this, so the answer is no: {error}."
+                ))
+                .await;
+                None
             }
+        }
+    }
+
+    /// Passes the answer about `call_id` on to the session.
+    fn decide(&self, call_id: String, decision: Decision) {
+        // It fails once the session has ended, or when its queue is full of cancels that the
+        // session has yet to reach. Either way the call is not made.
+        let _ = self
+            .session
+            .commands
+            .try_send(Command::Decide { call_id, decision });
+    }
+
+    /// Tells the user something Halter itself has to say.
+    async fn say(&self, text: String) {
+        let update = if self.sessions.shows_notices.load(Ordering::Relaxed) {
+            SessionUpdate::Notice(Notice::new(NoticeSeverity::Info, text))
+        } else {
             // Between blank lines, since an editor may join it to the model's own words.
-            Told::Notice(text) => {
-                let text = format!("\n\n**Halter:** {text}\n\n");
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
-            }
+            let text = format!("\n\n**Halter:** {text}\n\n");
+            SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
         };
+        self.tell(update).await;
+    }
+
+    /// Sends the editor one update, once it has read enough of the ones before.
+    async fn tell(&self, update: SessionUpdate) {
         self.sessions.room.take().await;
         // Sending fails once the editor has gone. The session still ends as it should.
         let _ = self
@@ -428,23 +566,12 @@ impl Telling {
     }
 }
 
-/// A sentence for each MCP server the editor passed along, which Halter does not start.
-fn server_notices(servers: &[McpServer]) -> Vec<String> {
-    let offered = |server: &McpServer| match server {
-        McpServer::Http(server) => format!("the MCP server {}", server.name),
-        McpServer::Sse(server) => format!("the MCP server {}", server.name),
-        McpServer::Stdio(server) => format!("the MCP server {}", server.name),
-        _ => "an MCP server".to_owned(),
-    };
-    servers
-        .iter()
-        .map(|server| {
-            format!(
-                "Your editor offers {}. Halter does not use it, since you have not approved it.",
-                offered(server)
-            )
-        })
-        .collect()
+/// The editor's answer to the `open` question. It never comes while none is open.
+async fn answer_to(open: &mut Option<OpenQuestion>) -> Result<RequestPermissionResponse, Error> {
+    match open {
+        Some(question) => (&mut question.answer).await,
+        None => pending().await,
+    }
 }
 
 /// The value in `mutex`. A panic elsewhere leaves nothing half-changed in these.

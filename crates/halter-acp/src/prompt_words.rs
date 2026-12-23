@@ -4,6 +4,9 @@ use std::fmt::Write as _;
 
 use agent_client_protocol::v1::schema::{ContentBlock, EmbeddedResourceResource};
 use halter_core::attached_files::{Attached, with_attached};
+use halter_core::called_skill::with_skill;
+
+use crate::connection::CallableSkill;
 
 /// Why a prompt could not be turned into text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -50,6 +53,21 @@ pub(crate) fn prompt_words(blocks: &[ContentBlock]) -> Result<String, PromptProb
     Ok(with_attached(&words, &attached))
 }
 
+/// The `words` of a prompt with the skill they call, when they begin with a slash and its name.
+pub(crate) fn with_called_skill(words: String, skills: &[CallableSkill]) -> String {
+    let called = words
+        .split_whitespace()
+        .next()
+        .and_then(|first| first.strip_prefix('/'));
+    match skills
+        .iter()
+        .find(|skill| Some(skill.name.as_str()) == called)
+    {
+        Some(skill) => with_skill(&words, &skill.name, &skill.instructions),
+        None => words,
+    }
+}
+
 /// The last part of an address, such as `main.rs` for `file:///home/dev/shop/main.rs`.
 fn last_part(uri: &str) -> &str {
     uri.trim_end_matches('/').rsplit('/').next().unwrap_or(uri)
@@ -57,6 +75,7 @@ fn last_part(uri: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::attached_files::own_words;
     use serde_json::{Value, json};
 
     use super::*;
@@ -83,6 +102,31 @@ mod tests {
              <file number=\"2\">\ntax = 2\n</file>\n\
              </attached_files>"
         );
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_a_skills_name_calls_it_and_what_is_attached_stays() {
+        let pdf = CallableSkill {
+            name: "pdf".to_owned(),
+            description: "Fills in forms.".to_owned(),
+            instructions: "Run fill.py.".to_owned(),
+        };
+        let blocks = json!([
+            {"type": "text", "text": "/pdf fill in "},
+            {"type": "resource_link", "name": "form.pdf", "uri": "file:///work/shop/form.pdf"},
+        ]);
+        let skills = [pdf];
+        let called = with_called_skill(words(blocks).unwrap(), &skills);
+        assert!(called.starts_with("/pdf fill in [1]\n\n<attached_files>\n[1] \"form.pdf\""));
+        assert!(
+            called.ends_with("\n\nRun fill.py.\n</called_skill>"),
+            "{called}"
+        );
+        assert_eq!(own_words(&called), "/pdf fill in [1]");
+
+        for other in ["/pdfs go", "use /pdf", "/", "pdf"] {
+            assert_eq!(with_called_skill(other.to_owned(), &skills), other);
+        }
     }
 
     #[test]

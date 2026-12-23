@@ -11,6 +11,8 @@ use halter_core::tool::edit::EditInput;
 use halter_core::web_tools::WebTool;
 use serde_json::Value;
 
+use crate::markdown::as_written;
+
 /// The call `id` as the model asked for it, before anything runs. An edit shows the change it
 /// would make to its file in `workspace`.
 pub(crate) fn asked(id: &str, name: &str, input: &Value, workspace: &Path) -> ToolCall {
@@ -57,7 +59,7 @@ pub(crate) fn started(id: &str) -> ToolCallUpdate {
 
 /// The running call `id` with the newest part of its output.
 pub(crate) fn output_so_far(id: &str, output: &str) -> ToolCallUpdate {
-    let fields = ToolCallUpdateFields::new().content(vec![as_written(output)]);
+    let fields = ToolCallUpdateFields::new().content(vec![as_written(output).into()]);
     ToolCallUpdate::new(id.to_owned(), fields)
 }
 
@@ -77,22 +79,9 @@ pub(crate) fn finished(id: &str, status: ToolStatus, output: &str, edit: bool) -
     let fields = if edit && status == ToolStatus::Completed {
         fields
     } else {
-        fields.content(vec![as_written(output)])
+        fields.content(vec![as_written(output).into()])
     };
     ToolCallUpdate::new(id.to_owned(), fields)
-}
-
-/// `output` in a code block, since an editor reads text as Markdown. The fence is longer than
-/// any run of backticks in the output, so the output can't end it.
-fn as_written(output: &str) -> ToolCallContent {
-    let longest = output
-        .split(|other| other != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
-    let output = output.trim_end_matches('\n');
-    ToolCallContent::from(format!("{fence}\n{output}\n{fence}"))
 }
 
 #[cfg(test)]

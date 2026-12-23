@@ -255,7 +255,7 @@ fn asks_about_the_search(question: &Question) -> bool {
 /// Whether the user gave this answer, and not a setting, a model or a cancel.
 fn is_the_users(decided_by: DecidedBy) -> bool {
     match decided_by {
-        DecidedBy::Person | DecidedBy::ResumeFlag => true,
+        DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => true,
         DecidedBy::Reviewer
         | DecidedBy::RefuseSetting
         | DecidedBy::AllowSetting
@@ -440,6 +440,7 @@ mod tests {
             decision,
             decided_by,
             waited_ms: 0,
+            editor: None,
         }
     }
 

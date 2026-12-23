@@ -405,6 +405,26 @@ pub fn read_policy(
     policy_with(user_file.zip(text.as_deref()), workspace, home)
 }
 
+/// Checks `text` as [`read_policy`] checks the user's file, so that lines can be tried before the
+/// user puts them there. The error names the first value that can't be used and what is wrong
+/// with it. No policy file is read, and an `Ok` does not say that a server would start.
+pub fn check_user_text(text: &str, workspace: &Path) -> Result<(), String> {
+    // Only the form of a path that starts with `~` is checked, so any home folder will do.
+    let home = Path::new("/");
+    let path = home.join("policy.toml");
+    parse(text, &path)
+        .and_then(|file| {
+            apply_user_file(file, &path, workspace, Some(home), &mut Policy::default())
+        })
+        .map_err(|error| match error {
+            PolicyError::NotValid { problem, .. } => problem,
+            PolicyError::BadValue { key, problem, .. } => format!("{key}: {problem}"),
+            PolicyError::Unreadable { .. } | PolicyError::ProjectFileAllows { .. } => {
+                error.to_string()
+            }
+        })
+}
+
 /// The policy that [`read_policy`] gives when the user's file, if there is one, is at this path
 /// and holds this text.
 fn policy_with(

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use halter_core::manifest::ProfileDefaults;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::reviewer::{Fallback, Reviewer};
@@ -13,7 +14,7 @@ use crate::adapter::Adapter;
 use crate::exit::Outcome;
 use crate::model_catalog::ProviderList;
 use crate::run::profile;
-use crate::when_asked_choice::{Answering, WhenAskedChoice};
+use crate::when_asked_choice::WhenAskedChoice;
 
 /// Said when the reviewer is the session's own model.
 pub(crate) const SAME_MODEL_WARNING: &str = "the reviewer is the model the session \
@@ -26,11 +27,12 @@ false under [review] in the policy file stops that";
 
 /// Who answers a question the reviewer gives no answer to: the refuse setting when the flag
 /// says `review,refuse` or an editor runs the session, else the person, at the terminal or later.
-pub(crate) fn fallback(flag: Option<WhenAskedChoice>, answering: Answering) -> Fallback {
-    match (flag, answering) {
-        (Some(WhenAskedChoice::ReviewRefuse), _) | (_, Answering::InAnEditor) => Fallback::Refuse,
-        (_, Answering::AtTheTerminal) => Fallback::Person,
-        (_, Answering::Later) => Fallback::Wait,
+pub(crate) fn fallback(flag: Option<WhenAskedChoice>, person: &PersonAt) -> Fallback {
+    match (flag, person) {
+        (Some(WhenAskedChoice::ReviewRefuse), _)
+        | (_, PersonAt::Editor(_) | PersonAt::PerhapsEditor(_)) => Fallback::Refuse,
+        (_, PersonAt::Terminal) => Fallback::Person,
+        (_, PersonAt::Nowhere) => Fallback::Wait,
     }
 }
 
@@ -216,18 +218,19 @@ mod tests {
 
     #[test]
     fn the_flag_review_refuse_refuses_what_the_reviewer_does_not_answer() {
-        for answering in [Answering::AtTheTerminal, Answering::Later] {
+        for person in [PersonAt::Terminal, PersonAt::Nowhere] {
             assert_eq!(
-                fallback(Some(WhenAskedChoice::ReviewRefuse), answering),
+                fallback(Some(WhenAskedChoice::ReviewRefuse), &person),
                 Fallback::Refuse
             );
         }
         assert_eq!(
-            fallback(Some(WhenAskedChoice::Review), Answering::AtTheTerminal),
+            fallback(Some(WhenAskedChoice::Review), &PersonAt::Terminal),
             Fallback::Person
         );
-        assert_eq!(fallback(None, Answering::Later), Fallback::Wait);
-        assert_eq!(fallback(None, Answering::InAnEditor), Fallback::Refuse);
+        assert_eq!(fallback(None, &PersonAt::Nowhere), Fallback::Wait);
+        let editor = PersonAt::Editor("Zed".to_owned());
+        assert_eq!(fallback(None, &editor), Fallback::Refuse);
     }
 
     #[test]
