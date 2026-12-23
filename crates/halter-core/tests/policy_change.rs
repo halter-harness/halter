@@ -288,7 +288,7 @@ async fn a_name_goes_on_a_line_like_the_others_and_every_comment_stays_with_its_
 }
 
 #[tokio::test]
-async fn a_name_leaves_with_its_own_comments_and_no_others() {
+async fn a_name_leaves_with_the_comment_on_its_own_line_and_no_other() {
     for (before, after) in [
         (r#"["docs"]"#, "[]"),
         (r#"["docs", "db"]"#, r#"["db"]"#),
@@ -299,7 +299,7 @@ async fn a_name_leaves_with_its_own_comments_and_no_others() {
         ("[\n  \"docs\", # a manual\n]", "[\n]"),
         (
             "[\n  \"db\", # rows\n  # a manual\n  \"docs\", # hosted\n  # issues\n  \"github\", # last\n]",
-            "[\n  \"db\", # rows\n  # issues\n  \"github\", # last\n]",
+            "[\n  \"db\", # rows\n  # a manual\n  # issues\n  \"github\", # last\n]",
         ),
         (
             "[\n  \"docs\", # a manual\n  \"db\", # rows\n]",
@@ -310,6 +310,12 @@ async fn a_name_leaves_with_its_own_comments_and_no_others() {
             "[\n  \"db\" # rows\n]",
         ),
         ("[\n  \"db\", # rows\n  \"docs\"]", "[\n  \"db\" # rows\n]"),
+        (
+            "[\"db\", \"docs\", # both\n  \"github\"]",
+            "[\"db\", # both\n  \"github\"]",
+        ),
+        ("[\n  \"docs\", \"db\" # both\n]", "[\n  \"db\" # both\n]"),
+        ("[\"docs\", # slow\n]", "[ # slow\n]"),
         ("[\n  \"docs\", \"db\",\n]", "[\n  \"db\",\n]"),
     ] {
         let file = |list: &str| {
@@ -404,14 +410,29 @@ async fn a_change_a_new_session_would_refuse_is_not_written() {
 }
 
 #[tokio::test]
+async fn a_change_that_makes_the_file_too_large_to_read_is_not_written() {
+    let text = format!("#{}\n", "x".repeat(1024 * 1024 - 10));
+    let scratch = Scratch::with(&text);
+    let outcome = scratch.change(&PolicyChange::Search(true)).await;
+    assert!(
+        matches!(outcome, Err(ChangeError::Policy(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(scratch.text(), text);
+}
+
+#[tokio::test]
 async fn a_layout_that_would_lose_something_is_left_for_the_user_to_change() {
     let names =
         "[mcp.github]\nurl = \"https://mcp.github.example\"\ntools = [\n  \"get\", # safe\n]\n";
+    let words = "[mcp.github]\nurl = \"https://mcp.github.example\"\n\
+        tools = {\n  push = \"ask\" # it writes\n}\n";
     let projects = format!("project = [{{ path = \"~/work/shop\", mcp = [\"docs\"] }}]\n{SERVERS}");
     for (text, change) in [
         (names, tool("get", ToolWord::Read)),
         ("sandbox = \"os\"\r\n\n", PolicyChange::Search(true)),
         (&projects, server("docs", false)),
+        (words, tool("get", ToolWord::Read)),
     ] {
         let scratch = Scratch::with(text);
         let outcome = scratch.change(&change).await;

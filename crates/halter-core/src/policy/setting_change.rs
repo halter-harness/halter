@@ -10,7 +10,7 @@ use crate::clock::Clock;
 use crate::file_lock::FileLock;
 use crate::policy::changed_text::{ProjectFolder, changed_text};
 use crate::policy::file_swap::{FileSwap, SwapError};
-use crate::policy::{Policy, PolicyError, policy_with, read_file};
+use crate::policy::{LARGEST_FILE, Policy, PolicyError, policy_with, read_file, too_large};
 use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::tool_word::ToolWord;
 use crate::when_asked::WhenAsked;
@@ -136,9 +136,11 @@ pub enum ChangeError {
 /// - One Halter at a time changes the file. This waits up to 2 seconds on `clock` for another.
 /// - The file is replaced whole, so after a failure, a kill or a full disk it is the old one or
 ///   the new one. Where `user_file` is a link, the file it leads to is replaced and the link
-///   stays. A read-only file is left alone.
-/// - Once this returns `Written`, the change is on the disk. Dropping the future before then
-///   changes nothing.
+///   stays. A file that is read-only or another user's is left alone.
+/// - Once this returns `Written`, the change is on the disk, as far as the disk can say. Dropping
+///   the future before then changes nothing.
+/// - On Linux, a sandboxed command that runs meanwhile can read a policy file outside Halter's
+///   home from then on, since replacing a file undoes what hid it there. It still can't change it.
 pub async fn change_policy(
     user_file: &Path,
     workspace: &Path,
@@ -177,6 +179,9 @@ pub async fn change_policy(
     };
     let new = changed_text(old.as_deref().unwrap_or_default(), change, project, is_made)?
         .ok_or_else(layout)?;
+    if new.len() as u64 > LARGEST_FILE {
+        return Err(too_large(user_file).into());
+    }
     let policy = policy_of(Some(&new))?;
     if change.as_in(&policy).as_ref() != Some(change) {
         return Err(layout());
