@@ -285,30 +285,32 @@ mod tests {
         ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap())
     }
 
-    /// Fails the test instead of hanging it.
-    async fn soon<T>(work: impl Future<Output = T>) -> T {
+    /// Fails the test, naming `step`, instead of hanging it.
+    async fn soon<T>(step: &str, work: impl Future<Output = T>) -> T {
         let limit = Duration::from_secs(3);
-        tokio::time::timeout(limit, work).await.expect("it hangs")
+        let done = tokio::time::timeout(limit, work).await;
+        done.unwrap_or_else(|_| panic!("it hangs: {step}"))
     }
 
     /// Ends a mode that stays until it gets SIGTERM, after its first wait has run out. Returns
     /// whether it got the signal and had the time to act on it.
     async fn was_asked(name: &str, prepare: impl FnOnce(EntryProcess) -> EntryProcess) -> bool {
-        let name = format!("halter-entry-{name}-{}", std::process::id());
-        let asked: PathBuf = std::env::temp_dir().join(name);
-        // Bash acts on a signal between two commands. One that comes as it starts to `wait` can go
-        // unseen until that wait is over.
+        let file = format!("halter-entry-{name}-{}", std::process::id());
+        let asked: PathBuf = std::env::temp_dir().join(file);
         let script = format!(
-            "trap 'echo asked > {}; exit' TERM; echo ready; while :; do :; done",
+            "trap 'echo asked > {}; exit' TERM; echo ready; sleep 60 & wait",
             asked.display()
         );
         let mut mode = prepare(mode(&script));
         let mut ready = [0_u8; 6];
         let output = mode.child.stdout.as_mut().unwrap();
-        soon(output.read_exact(&mut ready)).await.unwrap();
+        soon(&format!("{name} starts"), output.read_exact(&mut ready))
+            .await
+            .unwrap();
         let clock = clock();
         let first_wait = clock.advance_through_sleep(LIMIT);
-        soon(async { tokio::join!(mode.end_within(LIMIT, &clock), first_wait) }).await;
+        let ending = async { tokio::join!(mode.end_within(LIMIT, &clock), first_wait) };
+        soon(&format!("{name} ends"), ending).await;
         assert_eq!(mode.child.id(), None, "it still runs");
         fs::remove_file(&asked).is_ok()
     }
@@ -322,11 +324,13 @@ mod tests {
     #[tokio::test]
     async fn what_a_mode_that_ended_itself_left_in_its_group_is_killed() {
         let mut mode = mode("sleep 60 & echo started").ending_when_asked();
-        soon(mode.end_within(LIMIT, &clock())).await;
+        soon("it ends", mode.end_within(LIMIT, &clock())).await;
         let mut said = String::new();
         let output = mode.child.stdout.as_mut().unwrap();
         // It ends once nothing holds the pipe any more.
-        soon(output.read_to_string(&mut said)).await.unwrap();
+        soon("its pipe closes", output.read_to_string(&mut said))
+            .await
+            .unwrap();
         assert_eq!(said, "started\n");
     }
 }
