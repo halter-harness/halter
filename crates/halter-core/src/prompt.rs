@@ -99,7 +99,8 @@ mod tests {
     use crate::called_skill::with_skill;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE};
-    use crate::notes::{NOTES_CLOSE, NOTES_OPEN};
+    use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
+    use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
@@ -184,11 +185,7 @@ mod tests {
                     .expect("the specs convert to JSON"),
             ),
         ];
-        texts.push((
-            "Specs of the web tools",
-            serde_json::to_vec(&WebTool::ALL.map(WebTool::spec))
-                .expect("the specs convert to JSON"),
-        ));
+        texts.extend(own_tool_specs());
         texts.extend(refusal_texts());
         texts.extend([
             (
@@ -301,6 +298,14 @@ mod tests {
                 "Refusal of a web call past the session's limit",
                 REFUSED_SESSION_LIMIT,
             ),
+            (
+                "Refusal of a note past the session's limit",
+                REFUSED_PROPOSAL_LIMIT,
+            ),
+            (
+                "Refusal of a note after text from outside",
+                REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT,
+            ),
             ("Line for a call that got no answer", MAY_HAVE_BEEN_DONE),
             ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),
             ("Line for an answer with no text", ANSWERED_WITH_NO_TEXT),
@@ -309,6 +314,21 @@ mod tests {
         texts
             .map(|(name, text)| (name, text.as_bytes().to_vec()))
             .into()
+    }
+
+    /// The specs of Halter's own tools beyond the shell and the edit tool.
+    fn own_tool_specs() -> Vec<(&'static str, Vec<u8>)> {
+        let bytes = |specs| serde_json::to_vec(&specs).expect("the specs convert to JSON");
+        vec![
+            (
+                "Specs of the web tools",
+                bytes(WebTool::ALL.map(WebTool::spec).to_vec()),
+            ),
+            (
+                "Spec of the tool that proposes a note",
+                bytes(vec![Proposal::tool_spec()]),
+            ),
+        ]
     }
 
     /// The messages after a rewind, by their names in the changelog.

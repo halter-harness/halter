@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use halter_core::added_tool::CallEnding;
 use halter_core::grant::GrantedValues;
 use halter_core::notes::{
-    NewNote, Note, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Sending, Writer,
+    NewNote, Note, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Proposal, Sending, Writer,
 };
 use jiff::Timestamp;
 
@@ -12,6 +13,7 @@ use crate::halter_home::halter_home;
 use crate::os_sandbox::project_name;
 
 /// The notes of the project in one workspace.
+#[derive(Debug)]
 pub(crate) struct ProjectNotes {
     file: NotesFile,
     workspace: PathBuf,
@@ -72,7 +74,7 @@ impl ProjectNotes {
 
     /// Keeps `text`, which the user typed at `now`, or says in a sentence why not.
     pub(crate) fn remember(&self, text: &NoteText, now: Timestamp) -> Result<(), String> {
-        self.refuse_a_credential(text, NOT_KEPT)?;
+        self.refuse_a_credential(text.as_str(), NOT_KEPT)?;
         let note = NewNote {
             text: text.clone(),
             writer: Writer::User,
@@ -82,6 +84,46 @@ impl ProjectNotes {
             .write(note, now)
             .map(drop)
             .map_err(|error| undone(NOT_KEPT, &error))
+    }
+
+    /// Writes `proposal`, a note that the model of `session` proposes at `now`. It waits for the
+    /// user's yes. One that was not written comes back as why, in a sentence for the model. That
+    /// a path it is about leads nowhere is no reason: the model would learn from the answer what
+    /// the sandbox hides from its commands, and `/notes` tells the user.
+    pub(crate) fn propose(
+        &self,
+        proposal: Proposal,
+        session: &str,
+        now: Timestamp,
+    ) -> Result<(), CallEnding> {
+        let not_sent = |why: String| CallEnding::NotSent { why };
+        let Proposal { text, about } = proposal;
+        // The user reads the paths in /notes too, so they are held to the same.
+        let paths = about.iter().map(ToString::to_string);
+        for shown in std::iter::once(text.as_str().to_owned()).chain(paths) {
+            self.refuse_a_credential(&shown, NOT_PROPOSED)
+                .map_err(not_sent)?;
+        }
+        let failed = |error: &NotesError| not_sent(format!("{NOT_PROPOSED}: {error}."));
+        let notes = self.read().map_err(|error| failed(&error))?;
+        let mut others = notes.waiting.iter().chain(&notes.kept);
+        if others.any(|note| note.text == text) {
+            return Err(not_sent(format!("{NOT_PROPOSED}: it is there already.")));
+        }
+        let note = NewNote {
+            text,
+            writer: Writer::Model {
+                session: session.to_owned(),
+            },
+            about,
+        };
+        match self.file.write_unless_busy(note, now) {
+            Ok(_) => Ok(()),
+            Err(error @ NotesError::MayBeWritten { .. }) => Err(CallEnding::NoAnswer {
+                why: undone(NOT_PROPOSED, &error),
+            }),
+            Err(error) => Err(failed(&error)),
+        }
     }
 
     /// Writes what the user said about `note` at `now`. A note that holds a granted credential
@@ -95,7 +137,7 @@ impl ProjectNotes {
     ) -> Result<(), String> {
         let not_done = match answer {
             NoteAnswer::Keep => {
-                self.refuse_a_credential(&note.text, NOT_KEPT)?;
+                self.refuse_a_credential(note.text.as_str(), NOT_KEPT)?;
                 NOT_KEPT
             }
             NoteAnswer::Drop => "The note was not discarded",
@@ -114,15 +156,15 @@ impl ProjectNotes {
         if text == note.text {
             return Ok(false);
         }
-        self.refuse_a_credential(&text, NOT_CHANGED)?;
+        self.refuse_a_credential(text.as_str(), NOT_CHANGED)?;
         self.file
             .reword(note, text, now)
             .map_err(|error| undone(NOT_CHANGED, &error))?;
         Ok(true)
     }
 
-    fn refuse_a_credential(&self, text: &NoteText, not_done: &str) -> Result<(), String> {
-        if self.granted.are_in(text.as_str()) {
+    fn refuse_a_credential(&self, text: &str, not_done: &str) -> Result<(), String> {
+        if self.granted.are_in(text) {
             return Err(format!(
                 "{not_done}: it holds a credential this session was granted."
             ));
@@ -131,6 +173,7 @@ impl ProjectNotes {
     }
 }
 
+const NOT_PROPOSED: &str = "The note was not proposed";
 const NOT_KEPT: &str = "The note was not kept";
 const NOT_CHANGED: &str = "The note was not changed";
 
@@ -141,7 +184,10 @@ fn undone(not_done: &str, error: &NotesError) -> String {
             "Halter can't tell whether that was saved, because writing to {} failed: {source}.",
             path.display()
         ),
-        NotesError::Io { .. } | NotesError::Damaged { .. } | NotesError::NoSuchNote { .. } => {
+        NotesError::Io { .. }
+        | NotesError::Busy { .. }
+        | NotesError::Damaged { .. }
+        | NotesError::NoSuchNote { .. } => {
             format!("{not_done}: {error}.")
         }
     }
@@ -252,6 +298,63 @@ mod tests {
             undone(NOT_KEPT, &answered),
             "The note was not kept: note 3 is no longer there to keep."
         );
+    }
+
+    fn proposal(text: &str, about: &[&str]) -> Proposal {
+        let about = about.iter().map(|path| WorkspacePath::new(*path).unwrap());
+        Proposal {
+            text: NoteText::new(text).unwrap(),
+            about: about.collect(),
+        }
+    }
+
+    #[test]
+    fn a_proposed_note_waits_and_names_its_session_and_what_it_is_about() {
+        let Scratch(notes, _) = &Scratch::new("proposed");
+
+        let text = "Tests need the database first.";
+        // No such folder is there, which the answer doesn't tell.
+        notes
+            .propose(proposal(text, &["tests"]), "example-session", at())
+            .unwrap();
+
+        let all = notes.read().unwrap();
+        assert_eq!(all.kept, []);
+        let [note] = all.waiting.as_slice() else {
+            panic!("{:?}", all.waiting);
+        };
+        assert_eq!(note.text.as_str(), text);
+        assert_eq!(note.about, [WorkspacePath::new("tests").unwrap()]);
+        let writer = Writer::Model {
+            session: "example-session".to_owned(),
+        };
+        assert_eq!(note.writer, writer);
+    }
+
+    #[test]
+    fn a_proposal_that_no_note_should_come_of_is_not_written_and_says_why() {
+        let scratch = Scratch::new("not-proposed");
+        scratch.proposed("Dates are in UTC.");
+        let Scratch(notes, _) = &scratch;
+        for (proposal, why) in [
+            (
+                proposal("The door opens with 4711.", &[]),
+                "The note was not proposed: it holds a credential this session was granted.",
+            ),
+            (
+                proposal("The door has a PIN.", &["door-4711.txt"]),
+                "The note was not proposed: it holds a credential this session was granted.",
+            ),
+            (
+                proposal("Dates are in UTC.", &[]),
+                "The note was not proposed: it is there already.",
+            ),
+        ] {
+            let not_written = notes.propose(proposal, "example-session", at());
+            let why = why.to_owned();
+            assert_eq!(not_written, Err(CallEnding::NotSent { why }));
+        }
+        assert_eq!(notes.list().unwrap().len(), 1);
     }
 
     #[test]
