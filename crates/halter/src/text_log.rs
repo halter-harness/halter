@@ -296,6 +296,12 @@ fn finding_words(finding: &Finding) -> String {
             "the policy marks it free, and the session has read text from outside".to_owned()
         }
         Finding::RepeatsUnanswered { .. } => "repeats a call that got no answer".to_owned(),
+        Finding::GrantAfterOutsideText { name } => format!(
+            "asks for {}, and the session has read text from outside",
+            shown(name)
+        ),
+        Finding::SearchNotChosen => "the web search is not turned on".to_owned(),
+        Finding::AddressNotGiven => "neither you nor a search gave this address".to_owned(),
     }
 }
 

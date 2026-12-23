@@ -30,7 +30,7 @@ pub(crate) fn tool_findings(
 }
 
 /// Whether the session has read text from a website or an MCP server.
-fn has_outside_text(lines: &[Line]) -> bool {
+pub(crate) fn has_outside_text(lines: &[Line]) -> bool {
     lines.iter().any(|line| {
         matches!(
             line.entry,

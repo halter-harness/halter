@@ -361,6 +361,20 @@ fn findings_are_written_under_finding_with_their_details() {
             json!({"finding": "tool_asks_after_outside_text"}),
         ),
         (
+            Finding::GrantAfterOutsideText {
+                name: "READ_TOKEN".to_owned(),
+            },
+            json!({"finding": "grant_after_outside_text", "name": "READ_TOKEN"}),
+        ),
+        (
+            Finding::SearchNotChosen,
+            json!({"finding": "search_not_chosen"}),
+        ),
+        (
+            Finding::AddressNotGiven,
+            json!({"finding": "address_not_given"}),
+        ),
+        (
             Finding::RepeatsUnanswered {
                 started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
             },
@@ -376,6 +390,9 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::SharesCutOffGrant { .. }
             | Finding::ToolAsks
             | Finding::ToolAsksAfterOutsideText
+            | Finding::GrantAfterOutsideText { .. }
+            | Finding::SearchNotChosen
+            | Finding::AddressNotGiven
             | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);

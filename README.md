@@ -181,7 +181,9 @@ A session works from a copy made when it starts, so a change to a skill never re
 
 ## Web search
 
-With the search on, the model gets two tools: `web_search` returns up to ten pages with their addresses and a short extract of each, and `web_fetch` returns one page as text. Turn it on in `~/.halter/policy.toml`:
+With the search on, the model gets two tools: `web_search` returns up to ten pages with their addresses and a short extract of each, and `web_fetch` returns one page as text.
+
+The first time a search would help, the terminal UI asks whether to turn it on. `y` turns it on for this session and new ones, and `n` keeps it off. Halter saves your answer in `~/.halter/policy.toml` and doesn't ask again. To choose before it asks, in a headless run too, or to use your own key, write it there yourself:
 
 ```toml
 [search]
@@ -193,8 +195,8 @@ The service behind both is [Parallel](https://docs.parallel.ai/integrations/mcp/
 
 What you should know before you turn it on:
 
-- Parallel sees each search and each address that is opened, and may keep them and train models on them. Halter says so the first time a session uses the search.
-- `web_fetch` opens an address only when it stands in one of your own messages or a search returned it. A link inside a page is not enough.
+- Parallel sees each search and each address that is opened, and may keep them and train models on them. The question says so, and with the search on already, Halter says so the first time a session uses it.
+- `web_fetch` opens an address without asking only when it stands in one of your own messages or a search returned it. For any other, such as a link inside a page, the terminal UI shows you the whole address, and `y` opens it once. A headless run refuses it.
 - A page on a host in your `refused_hosts` is not opened, and the text of one that leads there is left out. Its extract can still stand in the result of a search.
 - A search or an address that holds a credential of the session is never sent.
 - One prompt gets 30 of these calls and one session 100.
@@ -269,7 +271,7 @@ The reviewer sees your prompts, the command and what Halter found, never the age
 
 When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it under Allowed hosts in `/settings`, which writes it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`, unless `allowed_hosts` names it too. A host on a private network goes under `allowed_hosts`.
 
-A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read. A command that was cut off while it held a credential may already have run, so the same command stops for a decision when the model sends it again, whatever that setting says. This is no promise that nothing runs twice: a repeat the model reworded is not recognised.
+A command gets a credential only when you grant it by name and the call asks for it: `--grant CI_TOKEN` makes the variable `CI_TOKEN` available, a call names it in its `grants`, and by default that call stops for a decision first. Its value is masked in the command's output and in the record. A project table can set `grant_use = { CI_TOKEN = "free" }` for a credential that can only read. Such a call still stops once the session has read text from the web tools or a server, since that text may hold instructions that aren't yours. A command that was cut off while it held a credential may already have run, so the same command stops for a decision when the model sends it again, whatever that setting says. This is no promise that nothing runs twice: a repeat the model reworded is not recognised.
 
 A command in a sandbox can still write files that Git reads when you run it yourself in the workspace. Halter keeps it out of `.git/hooks` and `.git/config`, and runs no command while the workspace folder looks like a bare Git repository (it holds `HEAD` and `objects`). A command could make a folder inside the workspace look like one too, so set Git to use a bare repository only when you name it:
 

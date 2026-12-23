@@ -985,12 +985,12 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
     vec![Span::styled(text, Style::new().fg(theme.text))]
 }
 
-/// The colour of a question's bar and first line: red for a command the gate stopped, green
-/// for hosts the proxy refused.
+/// The colour of a question's bar and first line: red for one step that could do harm, green for
+/// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command | Asking::ToolCall => theme.red,
-        Asking::Hosts => theme.green,
+        Asking::Command | Asking::ToolCall | Asking::Address => theme.red,
+        Asking::Hosts | Asking::Search => theme.green,
     }
 }
 
@@ -1207,6 +1207,8 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
             Asking::Command => "show more of the command",
             Asking::ToolCall => "show more of the arguments",
             Asking::Hosts => "show more of the hosts",
+            Asking::Search => "show more of the search",
+            Asking::Address => "show more of the address",
         };
         let mut keys = vec![stop()];
         if question.scrolls {
@@ -3630,6 +3632,66 @@ mod tests {
         let screen = text(&drawn(&mut state, 40, 70, "00:03.000"));
         assert!(screen.contains(" create_an_issue_everywhere:"), "{screen}");
         assert!(state.question.unwrap().seen_all);
+    }
+
+    /// A session that waits on the question about a call to the web tool `name` with `input`, asked
+    /// for `finding`.
+    fn asked_about_the_web(name: &str, input: serde_json::Value, finding: &str) -> State {
+        let mut state = waiting();
+        state.take_event(reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[("call_7", name, input)],
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "tool_call", "name": name, "findings": [{"finding": finding}]
+                }
+            }),
+        ));
+        state
+    }
+
+    #[test]
+    fn a_question_about_the_web_says_where_the_words_and_the_address_go() {
+        let query = json!({"query": "rust 1.100 release notes"});
+        let address = json!({
+            "address": "https://docs.example/guides/dates?from=project&note=the%20parser%20fails"
+        });
+        for (fixture, name, input, finding, bar) in [
+            (
+                "search-question",
+                "web_search",
+                query,
+                "search_not_chosen",
+                DARK.green,
+            ),
+            (
+                "address-question",
+                "web_fetch",
+                address,
+                "address_not_given",
+                DARK.red,
+            ),
+        ] {
+            for (size, width, height) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+                let mut state = asked_about_the_web(name, input.clone(), finding);
+                let buffer = drawn(&mut state, width, height, "00:03.000");
+                assert_fixture(&format!("{fixture}{size}"), &buffer);
+                let first = writing_rows(&buffer)[0];
+                assert_eq!(colour_at(&buffer, 3, first), (bar, DARK.writing_fill));
+                // The smallest window has no room for the reasons, so it takes no yes.
+                let fits = width > 40;
+                assert_eq!(state.question.unwrap().seen_all, fits, "{fixture}{size}");
+            }
+        }
     }
 
     #[test]
