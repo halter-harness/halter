@@ -11,6 +11,7 @@ use halter_core::manifest::ProfileDefaults;
 use halter_core::model::Provider;
 use halter_core::profile::{Prices, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_models::KnownProvider;
 use serde_json::Value;
 
 /// The catalog built into Halter, used when no newer one is at hand.
@@ -21,8 +22,12 @@ const BUILT_IN: &str = include_str!("../data/models-dev.json");
 const BUILT_IN_DATE: &str = "2026-12-16";
 
 /// The providers that were added to the built-in catalog, and the day all of theirs was taken.
-const ADDED: [&str; 2] = ["deepinfra", "nvidia"];
+const ADDED: [&str; 4] = ["deepinfra", "nvidia", "huggingface", "openrouter"];
 const ADDED_DATE: &str = "2026-12-23";
+
+/// The providers that pass a call on to one of several companies. models.dev gives one price for a
+/// model there, and the company that answers may charge more, so a profile never gets that price.
+const PASS_CALLS_ON: [&str; 2] = ["huggingface", "openrouter"];
 
 /// The built-in catalog's name in the record.
 const BUILT_IN_NAME: &str = "models.dev, built into Halter";
@@ -87,7 +92,7 @@ impl Wanted {
 /// The catalog provider to ask for what of `wanted` the `profile` leaves out, or none when it
 /// leaves nothing out or Halter doesn't know whose server it talks to.
 pub(crate) fn provider_to_ask(profile: &Profile, wanted: Wanted) -> Option<&'static str> {
-    let wants = profile.price_usd_per_million_tokens.is_none()
+    let wants = wants_prices(profile)
         || profile.model.window_tokens.is_none()
         || wanted.wants_pictures(profile);
     if wants {
@@ -164,7 +169,7 @@ pub(crate) struct Filled {
 /// `today` (`YYYY-MM-DD`). Says which it filled: nothing when the profile already has all of it, or
 /// `models` doesn't hold its model.
 fn fill(profile: &mut Profile, models: &Value, today: &str, wanted: Wanted) -> Filled {
-    let wants_prices = profile.price_usd_per_million_tokens.is_none();
+    let wants_prices = wants_prices(profile);
     let wants_window = profile.model.window_tokens.is_none();
     let Some(facts) = models
         .get(&profile.model.id)
@@ -188,6 +193,12 @@ fn fill(profile: &mut Profile, models: &Value, today: &str, wanted: Wanted) -> F
     filled
 }
 
+/// Whether `profile` leaves out its prices, and the catalog's are never lower than those charged.
+fn wants_prices(profile: &Profile) -> bool {
+    profile.price_usd_per_million_tokens.is_none()
+        && !catalog_provider(profile).is_some_and(|provider| PASS_CALLS_ON.contains(&provider))
+}
+
 /// The models.dev provider that serves the profile's model: Anthropic for the Anthropic API,
 /// OpenAI for the Responses API with no endpoint named, and otherwise the provider whose server
 /// the endpoint is. A server Halter doesn't know, such as one on the user's own machine, has
@@ -203,35 +214,8 @@ fn catalog_provider(profile: &Profile) -> Option<&'static str> {
 
 /// The models.dev provider whose server `url` points at, by its host.
 fn host_provider(url: &str) -> Option<&'static str> {
-    let host = url
-        .split_once("://")
-        .map_or(url, |(_, rest)| rest)
-        .split(['/', ':'])
-        .next()?;
-    HOSTS
-        .iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(host))
-        .map(|(_, provider)| *provider)
+    KnownProvider::at(url).map(|provider| provider.catalog_id)
 }
-
-/// The OpenAI-compatible servers whose prices models.dev keeps, by host.
-const HOSTS: [(&str, &str); 15] = [
-    ("api.deepseek.com", "deepseek"),
-    ("api.openai.com", "openai"),
-    ("generativelanguage.googleapis.com", "google"),
-    ("api.x.ai", "xai"),
-    ("api.mistral.ai", "mistral"),
-    ("api.groq.com", "groq"),
-    ("api.together.xyz", "togetherai"),
-    ("api.together.ai", "togetherai"),
-    ("api.fireworks.ai", "fireworks-ai"),
-    ("api.moonshot.ai", "moonshotai"),
-    ("api.z.ai", "zai"),
-    ("api.cerebras.ai", "cerebras"),
-    ("api.anthropic.com", "anthropic"),
-    ("api.deepinfra.com", "deepinfra"),
-    ("integrate.api.nvidia.com", "nvidia"),
-];
 
 /// The facts in one model's catalog entry, as of `today`.
 fn model_facts(model: &Value, today: &str) -> ModelFacts {
@@ -643,6 +627,45 @@ mod tests {
             Some("the server could not be reached")
         );
         assert_eq!(provider_to_ask(&claude, Wanted::PricesAndWindow), None);
+    }
+
+    #[test]
+    fn a_provider_that_passes_calls_on_gives_a_window_and_no_prices() {
+        for (provider, base_url, id) in [
+            (
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                "openai/gpt-oss-120b",
+            ),
+            (
+                "huggingface",
+                "https://router.huggingface.co/v1",
+                "openai/gpt-oss-120b",
+            ),
+        ] {
+            let mut profile = profile(&format!(
+                "[model]\nprovider = \"openai-compatible\"\nid = \"{id}\"\nbase_url = \"{base_url}\"\n"
+            ));
+            let list = built_in(provider);
+            let wanted = Wanted::PricesAndWindow;
+            assert_eq!(provider_to_ask(&profile, wanted), Some(provider));
+            let filled = fill_from(&mut profile, &list, TODAY, wanted).unwrap();
+            assert_eq!(filled.filled, ["model.window_tokens"]);
+            assert_eq!(profile.price_usd_per_million_tokens, None);
+            assert_eq!(provider_to_ask(&profile, wanted), None);
+        }
+    }
+
+    #[test]
+    fn every_provider_halter_knows_has_prices_in_the_built_in_list() {
+        for provider in &halter_models::KNOWN_PROVIDERS {
+            let list = built_in(provider.catalog_id).models;
+            let models = list.as_object().unwrap();
+            let priced = models
+                .values()
+                .filter(|model| model_facts(model, TODAY).prices.is_some());
+            assert!(priced.count() > 0, "{}", provider.name);
+        }
     }
 
     #[test]
