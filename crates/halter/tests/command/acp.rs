@@ -24,7 +24,7 @@ use crate::web_search::{offered, set_policy};
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// An editor that started `halter acp`.
-struct Editor {
+pub(crate) struct Editor {
     halter: Child,
     /// Every line Halter writes to standard output, read as JSON.
     lines: Receiver<Value>,
@@ -32,7 +32,7 @@ struct Editor {
 }
 
 impl Editor {
-    fn start(scratch: &Scratch, extra: &[&str]) -> Editor {
+    pub(crate) fn start(scratch: &Scratch, extra: &[&str]) -> Editor {
         let profile = scratch.path().join("profile.toml");
         let sessions = scratch.sessions();
         let mut args = vec![
@@ -70,7 +70,7 @@ impl Editor {
     }
 
     /// Sends a request without waiting for its answer.
-    fn send(&mut self, method: &str, params: &Value) {
+    pub(crate) fn send(&mut self, method: &str, params: &Value) {
         self.asked += 1;
         let request =
             json!({"jsonrpc": "2.0", "id": self.asked, "method": method, "params": params});
@@ -79,7 +79,7 @@ impl Editor {
 
     /// The updates up to the answer to the last request, and the answer. Nothing is asked before
     /// it.
-    fn answer(&self) -> (Vec<Value>, Value) {
+    pub(crate) fn answer(&self) -> (Vec<Value>, Value) {
         let (questions, updates, answer) = self.answer_choosing("none");
         assert_eq!(questions, Vec::<Value>::new());
         (updates, answer)
@@ -87,7 +87,7 @@ impl Editor {
 
     /// As `answer`, for an editor that answers every question with `option`. The questions come
     /// first.
-    fn answer_choosing(&self, option: &str) -> (Vec<Value>, Vec<Value>, Value) {
+    pub(crate) fn answer_choosing(&self, option: &str) -> (Vec<Value>, Vec<Value>, Value) {
         let (mut questions, mut updates) = (Vec::new(), Vec::new());
         loop {
             let message = self
@@ -111,14 +111,14 @@ impl Editor {
     }
 
     /// Greets Halter and asks for a session in the scratch workspace. Returns the answer.
-    fn open(&mut self, scratch: &Scratch) -> Value {
+    pub(crate) fn open(&mut self, scratch: &Scratch) -> Value {
         self.greet();
         let params = json!({"cwd": scratch.workspace(), "mcpServers": []});
         self.send("session/new", &params);
         self.answer().1
     }
 
-    fn greet(&mut self) {
+    pub(crate) fn greet(&mut self) {
         let params = json!({
             "protocolVersion": 1,
             "clientInfo": {"name": "Example Editor", "version": "1.2"},
@@ -136,7 +136,7 @@ impl Editor {
         self.answer()
     }
 
-    fn prompt(&mut self, session: &Value, words: &str) {
+    pub(crate) fn prompt(&mut self, session: &Value, words: &str) {
         let prompt = json!([{"type": "text", "text": words}]);
         self.send(
             "session/prompt",
@@ -146,7 +146,7 @@ impl Editor {
 
     /// Waits until Halter has exited, and returns its status and what it wrote to standard
     /// error.
-    fn wait(self) -> (ExitStatus, String) {
+    pub(crate) fn wait(self) -> (ExitStatus, String) {
         let ended = crate::scratch::finish(self.halter);
         (ended.status, String::from_utf8(ended.stderr).unwrap())
     }
