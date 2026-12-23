@@ -17,10 +17,6 @@ use crate::ui::item_lines::{MARGIN, TEXT_START, wrap};
 use crate::ui::note_words::{group_words, origin_words, unsent_words};
 use crate::ui::theme::{Theme, marks};
 
-/// The lines above the first note: the page's name, an empty line, what Halter does with the
-/// notes under it and another empty line.
-pub(crate) const HEADING: usize = 4;
-
 /// How far the rows under a note's text start right of it.
 const DETAILS_INDENT: usize = 2;
 
@@ -136,9 +132,7 @@ impl NotesPage {
             ('y', Standing::Waiting) if !self.whole_in_sight => Asked::NotInSight,
             ('y', Standing::Waiting) => Asked::Answer(note.clone(), NoteAnswer::Keep),
             ('n', Standing::Waiting) => Asked::Answer(note.clone(), NoteAnswer::Drop),
-            ('x', Standing::Kept | Standing::OutOfDate(_)) => {
-                Asked::Answer(note.clone(), NoteAnswer::Delete)
-            }
+            ('x', Standing::Kept(_)) => Asked::Answer(note.clone(), NoteAnswer::Delete),
             ('e', _) => Asked::Edit(note.clone()),
             _ => Asked::Nothing,
         }
@@ -154,21 +148,19 @@ impl NotesPage {
                 "n   discard it",
                 "e   change it in your editor, and keep it",
             ],
-            Some(Standing::Kept | Standing::OutOfDate(_)) => {
-                &["e   change this note in your editor", "x   delete it"]
-            }
+            Some(Standing::Kept(_)) => &["e   change this note in your editor", "x   delete it"],
         }
     }
 
-    /// The page's lines at `now` for a window `width` columns wide, and which of them are the
-    /// chosen note's.
+    /// The page's lines at `now` for a window `width` columns wide, which of them are the chosen
+    /// note's and how many stand above the first note.
     pub(crate) fn lines(
         &self,
         now: Timestamp,
         time_zone: &TimeZone,
         width: usize,
         theme: &Theme,
-    ) -> (Vec<Line<'static>>, Range<usize>) {
+    ) -> (Vec<Line<'static>>, Range<usize>, usize) {
         let mut lines = vec![Line::from(vec![
             Span::raw(" ".repeat(TEXT_START)),
             Span::styled(
@@ -177,6 +169,7 @@ impl NotesPage {
             ),
         ])];
         let mut chosen_lines = 0..0;
+        let mut heading_lines = 0;
         let mut under = "";
         for (index, listed) in self.notes.iter().enumerate() {
             let heading = group_words(&listed.standing);
@@ -192,6 +185,9 @@ impl NotesPage {
             }
             let chosen = index == self.chosen;
             let start = lines.len();
+            if index == 0 {
+                heading_lines = start;
+            }
             let rows = note_rows(listed, now, time_zone, width, theme);
             lines.extend(marked(rows, chosen, width, theme));
             if chosen {
@@ -204,7 +200,7 @@ impl NotesPage {
                 "There are no notes yet. Halter sends the ones you keep to every new session.";
             lines.extend(sentence(none, width, theme));
         }
-        (lines, chosen_lines)
+        (lines, chosen_lines, heading_lines)
     }
 }
 
@@ -441,7 +437,7 @@ mod tests {
         }
         for width in [40, 60, 100] {
             let page = NotesPage::new(notes.clone());
-            let (lines, chosen) = page.lines(at(0), &TimeZone::UTC, width, &DARK);
+            let (lines, chosen, _) = page.lines(at(0), &TimeZone::UTC, width, &DARK);
             let words = |lines: &[Line]| {
                 let rows: Vec<String> = lines.iter().map(ToString::to_string).collect();
                 let text = rows.join(" ");

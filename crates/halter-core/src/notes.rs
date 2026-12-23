@@ -75,37 +75,75 @@ impl Note {
     }
 }
 
+/// Whether a session is sent a kept note, and if not, why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sending {
+    /// It is sent.
+    Sent,
+    /// It holds a credential that the session was granted.
+    HoldsCredential,
+    /// It is about this path, which is no longer in the workspace.
+    OutOfDate(WorkspacePath),
+    /// The newer notes take all the room.
+    PastLimit,
+}
+
 impl Notes {
-    /// The kept notes for a session in `workspace` that was granted the credentials `granted`.
-    ///
-    /// The newest go first, until the next one would pass [`MOST_NOTES_SENT`] or
-    /// [`MOST_NOTE_BYTES_SENT`]. One that holds a granted credential, or is about something that is
-    /// no longer in the workspace, takes no place among them.
+    /// The kept notes for a session in `workspace` that was granted the credentials `granted`,
+    /// chosen as [`Notes::kept_and_whether_sent`] says.
     pub fn to_send(&self, workspace: &Path, granted: &GrantedValues) -> NotesToSend {
         let mut chosen = NotesToSend::default();
-        let mut bytes = 0;
-        for note in self.kept.iter().rev() {
-            let text = note.text.as_str();
-            if granted.are_in(text) {
-                chosen.with_credential += 1;
-            } else if note.gone(workspace).is_some() {
-                chosen.out_of_date += 1;
-            } else if chosen.past_limit > 0 {
-                chosen.past_limit += 1;
-            } else {
-                let sent = SentNote {
-                    date: note.at.strftime("%Y-%m-%d").to_string(),
-                    text: text.to_owned(),
-                };
-                bytes += note_line(&sent).len();
-                if chosen.notes.len() == MOST_NOTES_SENT || bytes > MOST_NOTE_BYTES_SENT {
-                    chosen.past_limit = 1;
-                } else {
-                    chosen.notes.push(sent);
-                }
+        for (note, sending) in self.kept_and_whether_sent(workspace, granted) {
+            match sending {
+                Sending::Sent => chosen.notes.push(as_sent(note)),
+                Sending::HoldsCredential => chosen.with_credential += 1,
+                Sending::OutOfDate(_) => chosen.out_of_date += 1,
+                Sending::PastLimit => chosen.past_limit += 1,
             }
         }
         chosen
+    }
+
+    /// Each kept note, the newest first, with whether a session in `workspace` that was granted
+    /// the credentials `granted` is sent it.
+    ///
+    /// Notes are sent until the next one would pass [`MOST_NOTES_SENT`] or
+    /// [`MOST_NOTE_BYTES_SENT`]. One that holds a granted credential, or is about something that is
+    /// no longer in the workspace, takes no place among them.
+    pub fn kept_and_whether_sent(
+        &self,
+        workspace: &Path,
+        granted: &GrantedValues,
+    ) -> Vec<(&Note, Sending)> {
+        let mut count = 0;
+        let mut bytes = 0;
+        let mut full = false;
+        let mut sending = |note: &Note| {
+            if granted.are_in(note.text.as_str()) {
+                return Sending::HoldsCredential;
+            }
+            if let Some(path) = note.gone(workspace) {
+                return Sending::OutOfDate(path.clone());
+            }
+            count += 1;
+            bytes += note_line(&as_sent(note)).len();
+            full = full || count > MOST_NOTES_SENT || bytes > MOST_NOTE_BYTES_SENT;
+            if full {
+                Sending::PastLimit
+            } else {
+                Sending::Sent
+            }
+        };
+        let newest_first = self.kept.iter().rev();
+        newest_first.map(|note| (note, sending(note))).collect()
+    }
+}
+
+/// The note as a session is sent it.
+fn as_sent(note: &Note) -> SentNote {
+    SentNote {
+        date: note.at.strftime("%Y-%m-%d").to_string(),
+        text: note.text.as_str().to_owned(),
     }
 }
 

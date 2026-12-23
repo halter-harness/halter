@@ -191,11 +191,10 @@ fn do_screen_action(
             state.take_copied(handover.clipboard.copy(command, screen.backend_mut())?);
         }
         ScreenAction::Redraw => redraw_everything(screen)?,
-        ScreenAction::Editor(text) => {
-            if let Some(edited) = edited(screen, state, handover, &text)? {
-                state.take_edited(&edited);
-            }
-        }
+        ScreenAction::Editor(text) => match edited(screen, handover, &text)? {
+            Ok(edited) => state.take_edited(&edited),
+            Err(why) => state.note = Some(format!("Your prompt was not changed: {why}.")),
+        },
         ScreenAction::Remember(setting) => {
             let kept = handover
                 .settings_file
@@ -209,7 +208,10 @@ fn do_screen_action(
         ScreenAction::Notes(ask) => match &handover.notes {
             Ok(notes) => do_with_notes(screen, state, handover, notes, clock.now(), ask)?,
             Err(why) => match ask {
-                NotesAsk::Remember(text) => state.not_kept(text.as_str(), why),
+                NotesAsk::Remember(text) => {
+                    let why = format!("The note was not kept: {why}.");
+                    state.not_kept(text.as_str(), &why);
+                }
                 NotesAsk::Show | NotesAsk::Answer(..) | NotesAsk::Edit(_) => {
                     state.note = Some(format!("Halter can't keep notes here: {why}."));
                 }
@@ -252,8 +254,12 @@ fn do_with_notes(
             })
         }),
         NotesAsk::Edit(note) => {
-            let Some(text) = edited(screen, state, handover, note.text.as_str())? else {
-                return Ok(());
+            let text = match edited(screen, handover, note.text.as_str())? {
+                Ok(text) => text,
+                Err(why) => {
+                    state.note = Some(format!("The note was not changed: {why}."));
+                    return Ok(());
+                }
             };
             match notes.reword(&note, &text, now) {
                 Ok(true) => Ok(Some("The note is kept as you wrote it.")),
@@ -267,7 +273,7 @@ fn do_with_notes(
     };
     state.note = match done {
         Ok(said) => said.map(str::to_owned),
-        Err(why) => Some(format!("The note was not changed: {why}.")),
+        Err(why) => Some(why),
     };
     match notes.list() {
         Ok(listed) => state.show_notes(listed),
@@ -276,14 +282,13 @@ fn do_with_notes(
     Ok(())
 }
 
-/// Opens `text` in the user's editor and returns what it left, or none with a note on why when
-/// it left nothing.
+/// Opens `text` in the user's editor and returns what it left, or why it left nothing. The outer
+/// error is the terminal's.
 fn edited(
     screen: &mut Screen,
-    state: &mut State,
     handover: &Handover,
     text: &str,
-) -> io::Result<Option<String>> {
+) -> io::Result<Result<String, io::Error>> {
     terminal::give_back();
     let edited = editor::edit(
         &handover.editor,
@@ -294,13 +299,7 @@ fn edited(
     );
     terminal::take_back(handover.mouse)?;
     redraw_everything(screen)?;
-    match edited {
-        Ok(edited) => Ok(Some(edited)),
-        Err(error) => {
-            state.note = Some(format!("The note was not changed: {error}."));
-            Ok(None)
-        }
-    }
+    Ok(edited)
 }
 
 /// Hands the terminal to the user's pager showing `text`, and takes it back once the pager
