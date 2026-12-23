@@ -52,6 +52,7 @@ mod project_notes;
 mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
+mod reader_entry;
 mod receipt_text;
 mod restore_entry;
 mod resume;
@@ -228,6 +229,9 @@ enum Command {
     /// never does.
     #[command(hide = true)]
     EditEntry,
+    /// Read one picture or document of a stranger. Halter starts this; a person never does.
+    #[command(hide = true)]
+    ReaderEntry,
     /// Put files back inside the session's sandbox, one step at a time. Halter starts this; a
     /// person never does.
     #[command(hide = true)]
@@ -527,7 +531,11 @@ fn main() -> ExitCode {
     if let Some(Command::EditEntry) = &cli.command {
         return edit_entry::edit_entry();
     }
-    // So is the restore mode's.
+    // So is the reader mode's.
+    if let Some(Command::ReaderEntry) = &cli.command {
+        return reader_entry::reader_entry();
+    }
+    // And the restore mode's.
     if let Some(Command::RestoreEntry) = &cli.command {
         return restore_entry::restore_entry();
     }
@@ -571,6 +579,9 @@ fn main() -> ExitCode {
             ),
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
+            }
+            Some(Command::ReaderEntry) => {
+                Outcome::Bug("the reader mode is handled before this".to_owned())
             }
             Some(Command::RestoreEntry) => {
                 Outcome::Bug("the restore mode is handled before this".to_owned())

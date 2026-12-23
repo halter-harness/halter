@@ -110,6 +110,12 @@ impl EntryProcess {
         self.group.stop_watchdog().await;
     }
 
+    /// Kills what a mode that has ended left in its group.
+    pub(crate) async fn end_what_is_left(&mut self) {
+        self.group.kill();
+        self.group.stop_watchdog().await;
+    }
+
     /// Waits for the mode to end on its own, for at most `limit`, and then ends it with
     /// everything it started. A mode that ends when it is asked to gets `limit` once more to do
     /// so before it is killed.

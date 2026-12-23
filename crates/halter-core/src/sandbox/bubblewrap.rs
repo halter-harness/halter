@@ -532,16 +532,22 @@ fn remove_made(path: &Path) -> bool {
     true
 }
 
-/// Every flag before the binary that runs inside, in the order bubblewrap needs them.
-fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
-    let mut layout: Vec<OsString> = ISOLATION.iter().map(OsString::from).collect();
-    layout.push("ALL".into());
+/// The flags that every sandbox gets. `as_root` says whether Halter runs as root.
+pub(super) fn isolation(as_root: bool) -> Vec<OsString> {
+    let mut flags: Vec<OsString> = ISOLATION.iter().map(OsString::from).collect();
+    flags.push("ALL".into());
     if as_root {
         for flag in ["--uid", "--gid"] {
-            layout.push(flag.into());
-            layout.push(UNPRIVILEGED_ID.into());
+            flags.push(flag.into());
+            flags.push(UNPRIVILEGED_ID.into());
         }
     }
+    flags
+}
+
+/// Every flag before the binary that runs inside, in the order bubblewrap needs them.
+fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
+    let mut layout = isolation(as_root);
     match view {
         View::WholeMachine => layout.extend(["--ro-bind", "/", "/"].map(OsString::from)),
         View::SystemFolders { .. } => layout.extend(system_folders().flat_map(shown_folder)),
@@ -581,7 +587,7 @@ fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Ve
 
 /// The arguments that show the system's `folder`. On many systems `/bin` is a link into `/usr`,
 /// and stays one.
-fn shown_folder(folder: &Path) -> [OsString; 3] {
+pub(super) fn shown_folder(folder: &Path) -> [OsString; 3] {
     match fs::read_link(folder) {
         Ok(target) => ["--symlink".into(), target.into(), folder.into()],
         Err(_) => ["--ro-bind".into(), folder.into(), folder.into()],
