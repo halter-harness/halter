@@ -58,6 +58,8 @@ pub struct SessionPaths {
     pub sessions: PathBuf,
     /// The session's saved outputs, which a command reads back.
     pub outputs: PathBuf,
+    /// The session's copy of the user's skills, which a command reads, when it has any.
+    pub skills: Option<PathBuf>,
     /// The profile file.
     pub profile: PathBuf,
 }
@@ -305,7 +307,9 @@ impl FileRules {
             workspace_access,
             temp: paths.temp.clone(),
             writable,
-            readable: vec![paths.outputs.clone()],
+            readable: std::iter::once(paths.outputs.clone())
+                .chain(paths.skills.clone())
+                .collect(),
             protected,
             hidden,
         };
@@ -320,6 +324,21 @@ impl FileRules {
             rules.hidden.push(policy_file);
         }
         Ok(rules)
+    }
+
+    /// Whether commands are kept from reading `path`, whose links are followed: the deepest folder
+    /// around it that a rule names is a hidden one.
+    pub fn hides(&self, path: &Path) -> bool {
+        let path = resolved(path);
+        let depth = |rule: &Path| path.starts_with(rule).then(|| rule.components().count());
+        let open = self
+            .all_writable()
+            .chain(self.readable.iter().map(PathBuf::as_path))
+            .chain([self.workspace.as_path()])
+            .filter_map(depth)
+            .max();
+        let hidden = self.hidden.iter().filter_map(|rule| depth(rule)).max();
+        hidden.is_some_and(|hidden| Some(hidden) >= open)
     }
 
     /// Where the file at `path`, named by `what`, is once links are followed. Fails when a command
@@ -494,13 +513,14 @@ fn resolved_paths(given: &SessionPaths) -> SessionPaths {
         halter_home: resolved(&given.halter_home),
         sessions: resolved(&given.sessions),
         outputs: resolved(&given.outputs),
+        skills: given.skills.as_deref().map(resolved),
         profile: resolved(&given.profile),
     }
 }
 
 /// `path` made absolute, with the links in the part that exists followed. The part that does
 /// not exist yet, such as a session folder still to be made, is kept as given.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let Ok(absolute) = std::path::absolute(path) else {
         return path.to_owned();
     };
@@ -569,6 +589,7 @@ mod tests {
             halter_home: PathBuf::from("/no-such-home/someone/.halter"),
             sessions: PathBuf::from("/no-such-home/someone/.halter/sessions"),
             outputs: PathBuf::from("/no-such-home/someone/.halter/sessions/s1/outputs"),
+            skills: None,
             profile: PathBuf::from("/no-such-home/someone/.halter/profile.toml"),
         }
     }
@@ -643,6 +664,7 @@ mod tests {
         let paths = SessionPaths {
             sessions: PathBuf::from("/no-such-data/sessions"),
             outputs: PathBuf::from("/no-such-data/sessions/s1/outputs"),
+            skills: None,
             ..session_paths()
         };
         let rules =
@@ -1192,5 +1214,39 @@ mod tests {
             rules().folders_between(Path::new("/elsewhere/x/y")),
             Vec::<PathBuf>::new()
         );
+    }
+
+    #[test]
+    fn a_path_is_hidden_when_the_deepest_rule_around_it_hides_it() {
+        let paths = session_paths();
+        let workspace = paths.workspace.clone();
+        let policy = PolicyPaths {
+            hidden: vec![
+                workspace.parent().unwrap().to_owned(),
+                workspace.join("skills/pdf/.env"),
+            ],
+            ..PolicyPaths::default()
+        };
+        for access in [WorkspaceAccess::Writable, WorkspaceAccess::ReadOnly] {
+            let rules = FileRules::for_session(&paths, &policy, access).unwrap();
+
+            assert!(!rules.hides(&workspace.join("skills/pdf/SKILL.md")));
+            assert!(rules.hides(&workspace.join("skills/pdf/.env")));
+            assert!(rules.hides(&workspace.with_file_name("beside")));
+            assert!(rules.hides(&paths.halter_home.join("policy.toml")));
+            assert!(!rules.hides(&paths.outputs.join("1.txt")));
+            assert!(!rules.hides(&paths.temp.join("notes.txt")));
+            assert!(!rules.hides(Path::new("/no-such-place/file")));
+
+            let policy = PolicyPaths {
+                hidden: vec![workspace.clone()],
+                ..PolicyPaths::default()
+            };
+            let rules = FileRules::for_session(&paths, &policy, access).unwrap();
+            assert!(
+                rules.hides(&workspace.join("notes.txt")),
+                "a folder that is open and hidden is hidden"
+            );
+        }
     }
 }

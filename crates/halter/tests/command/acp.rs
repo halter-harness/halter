@@ -15,7 +15,9 @@ use nix::unistd::Pid;
 use serde_json::{Value, json};
 
 use crate::model_server::{ModelServer, text, tool_call};
+use crate::notes::user_texts;
 use crate::scratch::{Scratch, end_of, statuses};
+use crate::skills::{LIST, approve_all, put_pdf};
 
 /// How long Halter may take for its next line. It checks the sandbox before a session opens.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -247,6 +249,27 @@ fn what_a_session_starts_with_is_told_to_the_editor_as_notices() {
     );
     let (_, errors) = editor.wait();
     assert_eq!(errors, "halter: the editor's connection is closed\n");
+}
+
+#[test]
+fn an_editors_session_is_offered_the_approved_skills() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let mut editor = Editor::start(&scratch, &["--sandbox", "os"]);
+
+    let opened = editor.open(&scratch);
+    editor.prompt(&opened["result"]["sessionId"], "Say hello.");
+    let (_, answer) = editor.answer();
+
+    assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
+    assert_eq!(
+        user_texts(&server.requests()[0].body),
+        [format!("{LIST}Say hello.")]
+    );
+    let session = scratch.sessions().join(scratch.session_id());
+    assert!(session.join("skills/pdf/SKILL.md").exists());
 }
 
 #[test]

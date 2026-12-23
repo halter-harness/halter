@@ -29,6 +29,13 @@ pub struct Extensions {
     pub notes: Vec<SentNote>,
 }
 
+impl Extensions {
+    /// These, or none when nothing is set up, which is how line 0 has them.
+    pub fn if_any(self) -> Option<Extensions> {
+        (self != Extensions::default()).then_some(self)
+    }
+}
+
 /// An MCP server and the tools it offers in the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OfferedServer {
@@ -139,4 +146,22 @@ pub struct SentNote {
     pub date: String,
     /// The note, one line.
     pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_set_up_is_none_and_a_single_note_is_not() {
+        assert_eq!(Extensions::default().if_any(), None);
+        let one = Extensions {
+            notes: vec![SentNote {
+                date: "2027-01-10".to_owned(),
+                text: "Use tabs.".to_owned(),
+            }],
+            ..Extensions::default()
+        };
+        assert_eq!(one.clone().if_any(), Some(one));
+    }
 }

@@ -95,6 +95,7 @@ impl Scratch {
             cache,
             home: self.0.join("home"),
             outputs: self.sessions().join(SESSION).join(OUTPUTS_FOLDER),
+            skills: None,
             sessions: self.sessions(),
             profile: halter_home.join("profile.toml"),
             halter_home,
