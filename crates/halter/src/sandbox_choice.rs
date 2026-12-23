@@ -92,38 +92,29 @@ fn extension_tables(policy: &Policy) -> impl Iterator<Item = &'static str> {
     .filter_map(|(name, set)| set.then_some(name))
 }
 
-/// A line for each reason the session runs without some of the policy's settings, so a policy
-/// that is ignored is never ignored quietly.
-pub(crate) fn unapplied_settings_warnings(setting: SandboxSetting, policy: &Policy) -> Vec<String> {
-    let mut lines = Vec::new();
+/// What a session says when it runs without some of the policy's settings, so a policy that is
+/// ignored is never ignored quietly.
+pub(crate) fn unapplied_settings_warning(
+    setting: SandboxSetting,
+    policy: &Policy,
+) -> Option<String> {
     let unapplied = unapplied_settings(setting, policy);
-    if !unapplied.is_empty() {
-        lines.push(format!(
+    (!unapplied.is_empty()).then(|| {
+        format!(
             "the sandbox is outside, so Halter does not apply the policy's {}",
             unapplied.join(", ")
-        ));
-    }
-    // TODO: each name goes once sessions use its table.
-    let unused: Vec<_> = extension_tables(policy)
-        .filter(|table| !["mcp", "hooks"].contains(table))
-        .collect();
-    if setting == SandboxSetting::Os && !unused.is_empty() {
-        lines.push(format!(
-            "this version of Halter reads the policy's {} and does not use them yet",
-            unused.join(", ")
-        ));
-    }
-    lines
+        )
+    })
 }
 
-/// Says the `unapplied_settings_warnings` on standard error.
+/// Says the `unapplied_settings_warning` on standard error.
 #[expect(
     clippy::print_stderr,
-    reason = "the warnings go to the terminal before the session starts"
+    reason = "the warning goes to the terminal before the session starts"
 )]
 pub(crate) fn warn_of_unapplied_settings(setting: SandboxSetting, policy: &Policy) {
-    for line in unapplied_settings_warnings(setting, policy) {
-        eprintln!("halter: {line}");
+    if let Some(warning) = unapplied_settings_warning(setting, policy) {
+        eprintln!("halter: {warning}");
     }
 }
 

@@ -36,6 +36,7 @@ use crate::run::utc_day;
 use crate::sandbox_choice::warn_of_unapplied_settings;
 use crate::session_hooks::hooks_for_a_session;
 use crate::start_warnings::warn_before_the_start;
+use crate::web_search_setup::web_tools_for_a_resume;
 use crate::when_asked_choice::{Answering, WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
@@ -56,7 +57,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         model,
         reviewer,
         no_checkpoints,
-        server_notices,
+        extension_notices,
     } = get_ready(
         &sessions_dir,
         &args.session_id,
@@ -74,7 +75,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         warn_of_unhidden(stopped.manifest(), sandbox.grants());
     }
     warn_of_no_checkpoints(no_checkpoints);
-    warn_before_the_start(&server_notices);
+    warn_before_the_start(&extension_notices);
     warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
     setup.decision = resume_decision(args.allow, args.refuse);
     let earlier = stopped.lines().to_vec();
@@ -100,8 +101,8 @@ pub(crate) struct ReadyToResume {
     pub(crate) reviewer: Option<Reviewer<Adapter>>,
     /// The warning for the user when no checkpoints are taken and that is not their choice.
     pub(crate) no_checkpoints: Option<String>,
-    /// A sentence for the user about each server of the session that is off now.
-    pub(crate) server_notices: Vec<String>,
+    /// A sentence for the user about each extension of the session that is off now.
+    pub(crate) extension_notices: Vec<String>,
 }
 
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
@@ -166,6 +167,7 @@ pub(crate) fn get_ready(
         os_sandbox.as_ref(),
     );
     let servers = servers_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
+    let web = web_tools_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -178,7 +180,7 @@ pub(crate) fn get_ready(
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
         decision: None,
-        added_tools: servers.tools,
+        added_tools: [servers.tools, web.tools].concat(),
         hooks,
     };
     Ok(ReadyToResume {
@@ -187,7 +189,7 @@ pub(crate) fn get_ready(
         model,
         reviewer,
         no_checkpoints,
-        server_notices: servers.notices,
+        extension_notices: [servers.notices, web.notices].concat(),
     })
 }
 

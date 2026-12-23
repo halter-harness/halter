@@ -33,4 +33,5 @@ mod sandbox;
 mod scratch;
 mod screen;
 mod skills;
+mod web_search;
 mod when_asked;

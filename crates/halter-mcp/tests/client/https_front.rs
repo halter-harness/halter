@@ -41,6 +41,8 @@ struct Shared {
     heads: Mutex<Vec<String>>,
     /// Whole responses to give instead, each to the next request with this method.
     instead: Mutex<VecDeque<(&'static str, String)>>,
+    /// What the next calls return, one each, without the server seeing them.
+    results: Mutex<VecDeque<Value>>,
     to_server: tokio::sync::Mutex<DuplexStream>,
     from_server: tokio::sync::Mutex<Lines<BufReader<DuplexStream>>>,
 }
@@ -65,6 +67,7 @@ impl Front {
             answers,
             heads: Mutex::default(),
             instead: Mutex::default(),
+            results: Mutex::default(),
             to_server: tokio::sync::Mutex::new(server.input),
             from_server: tokio::sync::Mutex::new(BufReader::new(server.output).lines()),
         });
@@ -85,6 +88,12 @@ impl Front {
     pub(crate) fn instead(&self, method: &'static str, response: impl Into<String>) {
         let mut instead = self.shared.instead.lock().expect("no test panics here");
         instead.push_back((method, response.into()));
+    }
+
+    /// Returns `result` to the next call, which the server never sees.
+    pub(crate) fn returns(&self, result: Value) {
+        let mut results = self.shared.results.lock().expect("no test panics here");
+        results.push_back(result);
     }
 
     /// Waits until no connection waits for an answer any more.
@@ -126,7 +135,9 @@ async fn serve(
             return hang_up_on_the_next(from_halter).await;
         }
         let message: Value = serde_json::from_slice(&body).expect("a message");
-        if let Some(response) = take_instead(&shared, &message) {
+        if let Some(response) =
+            take_instead(&shared, &message).or_else(|| take_result(&shared, &message))
+        {
             write(&mut to_halter, &response).await;
             return;
         }
@@ -178,6 +189,16 @@ fn take_instead(shared: &Shared, message: &Value) -> Option<String> {
         .iter()
         .position(|(method, _)| message["method"] == *method)?;
     instead.remove(at).map(|(_, response)| response)
+}
+
+fn take_result(shared: &Shared, message: &Value) -> Option<String> {
+    let mut results = shared.results.lock().expect("no test panics here");
+    if message["method"] != "tools/call" {
+        return None;
+    }
+    let result = results.pop_front()?;
+    let body = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result });
+    Some(json_response("200 OK", "", &body.to_string()))
 }
 
 /// Passes on what the server says to `request`, and closes the connection after it.
