@@ -93,9 +93,13 @@ impl PinnedFiles {
     }
 
     /// Replaces what lies in each `__pycache__` folder that is not as `approved` has it with what
-    /// was approved there, and returns those folders. Changes nothing when there are more than
-    /// `MOST_CACHES_SET_ASIDE`.
-    pub(crate) fn keep_approved_caches(&mut self, approved: &PinnedFiles) -> BTreeSet<PathBuf> {
+    /// was approved there, and returns those folders. One that `can_be_hidden` is not true for
+    /// stays as it is. Changes nothing when there are more than `MOST_CACHES_SET_ASIDE`.
+    pub(crate) fn keep_approved_caches(
+        &mut self,
+        approved: &PinnedFiles,
+        can_be_hidden: impl Fn(&Path) -> bool,
+    ) -> BTreeSet<PathBuf> {
         let caches = |pin: &PinnedFiles| {
             let mut caches: BTreeMap<PathBuf, BTreeMap<String, PinnedEntry>> = BTreeMap::new();
             for (path, entry) in &pin.0 {
@@ -109,7 +113,7 @@ impl PinnedFiles {
         let (now, approved) = (caches(self), caches(approved));
         let folders = now.keys().chain(approved.keys());
         let changed: BTreeSet<PathBuf> = folders
-            .filter(|folder| now.get(*folder) != approved.get(*folder))
+            .filter(|folder| now.get(*folder) != approved.get(*folder) && can_be_hidden(folder))
             .cloned()
             .collect();
         if changed.len() > MOST_CACHES_SET_ASIDE {

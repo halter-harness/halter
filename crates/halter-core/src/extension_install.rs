@@ -86,11 +86,17 @@ impl ExtensionInstall {
     /// Python writes such a folder beside a module when any program first uses it, so with the
     /// library of a shared Python they change all the time. A program that can't see one compiles
     /// the module itself, from the source that is pinned. When there are more of them than a
-    /// sandbox can hide, all of them stay, and the install counts as changed.
+    /// sandbox can hide, all of them stay, and the install counts as changed. So does one that is
+    /// not inside a folder of the install, since nothing would hide it.
     #[must_use]
     pub fn with_approved_caches(mut self, approved: &PinnedFiles) -> ExtensionInstall {
-        self.left_out
-            .extend(self.pinned.keep_approved_caches(approved));
+        let places = self.places();
+        let is_shown = |cache: &Path| {
+            let lies_in = |place: &PathBuf| cache.starts_with(place) && cache != place;
+            places.iter().any(lies_in)
+        };
+        let set_aside = self.pinned.keep_approved_caches(approved, is_shown);
+        self.left_out.extend(set_aside);
         self
     }
 
@@ -114,19 +120,15 @@ impl ExtensionInstall {
                 places.push(root.clone());
             }
         }
-        let targets = self.pinned.entries().values().filter_map(|entry| {
-            let PinnedEntry::Link(target) = entry else {
-                return None;
-            };
-            // One that leads nowhere has nothing to show.
-            Path::new(target).exists().then(|| target.into())
-        });
+        // One that leads nowhere has nothing to show.
+        let targets = self.links().map(|(_, target)| target);
+        let targets = targets.filter(|target| target.exists());
         let roots = self
             .roots
             .iter()
             .filter_map(|root| root.canonicalize().ok());
         let system: Vec<&Path> = system_folders().collect();
-        for real in roots.chain(targets) {
+        for real in roots.chain(targets.map(Path::to_owned)) {
             let is_known = is_library(&real)
                 || system.iter().any(|folder| real.starts_with(folder))
                 || places.iter().any(|place| real.starts_with(place));
@@ -160,6 +162,18 @@ impl ExtensionInstall {
     /// What each file held, to compare with what the user approved.
     pub fn pinned(&self) -> &PinnedFiles {
         &self.pinned
+    }
+
+    /// The links among the files the program is shown, each with the path it leads to.
+    pub(crate) fn links(&self) -> impl Iterator<Item = (&Path, &Path)> {
+        let is_left_out = |path: &Path| self.left_out.iter().any(|out| path.starts_with(out));
+        let links = self.pinned.entries().iter().filter_map(|(path, entry)| {
+            let PinnedEntry::Link(target) = entry else {
+                return None;
+            };
+            Some((Path::new(path), Path::new(target)))
+        });
+        links.filter(move |(path, _)| !is_left_out(path))
     }
 }
 
@@ -517,6 +531,32 @@ mod tests {
     }
 
     #[test]
+    fn a_compiled_module_that_the_sandbox_would_still_show_is_not_set_aside() {
+        let scratch = Scratch::new("shown-cache");
+        let serve = scratch.program("server/__pycache__/serve.pyc", "serve");
+        let linked = scratch.program("tool/run", "run");
+        scratch.link("../server/__pycache__", "tool/__pycache__");
+        let below = scratch.program("__pycache__/tool/run", "run");
+        for program in [&serve, &linked, &below] {
+            let read: Vec<PathBuf> = Path::new(program)
+                .parent()
+                .map(Path::to_owned)
+                .into_iter()
+                .collect();
+            for read in [&[], read.as_slice()] {
+                let approved = read_install(program, read);
+                fs::write(&serve, "changed").unwrap();
+                fs::write(&below, "changed").unwrap();
+                let now = read_install(program, read);
+                let since = now.clone().with_approved_caches(approved.pinned());
+                assert_eq!(since, now, "{program} {read:?}");
+                fs::write(&serve, "serve").unwrap();
+                fs::write(&below, "run").unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn more_compiled_folders_than_a_sandbox_can_hide_count_as_a_change() {
         let scratch = Scratch::new("many-caches");
         let python = scratch.python("python");
@@ -635,6 +675,27 @@ mod tests {
         let serve = scratch.program("serve", "serve");
         let install = read_install(&serve, &[folder.join("server")]);
         assert_eq!(scratch.libraries(&install), ["opt/libssl.dylib"]);
+    }
+
+    #[test]
+    fn a_file_that_is_no_library_is_not_shown_because_a_program_names_it() {
+        let scratch = Scratch::new("named");
+        scratch.program("letters/secret", "made-up");
+        let part = compiled_with(8, &["@loader_path/../letters/secret"], &[]);
+        scratch.program("server/part.so", part);
+        // Nor when OpenSSL's settings lead to it.
+        scratch.program("server/lib/libcrypto.3.dylib", compiled(6));
+        scratch.program("server/etc/openssl/openssl.cnf", "settings");
+        scratch.link("../../../letters/secret", "server/etc/openssl/cert.pem");
+        let library = "@loader_path/server/lib/libcrypto.3.dylib";
+        let serve = scratch.program("serve", compiled_with(2, &[library], &[]));
+        let install = read_install(&serve, &[scratch.path("server/part.so")]);
+        let expected = [
+            "server/etc/openssl/openssl.cnf",
+            "server/lib/libcrypto.3.dylib",
+        ];
+        assert_eq!(scratch.libraries(&install), expected);
+        assert!(!scratch.pins(&install, "letters/secret"));
     }
 
     #[test]
