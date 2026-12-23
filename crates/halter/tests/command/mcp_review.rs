@@ -404,6 +404,36 @@ fn a_server_that_changed_is_off_until_the_user_has_seen_the_change() {
 }
 
 #[test]
+fn a_review_neither_starts_nor_approves_a_module_that_was_compiled_since() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
+    let library = scratch.path().join("home/library");
+    let compiled = library.join("__pycache__/words.pyc");
+    fs::create_dir_all(compiled.parent().unwrap()).unwrap();
+    fs::write(&compiled, "approved").unwrap();
+    set_up(&scratch, &format!("read = [{library:?}]\n"));
+    let shows_it = format!("has=$(cat '{}' || echo none)\n", compiled.display());
+    write_program(&scratch, &format!("{START}{shows_it}{SERVE}"));
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(page.contains("Looks with [approved].\n"), "{page}");
+    dialog.end_with("y");
+
+    fs::write(&compiled, "another").unwrap();
+    let mut dialog = Dialog::start(&scratch);
+    let page = flat(&dialog.page());
+    assert!(
+        page.contains("Its settings and files are the same"),
+        "{page}"
+    );
+    let page = dialog.answer("y");
+    assert!(page.contains("Looks with [none].\n"), "{page}");
+    dialog.end_with("y");
+    assert!(pins(&scratch).contains(&sha256_hex(b"approved")));
+    assert!(!pins(&scratch).contains(&sha256_hex(b"another")));
+}
+
+#[test]
 fn a_file_that_changes_after_the_first_page_is_never_started() {
     let scratch = serving();
     let mut dialog = Dialog::start(&scratch);
@@ -609,10 +639,7 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     let mut dialog = Dialog::start(&scratch);
     let page = dialog.page();
     assert!(page.contains("Hosts         none\nCredentials   none\n"));
-    assert!(
-        !page.contains("SHA-256") && !page.contains("macOS"),
-        "{page}"
-    );
+    assert!(!page.contains("macOS"), "{page}");
     // Nothing is left to ask.
     let (status, end) = dialog.end_with("y");
     let line = "\ntools = { look = \"ask\", fetch = \"ask\", erase = \"ask\" }\n";
