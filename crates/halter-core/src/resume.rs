@@ -15,7 +15,7 @@ use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
-use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
+use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
 use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
@@ -23,8 +23,10 @@ use crate::hook::Hook;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
+use crate::more_tools::{MoreTools, added, system_prompt_now};
 use crate::person_at::PersonAt;
 use crate::policy::Policy;
+use crate::prompt::ADDED_TOOLS_TEXT;
 use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
 use crate::retry::retry_wait;
@@ -115,11 +117,35 @@ impl StoppedSession {
         else {
             return Err(no_manifest());
         };
-        let manifest = (**manifest).clone();
+        let mut manifest = (**manifest).clone();
+        for more in added(&reopened.lines) {
+            manifest.add(more);
+        }
         Ok(StoppedSession { reopened, manifest })
     }
 
-    /// The session's run manifest, whose profile names the model to resume with.
+    /// Gives the session `more` tools, which the model is offered from its next request on. It is
+    /// one line of the record, on disk when this returns. The request then starts another way than
+    /// the last one, so the provider's cache misses once.
+    ///
+    /// The caller gives none that the session has already. What runs them comes with the setup that
+    /// opens the session again.
+    pub fn offer(&mut self, more: MoreTools, now: Timestamp) -> Result<(), SessionError> {
+        let says_so = system_prompt_now(&self.manifest, self.lines()).ends_with(ADDED_TOOLS_TEXT);
+        let prompt_end = (!says_so).then(|| ADDED_TOOLS_TEXT.to_owned());
+        self.manifest.add(&more);
+        let change = SessionChange {
+            more_tools: Some(MoreTools { prompt_end, ..more }),
+            ..SessionChange::default()
+        };
+        let entry = Entry::SessionChanged(change);
+        let line = self.reopened.record.append(now, entry)?;
+        self.reopened.lines.push(line);
+        Ok(())
+    }
+
+    /// The session's run manifest, whose profile names the model to resume with. Its tools and its
+    /// extensions are those of line 0 with what the session was given since.
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -456,11 +482,11 @@ fn take_over<C: Clock, M, T>(
     Ok((parts, resumed, planned))
 }
 
-/// The MCP servers of line 0 as far as `added_tools` can still use them, with the user's words as
-/// they are now, or none when nothing about them changed. A server that is used has the pin of
-/// line 0, since one with another pin is left out.
-fn changed_servers(line_0: &Manifest, added_tools: &[AddedTool]) -> Option<Vec<OfferedServer>> {
-    let at_start = &line_0.extensions.as_ref()?.servers;
+/// The MCP servers that the model is offered as far as `added_tools` can still use them, with the
+/// user's words as they are now, or none when nothing about them changed. A server that is used has
+/// the pin of `offered`, since one with another pin is left out.
+fn changed_servers(offered: &Manifest, added_tools: &[AddedTool]) -> Option<Vec<OfferedServer>> {
+    let at_start = &offered.extensions.as_ref()?.servers;
     let now: Vec<OfferedServer> = at_start
         .iter()
         .filter_map(|server| {

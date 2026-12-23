@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
-use crate::event::{CalledServer, Entry, Line, ToolStatus};
+use crate::event::{CalledServer, Entry, Line, SessionChange, ToolStatus};
 use crate::extensions::OfferedServer;
 use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
@@ -52,10 +52,8 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     let session = manifest.map_or("", |manifest| &manifest.session_id);
     let first = manifest.and_then(|manifest| manifest.boundary.as_ref());
     let mut boundary = first;
-    let first_servers = manifest
-        .and_then(|manifest| manifest.extensions.as_ref())
-        .map_or(&[][..], |extensions| &extensions.servers);
-    let mut words = Words::of(first_servers);
+    let extensions = manifest.and_then(|manifest| manifest.extensions.as_ref());
+    let mut words = Words::at_start(extensions.map_or(&[], |extensions| &extensions.servers));
     let mut asked = None;
     let mut allowed = None;
     // Calls run one at a time, so a command that a line has started ends before the next one.
@@ -69,9 +67,9 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 ..
             } => {
                 boundary = own.as_deref().or(first);
-                words = Words::of(own_servers.as_deref().unwrap_or(first_servers));
+                words.start_again(own_servers.as_deref());
             }
-            Entry::SessionChanged(change) => words.change(&change.tools),
+            Entry::SessionChanged(change) => words.change(change),
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => {
@@ -188,25 +186,47 @@ fn finished(
     action
 }
 
-/// The user's words on the tools of the servers that one process of the session had.
-struct Words<'a>(BTreeMap<&'a str, ToolWord>);
+/// The user's words on the tools of the session's MCP servers.
+struct Words<'a> {
+    /// The words in the process that is running.
+    now: BTreeMap<&'a str, ToolWord>,
+    /// The servers whose tools the model is offered.
+    offered: Vec<&'a OfferedServer>,
+}
 
 impl<'a> Words<'a> {
-    /// The words the process began with.
-    fn of(servers: &'a [OfferedServer]) -> Words<'a> {
-        let tools = servers.iter().flat_map(|server| &server.tools);
-        Words(tools.map(|tool| (tool.name.as_str(), tool.word)).collect())
+    /// The words of the process that started the session with `servers`.
+    fn at_start(servers: &'a [OfferedServer]) -> Words<'a> {
+        let mut words = Words {
+            now: BTreeMap::new(),
+            offered: servers.iter().collect(),
+        };
+        words.start_again(None);
+        words
     }
 
-    /// Takes in the words the user gave `tools` since.
-    fn change(&mut self, tools: &'a BTreeMap<String, ToolWord>) {
-        let given = tools.iter().map(|(name, word)| (name.as_str(), *word));
-        self.0.extend(given);
+    /// Goes by the words of a process that opened the session again and can use `servers`, or all
+    /// that the model is offered.
+    fn start_again(&mut self, servers: Option<&'a [OfferedServer]>) {
+        let servers = servers.map_or_else(|| self.offered.clone(), |own| own.iter().collect());
+        let tools = servers.into_iter().flat_map(|server| &server.tools);
+        self.now = tools.map(|tool| (tool.name.as_str(), tool.word)).collect();
+    }
+
+    /// Takes in what the user changed since.
+    fn change(&mut self, change: &'a SessionChange) {
+        let more = change.more_tools.iter().flat_map(|more| &more.servers);
+        self.offered.extend(more);
+        let given = change
+            .tools
+            .iter()
+            .map(|(name, word)| (name.as_str(), *word));
+        self.now.extend(given);
     }
 
     /// The word on the tool the model calls by `name`.
     fn on(&self, name: &str) -> Option<ToolWord> {
-        self.0.get(name).copied()
+        self.now.get(name).copied()
     }
 }
 
@@ -513,6 +533,28 @@ mod tests {
                 outside_call(10, "get_issue", CallOutcome::Done),
             ]
         );
+    }
+
+    #[test]
+    fn a_server_added_later_counts_with_its_words_in_every_process_that_has_it() {
+        let more = json!({"specs": [], "servers": github(&[("get_issue", "read")])});
+        let mut without_it = resumed(None);
+        without_it["servers"] = json!([]);
+        let lines = record(vec![
+            json!({"type": "session_changed", "more_tools": more}),
+            resumed(None),
+            called("c1", "get_issue", "completed"),
+            without_it,
+            called("c2", "get_issue", "completed"),
+            resumed(None),
+            called("c3", "get_issue", "completed"),
+        ]);
+
+        let reach = outside_reach(&lines, 0, Path::new("/work/project"));
+
+        // A tool that only reads changes nothing elsewhere.
+        let calls = reach.outside_calls;
+        assert_eq!(calls, [outside_call(6, "get_issue", CallOutcome::Done)]);
     }
 
     #[test]

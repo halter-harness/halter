@@ -853,7 +853,7 @@
           "$ref": "#/$defs/Limits"
         },
         "servers": {
-          "description": "The MCP servers this process can use, each with the tools it can use and the user's\nwords on them now, when that differs from line 0. None when it is the same. The model\nis offered what line 0 has all the same.",
+          "description": "The MCP servers this process can use, each with the tools it can use and the user's\nwords on them now, when that differs from what the model is offered. None when it is the\nsame.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/OfferedServer"
@@ -2954,6 +2954,37 @@
         "max_output_tokens"
       ]
     },
+    "MoreTools": {
+      "description": "Tools that the model is offered from the next request on, beside those it had.",
+      "type": "object",
+      "properties": {
+        "prompt_end": {
+          "description": "What the system prompt says of them at its end from here on, or none when it says so\nalready. `StoppedSession::offer` sets it.",
+          "type": "string"
+        },
+        "search": {
+          "description": "The search service that answers the web tools among them, or none without those.",
+          "$ref": "#/$defs/SearchService"
+        },
+        "servers": {
+          "description": "The MCP servers that some of them belong to.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OfferedServer"
+          }
+        },
+        "specs": {
+          "description": "Their texts, in the order they follow the others.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolSpec"
+          }
+        }
+      },
+      "required": [
+        "specs"
+      ]
+    },
     "NetworkUse": {
       "description": "The hosts the proxy let through and turned away while a call's command ran.",
       "type": "object",
@@ -3894,6 +3925,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "more_tools": {
+          "description": "The tools that the model is offered from here on beside those it had, which stay for the\nrest of the session.",
+          "$ref": "#/$defs/MoreTools"
         },
         "public_hosts": {
           "description": "The policy's `public_hosts` as the session goes by them now, or none when they are as\nbefore. They hold in this process: a resume reads the policy file again.",

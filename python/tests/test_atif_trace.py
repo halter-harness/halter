@@ -717,6 +717,14 @@ def test_a_record_with_extensions_makes_a_trace_that_harbors_model_accepts():
     assert "extensions" not in trace()["extra"]
 
 
+def test_a_tool_that_the_session_was_given_later_is_one_of_the_agents():
+    document = trace_from_record(read_record(EXTENDED))
+    tools = [tool["function"]["name"] for tool in document["agent"]["tool_definitions"]]
+    assert tools[:2] == ["shell", "edit"]
+    assert tools[-1] == "tracker__find"
+    assert tools.count("tracker__find") == 1
+
+
 def test_a_call_to_a_server_names_it_and_results_say_they_are_outside_text():
     document = trace_from_record(read_record(EXTENDED))
     assert call_of(document, "call_1")["extra"] == {

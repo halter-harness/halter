@@ -16,6 +16,7 @@ use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHo
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
+use crate::more_tools::MoreTools;
 use crate::network_use::NetworkUse;
 use crate::receipt::{Receipt, RewindKind};
 use crate::tool_word::ToolWord;
@@ -94,6 +95,12 @@ pub struct SessionChange {
     /// policy file again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<SwitchedHook>,
+    /// The tools that the model is offered from here on beside those it had, which stay for the
+    /// rest of the session.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "MoreTools")]
+    pub more_tools: Option<MoreTools>,
 }
 
 /// A hook that the user switched on or off in an open session.
@@ -430,8 +437,8 @@ pub enum Entry {
         #[schemars(with = "Checkpoints")]
         checkpoints: Option<Checkpoints>,
         /// The MCP servers this process can use, each with the tools it can use and the user's
-        /// words on them now, when that differs from line 0. None when it is the same. The model
-        /// is offered what line 0 has all the same.
+        /// words on them now, when that differs from what the model is offered. None when it is the
+        /// same.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Vec<OfferedServer>")]
         servers: Option<Vec<OfferedServer>>,
