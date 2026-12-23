@@ -54,6 +54,15 @@ impl StandInLock {
         )
     }
 
+    /// Removes the lock's file, if there is one. Only for a workspace that goes too and that no
+    /// other Halter knows: two that lock different files at one path would not see each other.
+    pub fn remove(self) -> io::Result<()> {
+        match std::fs::remove_file(&self.0) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
+    }
+
     /// Takes the lock for one sandbox. Call it before looking at the paths the sandbox protects,
     /// so a stand-in seen there is not removed before the sandbox binds it.
     ///
@@ -370,6 +379,20 @@ mod tests {
         let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_lock_is_removed_once_and_a_failure_to_is_told() {
+        let scratch = Scratch::new("remove");
+        let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
+        lock.hold().unwrap().remove();
+        assert!(lock.0.is_file());
+        lock.clone().remove().unwrap();
+        assert!(!lock.0.exists());
+        lock.clone().remove().unwrap();
+
+        fs::create_dir(&lock.0).unwrap();
+        assert!(lock.remove().is_err());
     }
 
     #[test]

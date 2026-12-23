@@ -29,14 +29,16 @@ mod changed_text;
 mod extension_settings;
 mod file_swap;
 mod name_list;
+mod project_servers;
 mod setting_change;
 
 use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, ServerTable};
 
 pub use extension_settings::{
     ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
-    ServerSettings, ServerWorkspace, offered_tool_name,
+    ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name,
 };
+pub use project_servers::ProjectServers;
 pub use setting_change::{ChangeError, ChangeOutcome, PolicyChange, change_policy};
 
 /// The user's policy file, in Halter's home folder.
@@ -665,6 +667,12 @@ fn apply_project_table(
     extension_settings::check_project_servers("mcp", &project.mcp, servers)?;
     extension_settings::check_project_servers("mcp_off", &project.mcp_off, servers)?;
     let hooks = extension_settings::hooks(project.hooks, servers, home)?;
+    policy.extensions.projects.push(ProjectServers {
+        folder: folder.clone(),
+        on: project.mcp.clone(),
+        off: project.mcp_off.clone(),
+        writable: writable.clone(),
+    });
     if let Some(folder) = applied_folder(&folder, workspace) {
         policy.writable.append(&mut writable);
         policy.allowed_hosts.extend(project.allowed_hosts);

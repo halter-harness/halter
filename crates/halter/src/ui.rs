@@ -43,7 +43,7 @@ pub(crate) mod slash_command;
 mod small_file;
 mod state;
 mod status_page;
-mod step_lines;
+pub(crate) mod step_lines;
 mod terminal;
 mod theme;
 
