@@ -44,7 +44,6 @@ t orgpy $O $H/look/s/serve.py
 t orgvenv $H/look/v-org/bin/python $H/look/s/serve.py
 t uvpy $U $H/look/s/serve.py
 t uvvenv $H/look/v-uv/bin/python $H/look/s/serve.py
-t path env node $H/look/s/serve.mjs
 printf '[[project]]\npath = "%s"\nmcp = ["brewnode","brewpy","brewvenv","orgpy","orgvenv","uvpy","uvvenv"]\n' $H/look/shop; } | sed 's#"env"#"/usr/bin/env"#' > $H/.halter/policy.toml
 cat > /tmp/drive.py <<'P'
 import os,pty,sys,select,struct,fcntl,termios,time
@@ -64,7 +63,7 @@ while True:
         seen=len(out); a=answers.pop(0) if answers else 'n'; os.write(fd,(a+'\n').encode())
 os.waitpid(pid,0); print(out.decode().replace('\r\n','\n'))
 P
-for s in brewnode brewpy brewvenv orgpy orgvenv uvpy uvvenv path; do echo "############ $s"; time python3 /tmp/drive.py $W/target/debug/halter "mcp review $s" y,d,y 2>&1; done
+for s in brewnode brewpy brewvenv orgpy orgvenv uvpy uvvenv; do echo "############ $s"; time python3 /tmp/drive.py $W/target/debug/halter "mcp review $s" y,d,y 2>&1; done
 $W/target/debug/halter mcp
 echo "### after another use of the pythons"; $B/bin/python3.13 -c 'import tomllib,csv,wave,plistlib'; $U -c 'import tomllib,csv,wave,plistlib'; $O -c 'import tomllib,csv,wave,plistlib'; $W/target/debug/halter mcp
 ls ~/Library/Logs/DiagnosticReports 2>/dev/null | tail
