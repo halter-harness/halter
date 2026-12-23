@@ -87,7 +87,9 @@ impl ProjectNotes {
     }
 
     /// Writes `proposal`, a note that the model of `session` proposes at `now`. It waits for the
-    /// user's yes. One that was not written comes back as why, in a sentence for the model.
+    /// user's yes. One that was not written comes back as why, in a sentence for the model. That
+    /// a path it is about leads nowhere is no reason: the model would learn from the answer what
+    /// the sandbox hides from its commands, and `/notes` tells the user.
     pub(crate) fn propose(
         &self,
         proposal: Proposal,
@@ -115,11 +117,6 @@ impl ProjectNotes {
             },
             about,
         };
-        if let Some(path) = note.gone(&self.workspace) {
-            return Err(not_sent(format!(
-                "{NOT_PROPOSED}: nothing is at {path} in the workspace."
-            )));
-        }
         match self.file.write_unless_busy(note, now) {
             Ok(_) => Ok(()),
             Err(error @ NotesError::MayBeWritten { .. }) => Err(CallEnding::NoAnswer {
@@ -313,10 +310,10 @@ mod tests {
 
     #[test]
     fn a_proposed_note_waits_and_names_its_session_and_what_it_is_about() {
-        let Scratch(notes, folder) = &Scratch::new("proposed");
-        std::fs::create_dir_all(folder.join("tests")).unwrap();
+        let Scratch(notes, _) = &Scratch::new("proposed");
 
         let text = "Tests need the database first.";
+        // No such folder is there, which the answer doesn't tell.
         notes
             .propose(proposal(text, &["tests"]), "example-session", at())
             .unwrap();
@@ -351,10 +348,6 @@ mod tests {
             (
                 proposal("Dates are in UTC.", &[]),
                 "The note was not proposed: it is there already.",
-            ),
-            (
-                proposal("The client is generated.", &["src/client.py"]),
-                "The note was not proposed: nothing is at src/client.py in the workspace.",
             ),
         ] {
             let not_written = notes.propose(proposal, "example-session", at());
