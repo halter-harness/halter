@@ -11,15 +11,17 @@ use std::ffi::OsString;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
+use crate::sandbox::bubblewrap::PROGRAM_MODE;
 use crate::sandbox::entry_status::STATUS_FD_FLAG;
+use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
-/// What every command may do, whatever the session's rules.
+/// What everything in a sandbox may do, whatever the rules for its files.
 ///
-/// Reads, processes, signals and process information stay within what the sandbox allows.
+/// Processes, signals and process information stay within what the sandbox allows.
 /// A command may write to its own open files by name, as `echo x > /dev/stderr` does: opening
 /// one of those names only copies a file the command already holds.
 /// The system values and services listed are the ones ordinary tools read at start: the
@@ -27,7 +29,6 @@ pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// `id` and `whoami`, and the shared semaphores Python's multiprocessing uses.
 const BASE_RULES: &str = r#"(version 1)
 (deny default)
-(allow process-exec)
 (allow process-fork)
 (allow signal (target same-sandbox))
 (allow process-info* (target same-sandbox))
@@ -70,6 +71,28 @@ const TERMINAL_RULES: &str = r#"(deny file-read* file-write* file-ioctl
   (literal "/dev/ptmx")
   (regex #"^/dev/ttys[0-9]+$")
   (regex #"^/dev/pty"))
+"#;
+
+/// What a program that sees only the system's own folders needs besides them: the top folder,
+/// which the loader reads, the devices every program may open, the usual names of folders under
+/// `/private`, and the link to Apple's developer tools. The disk's own name for the user's files
+/// lies in one of the system's folders, and is closed again.
+const SYSTEM_RULES: &str = r#"(allow file-read*
+  (literal "/")
+  (literal "/dev")
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/stdin")
+  (literal "/dev/stdout")
+  (literal "/dev/stderr")
+  (subpath "/dev/fd")
+  (literal "/etc")
+  (literal "/tmp")
+  (literal "/var")
+  (literal "/private/var/db/xcode_select_link"))
+(deny file-read* process-exec (subpath "/System/Volumes/Data"))
 "#;
 
 /// What a command may reach over the network.
@@ -117,30 +140,44 @@ impl Seatbelt {
     /// Paths are resolved once, now, so `/tmp` and `/var` match under their real names under
     /// `/private`.
     pub fn new(rules: &FileRules, entry: &Path, network: Network) -> Seatbelt {
-        let mut profile = Profile::default();
-        profile.text.push_str(BASE_RULES);
-        // Reads are open everywhere but the hidden paths.
-        profile.text.push_str("(allow file-read*)\n");
+        let mut profile = Profile::opening("file-read*");
+        // Every program can be started, and reads are open everywhere but the hidden paths.
+        profile
+            .text
+            .push_str("(allow process-exec)\n(allow file-read*)\n");
         profile.place_rules(rules);
         profile.show_ways_in(rules);
         profile.pin_folders(rules);
         profile.keep_writable_folders(rules);
         profile.allow_unix_sockets(rules);
         profile.allow_network(network);
-        // The binary has to load even when it is installed in a hidden folder. Reading it
-        // shows nothing a command could not download.
-        profile.add(&format!(
-            "(allow file-read* (literal (param \"{ENTRY_PARAMETER}\")))"
-        ));
-        profile
-            .parameters
-            .push((ENTRY_PARAMETER.to_owned(), entry.to_owned()));
-        profile.text.push_str(TERMINAL_RULES);
-        Seatbelt {
-            profile: profile.text,
-            parameters: profile.parameters,
-            entry: entry.to_owned(),
-        }
+        profile.finish(entry)
+    }
+
+    /// The profile for the program of an extension, started by the same halter binary. The
+    /// program sees `files` and the system's own folders. It can't open, list or start anything
+    /// else, though it learns that the folders above what it sees are there. It reaches nothing
+    /// but its proxy at `proxy_port`.
+    #[must_use]
+    pub(crate) fn for_extension(
+        &self,
+        files: &ExtensionFiles,
+        proxy_port: Option<u16>,
+    ) -> Seatbelt {
+        let rules = &files.rules;
+        let mut profile = Profile::opening("file-read* process-exec");
+        profile.open_system_folders();
+        profile.show_folders_above(files);
+        profile.place_rules(rules);
+        profile.show_ways_in(rules);
+        profile.pin_folders(rules);
+        profile.keep_writable_folders(rules);
+        profile.allow_unix_sockets(rules);
+        profile.allow_network(Network {
+            proxy_port,
+            loopback: false,
+        });
+        profile.finish(&self.entry)
     }
 
     /// The profile for the same halter binary under `rules`, with no network.
@@ -173,6 +210,13 @@ impl Seatbelt {
         arguments
     }
 
+    /// The arguments to `sandbox-exec` before an extension's program and its own arguments.
+    pub(crate) fn program_arguments(&self) -> Vec<OsString> {
+        let mut arguments = self.mode_arguments(PROGRAM_MODE);
+        arguments.push("--".into());
+        arguments
+    }
+
     /// The profile and its paths.
     fn profile_arguments(&self) -> Vec<OsString> {
         let mut arguments: Vec<OsString> = vec!["-p".into(), self.profile.clone().into()];
@@ -191,17 +235,88 @@ impl Seatbelt {
 }
 
 /// A profile being written, with its parameters.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Profile {
     text: String,
     parameters: Vec<(String, PathBuf)>,
+    /// What is allowed for a path that is open, and denied for one that is hidden.
+    reading: &'static str,
 }
 
 impl Profile {
+    /// A profile that has only the base rules, and that opens a path for `reading`.
+    fn opening(reading: &'static str) -> Profile {
+        Profile {
+            text: BASE_RULES.to_owned(),
+            parameters: Vec::new(),
+            reading,
+        }
+    }
+
     /// Adds one rule on a line of its own.
     fn add(&mut self, rule: &str) {
         self.text.push_str(rule);
         self.text.push('\n');
+    }
+
+    /// Ends the profile with the rules that hold whatever stands before them. The halter binary
+    /// at `entry` has to load even when it is installed in a hidden folder. Reading it shows
+    /// nothing a command could not download.
+    fn finish(mut self, entry: &Path) -> Seatbelt {
+        self.add(&format!(
+            "(allow file-read* process-exec (literal (param \"{ENTRY_PARAMETER}\")))"
+        ));
+        self.parameters
+            .push((ENTRY_PARAMETER.to_owned(), entry.to_owned()));
+        self.text.push_str(TERMINAL_RULES);
+        Seatbelt {
+            profile: self.text,
+            parameters: self.parameters,
+            entry: entry.to_owned(),
+        }
+    }
+
+    /// Opens the system's own folders to a program that sees nothing else.
+    fn open_system_folders(&mut self) {
+        for folder in system_folders() {
+            for filter in self.under("SYSTEM", folder) {
+                self.add(&format!("(allow {} {filter})", self.reading));
+            }
+        }
+        self.text.push_str(SYSTEM_RULES);
+    }
+
+    /// Lets a program look at each folder above what it sees, but not list it, and follow the
+    /// links that lead there. Node and Python look at every folder on the way to a file.
+    fn show_folders_above(&mut self, files: &ExtensionFiles) {
+        let mut folders: Vec<PathBuf> = files
+            .rules
+            .all_writable()
+            .chain([files.rules.workspace.as_path()])
+            .chain(files.rules.readable.iter().map(PathBuf::as_path))
+            .chain(files.links.keys().map(PathBuf::as_path))
+            .flat_map(names_of)
+            .flat_map(|path| {
+                let above = path.ancestors().skip(1);
+                above.map(Path::to_owned).collect::<Vec<_>>()
+            })
+            .collect();
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            let parameter = format!("ABOVE_{}", self.parameters.len());
+            self.add(&format!(
+                "(allow file-read-metadata (literal (param \"{parameter}\")))"
+            ));
+            self.parameters.push((parameter, folder));
+        }
+        for link in files.links.keys() {
+            let parameter = format!("LINK_{}", self.parameters.len());
+            self.add(&format!(
+                "(allow file-read* (literal (param \"{parameter}\")))"
+            ));
+            self.parameters.push((parameter, link.clone()));
+        }
     }
 
     /// Adds a parameter for `path`, under each name the system gives it, and returns the
@@ -222,6 +337,7 @@ impl Profile {
     /// inside Halter's hidden home can still be used.
     fn place_rules(&mut self, rules: &FileRules) {
         let except = self.protected_exceptions(rules);
+        let reading = self.reading;
         let mut places: Vec<(&Path, Place)> = Vec::new();
         places.extend(rules.all_writable().map(|path| (path, Place::Writable)));
         // Denied writes too, so a writable folder the policy names above the workspace does
@@ -247,7 +363,7 @@ impl Profile {
             for filter in self.under(place.prefix(), path) {
                 match place {
                     Place::Writable => {
-                        self.add(&format!("(allow file-read* {filter})"));
+                        self.add(&format!("(allow {reading} {filter})"));
                         // A read-only workspace has no protected paths, so nothing to leave out.
                         if except.is_empty() {
                             self.add(&format!("(allow file-write* {filter})"));
@@ -257,12 +373,12 @@ impl Profile {
                             ));
                         }
                     }
-                    Place::Readable => self.add(&format!("(allow file-read* {filter})")),
+                    Place::Readable => self.add(&format!("(allow {reading} {filter})")),
                     Place::ReadOnly => {
-                        self.add(&format!("(allow file-read* {filter})"));
+                        self.add(&format!("(allow {reading} {filter})"));
                         self.add(&format!("(deny file-write* {filter})"));
                     }
-                    Place::Hidden => self.add(&format!("(deny file-read* file-write* {filter})")),
+                    Place::Hidden => self.add(&format!("(deny {reading} file-write* {filter})")),
                 }
             }
         }

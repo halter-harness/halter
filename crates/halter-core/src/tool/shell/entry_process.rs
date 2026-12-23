@@ -28,6 +28,17 @@ pub(crate) struct EntryProcess {
     /// Its process group. Its watchdog ends the mode if Halter dies, so a later Halter never
     /// races a write that is still going on.
     pub(super) group: Group,
+    when_dropped: WhenDropped,
+}
+
+/// What becomes of a mode that is dropped while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenDropped {
+    /// It is killed with everything it started.
+    Kill,
+    /// It is asked to end, and does so with everything it started, and its watchdog kills what is
+    /// left of its group a moment later.
+    Ask,
 }
 
 impl EntryProcess {
@@ -50,8 +61,7 @@ impl EntryProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Keeps a Ctrl-C in the terminal from reaching the sandbox, as with a command.
-            .process_group(0)
-            .kill_on_drop(true);
+            .process_group(0);
         let spawned = {
             // The lock guards no data, so one a panicking thread left poisoned is still sound.
             let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -70,7 +80,19 @@ impl EntryProcess {
                 return Err(format!("its watchdog could not start: {error}"));
             }
         }
-        Ok(EntryProcess { child, group })
+        Ok(EntryProcess {
+            child,
+            group,
+            when_dropped: WhenDropped::Kill,
+        })
+    }
+
+    /// This mode, which ends everything it started when it gets SIGTERM. That is for macOS, where
+    /// a process that left the mode's group is out of the reach of anything but the mode itself.
+    /// Dropping it asks it to end and does not wait.
+    pub(crate) fn ending_when_asked(mut self) -> EntryProcess {
+        self.when_dropped = WhenDropped::Ask;
+        self
     }
 
     /// Sends the one `request` of a mode that is asked once, and closes its input.
@@ -88,18 +110,33 @@ impl EntryProcess {
         self.group.stop_watchdog().await;
     }
 
-    /// Waits for the mode to end on its own, for at most `limit`, and then kills it with
-    /// everything it started.
+    /// Waits for the mode to end on its own, for at most `limit`, and then ends it with
+    /// everything it started. A mode that ends when it is asked to gets `limit` once more to do
+    /// so before it is killed.
     pub(crate) async fn end_within(&mut self, limit: Duration, clock: &impl Clock) {
-        tokio::select! {
-            // The wait fails only for a process that has been waited for already.
-            _ = self.child.wait() => {}
-            () = clock.sleep(limit) => {
-                self.kill();
-                let _ = self.child.wait().await;
-            }
+        let mut has_ended = self.ends_within(limit, clock).await;
+        if !has_ended && self.when_dropped == WhenDropped::Ask {
+            self.ask_to_end();
+            has_ended = self.ends_within(limit, clock).await;
+        }
+        if !has_ended {
+            self.kill();
+            let _ = self.child.wait().await;
         }
         self.group.stop_watchdog().await;
+    }
+
+    async fn ends_within(&mut self, limit: Duration, clock: &impl Clock) -> bool {
+        tokio::select! {
+            // The wait fails only for a process that has been waited for already.
+            _ = self.child.wait() => true,
+            () = clock.sleep(limit) => false,
+        }
+    }
+
+    fn ask_to_end(&self) {
+        // A paused process cannot act on SIGTERM until it is woken.
+        self.group.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
     }
 
     /// Ends the mode, which gave no answer, with everything it started, and says why it gave
@@ -140,8 +177,16 @@ impl EntryProcess {
 impl Drop for EntryProcess {
     fn drop(&mut self) {
         // Once it has been waited for, its number can belong to another process.
-        if self.child.id().is_some() {
-            self.kill();
+        if self.child.id().is_none() {
+            return;
+        }
+        match self.when_dropped {
+            WhenDropped::Kill => self.kill(),
+            WhenDropped::Ask => {
+                self.ask_to_end();
+                // It acts as if Halter had died: it asks once more, and then kills the group.
+                drop(self.group.watchdog.take());
+            }
         }
     }
 }
