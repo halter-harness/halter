@@ -100,6 +100,7 @@ mod tests {
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
+        PICTURES_OF_CALL_LINE,
     };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
@@ -174,10 +175,6 @@ mod tests {
                 INSTRUCTIONS_CUT_NOTE.as_bytes().to_vec(),
             ),
             ("Line for cleared output", CLEARED_LINE.as_bytes().to_vec()),
-            (
-                "Line for a missing picture",
-                MISSING_PICTURE_LINE.as_bytes().to_vec(),
-            ),
             ("Sandbox paragraph", SANDBOX_TEXT.as_bytes().to_vec()),
             (
                 "Sandbox line on macOS",
@@ -194,6 +191,7 @@ mod tests {
                     .expect("the specs convert to JSON"),
             ),
         ];
+        texts.extend(picture_lines());
         texts.extend(own_tool_specs());
         texts.extend(refusal_texts());
         texts.extend([
@@ -228,6 +226,20 @@ mod tests {
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
         texts
+    }
+
+    /// The lines about pictures.
+    fn picture_lines() -> [(&'static str, Vec<u8>); 2] {
+        [
+            (
+                "Line for a missing picture",
+                MISSING_PICTURE_LINE.as_bytes().to_vec(),
+            ),
+            (
+                "Line before pictures in a user message",
+                PICTURES_OF_CALL_LINE.as_bytes().to_vec(),
+            ),
+        ]
     }
 
     /// The texts around what is sent with the user's words.
