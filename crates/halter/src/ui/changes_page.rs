@@ -335,7 +335,7 @@ fn no_difference_groups(
             &left_for(NoDifference::ChangedByOthers),
         ),
         group(
-            "Changed while Halter was cut off, maybe not by Halter alone",
+            "Changed while a command was cut off, maybe not by Halter alone",
             &left_for(NoDifference::CutOff),
         ),
         group(
@@ -556,7 +556,7 @@ pub(crate) mod tests {
                 "todo\\n.md",
                 "",
                 "",
-                "Changed while Halter was cut off, maybe not by Halter alone",
+                "Changed while a command was cut off, maybe not by Halter alone",
                 "",
                 "half.txt",
                 "",

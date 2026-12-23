@@ -62,7 +62,7 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `/new` in the terminal UI starts a new session without leaving Halter, with the flags Halter was started with and your profile and policy files read again. The session before it closes once the new one has started and keeps its record. A cost cap counts from zero again, and your files stay as they are. `/resume` lists the project's earlier sessions over the one you are in and opens the one you pick in its place, as `halter --resume` would. Started with `--read-only` or `--sandbox os`, Halter opens no session there that goes beyond the flag.
 
-`/diff` in the terminal UI shows every file that Halter changed since the session began, first as a list and then line by line. It compares the checkpoint from before the first change with your files as they are now, so it also shows what a command changed and what you have committed since. It needs no git repository. A file that you changed too is only named, and so is one that changed while Halter was cut off.
+`/diff` in the terminal UI shows every file that Halter changed since the session began, first as a list and then line by line. It compares the checkpoint from before the first change with your files as they are now, so it also shows what a command changed and what you have committed since. It needs no git repository. A file that you changed too is only named, and so is one that changed while a command was cut off.
 
 ## In an editor
 
