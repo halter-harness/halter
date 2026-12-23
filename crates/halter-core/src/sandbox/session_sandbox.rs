@@ -21,6 +21,7 @@ use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
 use crate::policy::{LocalServer, Policy, PolicyRule};
 use crate::proxy::password::ProxyPassword;
+use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
@@ -299,6 +300,11 @@ impl SessionSandbox {
         }
     }
 
+    /// The public hosts that commands may reach, to change while the session runs.
+    pub fn public_hosts(&self) -> PublicHosts {
+        self.proxy.public_hosts()
+    }
+
     /// Runs the start-up checks: a command the sandbox must allow, then the ones it must stop.
     /// A session must not start when this fails.
     ///
@@ -571,8 +577,12 @@ impl fmt::Debug for SessionSandbox {
     }
 }
 
-/// The rule of the proxy that commands go through.
-fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
+/// The rule of the proxy that commands go through in a session under `policy`.
+///
+/// # Errors
+///
+/// Fails when an entry does not read as a host, which no policy that was read from a file has.
+pub fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
     host_rule(&policy.allowed_hosts, policy)?.with_public_hosts(&policy.public_hosts)
 }
 
