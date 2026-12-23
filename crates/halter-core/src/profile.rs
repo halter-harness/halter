@@ -16,14 +16,14 @@ const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 64_000;
 
 /// The share of the window, in percent, a request reaches before old output is cleared, when
 /// the `[context]` table does not say.
-const DEFAULT_CLEAR_AT_PERCENT: i64 = 80;
+const DEFAULT_CLEAR_AT_PERCENT: u64 = 80;
 
 /// The newest results kept when the `[context]` table does not say.
 const DEFAULT_KEEP_RESULTS: u32 = 10;
 
 /// The smallest batch worth clearing, in percent of the window, when the `[context]` table
 /// does not say.
-const DEFAULT_CLEAR_AT_LEAST_PERCENT: i64 = 10;
+const DEFAULT_CLEAR_AT_LEAST_PERCENT: u64 = 10;
 
 /// The longest run between two `_` that an environment variable's name may hold. Real names
 /// are made of short words, such as `EXAMPLE_API_KEY`, and a key is one long run.
@@ -265,6 +265,29 @@ impl Profile {
             .map_or(Ok(()), Prices::check)
     }
 
+    /// Brings the limits that the window in `[model]` has no room for down to it: a reply to a
+    /// quarter of it at most, and the point to clear old output at to where a reply still fits
+    /// after it. A profile without a window keeps its limits.
+    pub(crate) fn fit_to_window(&mut self) {
+        let Some(window) = self.model.window_tokens else {
+            return;
+        };
+        let most = u32::try_from(window / 4).unwrap_or(u32::MAX).max(1);
+        self.model.max_output_tokens = self.model.max_output_tokens.min(most);
+        let Some(context) = &mut self.context else {
+            return;
+        };
+        if context.clear_at_tokens > window {
+            context.clear_at_tokens = share_of(window, DEFAULT_CLEAR_AT_PERCENT);
+            // A batch meant for a larger window might never be there to clear.
+            let batch = share_of(window, DEFAULT_CLEAR_AT_LEAST_PERCENT);
+            context.clear_at_least_tokens = context.clear_at_least_tokens.min(batch);
+        }
+        // A server can refuse a request that leaves no room for the longest reply.
+        let room = window.saturating_sub(self.model.max_output_tokens.into());
+        context.clear_at_tokens = context.clear_at_tokens.min(room).max(1);
+    }
+
     /// The SHA-256 of the profile written as JSON, in lowercase hex.
     ///
     /// The keys come in the order the types declare them, so the same settings always give the
@@ -296,6 +319,11 @@ impl Prices {
     }
 }
 
+/// `percent` of a window, rounded down.
+fn share_of(window: u64, percent: u64) -> u64 {
+    window.saturating_mul(percent) / 100
+}
+
 /// Fills the values a `[context]` table leaves out from the window in `[model]`. A window that
 /// is not a whole number is left for the type check to refuse.
 fn fill_context_defaults(table: &mut toml::Table) -> Result<(), ProfileError> {
@@ -311,8 +339,13 @@ fn fill_context_defaults(table: &mut toml::Table) -> Result<(), ProfileError> {
     let Some(window) = window.as_integer() else {
         return Ok(());
     };
+    // A window below 0 is left for the type check too.
+    let window = u64::try_from(window).unwrap_or_default();
     let mut context = context.clone();
-    let share = |percent: i64| toml::Value::Integer(window.saturating_mul(percent) / 100);
+    let share = |percent| {
+        let tokens = i64::try_from(share_of(window, percent)).unwrap_or(i64::MAX);
+        toml::Value::Integer(tokens)
+    };
     context
         .entry("clear_at_tokens")
         .or_insert_with(|| share(DEFAULT_CLEAR_AT_PERCENT));

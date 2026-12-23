@@ -1,7 +1,7 @@
 //! Writes a model request as the body of a chat completions call.
 
 use halter_core::model::{
-    Block, Message, ModelRequest, PICTURES_OF_CALL_LINE, Provider, ToolResult,
+    Block, Message, ModelRequest, PICTURES_OF_CALL_LINE, Provider, ProviderContent, ToolResult,
 };
 use halter_core::tool::ToolSpec;
 use serde_json::{Value, json};
@@ -17,11 +17,20 @@ pub enum PicturePlace {
     UserMessage,
 }
 
+/// How a host reads a conversation, where hosts of this one format differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct HostHabits {
+    /// Where it takes the pictures of a tool result.
+    pub(super) pictures_in: PicturePlace,
+    /// Whether it refuses an earlier reply without the field that holds the model's reasoning.
+    pub(super) needs_reasoning: bool,
+}
+
 /// The JSON body for one streamed call to `model`.
-pub(super) fn body(model: &str, request: &ModelRequest, pictures_in: PicturePlace) -> Value {
+pub(super) fn body(model: &str, request: &ModelRequest, host: HostHabits) -> Value {
     let mut body = json!({
         "model": model,
-        "messages": messages(&request.system, &request.messages, pictures_in),
+        "messages": messages(&request.system, &request.messages, host),
         "max_tokens": request.max_output_tokens,
         "stream": true,
         // Without this a streamed reply carries no token counts at all.
@@ -50,7 +59,7 @@ fn tool(spec: &ToolSpec) -> Value {
 }
 
 /// The system prompt as the first message, then the conversation.
-fn messages(system: &str, messages: &[Message], pictures_in: PicturePlace) -> Vec<Value> {
+fn messages(system: &str, messages: &[Message], host: HostHabits) -> Vec<Value> {
     let mut written = vec![json!({"role": "system", "content": system})];
     for message in messages {
         match message {
@@ -59,13 +68,8 @@ fn messages(system: &str, messages: &[Message], pictures_in: PicturePlace) -> Ve
                 blocks,
                 provider_content,
                 ..
-            } => written.push(match provider_content.provider {
-                // Sent back as it was rebuilt from the stream, reasoning fields included,
-                // because DeepSeek and others refuse a tool-using history without them.
-                Provider::OpenaiCompatible => provider_content.message.clone(),
-                Provider::Anthropic | Provider::OpenaiResponses => assistant_from_blocks(blocks),
-            }),
-            Message::ToolResults { results } => match pictures_in {
+            } => written.push(assistant(blocks, provider_content.as_ref(), host)),
+            Message::ToolResults { results } => match host.pictures_in {
                 PicturePlace::ToolResult => {
                     written.extend(results.iter().map(|it| tool_message(it, pictures_of(it))));
                 }
@@ -140,7 +144,25 @@ fn text_part(text: &str) -> Value {
     json!({"type": "text", "text": text})
 }
 
-/// An assistant message rebuilt from the plain blocks, for a reply that another provider wrote.
+/// One reply of the model, from its own copy when it has one in this format.
+fn assistant(blocks: &[Block], content: Option<&ProviderContent>, host: HostHabits) -> Value {
+    // The copy was rebuilt from the stream, reasoning fields included, because DeepSeek and
+    // others refuse a tool-using history without them.
+    if let Some(content) = content
+        && content.provider == Provider::OpenaiCompatible
+    {
+        return content.message.clone();
+    }
+    let mut message = assistant_from_blocks(blocks);
+    if host.needs_reasoning {
+        // There is none to send. These hosts take an empty text for a missing one, so a space it
+        // is.
+        message["reasoning_content"] = json!(" ");
+    }
+    message
+}
+
+/// An assistant message rebuilt from the plain blocks, for a reply that another model wrote.
 fn assistant_from_blocks(blocks: &[Block]) -> Value {
     let mut content = String::new();
     let mut tool_calls = Vec::new();
@@ -177,7 +199,17 @@ mod tests {
     use crate::picture_data::made_up_picture;
     use crate::turn_requests::{turn_requests, with_clears_of};
     use halter_core::file_reader::request::PictureFormat;
-    use halter_core::model::{Effort, ProviderContent};
+    use halter_core::model::Effort;
+
+    const IN_RESULTS: HostHabits = HostHabits {
+        pictures_in: PicturePlace::ToolResult,
+        needs_reasoning: false,
+    };
+
+    const IN_USER_MESSAGES: HostHabits = HostHabits {
+        pictures_in: PicturePlace::UserMessage,
+        needs_reasoning: false,
+    };
 
     /// The bytes a value is sent as. Two values can be equal and still be sent as different
     /// bytes, and the cache reads bytes.
@@ -221,8 +253,8 @@ mod tests {
     }
 
     /// The messages after the system prompt.
-    fn written(asked: &[Message], pictures_in: PicturePlace) -> Vec<Value> {
-        messages("You are a test.", asked, pictures_in).split_off(1)
+    fn written(asked: &[Message], host: HostHabits) -> Vec<Value> {
+        messages("You are a test.", asked, host).split_off(1)
     }
 
     #[test]
@@ -230,10 +262,7 @@ mod tests {
         let mut result = result_with_picture("call_a", 1);
         let asked = |result: &ToolResult| {
             let results = vec![result.clone()];
-            written(
-                &[Message::ToolResults { results }],
-                PicturePlace::ToolResult,
-            )
+            written(&[Message::ToolResults { results }], IN_RESULTS)
         };
         assert_eq!(
             asked(&result),
@@ -264,10 +293,7 @@ mod tests {
         let next = Message::User {
             text: "and now?".to_owned(),
         };
-        let sent = written(
-            &[Message::ToolResults { results }, next],
-            PicturePlace::UserMessage,
-        );
+        let sent = written(&[Message::ToolResults { results }, next], IN_USER_MESSAGES);
 
         let contents: Vec<&Value> = sent[..3].iter().map(|it| &it["content"]).collect();
         let text = "shot.png: picture, 640x480.";
@@ -287,7 +313,7 @@ mod tests {
         let only_cleared = [Message::ToolResults {
             results: vec![cleared],
         }];
-        assert_eq!(written(&only_cleared, PicturePlace::UserMessage).len(), 1);
+        assert_eq!(written(&only_cleared, IN_USER_MESSAGES).len(), 1);
     }
 
     // The cache is read up to the first byte that differs, so a change to an earlier part makes
@@ -303,8 +329,8 @@ mod tests {
             let marked = with_clears_of(&pair[0], &pair[1]);
             clears += usize::from(marked != pair[0]);
             let (before, after) = (
-                &body("example-flash", &marked, PicturePlace::ToolResult),
-                &body("example-flash", &pair[1], PicturePlace::ToolResult),
+                &body("example-flash", &marked, IN_RESULTS),
+                &body("example-flash", &pair[1], IN_RESULTS),
             );
             assert_eq!(before["tools"].to_string(), after["tools"].to_string());
             let earlier = before["messages"].as_array().expect("a body has messages");
@@ -333,11 +359,7 @@ mod tests {
 
     #[test]
     fn the_body_streams_with_usage_and_leaves_out_what_is_not_set() {
-        let body = body(
-            "example-model",
-            &request(Vec::new()),
-            PicturePlace::ToolResult,
-        );
+        let body = body("example-model", &request(Vec::new()), IN_RESULTS);
         assert_eq!(
             body,
             json!({
@@ -361,10 +383,7 @@ mod tests {
         ] {
             let mut asked = request(Vec::new());
             asked.effort = Some(effort);
-            assert_eq!(
-                body("m", &asked, PicturePlace::ToolResult)["reasoning_effort"],
-                name
-            );
+            assert_eq!(body("m", &asked, IN_RESULTS)["reasoning_effort"], name);
         }
     }
 
@@ -391,7 +410,7 @@ mod tests {
             ],
         }]);
         assert_eq!(
-            body("m", &asked, PicturePlace::ToolResult)["messages"],
+            body("m", &asked, IN_RESULTS)["messages"],
             json!([
                 {"role": "system", "content": "Be brief."},
                 {"role": "tool", "tool_call_id": "call_a", "content": "ok"},
@@ -413,7 +432,7 @@ mod tests {
             }],
         }]);
         assert_eq!(
-            body("m", &asked, PicturePlace::ToolResult)["messages"][1],
+            body("m", &asked, IN_RESULTS)["messages"][1],
             json!({"role": "tool", "tool_call_id": "call_a", "content": halter_core::model::CLEARED_LINE})
         );
     }
@@ -437,14 +456,14 @@ mod tests {
                     error: "EOF while parsing".to_owned(),
                 },
             ],
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::Anthropic,
                 message: json!({"role": "assistant", "content": [{"type": "thinking"}]}),
-            },
+            }),
             earlier_changed: false,
         }]);
         assert_eq!(
-            body("m", &asked, PicturePlace::ToolResult)["messages"][1],
+            body("m", &asked, IN_RESULTS)["messages"][1],
             json!({
                 "role": "assistant",
                 "content": "Looking.",
@@ -462,7 +481,7 @@ mod tests {
     fn user_messages_in_a_row_become_one() {
         let asked = request(vec![ask("Fix the test."), ask("Use the dates module.")]);
         assert_eq!(
-            body("m", &asked, PicturePlace::ToolResult)["messages"],
+            body("m", &asked, IN_RESULTS)["messages"],
             json!([
                 {"role": "system", "content": "Be brief."},
                 {"role": "user", "content": "Fix the test.\n\nUse the dates module."},
@@ -486,7 +505,7 @@ mod tests {
             ask("Now commit."),
         ]);
         assert_eq!(
-            body("m", &asked, PicturePlace::ToolResult)["messages"][2],
+            body("m", &asked, IN_RESULTS)["messages"][2],
             json!({"role": "user", "content": "Now commit."})
         );
     }
@@ -497,15 +516,48 @@ mod tests {
             blocks: vec![Block::Text {
                 text: "Done.".to_owned(),
             }],
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::Anthropic,
                 message: Value::Null,
-            },
+            }),
             earlier_changed: false,
         }]);
         assert_eq!(
-            body("m", &asked, PicturePlace::ToolResult)["messages"][1],
+            body("m", &asked, IN_RESULTS)["messages"][1],
             json!({"role": "assistant", "content": "Done."})
         );
+    }
+
+    #[test]
+    fn another_models_reply_has_a_blank_reasoning_field_only_where_a_host_needs_one() {
+        let from_blocks = |needs_reasoning, provider_content| {
+            let host = HostHabits {
+                needs_reasoning,
+                ..IN_RESULTS
+            };
+            let blocks = vec![Block::Text {
+                text: "Done.".to_owned(),
+            }];
+            let reply = Message::Assistant {
+                blocks,
+                provider_content,
+                earlier_changed: false,
+            };
+            body("m", &request(vec![reply]), host)["messages"][1].clone()
+        };
+        let own = json!({"role": "assistant", "content": "Mine."});
+        let copy = ProviderContent {
+            provider: Provider::OpenaiCompatible,
+            message: own.clone(),
+        };
+        assert_eq!(
+            from_blocks(true, None),
+            json!({"role": "assistant", "content": "Done.", "reasoning_content": " "})
+        );
+        assert_eq!(
+            from_blocks(false, None),
+            json!({"role": "assistant", "content": "Done."})
+        );
+        assert_eq!(from_blocks(true, Some(copy)), own);
     }
 }

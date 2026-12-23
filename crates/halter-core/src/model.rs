@@ -245,8 +245,9 @@ pub enum Message {
         /// The reply's text and tool calls.
         blocks: Vec<Block>,
         /// The reply as the provider sent it. The adapter for that provider sends this back
-        /// instead of `blocks`.
-        provider_content: ProviderContent,
+        /// instead of `blocks`. None when another model gave the reply: its reasoning means
+        /// nothing to this one, and a provider can refuse it.
+        provider_content: Option<ProviderContent>,
         /// Whether something before this reply has changed since the model gave it, so that its
         /// reasoning is about what is no longer there. A provider can refuse such reasoning, so it
         /// is not sent back.
@@ -276,6 +277,11 @@ pub(crate) const CLEARED_NOT_SAVED_LINE: &str = "[Old tool output cleared to sav
 /// The line in place of a picture whose saved copy is gone or changed.
 pub(crate) const MISSING_PICTURE_LINE: &str = "[The saved copy of this picture is gone or was \
     changed, so it can't be shown. Open the file again if you need it.]";
+
+/// The line in place of a picture when the session has changed to a model that reads none. `{file}`
+/// stands for the name of its saved copy.
+pub(crate) const UNREADABLE_PICTURE_LINE: &str = "[You can't read pictures, so this one is left \
+    out. Its copy is in $HALTER_OUTPUTS/{file}]";
 
 /// The line before the pictures of a call that go in a user message, where a host takes none in a
 /// tool result. `{call_id}` stands for the call's id.
