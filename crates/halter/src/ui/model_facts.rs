@@ -11,6 +11,8 @@ pub(crate) struct ModelFacts {
     pub(crate) window_known: bool,
     /// Whether the profile has prices, so the session's cost can be shown.
     pub(crate) prices_known: bool,
+    /// Whether the model reads pictures, or none when nobody said.
+    pub(crate) reads_pictures: Option<bool>,
     /// What a million tokens of the conversation cost more in US dollars when a call reads them
     /// without the cache, or none without prices.
     pub(crate) price_of_a_cache_miss: Option<f64>,
@@ -24,6 +26,7 @@ impl ModelFacts {
             id: profile.model.id.clone(),
             window_known: profile.model.window_tokens.is_some(),
             prices_known: prices.is_some(),
+            reads_pictures: profile.model.reads_pictures,
             price_of_a_cache_miss: prices.map(price_of_a_cache_miss),
         }
     }
