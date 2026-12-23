@@ -193,7 +193,7 @@ impl Client {
 }
 
 /// What Halter tells a server about itself: its name, and that it can do nothing for a server.
-/// Requests from the server are refused on the strength of this.
+/// So a request from the server is refused, or gets an empty list when it asks for folders.
 fn halter() -> ClientConfig {
     ClientConfig::new(
         ClientCapabilities::default(),
