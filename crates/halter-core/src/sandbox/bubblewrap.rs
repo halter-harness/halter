@@ -1,5 +1,6 @@
 //! The arguments that start bubblewrap with a session's file rules, for one command at a time.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
+use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::sandbox::stand_in::{
     HeldStandIns, StandInLock, is_left_stand_in, open_parent_to_owner, remove_stand_in,
@@ -31,6 +33,9 @@ pub struct PassedPipes {
     /// it does.
     pub info: RawFd,
 }
+
+/// The halter binary's hidden mode that starts an extension's program inside a sandbox.
+pub const PROGRAM_MODE: &str = "program-entry";
 
 /// Where the proxy's Unix socket is bound inside the sandbox.
 pub const PROXY_SOCKET_INSIDE: &str = "/run/halter-proxy";
@@ -118,6 +123,16 @@ impl Mount {
     }
 }
 
+/// What a sandbox shows of the machine where no rule says otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum View {
+    /// Every file, to read only.
+    WholeMachine,
+    /// The system's own folders, to read only, and these links, each with the path it leads to.
+    /// Nothing else is there.
+    SystemFolders { links: BTreeMap<PathBuf, PathBuf> },
+}
+
 /// How to start bubblewrap for a session.
 ///
 /// bubblewrap makes an empty file on the real disk where it binds over a path that does not
@@ -127,7 +142,9 @@ impl Mount {
 pub struct Bubblewrap {
     program: PathBuf,
     entry: PathBuf,
-    rules: FileRules,
+    // Boxed, since a Seatbelt profile is far smaller where one of the two is held.
+    rules: Box<FileRules>,
+    view: View,
     as_root: bool,
     proxy_socket: Option<PathBuf>,
     stand_in_lock: Option<StandInLock>,
@@ -150,7 +167,8 @@ impl Bubblewrap {
         Bubblewrap {
             program,
             entry,
-            rules: rules.clone(),
+            rules: Box::new(rules.clone()),
+            view: View::WholeMachine,
             as_root: nix::unistd::geteuid().is_root(),
             proxy_socket: None,
             stand_in_lock: None,
@@ -179,6 +197,20 @@ impl Bubblewrap {
         Bubblewrap::new(self.program.clone(), self.entry.clone(), rules)
     }
 
+    /// The same bubblewrap and halter binary for the program of an extension, which sees `files`
+    /// and the system's own folders, and nothing else of the machine. It has no way out to a
+    /// proxy.
+    #[must_use]
+    pub(crate) fn for_extension(&self, files: &ExtensionFiles) -> Bubblewrap {
+        Bubblewrap {
+            view: View::SystemFolders {
+                links: files.links.clone(),
+            },
+            stand_in_lock: self.stand_in_lock.clone(),
+            ..self.under(&files.rules)
+        }
+    }
+
     /// The bubblewrap program.
     pub fn program(&self) -> &Path {
         &self.program
@@ -203,13 +235,7 @@ impl Bubblewrap {
         let mut start = self.start_with_rules()?;
         start.arguments.push("--info-fd".into());
         start.arguments.push(pipes.info.to_string().into());
-        if let Some(socket) = &self.proxy_socket {
-            // A read-only socket can still be connected to, and a command cannot change its
-            // mode, which keeps other users out.
-            start.arguments.push("--ro-bind".into());
-            start.arguments.push(socket.clone().into_os_string());
-            start.arguments.push(PROXY_SOCKET_INSIDE.into());
-        }
+        self.push_proxy_socket(&mut start);
         start.push_entry(&self.entry);
         start.arguments.push("sandbox-entry".into());
         start
@@ -221,13 +247,45 @@ impl Bubblewrap {
         start
             .arguments
             .push(format!("{STOP_FD_FLAG}={}", pipes.stop).into());
+        self.push_bridge(&mut start);
+        start.arguments.push("--".into());
+        Ok(start)
+    }
+
+    /// Every argument before a program that is started without a shell, with bubblewrap's own
+    /// standard input, output and error output. bubblewrap is told `info`, the number of the pipe
+    /// where it names its first process inside. Fails as `start` does.
+    pub(crate) fn start_program(&self, info: RawFd) -> Result<BubblewrapStart, String> {
+        self.refuse_planted_repository()?;
+        let mut start = self.start_with_rules()?;
+        start.arguments.push("--info-fd".into());
+        start.arguments.push(info.to_string().into());
+        self.push_proxy_socket(&mut start);
+        start.push_entry(&self.entry);
+        start.arguments.push(PROGRAM_MODE.into());
+        self.push_bridge(&mut start);
+        start.arguments.push("--".into());
+        Ok(start)
+    }
+
+    /// Binds the proxy's socket inside, when there is one.
+    fn push_proxy_socket(&self, start: &mut BubblewrapStart) {
+        if let Some(socket) = &self.proxy_socket {
+            // A read-only socket can still be connected to, and a command cannot change its
+            // mode, which keeps other users out.
+            start.arguments.push("--ro-bind".into());
+            start.arguments.push(socket.clone().into_os_string());
+            start.arguments.push(PROXY_SOCKET_INSIDE.into());
+        }
+    }
+
+    /// Tells the halter binary inside to lead a port to the proxy's socket, when there is one.
+    fn push_bridge(&self, start: &mut BubblewrapStart) {
         if self.proxy_socket.is_some() {
             start
                 .arguments
                 .push(format!("--bridge-port={BRIDGE_PORT}").into());
         }
-        start.arguments.push("--".into());
-        Ok(start)
     }
 
     /// Every argument for a sandbox that makes one edit: as for a command, but running the
@@ -367,7 +425,7 @@ impl Bubblewrap {
             None => None,
         };
         Ok(BubblewrapStart {
-            arguments: layout(&self.rules, &mounts, self.as_root),
+            arguments: layout(&self.rules, &self.view, &mounts, self.as_root),
             held,
             leftovers,
             undone,
@@ -436,7 +494,7 @@ fn is_missing(error: &io::Error) -> bool {
 }
 
 /// Every flag before the binary that runs inside, in the order bubblewrap needs them.
-fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
+fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
     let mut layout: Vec<OsString> = ISOLATION.iter().map(OsString::from).collect();
     layout.push("ALL".into());
     if as_root {
@@ -445,9 +503,11 @@ fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
             layout.push(UNPRIVILEGED_ID.into());
         }
     }
-    for argument in ["--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"] {
-        layout.push(argument.into());
+    match view {
+        View::WholeMachine => layout.extend(["--ro-bind", "/", "/"].map(OsString::from)),
+        View::SystemFolders { .. } => layout.extend(system_folders().flat_map(shown_folder)),
     }
+    layout.extend(["--proc", "/proc", "--dev", "/dev"].map(OsString::from));
     // Where the Docker socket, the session bus and the SSH agent live on a normal machine.
     layout.extend(["--tmpfs".into(), "/run".into()]);
     layout.extend([
@@ -458,6 +518,13 @@ fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
     for mount in mounts {
         layout.extend(mount.arguments());
     }
+    if let View::SystemFolders { links } = view {
+        for (link, target) in links {
+            layout.extend(["--symlink".into(), target.into(), link.into()]);
+        }
+        // Nothing can be left at the top, where it would look like a file of the machine.
+        layout.extend(["--remount-ro".into(), "/".into()]);
+    }
     for mount in mounts {
         if let Mount::HiddenFolder(path) = mount {
             layout.extend(["--remount-ro".into(), path.clone().into_os_string()]);
@@ -466,6 +533,15 @@ fn layout(rules: &FileRules, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
     layout.push("--chdir".into());
     layout.push(rules.workspace.clone().into_os_string());
     layout
+}
+
+/// The arguments that show the system's `folder`. On many systems `/bin` is a link into `/usr`,
+/// and stays one.
+fn shown_folder(folder: &Path) -> [OsString; 3] {
+    match fs::read_link(folder) {
+        Ok(target) => ["--symlink".into(), target.into(), folder.into()],
+        Err(_) => ["--ro-bind".into(), folder.into(), folder.into()],
+    }
 }
 
 /// The mounts for `rules`, parents before children, so that a mount inside another lands on
@@ -823,8 +899,8 @@ mod tests {
     #[test]
     fn as_root_the_command_runs_as_another_user() {
         let rules = rules(Path::new("/work"));
-        let as_root = layout(&rules, &[], true);
-        let as_user = layout(&rules, &[], false);
+        let as_root = layout(&rules, &View::WholeMachine, &[], true);
+        let as_user = layout(&rules, &View::WholeMachine, &[], false);
         assert!(
             as_root
                 .windows(2)

@@ -4,6 +4,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
+use crate::proxy::password::ProxyPassword;
+
 /// Variables passed on as they are. None of them carries a secret.
 const PASSED: [&str; 21] = [
     "PATH",
@@ -115,16 +117,25 @@ impl CleanEnvironment {
     /// This environment with commands sent to the proxy at `port` on the loopback address.
     /// Halter's own proxy variables are replaced, so they are neither passed nor held back.
     #[must_use]
-    pub fn through_proxy(mut self, port: u16) -> CleanEnvironment {
+    pub fn through_proxy(self, port: u16) -> CleanEnvironment {
+        self.sending_requests_to(&format!("http://127.0.0.1:{port}"))
+    }
+
+    /// As `through_proxy`, for a proxy that asks for `password`.
+    #[must_use]
+    pub(crate) fn through_own_proxy(self, port: u16, password: &ProxyPassword) -> CleanEnvironment {
+        self.sending_requests_to(&password.proxy_url(port))
+    }
+
+    fn sending_requests_to(mut self, proxy: &str) -> CleanEnvironment {
         let is_proxy_name = |name: &str| {
             PROXY_NAMES.contains(&name) || NO_PROXY_NAMES.contains(&name) || name == NODE_PROXY
         };
         self.passed
             .retain(|(name, _)| !name.to_str().is_some_and(is_proxy_name));
         self.held_back.retain(|name| !is_proxy_name(name));
-        let proxy = format!("http://127.0.0.1:{port}");
         for name in PROXY_NAMES {
-            self.passed.push((name.into(), proxy.clone().into()));
+            self.passed.push((name.into(), proxy.into()));
         }
         for name in NO_PROXY_NAMES {
             self.passed.push((name.into(), NO_PROXY.into()));

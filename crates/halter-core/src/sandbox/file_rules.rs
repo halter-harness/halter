@@ -106,6 +106,18 @@ pub enum FileRulesError {
         /// The writable folder it lies in.
         writable: PathBuf,
     },
+    /// A file or folder that a sandbox is to show lies in a place it has to hide.
+    #[error(
+        "{what} {path} lies in {hidden}, which is hidden from commands and extensions; move it"
+    )]
+    InHiddenPath {
+        /// What the path is, such as "the extension's file".
+        what: &'static str,
+        /// The path.
+        path: PathBuf,
+        /// The hidden path it lies in.
+        hidden: PathBuf,
+    },
     /// A folder on the way to a protected path, or to a hidden one, or the path
     /// itself, is a link that lies in the workspace or another writable folder. The sandbox would close what the link points at, and a command could
     /// swap the link.
