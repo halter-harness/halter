@@ -5,6 +5,9 @@
     reason = "a helper that panics is a failed test, as in a test function"
 )]
 
+mod questions;
+mod sessions;
+
 use std::fs;
 use std::future::{Future, pending};
 use std::path::{Path, PathBuf};
@@ -12,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use halter_acp::{ConnectionError, NewSession, serve};
+use halter_acp::{ConnectionError, EarlierSession, OpenedSession, Opening, Questions, serve};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
@@ -24,11 +27,12 @@ use halter_core::model::{
     Block, DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
 };
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, SessionSetup, open};
+use halter_core::session::{Command, OpenSessionHandle, SessionSetup, open};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
@@ -129,7 +133,7 @@ fn setup(scratch: &Scratch, id: &str, workspace: PathBuf) -> SessionSetup<Manual
         extensions: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
-        asks_about_hosts: false,
+        person: PersonAt::Nowhere,
     }
 }
 
@@ -224,8 +228,8 @@ impl Editor {
     /// Connects an editor to Halter, which opens its sessions with `open`.
     fn new<O, F>(open: O, stop: impl Future<Output = ()> + Send + 'static) -> Editor
     where
-        O: Fn(PathBuf) -> F + Send + Sync + 'static,
-        F: Future<Output = Result<NewSession, String>> + Send + 'static,
+        O: Fn(Opening) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<OpenedSession, String>> + Send + 'static,
     {
         Editor::with_clock(open, stop, clock())
     }
@@ -237,12 +241,33 @@ impl Editor {
         clock: ManualClock,
     ) -> Editor
     where
-        O: Fn(PathBuf) -> F + Send + Sync + 'static,
-        F: Future<Output = Result<NewSession, String>> + Send + 'static,
+        O: Fn(Opening) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<OpenedSession, String>> + Send + 'static,
+    {
+        let list = |folder: Option<PathBuf>| {
+            let none: Result<Vec<EarlierSession>, String> = Ok(Vec::new());
+            assert_eq!(folder, None, "nothing is listed here");
+            std::future::ready(none)
+        };
+        Editor::connected(open, list, stop, clock)
+    }
+
+    /// As `with_clock`, for a Halter that lists the user's sessions with `list`.
+    fn connected<O, F, L, G>(
+        open: O,
+        list: L,
+        stop: impl Future<Output = ()> + Send + 'static,
+        clock: ManualClock,
+    ) -> Editor
+    where
+        O: Fn(Opening) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<OpenedSession, String>> + Send + 'static,
+        L: Fn(Option<PathBuf>) -> G + Send + Sync + 'static,
+        G: Future<Output = Result<Vec<EarlierSession>, String>> + Send + 'static,
     {
         let (to_halter, input) = tokio::io::duplex(64 * 1024);
         let (output, from_halter) = tokio::io::duplex(64 * 1024);
-        let served = tokio::spawn(serve(input, output, "0.0.1", clock, open, stop));
+        let served = tokio::spawn(serve(input, output, "0.0.1", clock, open, list, stop));
         Editor {
             to_halter,
             from_halter: BufReader::new(from_halter).lines(),
@@ -290,9 +315,18 @@ impl Editor {
         self.answer(id).await
     }
 
+    async fn greet(&mut self) {
+        let info = json!({"name": "Example Editor", "version": "1.2"});
+        self.ask(
+            "initialize",
+            json!({"protocolVersion": 1, "clientInfo": info}),
+        )
+        .await;
+    }
+
     /// Greets Halter and opens the session `s1` in the workspace of `scratch`.
     async fn open(&mut self, scratch: &Scratch) {
-        self.ask("initialize", json!({"protocolVersion": 1})).await;
+        self.greet().await;
         let params = json!({"cwd": scratch.work(), "mcpServers": []});
         let (_, answer) = self.ask("session/new", params).await;
         assert_eq!(answer["result"]["sessionId"], "s1", "{answer}");
@@ -316,21 +350,35 @@ fn editor(
 fn opener(
     scratch: &Arc<Scratch>,
     model: impl ModelClient + Clone + Send + Sync + 'static,
-) -> impl Fn(PathBuf) -> std::future::Ready<Result<NewSession, String>> + Send + Sync + 'static {
+) -> impl Fn(Opening) -> std::future::Ready<Result<OpenedSession, String>> + Send + Sync + 'static {
     let scratch = Arc::clone(scratch);
     let count = AtomicU32::new(0);
-    move |workspace| {
+    move |opening| {
         let id = format!("s{}", count.fetch_add(1, Ordering::Relaxed) + 1);
-        let setup = setup(&scratch, &id, workspace);
+        let setup = setup(&scratch, &id, opening.workspace);
         std::future::ready(
             open(setup, model.clone(), None)
-                .map(|handle| NewSession {
-                    id,
-                    handle,
-                    notices: Vec::new(),
-                })
+                .map(|handle| new_session(&id, handle))
                 .map_err(|error| error.to_string()),
         )
+    }
+}
+
+/// The session `id` with no skills and nothing to say, which puts no question to anybody.
+fn new_session(id: &str, handle: OpenSessionHandle) -> OpenedSession {
+    OpenedSession {
+        id: id.to_owned(),
+        handle,
+        earlier: Vec::new(),
+        notices: Vec::new(),
+        skills: Vec::new(),
+        questions: Questions {
+            when_asked: WhenAsked::Refuse,
+            certain_person: false,
+            words: |asked| panic!("nothing is asked here: {asked:?}"),
+            answered: Box::new(|question, _| panic!("nothing was asked: {question:?}")),
+        },
+        tidy: Box::pin(std::future::ready(())),
     }
 }
 
@@ -377,7 +425,11 @@ async fn halter_introduces_itself_and_what_it_takes() {
     let takes = &result["agentCapabilities"];
     assert_eq!(takes["promptCapabilities"]["embeddedContext"], true);
     assert_eq!(takes["promptCapabilities"]["image"], false);
-    assert_eq!(takes["loadSession"], false);
+    assert_eq!(takes["loadSession"], true);
+    assert_eq!(
+        takes["sessionCapabilities"],
+        json!({"list": {}, "resume": {}, "close": {}})
+    );
     editor.leave().await;
 }
 
@@ -748,7 +800,7 @@ async fn a_prompt_for_a_session_that_has_ended_is_answered() {
 async fn servers_the_editor_offers_are_named_and_not_used() {
     let servers = json!([
         {"name": "files", "command": "/bin/false", "args": [], "env": []},
-        {"type": "http", "name": "web", "url": "http://localhost:9/mcp", "headers": []},
+        {"type": "http", "name": "web", "url": "http://127.0.0.1:9/mcp", "headers": []},
         {"type": "sse", "name": "news", "url": "http://localhost:9/sse", "headers": []},
     ]);
     for shows_notices in [false, true] {
@@ -775,17 +827,22 @@ async fn servers_the_editor_offers_are_named_and_not_used() {
         assert_eq!(before, Vec::<Value>::new());
 
         let (updates, _) = editor.ask("session/prompt", prompt("s1", "Hello.")).await;
-        let not_used = |name| {
+        let not_used = |name: &str, table: &str| {
             format!(
                 "Your editor offers the MCP server {name}. Halter does not use it, since you \
-                 have not approved it."
+                 have not approved it. To have it in this project, add this to your policy file \
+                 and run `halter mcp review {name}`:\n\n```\n[mcp.{name}]\n{table}\n\n\
+                 [[project]]\npath = \"{}\"\nmcp = [\"{name}\"]\n```",
+                scratch.work().display()
             )
         };
         let told = [
             "Checkpoints are off.".to_owned(),
-            not_used("files"),
-            not_used("web"),
-            not_used("news"),
+            not_used("files", "command = [\"/bin/false\"]"),
+            not_used("web", "url = \"http://127.0.0.1:9/mcp\""),
+            "Your editor offers the MCP server news. Halter does not use it: it can only reach a \
+             server that it starts itself or that answers over HTTP."
+                .to_owned(),
         ];
         let expected: Vec<Value> = told
             .iter()
@@ -842,15 +899,11 @@ async fn a_reply_that_was_cut_off_is_followed_by_why_and_a_new_message() {
     let clock = clock();
     let (its_clock, its_scratch) = (clock.clone(), Arc::clone(&scratch));
     let mut editor = Editor::new(
-        move |workspace| {
-            let mut setup = setup(&its_scratch, "s1", workspace);
+        move |opening: Opening| {
+            let mut setup = setup(&its_scratch, "s1", opening.workspace);
             setup.clock = its_clock.clone();
             let handle = open(setup, model.clone(), None).unwrap();
-            std::future::ready(Ok(NewSession {
-                id: "s1".to_owned(),
-                handle,
-                notices: Vec::new(),
-            }))
+            std::future::ready(Ok(new_session("s1", handle)))
         },
         pending(),
     );

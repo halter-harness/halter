@@ -71,16 +71,22 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 ```json
 {
   "agent_servers": {
-    "Halter": { "type": "custom", "command": "halter", "args": ["acp"] }
+    "Halter": { "type": "custom", "command": "halter", "args": ["acp", "--person-answers"] }
   }
 }
 ```
 
-It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter` for the profile, the model, the sandbox and the caps. The variable that holds the model's key has to be in the environment the editor starts Halter with. Each conversation in the editor is a session of its own, with a record like any other: `halter --resume` opens it in the terminal, and `halter rewind` takes it back.
+It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter` for the profile, the model, the sandbox and the caps. The variable that holds the model's key has to be in the environment the editor starts Halter with.
 
-The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. Pictures are refused. Halter reads and writes files itself, inside its sandbox, and never through the editor. MCP servers the editor offers are named and not used, since you have not approved them.
+Each conversation in the editor is a session of its own, with a record like any other. The editor lists your earlier sessions and opens them again, those you started in the terminal too, and `halter --resume` opens one from the editor in the terminal. A session opens only in the project it works in, and in one place at a time. It keeps its own model, sandbox and record, and everything you approved is checked again. When its last prompt was cut off, your next message carries it on, and a question that was open is asked again. `halter rewind` takes a session back once it is closed.
 
-Nothing is asked in the editor yet. A host your policy does not allow is refused. So is a command that would stop for a decision, unless `when_asked` in your policy says `review`, or `--when-asked` says `review` or `allow`. The model is told, and goes on without it. With `--sandbox outside`, a conversation starts only when the policy says `review` or `refuse`, or the flag says `review`, `refuse` or `allow`: `refuse` and `allow` run a command Halter can't read before it runs, so that has to be your choice.
+The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. Pictures are refused. Halter reads and writes files itself, inside its sandbox, and never through the editor. Halter does not use the MCP servers an editor offers, since you have not approved them. It names each one with the lines that add it to your policy, or says why your policy can't take it. A server started with `npx`, for example, has to be installed first.
+
+What Halter would ask you in the terminal, it asks in the editor: before a command that your policy or Halter's own list stops, before a command gets a credential marked `ask`, and before a call to a server's tool marked `ask`. The question shows the whole command, why it stopped and what it can reach, and has two answers: run it this once, or don't. Closing it is a no for this one time, and so is an editor that can't ask. The record names the editor with each answer.
+
+An editor can be set to say yes to everything, and then nobody reads a question. `--person-answers` is your word that you answer in this editor yourself. Only with it does Halter also ask there whether to allow a host for the session, turn on web search or open an address nobody gave. Without it those are refused, whatever the editor would say. Leave it out when an editor or a script answers for you.
+
+Your approved skills are slash commands in the editor: `/pdf fill in the form` calls the skill `pdf`.
 
 ## Checkpoints
 

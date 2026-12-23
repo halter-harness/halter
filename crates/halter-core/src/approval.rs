@@ -51,6 +51,25 @@ pub enum Question {
     },
 }
 
+impl Question {
+    /// Whether only a person can answer it, and no program that says yes by itself: it is about
+    /// the web search, or an address nobody gave.
+    #[must_use]
+    pub fn needs_a_certain_person(&self) -> bool {
+        match self {
+            Question::Command { findings, .. } | Question::ToolCall { findings, .. } => {
+                need_a_certain_person(findings)
+            }
+            Question::Hosts { .. } => true,
+        }
+    }
+}
+
+/// Whether one of the `findings` needs an answer that only a person can give.
+pub(crate) fn need_a_certain_person(findings: &[Finding]) -> bool {
+    findings.contains(&Finding::SearchNotChosen) || findings.contains(&Finding::AddressNotGiven)
+}
+
 /// One thing the gate found in a command or in a call to another tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "finding", rename_all = "snake_case")]
@@ -229,6 +248,8 @@ pub enum Decision {
 pub enum DecidedBy {
     /// A person, at the terminal.
     Person,
+    /// An editor that runs Halter, for the person who uses it.
+    Editor,
     /// The reviewer model. Its review line comes just before.
     Reviewer,
     /// The session's refuse setting.

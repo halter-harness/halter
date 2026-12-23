@@ -11,6 +11,7 @@ use halter_core::added_tool::{
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::manifest::Manifest;
 use halter_core::notes::{PROPOSE_NOTE, Proposal};
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
@@ -18,7 +19,6 @@ use serde_json::Value;
 
 use crate::notes_setup::granted_values;
 use crate::project_notes::ProjectNotes;
-use crate::when_asked_choice::Answering;
 
 /// How long one proposal may take, which is far more than a line in a file needs.
 const CALL_LIMIT: Duration = Duration::from_secs(10);
@@ -34,11 +34,11 @@ pub(crate) fn note_proposals(
     workspace: &Path,
     sandbox: Option<&SessionSandbox>,
     session_id: &str,
-    answering: Answering,
+    person: &PersonAt,
 ) -> Option<AddedTool> {
-    let is_read_there = match answering {
-        Answering::AtTheTerminal => true,
-        Answering::Later | Answering::InAnEditor => false,
+    let is_read_there = match person {
+        PersonAt::Terminal => true,
+        PersonAt::Nowhere | PersonAt::Editor(_) | PersonAt::PerhapsEditor(_) => false,
     };
     if !is_read_there || !policy.extensions.notes.propose || sandbox.is_none() {
         return None;
@@ -59,12 +59,12 @@ pub(crate) fn note_proposals_for_a_resume(
     sandbox: Option<&SessionSandbox>,
     manifest: &Manifest,
     session_id: &str,
-    answering: Answering,
+    person: &PersonAt,
 ) -> Option<AddedTool> {
     let workspace = Path::new(&manifest.workspace);
     let mut offered = manifest.tools.iter();
     let had_it = offered.any(|spec| spec.name == PROPOSE_NOTE);
-    note_proposals(policy, workspace, sandbox, session_id, answering).filter(|_| had_it)
+    note_proposals(policy, workspace, sandbox, session_id, person).filter(|_| had_it)
 }
 
 fn tool<C: Clock + Debug + 'static>(proposals: NoteProposals<C>) -> AddedTool {

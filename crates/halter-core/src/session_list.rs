@@ -62,23 +62,11 @@ pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<Ses
         sessions: Vec::new(),
         unreadable: 0,
     };
-    let folders = match std::fs::read_dir(sessions_dir) {
-        Ok(folders) => folders,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(list),
-        Err(error) => return Err(error),
-    };
-    for folder in folders {
-        let name = folder?.file_name();
-        let Some(session_id) = name.to_str() else {
-            continue;
-        };
-        let Ok(record) = record_path(sessions_dir, session_id) else {
-            continue;
-        };
-        if workspace_of(&record).as_deref() != Some(workspace) {
+    for (session_id, folder) in started_sessions(sessions_dir)? {
+        if folder != workspace {
             continue;
         }
-        match summary(sessions_dir, session_id) {
+        match summary(sessions_dir, &session_id) {
             Ok(summary) => list.sessions.extend(summary),
             Err(_) => list.unreadable += 1,
         }
@@ -86,6 +74,69 @@ pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<Ses
     list.sessions
         .sort_by_key(|session| std::cmp::Reverse(session.last_used));
     Ok(list)
+}
+
+/// A session that had a prompt, by what its record says and not by who has it open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    /// The session's id.
+    pub session_id: String,
+    /// The folder it works in, with its links followed.
+    pub workspace: PathBuf,
+    /// The latest prompt of the conversation the session is on.
+    pub prompt: String,
+    /// When its last line was written.
+    pub last_used: Timestamp,
+}
+
+/// Finds the sessions in `sessions_dir` that had a prompt, the one used last first: those of
+/// `workspace`, a path with its links followed, or of every workspace when there is none.
+///
+/// It takes no session's lock, not even for a moment, so one of them can be opened meanwhile. A
+/// record that can't be read is left out. Otherwise it is as `sessions_of`.
+pub fn conversations(
+    sessions_dir: &Path,
+    workspace: Option<&Path>,
+) -> std::io::Result<Vec<Conversation>> {
+    let mut found = Vec::new();
+    for (session_id, folder) in started_sessions(sessions_dir)? {
+        if workspace.is_some_and(|workspace| workspace != folder) {
+            continue;
+        }
+        let lines = read_lines(sessions_dir, &session_id).unwrap_or_default();
+        if let (Some(prompt), Some(last)) = (last_prompt(&lines), lines.last()) {
+            found.push(Conversation {
+                session_id,
+                workspace: folder,
+                prompt,
+                last_used: last.ts,
+            });
+        }
+    }
+    found.sort_by_key(|conversation| std::cmp::Reverse(conversation.last_used));
+    Ok(found)
+}
+
+/// The id of each session in `sessions_dir` whose first line can be read, with its workspace.
+fn started_sessions(sessions_dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut started = Vec::new();
+    let folders = match std::fs::read_dir(sessions_dir) {
+        Ok(folders) => folders,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(started),
+        Err(error) => return Err(error),
+    };
+    for folder in folders {
+        let name = folder?.file_name();
+        let Some(session_id) = name.to_str() else {
+            continue;
+        };
+        if let Ok(record) = record_path(sessions_dir, session_id)
+            && let Some(workspace) = workspace_of(&record)
+        {
+            started.push((session_id.to_owned(), workspace));
+        }
+    }
+    Ok(started)
 }
 
 /// The workspace that the record at `path` says its session worked in, or none when its first
