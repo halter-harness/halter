@@ -374,6 +374,8 @@ pub(crate) struct State {
     pub(crate) session_totals: Option<Totals>,
     /// What became of the project's AGENTS.md, once the session has started.
     pub(crate) instructions: Option<ProjectInstructions>,
+    /// How many of the user's notes went with the first message.
+    pub(crate) notes_sent: usize,
     // Whether the last item is a reply whose text is still streaming, with no reply line yet.
     streaming: bool,
     // Every recorded line, which the meter is worked out from.
@@ -489,6 +491,7 @@ impl State {
             keep_at_top: None,
             session_totals: None,
             instructions: None,
+            notes_sent: 0,
             streaming: false,
             lines: Vec::new(),
             opening_notices: Vec::new(),
@@ -886,6 +889,7 @@ impl State {
     fn session_started(&mut self, manifest: &Manifest) {
         self.workspace = PathBuf::from(&manifest.workspace);
         self.instructions.clone_from(&manifest.project_instructions);
+        self.notes_sent = crate::text_log::notes_sent(manifest);
         self.first_boundary.clone_from(&manifest.boundary);
         self.boundary.clone_from(&manifest.boundary);
     }

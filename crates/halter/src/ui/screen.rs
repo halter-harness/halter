@@ -455,9 +455,24 @@ fn instructions_note(instructions: Option<&ProjectInstructions>) -> String {
     }
 }
 
+/// What the first message holds beside the prompt, for the project's row: AGENTS.md and the notes.
+fn project_note(instructions: Option<&ProjectInstructions>, notes_sent: usize) -> String {
+    let instructions = instructions_note(instructions);
+    let notes = match notes_sent {
+        0 => return instructions,
+        1 => "1 note".to_owned(),
+        count => format!("{count} notes"),
+    };
+    if instructions.is_empty() {
+        notes
+    } else {
+        format!("{instructions} · {notes}")
+    }
+}
+
 /// The start screen: Halter's name and version, the ruled table of model, project, checkpoints
 /// and session, and one line on what to do. The project's row says what became of its AGENTS.md
-/// once the session has looked.
+/// and how many notes were sent, once the session has started.
 fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
     let indent = || Span::raw(" ".repeat(TABLE_LEFT));
@@ -487,7 +502,7 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
         table.row(
             "project",
             &project,
-            &instructions_note(state.instructions.as_ref()),
+            &project_note(state.instructions.as_ref(), state.notes_sent),
             theme,
         ),
         table.rule('┼', theme),
@@ -2301,7 +2316,7 @@ mod tests {
     }
 
     #[test]
-    fn the_project_row_says_what_became_of_agents_md() {
+    fn the_project_row_says_what_became_of_agents_md_and_counts_the_notes() {
         assert_eq!(instructions_note(None), "");
         let read = |bytes_cut| ProjectInstructions::Read {
             text: "Run the tests.".to_owned(),
@@ -2317,6 +2332,9 @@ mod tests {
             instructions_note(Some(&refused)),
             "AGENTS.md not used: it is a link"
         );
+        assert_eq!(project_note(Some(&read(0)), 0), "AGENTS.md read");
+        assert_eq!(project_note(Some(&read(0)), 1), "AGENTS.md read · 1 note");
+        assert_eq!(project_note(None, 12), "12 notes");
     }
 
     #[test]

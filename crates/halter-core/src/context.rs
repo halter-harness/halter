@@ -11,6 +11,7 @@ use crate::model::{
     Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, Message, ModelRequest, StopReason,
     ToolResult,
 };
+use crate::notes;
 use crate::project_instructions::ProjectInstructions;
 use crate::sha256::sha256_hex;
 use crate::tool::{BUILT_IN_TOOLS, ToolSpec};
@@ -52,7 +53,8 @@ pub enum ContextError {
 /// - `system`, `tools`, the output limit and the effort come from line 0, never from the build
 ///   that is running, so a resumed session sends what it sent before.
 /// - The project instructions line 0 holds, if it holds any, go in a labelled block at the top
-///   of the first user message, whether that is a prompt or a message.
+///   of the first user message, whether that is a prompt or a message. The user's notes follow
+///   them in a block of their own.
 /// - Each prompt becomes a user message, and so does each message the user added while a
 ///   prompt ran. Such a message goes after the reply of the turn it arrived in and after that
 ///   reply's results, even when its line sits between a call and its result, so the history
@@ -87,10 +89,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         return Err(ContextError::NoManifest);
     };
     let mut messages = Messages {
-        instructions: manifest
-            .project_instructions
-            .as_ref()
-            .and_then(ProjectInstructions::block),
+        opening: opening(manifest),
         cleared_through: cleared_through(rest),
         offered: &manifest.tools,
         ..Messages::default()
@@ -99,6 +98,19 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         messages.add(line)?;
     }
     Ok(request(manifest, messages.finish()?))
+}
+
+/// What goes at the top of the first user message: the project instructions, then the notes.
+fn opening(manifest: &Manifest) -> String {
+    let instructions = manifest
+        .project_instructions
+        .as_ref()
+        .and_then(ProjectInstructions::block);
+    let notes = manifest
+        .extensions
+        .as_ref()
+        .and_then(|extensions| notes::block(&extensions.notes));
+    [instructions, notes].into_iter().flatten().collect()
 }
 
 /// The SHA-256 of a request's JSON form, in lowercase hex, as `turn_started` stores it.
@@ -145,8 +157,8 @@ struct Messages<'a> {
     in_turn: bool,
     /// Messages from the user that wait for the current turn's reply and results.
     waiting: Vec<String>,
-    /// The project instructions' block, until it goes at the top of the first user message.
-    instructions: Option<String>,
+    /// The blocks that go at the top of the first user message, until they are there.
+    opening: String,
     /// The newest result line whose output is cleared.
     cleared_through: Option<u64>,
     /// The tools line 0 offers.
@@ -272,13 +284,11 @@ impl Messages<'_> {
         Ok(())
     }
 
-    /// Adds a message from the user. The first one gets the project instructions at its top.
+    /// Adds a message from the user. The first one gets the opening blocks at its top.
     fn push_user(&mut self, text: &str) {
-        let text = match self.instructions.take() {
-            Some(block) => format!("{block}{text}"),
-            None => text.to_owned(),
-        };
-        self.done.push(Message::User { text });
+        let mut message = std::mem::take(&mut self.opening);
+        message.push_str(text);
+        self.done.push(Message::User { text: message });
     }
 
     /// Ends the current turn: the messages that waited for its reply and results follow them.

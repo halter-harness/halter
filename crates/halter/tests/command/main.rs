@@ -14,6 +14,7 @@ mod gate_verdicts;
 mod instructions;
 mod meter;
 mod model_server;
+mod notes;
 mod resume;
 mod review_verdicts;
 mod rewind;

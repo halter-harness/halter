@@ -117,6 +117,16 @@ impl Grants {
         self.0.iter().map(|grant| grant.name.clone()).collect()
     }
 
+    /// Whether `text` holds a granted value, however short it is.
+    pub(crate) fn is_any_in(&self, text: &str) -> bool {
+        let values = self.0.iter().map(|grant| grant.value.as_encoded_bytes());
+        values.filter(|value| !value.is_empty()).any(|value| {
+            text.as_bytes()
+                .windows(value.len())
+                .any(|part| part == value)
+        })
+    }
+
     /// Whether nothing was granted.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -425,6 +435,15 @@ mod tests {
             mask.text("https://example.org/ab%2Bcd/ef-gh%3D%3D%0A/x"),
             "https://example.org/[CI_TOKEN]/x"
         );
+    }
+
+    #[test]
+    fn a_granted_value_is_found_in_a_text_however_short_it_is() {
+        let pairs = [("PIN", "4711"), ("EMPTY", "")];
+        let grants = granted(&pairs, &["PIN", "EMPTY"]).unwrap();
+        assert!(grants.is_any_in("The door opens with 4711."));
+        assert!(!grants.is_any_in("The door opens with 4712."));
+        assert!(!grants.is_any_in(""));
     }
 
     #[test]
