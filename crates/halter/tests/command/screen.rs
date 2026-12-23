@@ -1165,6 +1165,30 @@ fn a_new_session_after_a_read_only_one_says_that_it_can_change_files() {
 }
 
 #[test]
+fn a_project_with_no_earlier_session_to_open_says_why() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let none = Scratch::new(&server.base_url);
+    let damaged = with_one_session(&server);
+    let record = damaged.sessions().join(damaged.session_id());
+    let lines = damaged
+        .record()
+        .replacen('\n', "\nnot a line of a record\n", 1);
+    fs::write(record.join("record.jsonl"), lines).unwrap();
+
+    for (scratch, said) in [
+        (none, "This project has no earlier session."),
+        (damaged, "can't read the project's earlier sessions."),
+    ] {
+        let mut halter = OnTerminal::start(&scratch);
+        halter.written.wait_for("Type what you want done");
+        halter.press("/resume\r");
+        halter.written.wait_for_row(STATUS_ROW, said);
+        let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+        assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    }
+}
+
+#[test]
 fn an_earlier_session_picked_over_the_open_one_takes_its_place() {
     let server = ModelServer::start(vec![
         text("The dates are fixed."),
