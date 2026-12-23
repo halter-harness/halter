@@ -1,5 +1,9 @@
 //! The page where the user picks the model that the session goes on with.
 
+mod local_list;
+mod looked;
+mod question;
+
 use std::ops::Range;
 
 use halter_core::profile::{Prices, Profile};
@@ -10,11 +14,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::model_choices::{
-    KeyPlace, LastUsed, ModelChoice, ModelChoices, ProviderChoice, is_one_model,
+    KeyPlace, LastUsed, ModelChoice, ModelChoices, Picked, ProviderChoice, is_one_model,
 };
 use crate::ui::columns::{Column, Value, laid_out};
 use crate::ui::item_lines::{MARGIN, TEXT_START, pieces, plain, token_count, wrap};
 use crate::ui::key_hints::KeyHint;
+use crate::ui::model_page::question::Question;
 use crate::ui::note_words::day_of;
 use crate::ui::theme::{Theme, marks};
 
@@ -35,6 +40,10 @@ pub(crate) struct ModelPage {
     chosen: usize,
     /// The list that is searched, when one is.
     search: Option<Search>,
+    /// Where the user is on what Halter looked at, when that stands in place of the lists.
+    looked: Option<looked::Place>,
+    /// What the user has to agree to first, which stands in place of all else.
+    question: Option<Question>,
 }
 
 /// A list of models with what the user typed to make it shorter.
@@ -42,14 +51,24 @@ pub(crate) struct ModelPage {
 struct Search {
     /// What the page is called.
     title: String,
-    /// Whether the models are of more than one provider.
-    of_all: bool,
+    of: Of,
     models: Vec<ModelChoice>,
     typed: String,
     /// The places in `models` of those that match.
     found: Vec<usize>,
     /// The place in `found` that the keys act on.
     chosen: usize,
+}
+
+/// Whose models a list has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Of {
+    /// Those of all providers and servers.
+    All,
+    /// Those of one hosted provider.
+    Provider,
+    /// Those of a server on this machine, also what Halter can't work with.
+    Server,
 }
 
 /// What a key asks for.
@@ -60,15 +79,19 @@ pub(crate) enum Asked {
     /// To close the page.
     Close,
     /// To go on with this model.
-    Use(Box<Profile>),
+    Use(Box<Picked>),
+    /// To look for models again.
+    LookAgain,
+    /// To agree to a question that was not whole in sight.
+    NotInSight,
 }
 
 /// What typing a model's name after the command comes to.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Named {
     /// One model alone has that name, or that in its name.
-    One(Box<Profile>),
-    /// None or several have, and this page shows them.
+    One(Box<Picked>),
+    /// None or several have, or the one has a question first, and this page shows it.
     Page(Box<ModelPage>),
 }
 
@@ -80,7 +103,20 @@ impl ModelPage {
             choices,
             chosen: 0,
             search: None,
+            looked: None,
+            question: None,
         }
+    }
+
+    /// The page with what Halter looked at.
+    pub(crate) fn with_looked(mut self) -> ModelPage {
+        self.looked = Some(looked::Place::default());
+        self
+    }
+
+    /// Whether the page shows what Halter looked at.
+    pub(crate) fn shows_looked(&self) -> bool {
+        self.looked.is_some()
     }
 
     /// The model that `name` stands for, or the page with a search for it.
@@ -92,7 +128,11 @@ impl ModelPage {
             .collect();
         let part: Vec<_> = all.iter().filter(|choice| has(choice, name)).collect();
         if let ([one], _) | (_, [one]) = (&exact[..], &part[..]) {
-            return Named::One(Box::new(one.profile.clone()));
+            self.question = Question::about(one, &self.now);
+            if self.question.is_none() {
+                return Named::One(Box::new(one.picked()));
+            }
+            return Named::Page(Box::new(self));
         }
         self.search_all();
         if let Some(search) = &mut self.search {
@@ -104,6 +144,26 @@ impl ModelPage {
 
     /// Takes a key.
     pub(crate) fn take_key(&mut self, code: KeyCode) -> Asked {
+        if let Some(question) = &self.question {
+            return match code {
+                KeyCode::Char('y' | 'Y') => question.yes(),
+                KeyCode::Esc => {
+                    self.question = None;
+                    Asked::Nothing
+                }
+                _ => Asked::Nothing,
+            };
+        }
+        if let Some(place) = &mut self.looked {
+            match code {
+                KeyCode::Esc | KeyCode::Char('q') => self.looked = None,
+                KeyCode::Up => place.top = place.top.saturating_sub(1),
+                KeyCode::Down if !place.at_the_end => place.top += 1,
+                KeyCode::Char('r') => return Asked::LookAgain,
+                _ => {}
+            }
+            return Asked::Nothing;
+        }
         if self.search.is_some() {
             return self.key_in_search(code);
         }
@@ -115,10 +175,9 @@ impl ModelPage {
             KeyCode::Left => self.step_effort(-1),
             KeyCode::Right => self.step_effort(1),
             KeyCode::Char('/') => self.search_all(),
-            KeyCode::Enter => match self.choices.used.get(self.chosen) {
-                Some(choice) => return Asked::Use(Box::new(choice.profile.clone())),
-                None => self.open_provider(),
-            },
+            KeyCode::Char('w') => self.looked = Some(looked::Place::default()),
+            KeyCode::Enter if self.on().is_some() => return self.use_chosen(),
+            KeyCode::Enter => self.open_provider(),
             _ => {}
         }
         Asked::Nothing
@@ -147,14 +206,41 @@ impl ModelPage {
                 search.typed.push(letter);
                 search.look();
             }
-            KeyCode::Enter => {
-                if let Some(choice) = self.on() {
-                    return Asked::Use(Box::new(choice.profile.clone()));
-                }
-            }
+            KeyCode::Enter => return self.use_chosen(),
             _ => {}
         }
         Asked::Nothing
+    }
+
+    /// Goes on with the model the user is on, or asks first where they have to agree.
+    fn use_chosen(&mut self) -> Asked {
+        let Some(choice) = self.on().filter(|choice| choice.cannot().is_none()) else {
+            return Asked::Nothing;
+        };
+        let picked = choice.picked();
+        self.question = Question::about(choice, &self.now);
+        if self.question.is_some() {
+            return Asked::Nothing;
+        }
+        Asked::Use(Box::new(picked))
+    }
+
+    /// Notes that the page is drawn at `now`, and whether all that counts was in sight.
+    pub(crate) fn drawn_at(&mut self, now: Timestamp, whole_in_sight: bool) {
+        if let Some(question) = &mut self.question {
+            question.drawn_at(now, whole_in_sight);
+        }
+        if let Some(place) = &mut self.looked {
+            place.at_the_end = whole_in_sight;
+        }
+    }
+
+    /// Whether the page takes a key pressed at `now`: the yes to a question waits until the
+    /// question has been in sight a moment.
+    pub(crate) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
+        self.question
+            .as_ref()
+            .is_none_or(|question| question.takes_key_at(code, now))
     }
 
     /// Takes pasted text into a search. A model's name is one line.
@@ -190,30 +276,40 @@ impl ModelPage {
 
     fn search_all(&mut self) {
         let models = self.choices.all().into_iter().cloned().collect();
-        self.search = Some(Search::new("All models".to_owned(), true, models));
+        self.search = Some(Search::new("All models".to_owned(), Of::All, models));
     }
 
     fn open_provider(&mut self) {
         let index = self.chosen.checked_sub(self.choices.used.len());
         if let Some(provider) = index.and_then(|index| self.choices.providers.get(index)) {
-            let title = format!("Models from {}", provider.name);
-            self.search = Some(Search::new(title, false, provider.models.clone()));
+            let (title, of) = if provider.key == KeyPlace::NotNeeded {
+                (format!("Models in {}", provider.name), Of::Server)
+            } else {
+                (format!("Models from {}", provider.name), Of::Provider)
+            };
+            self.search = Some(Search::new(title, of, provider.models.clone()));
         }
     }
 
     /// The keys that act on the page now, each with what it does, in fewer words where the window
     /// is `narrow`.
     pub(crate) fn keys(&self, send: &str, narrow: bool) -> Vec<KeyHint> {
+        if self.question.is_some() {
+            return vec![KeyHint::new("y", "send it there")];
+        }
+        if self.looked.is_some() {
+            return vec![KeyHint::new("r", "look again")];
+        }
         let mut keys = Vec::new();
         let on = self.on();
-        if on.is_some() {
+        if on.is_some_and(|choice| choice.cannot().is_none()) {
             let uses = if narrow {
                 "use this model"
             } else {
                 "use this model in this session"
             };
             keys.push(KeyHint::new(send, uses));
-        } else if self.search.is_none() {
+        } else if on.is_none() && self.search.is_none() {
             keys.push(KeyHint::new(send, "see its models"));
         }
         if on.is_some_and(|choice| !choice.efforts.is_empty()) {
@@ -226,12 +322,21 @@ impl ModelPage {
         }
         if self.search.is_none() {
             keys.push(KeyHint::new("/", "search all models"));
+            let looked = if narrow {
+                "what Halter looked at"
+            } else {
+                "show what Halter looked at"
+            };
+            keys.push(KeyHint::new("w", looked));
         }
         keys
     }
 
     /// What the escape key does.
     pub(crate) fn escape(&self) -> &'static str {
+        if self.question.is_some() || self.looked.is_some() {
+            return "go back";
+        }
         match &self.search {
             Some(search) if !search.typed.is_empty() => "clear the search",
             Some(_) => "go back",
@@ -254,6 +359,15 @@ impl ModelPage {
             width,
             theme,
         };
+        if let Some(question) = &self.question {
+            question.draw(&mut page);
+            return (page.lines, page.chosen, 0);
+        }
+        if let Some(place) = &self.looked {
+            looked::draw(&self.choices.looked, &mut page);
+            let end = page.lines.len();
+            return (page.lines, place.top.min(end)..end, 0);
+        }
         match &self.search {
             Some(search) => search.draw(&mut page),
             None => self.draw_list(now, time_zone, &mut page),
@@ -279,6 +393,13 @@ impl ModelPage {
             says = format!("{says} {EFFORT_COSTS}");
         }
         page.sentence(&says);
+        let on = self.on();
+        if let Some((choice, here)) = on.and_then(|on| Some((on, on.on_this_machine.as_ref()?)))
+            && choice.cannot().is_some()
+        {
+            page.gap(1);
+            page.sentence(&local_list::says(choice, here)[0]);
+        }
         page.gap(1);
         let rows: Vec<Vec<Value>> = self
             .choices
@@ -321,10 +442,10 @@ impl ModelPage {
 }
 
 impl Search {
-    fn new(title: String, of_all: bool, models: Vec<ModelChoice>) -> Search {
+    fn new(title: String, of: Of, models: Vec<ModelChoice>) -> Search {
         let mut search = Search {
             title,
-            of_all,
+            of,
             models,
             typed: String::new(),
             found: Vec::new(),
@@ -343,8 +464,11 @@ impl Search {
             .collect();
         self.chosen = 0;
     }
+
     fn draw(&self, page: &mut Drawn) {
         let theme = page.theme;
+        let on = self.found.get(self.chosen);
+        let on = on.and_then(|index| self.models.get(*index));
         page.title(&self.title);
         page.written(&self.typed);
         page.gap(1);
@@ -354,15 +478,21 @@ impl Search {
             .filter_map(|index| self.models.get(*index))
             .enumerate()
             .map(|(index, choice)| {
+                if let (Of::Server, Some(here)) = (self.of, &choice.on_this_machine) {
+                    return local_list::row(choice, here, theme);
+                }
                 let mut row = model_row(choice, index == self.chosen, theme);
-                if !self.of_all {
+                if self.of == Of::Provider {
                     row.remove(1);
                 }
                 row
             })
             .collect();
-        let mut columns = vec![MODEL, RUNS_ON, EFFORT, INPUT, OUTPUT, CONTEXT];
-        if !self.of_all {
+        let mut columns = match self.of {
+            Of::Server => local_list::COLUMNS.to_vec(),
+            Of::All | Of::Provider => vec![MODEL, RUNS_ON, EFFORT, INPUT, OUTPUT, CONTEXT],
+        };
+        if self.of == Of::Provider {
             columns.remove(1);
         }
         if !rows.is_empty() {
@@ -374,7 +504,23 @@ impl Search {
             1 => "1 model matches.".to_owned(),
             count => format!("{count} models match."),
         };
-        page.sentence(&format!("{count} {HIDDEN}"));
+        match (
+            self.of,
+            on.and_then(|on| Some((on, on.on_this_machine.as_ref()?))),
+        ) {
+            (Of::Server, Some((on, here))) => {
+                for (index, words) in local_list::says(on, here).iter().enumerate() {
+                    page.gap(usize::from(index > 0));
+                    page.sentence(words);
+                }
+                if on.cannot().is_some() {
+                    // The reason is worth more than the other rows where there is little room.
+                    page.chosen.end = page.lines.len();
+                }
+            }
+            (Of::Server, None) => page.sentence(&count),
+            (Of::All | Of::Provider, _) => page.sentence(&format!("{count} {HIDDEN}")),
+        }
     }
 }
 
@@ -424,10 +570,21 @@ fn model_row(choice: &ModelChoice, chosen: bool, theme: &Theme) -> Vec<Value> {
         price(|prices| prices.input),
         price(|prices| prices.output),
         (
-            choice.window_tokens.map_or_else(String::new, token_count),
+            choice.window_tokens.map_or_else(String::new, window_words),
             theme.text,
         ),
     ]
+}
+
+/// A context window as people name it. One that was set in steps of 1,024 tokens is counted in
+/// those, so 65,536 is `64K`.
+fn window_words(tokens: u64) -> String {
+    let steps = tokens / 1_024;
+    match (tokens % 1_024, tokens % 1_000) {
+        (0, 1..) if steps.is_multiple_of(1_024) => format!("{}M", steps / 1_024),
+        (0, 1..) => format!("{steps}K"),
+        _ => token_count(tokens),
+    }
 }
 
 /// A price in US dollars to the cent, or with as many decimals as a smaller one needs.
@@ -458,10 +615,11 @@ fn provider_row(provider: &ProviderChoice, theme: &Theme) -> Vec<Value> {
     let key = match &provider.key {
         KeyPlace::Variable(name) => (*name).to_owned(),
         KeyPlace::Stored(_) => "saved by Halter".to_owned(),
+        KeyPlace::NotNeeded => "not needed".to_owned(),
     };
     vec![
-        (provider.name.to_owned(), theme.text),
-        (provider.models.len().to_string(), theme.text),
+        (provider.name.clone(), theme.text),
+        (provider.usable().count().to_string(), theme.text),
         (key, theme.quiet),
     ]
 }
@@ -486,10 +644,12 @@ impl Drawn<'_> {
 
     /// The page's title with an empty row under it.
     fn title(&mut self, words: &str) {
-        self.lines.push(Line::from(vec![
-            Span::raw(" ".repeat(TEXT_START)),
-            Span::styled(words.to_owned(), Style::new().add_modifier(Modifier::BOLD)),
-        ]));
+        for row in wrap(words, self.room()) {
+            self.lines.push(Line::from(vec![
+                Span::raw(" ".repeat(TEXT_START)),
+                Span::styled(row, Style::new().add_modifier(Modifier::BOLD)),
+            ]));
+        }
         self.gap(1);
     }
 
@@ -570,7 +730,7 @@ mod tests {
     use halter_core::model::Effort;
 
     use super::*;
-    use crate::model_choices::tests::made_up_choices;
+    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
     use crate::ui::theme::DARK;
 
     fn page() -> ModelPage {
@@ -594,8 +754,8 @@ mod tests {
 
     fn picked(asked: &Asked) -> Option<(&str, Option<Effort>)> {
         match asked {
-            Asked::Use(profile) => Some((&profile.model.id, profile.model.effort)),
-            Asked::Nothing | Asked::Close => None,
+            Asked::Use(picked) => Some((&picked.profile.model.id, picked.profile.model.effort)),
+            Asked::Nothing | Asked::Close | Asked::LookAgain | Asked::NotInSight => None,
         }
     }
 
@@ -673,7 +833,7 @@ mod tests {
     #[test]
     fn a_name_that_one_model_alone_has_needs_no_page() {
         let one = |name: &str| match page().named(name) {
-            Named::One(profile) => Some(profile.model.id),
+            Named::One(picked) => Some(picked.profile.model.id),
             Named::Page(_) => None,
         };
         assert_eq!(one("claude").as_deref(), Some("claude-example-5"));
@@ -693,10 +853,10 @@ mod tests {
         longer.profile.model.id.push_str("-large");
         choices.providers[1].models.push(longer);
         let page = ModelPage::new(choices.used[0].profile.clone(), choices);
-        let Named::One(profile) = page.named("deepseek-chat") else {
+        let Named::One(picked) = page.named("deepseek-chat") else {
             panic!("one model has the whole name");
         };
-        assert_eq!(profile.model.id, "deepseek-chat");
+        assert_eq!(picked.profile.model.id, "deepseek-chat");
     }
 
     #[test]
@@ -707,6 +867,178 @@ mod tests {
         assert!(shown(&page).contains("can empty the prompt cache"));
         press(&mut page, &[Down, Down, Left]);
         assert!(!shown(&page).contains("prompt cache"));
+    }
+
+    /// What the page shows, with each line break as one space.
+    fn in_a_row(page: &ModelPage) -> String {
+        let text = shown(page);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn page_with_servers() -> ModelPage {
+        let choices = made_up_choices_with_servers();
+        ModelPage::new(choices.used[0].profile.clone(), choices)
+    }
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + seconds).unwrap()
+    }
+
+    #[test]
+    fn a_model_on_this_machine_is_used_only_after_a_yes_to_its_server() {
+        let mut page = page_with_servers();
+        press(&mut page, &[Down, Down, Down]);
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        let text = shown(&page);
+        assert!(
+            text.contains("Send this session to Ollama on this Mac?"),
+            "{text}"
+        );
+        assert!(text.contains("remembers your yes"), "{text}");
+        assert_eq!(page.escape(), "go back");
+
+        // No other key answers, and neither does a yes to what was not all in sight.
+        assert_eq!(press(&mut page, &[Enter, Char('n'), Down]), Asked::Nothing);
+        page.drawn_at(at(0), false);
+        assert_eq!(page.take_key(Char('y')), Asked::NotInSight);
+        page.drawn_at(at(0), true);
+        assert!(!page.takes_key_at(Char('y'), at(0)));
+        assert!(page.takes_key_at(Esc, at(0)));
+        assert!(page.takes_key_at(Char('y'), at(1)));
+        let Asked::Use(picked) = page.take_key(Char('y')) else {
+            panic!("a yes uses the model");
+        };
+        assert_eq!(picked.profile.model.id, "example-coder:35b");
+        let agreed = picked.agreed.unwrap();
+        assert_eq!(agreed.base_url.as_str(), "http://127.0.0.1:11434/v1");
+
+        assert_eq!(page.take_key(Esc), Asked::Nothing);
+        assert!(shown(&page).contains("Choose a model"));
+        assert!(page.takes_key_at(Enter, at(0)));
+    }
+
+    #[test]
+    fn the_question_says_where_the_conversation_may_go() {
+        let asks = |name: &str| match page_with_servers().named(name) {
+            Named::Page(page) => in_a_row(&page),
+            Named::One(_) => panic!("{name} has a question first"),
+        };
+        let cloud = asks("example-cloud:397b");
+        assert!(
+            cloud.contains("runs on Ollama's servers, so the conversation leaves"),
+            "{cloud}"
+        );
+        assert!(!cloud.contains("remembers your yes"), "{cloud}");
+        let unknown = asks("example-unknown");
+        assert!(
+            unknown.contains("can't tell which program it is"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains("can't tell whether it passes"),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn a_server_lists_what_halter_cannot_use_and_says_why() {
+        let mut page = page_with_servers();
+        let to_ollama = [Down; 6];
+        press(&mut page, &to_ollama);
+        press(&mut page, &[Enter]);
+        let text = shown(&page);
+        assert!(text.contains("Models in Ollama on this Mac"), "{text}");
+        assert!(
+            text.contains("yes, but it runs on Ollama's servers"),
+            "{text}"
+        );
+        assert!(text.contains("can't verify the files"), "{text}");
+
+        press(&mut page, &[Down, Down]);
+        assert!(shown(&page).contains("Halter needs a model with tool calling."));
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        assert!(
+            shown(&page).contains("Models in Ollama"),
+            "it can't be used"
+        );
+        assert_eq!(page.keys("return", false), []);
+        press(&mut page, &[Down]);
+        assert!(shown(&page).contains("example-small:35b is set to 4K"));
+        press(&mut page, &[Down]);
+        assert!(in_a_row(&page).contains("only once the model is loaded"));
+        press(&mut page, &[Up, Up, Up]);
+        assert!(!shown(&page).contains("can't verify the files"));
+    }
+
+    #[test]
+    fn a_used_model_that_became_unusable_says_why_and_is_not_picked() {
+        let mut choices = made_up_choices_with_servers();
+        choices
+            .used
+            .insert(1, choices.providers[2].models[3].clone());
+        let mut page = ModelPage::new(choices.used[0].profile.clone(), choices);
+        assert!(!shown(&page).contains("is set to 4K"));
+        press(&mut page, &[Down]);
+        assert!(shown(&page).contains("example-small:35b is set to 4K"));
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        assert!(shown(&page).contains("Choose a model"));
+    }
+
+    #[test]
+    fn a_yes_to_a_model_that_leaves_the_machine_is_not_remembered() {
+        let Named::Page(mut page) = page_with_servers().named("example-cloud:397b") else {
+            panic!("it has a question first");
+        };
+        page.drawn_at(at(0), true);
+        let Asked::Use(picked) = page.take_key(Char('y')) else {
+            panic!("a yes uses the model");
+        };
+        assert_eq!(picked.agreed, None);
+    }
+
+    #[test]
+    fn the_model_in_use_needs_no_second_yes() {
+        let mut choices = made_up_choices_with_servers();
+        let cloud = choices.providers[2].models[1].clone();
+        choices.used.insert(0, cloud.clone());
+        let mut page = ModelPage::new(cloud.profile, choices);
+        assert!(picked(&page.take_key(Enter)).is_some());
+    }
+
+    #[test]
+    fn a_search_of_all_models_leaves_out_what_cannot_be_used() {
+        let mut page = page_with_servers();
+        press(&mut page, &[Char('/')]);
+        write(&mut page, "ollama");
+        assert!(shown(&page).contains("2 models match."));
+    }
+
+    #[test]
+    fn what_halter_looked_at_is_a_page_of_its_own() {
+        let mut page = page_with_servers();
+        press(&mut page, &[Char('w')]);
+        assert!(page.shows_looked());
+        let text = in_a_row(&page);
+        for found in [
+            "ANTHROPIC_API_KEY is set. Halter saved a key for DeepSeek.",
+            "environment variables of 16 providers",
+            "Ollama on localhost:11434. Halter can use 2 of its 5 models.",
+            "A program Halter doesn't know on localhost:8000. Halter can use its model.",
+            "No server on ports 1234, 8080 and 12434.",
+        ] {
+            assert!(text.contains(found), "{found} is missing:\n{text}");
+        }
+        assert_eq!(page.take_key(Char('r')), Asked::LookAgain);
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        assert_eq!(page.escape(), "go back");
+        assert_eq!(page.take_key(Esc), Asked::Nothing);
+        assert!(shown(&page).contains("Choose a model"));
+    }
+
+    #[test]
+    fn a_context_window_is_named_as_people_name_it() {
+        let words = [65_536, 128_000, 1_048_576, 200_000, 1_000_000, 4_096].map(window_words);
+        assert_eq!(words, ["64K", "128K", "1M", "200K", "1M", "4K"]);
     }
 
     #[test]
@@ -725,11 +1057,11 @@ mod tests {
             keys.collect::<Vec<_>>().join(" ")
         };
         let mut page = page();
-        assert_eq!(keys(&page), "return ← → /");
+        assert_eq!(keys(&page), "return ← → / w");
         press(&mut page, &[Down]);
-        assert_eq!(keys(&page), "return /");
+        assert_eq!(keys(&page), "return / w");
         press(&mut page, &[Down, Down]);
-        assert_eq!(keys(&page), "return /");
+        assert_eq!(keys(&page), "return / w");
         press(&mut page, &[Char('/')]);
         assert_eq!(keys(&page), "return ← →");
     }

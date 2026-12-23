@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      What Halter looked at
+
+      It looks each time you open /model. Nothing it finds leaves this Mac.
+
+      Looked at       Found
+
+      API keys        ANTHROPIC_API_KEY is set. Halter saved a key for DeepSeek.
+                      Halter checked the environment variables of 16 providers. It never opens
+                      the credential files of other tools.
+
+      Model servers   Ollama on localhost:11434. Halter can use 2 of its 5 models. A program
+                      Halter doesn't know on localhost:8000. Halter can use its model.
+                      No server on ports 1234, 8080 and 12434.
+
+
+
+
+
+
+
+
+
+
+      r   look again
+
+   esc go back                                               context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

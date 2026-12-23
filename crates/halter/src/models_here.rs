@@ -1,46 +1,86 @@
 //! Finds the models that the open session can change to, from what is on this machine.
 
 use std::path::Path;
+use std::time::Duration;
 
 use halter_core::changed_profile::profiles_so_far;
 use halter_core::event::Line;
 use halter_core::key_address::KeyAddress;
 use halter_core::key_store::KeyOwner;
-use halter_core::model_list::ModelList;
+use halter_core::model_list::{AddedServer, ModelList};
 use halter_core::profile::Profile;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::{KNOWN_PROVIDERS, KnownProvider};
+use halter_models::{KNOWN_PROVIDERS, KnownProvider, LocalServer, USUAL_PORTS, local_servers};
 use jiff::Timestamp;
+use tokio::runtime::Handle;
 
 use crate::halter_home::halter_home;
+use crate::local_models::program_name;
 use crate::model_catalog::listed_model;
 use crate::model_choices::{KeyPlace, ModelChoices, Sources, WithKey, model_choices};
 use crate::price_list;
 use crate::run::utc_day;
 use crate::stored_keys::stored_keys;
 
+/// How long the servers on this machine get to answer.
+const WAIT: Duration = Duration::from_millis(300);
+
+/// What was found on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Looked {
+    /// The key variables that are set, each the first one of its provider.
+    pub(crate) set: Vec<&'static str>,
+    /// The providers whose key Halter stored, where no variable is set.
+    pub(crate) stored: Vec<&'static str>,
+    /// How many providers were looked for.
+    pub(crate) providers: usize,
+    /// The servers that answered.
+    pub(crate) servers: Vec<FoundServer>,
+    /// The ports where none did.
+    pub(crate) silent: Vec<u16>,
+    /// What a screen calls this machine.
+    pub(crate) machine: &'static str,
+}
+
+/// A model server that answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoundServer {
+    /// The program it says it is, or none when that can't be told.
+    pub(crate) program: Option<&'static str>,
+    pub(crate) port: u16,
+    /// How many of its models Halter can work with.
+    pub(crate) usable: usize,
+    pub(crate) models: usize,
+}
+
 /// What the session of `lines` can change to, and a sentence on what could not be read, if
 /// anything. `setting` is its sandbox, and `profile_file` is where new sessions have theirs from.
 ///
-/// It looks at the key variables of the providers Halter knows, its stored keys and the price
-/// lists it kept. Nothing is sent anywhere.
+/// It looks at the key variables of the providers Halter knows, its stored keys, the price lists
+/// it kept, and the usual ports of model servers and those the user added. Nothing leaves this
+/// machine. It takes about `WAIT` at most and waits on `runtime`, so it can't be called from there.
 pub(crate) fn models_here(
+    runtime: &Handle,
     lines: &[Line],
     setting: SandboxSetting,
     profile_file: Option<&Path>,
     now: Timestamp,
 ) -> (ModelChoices, Option<String>) {
     let mut problem = None;
-    let used = halter_home().map_or_else(Err, |home| {
+    let list = halter_home().map_or_else(Err, |home| {
         ModelList::read(&home).map_err(|error| error.to_string())
     });
-    let used = used.map_or_else(
-        |why| {
-            problem = Some(format!("The models used before are missing: {why}."));
+    let list = list.unwrap_or_else(|why| {
+        problem = Some(format!("The models used before are missing: {why}."));
+        ModelList::default()
+    });
+    let ports = ports_to_ask(&list.servers);
+    let servers = runtime
+        .block_on(local_servers(&ports, WAIT))
+        .unwrap_or_else(|why| {
+            problem = Some(format!("Halter can't look for model servers: {why}."));
             Vec::new()
-        },
-        |list| list.used,
-    );
+        });
     let stored = stored_keys(setting).map(|store| store.with_a_key(owners()));
     let stored = match stored {
         None => Vec::new(),
@@ -68,11 +108,73 @@ pub(crate) fn models_here(
     let sources = Sources {
         session: &session,
         of_new_sessions: of_new_sessions.as_ref(),
-        used: &used,
+        used: &list.used,
         providers: &providers,
+        servers: &servers,
+        agreed: &list.servers,
+        machine: MACHINE,
         listed: &|profile| listed_model(profile, price_list::at_hand_in_home, &today),
     };
-    (model_choices(&sources, &today), problem)
+    let mut choices = model_choices(&sources, &today);
+    choices.looked = looked(&providers, &servers, &choices, &ports);
+    (choices, problem)
+}
+
+/// What a screen calls this machine.
+const MACHINE: &str = if cfg!(target_os = "macos") {
+    "this Mac"
+} else {
+    "this machine"
+};
+
+/// The usual ports, and those on this machine that the user added a server on.
+fn ports_to_ask(added: &[AddedServer]) -> Vec<u16> {
+    let mut ports = USUAL_PORTS.to_vec();
+    for port in added.iter().filter_map(|it| it.base_url.loopback_port()) {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+/// What was found, from the `providers` with a key, the `servers` that answered on one of `ports`
+/// and the `choices` that came of them.
+fn looked(
+    providers: &[WithKey],
+    servers: &[LocalServer],
+    choices: &ModelChoices,
+    ports: &[u16],
+) -> Looked {
+    let mut looked = Looked {
+        providers: KNOWN_PROVIDERS.len(),
+        machine: MACHINE,
+        ..Looked::default()
+    };
+    for with_key in providers {
+        match with_key.key {
+            KeyPlace::Variable(name) => looked.set.push(name),
+            KeyPlace::Stored(_) => looked.stored.push(with_key.provider.name),
+            KeyPlace::NotNeeded => {}
+        }
+    }
+    // The servers stand last among the choices, in the order they were found.
+    let listed = choices.providers.iter().skip(providers.len());
+    for (server, listed) in servers.iter().zip(listed) {
+        looked.servers.push(FoundServer {
+            program: server.kind.map(program_name),
+            port: server.port,
+            usable: listed.usable().count(),
+            models: listed.models.len(),
+        });
+    }
+    let answered = |port: &u16| servers.iter().any(|server| server.port == *port);
+    looked.silent = ports
+        .iter()
+        .copied()
+        .filter(|port| !answered(port))
+        .collect();
+    looked
 }
 
 /// Where each provider's key is stored when it is.
@@ -103,7 +205,41 @@ fn key_place(
 
 #[cfg(test)]
 mod tests {
+    use halter_core::model::Provider;
+    use halter_core::server_url::ServerUrl;
+
     use super::*;
+    use crate::model_choices::tests::{made_up_choices_with_servers, providers, servers};
+
+    #[test]
+    fn an_added_server_on_this_machine_is_asked_too_and_one_elsewhere_is_not() {
+        let added = |url: &str| AddedServer {
+            base_url: ServerUrl::parse(url).unwrap(),
+            name: "made up".to_owned(),
+            provider: Provider::OpenaiCompatible,
+            api_key_env: None,
+        };
+        let added = [
+            added("http://localhost:9999/v1"),
+            added("http://127.0.0.1:11434/v1"),
+            added("https://models.example:7777/v1"),
+        ];
+        assert_eq!(ports_to_ask(&added), [11434, 1234, 8080, 8000, 12434, 9999]);
+    }
+
+    #[test]
+    fn what_was_found_names_the_keys_the_servers_and_the_silent_ports() {
+        let choices = made_up_choices_with_servers();
+        let looked = looked(&providers(), &servers(), &choices, &[11434, 1234, 8000]);
+        assert_eq!(looked.set, ["ANTHROPIC_API_KEY"]);
+        assert_eq!(looked.stored, ["DeepSeek"]);
+        assert_eq!(looked.silent, [1234]);
+        let found = looked.servers.iter();
+        let found: Vec<_> = found
+            .map(|it| (it.program, it.port, it.usable, it.models))
+            .collect();
+        assert_eq!(found, [(Some("Ollama"), 11434, 2, 5), (None, 8000, 1, 1)]);
+    }
 
     #[test]
     fn a_stored_key_is_looked_for_at_the_address_of_every_provider() {
