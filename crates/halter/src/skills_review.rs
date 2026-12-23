@@ -1,10 +1,11 @@
 //! `halter skills review`: shows skills to a person, one after another, and keeps the answers.
 
+use std::fmt::Write as _;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::pins::{ApprovedPin, Pin, Pins, PinsError};
+use halter_core::pins::{ApprovedPin, Pin, PinChange, Pins, PinsError};
 use halter_core::skills::{FoundSkill, Skill};
 use nix::sys::termios::{FlushArg, tcflush};
 use ratatui::crossterm::terminal;
@@ -15,6 +16,7 @@ use crate::skill_page::{other_files, skill_page};
 use crate::skills_list::Skills;
 use crate::skills_setup::{Standing, left_out, name_among};
 use crate::text_log::shown;
+use crate::ui::item_lines::wrap;
 
 /// The columns a page is written for when the terminal does not say how wide it is.
 const WIDTH: usize = 80;
@@ -79,18 +81,18 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
         for (skill, standing) in skills.found.skills.iter().zip(skills.standings()) {
             let needs_review = matches!(standing, Standing::NotApproved | Standing::Changed(_));
             if name.map_or(needs_review, |name| skill.name == name) {
-                to_review.push((skill, standing));
+                to_review.push(skill);
             }
         }
         if to_review.is_empty() {
             return Ok(nothing_to_review(name));
         }
         let (mut approved, mut left) = (0, 0);
-        for (skill, standing) in &to_review {
+        for skill in to_review {
             let yes = skills.pins.skills.get(&skill.approval_name());
             let read = Skill::read(skill);
             let answer = match &read {
-                Ok(read) => self.ask(read, standing, yes)?,
+                Ok(read) => self.ask(read, yes)?,
                 Err(error) => {
                     let name = name_among(skill, &skills.found);
                     let sentence = left_out(&[name], &error.to_string());
@@ -124,16 +126,19 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
 
     /// Shows the skill, which the user may have said `yes` to before, and asks for the answer.
     /// None when the input ended before there was one.
-    fn ask(
-        &mut self,
-        skill: &Skill,
-        standing: &Standing,
-        yes: Option<&ApprovedPin>,
-    ) -> io::Result<Option<Answer>> {
+    fn ask(&mut self, skill: &Skill, yes: Option<&ApprovedPin>) -> io::Result<Option<Answer>> {
         write!(self.output, "{}", skill_page(skill, self.width))?;
-        self.say_what_changed(standing)?;
-        let is_approved = yes.is_some_and(|yes| yes.pin == skill.pin());
-        let choices = if is_approved { KEEP_OR_NOT } else { YES_OR_NO };
+        // Compared with what is shown here: the files may have changed again while the user was
+        // reading about another skill.
+        let changes = yes.map(|yes| skill.pin().changes_since(&yes.pin));
+        let choices = match changes.as_deref() {
+            None => YES_OR_NO,
+            Some([]) => KEEP_OR_NOT,
+            Some(changes) => {
+                write!(self.output, "{}", changes_text(changes, self.width))?;
+                YES_OR_NO
+            }
+        };
         self.answer(&question(skill, choices), Some(skill))
     }
 
@@ -168,17 +173,19 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
             }
         }
     }
+}
 
-    fn say_what_changed(&mut self, standing: &Standing) -> io::Result<()> {
-        let Standing::Changed(changes) = standing else {
-            return Ok(());
-        };
-        writeln!(self.output, "\nWhat changed since you approved it:\n")?;
-        for change in changes {
-            writeln!(self.output, "  {change}")?;
+/// Every difference from what the user approved, in rows of at most `width` columns.
+fn changes_text(changes: &[PinChange], width: usize) -> String {
+    let mut text = "\nWhat changed since you approved it:\n\n".to_owned();
+    for change in changes {
+        // A name in it can be as long as its author likes, and none starts a row of its own.
+        for row in wrap(&change.to_string(), width.saturating_sub(2).max(1)) {
+            // Writing to a String cannot fail.
+            let _ = writeln!(text, "  {row}");
         }
-        Ok(())
     }
+    text
 }
 
 /// What `y` and `n` do for a skill that is not approved as it is now.
@@ -512,6 +519,41 @@ mod tests {
         assert_eq!(pins.servers.len(), 1);
         let kept = &pins.skills[&found.skills[0].approval_name()];
         assert_eq!((kept.approved_at, &kept.pin), (now, &read.pin()));
+    }
+
+    #[test]
+    fn what_changed_is_told_of_the_files_shown_even_when_they_changed_a_moment_ago() {
+        let scratch = Scratch::new("late");
+        let file = scratch.skill("pdf", "Run fill.py.");
+        let script = file.with_file_name("fill.py");
+        fs::write(&script, "print(1)\n").unwrap();
+        scratch.review(None, "y\n");
+        fs::write(file.with_file_name("NOTES.md"), "Any.").unwrap();
+        scratch.skill("aaa", "Any.");
+        let skills = Skills {
+            found: find_skills(&scratch.0.join("project"), None),
+            pins: Pins::read(&scratch.pins_file()).unwrap(),
+        };
+        let mut asked = Asked {
+            input: b"n\nn\n".as_slice(),
+            output: Vec::new(),
+            width: 80,
+            // The script changes while the user reads about the first skill.
+            forget_typed: || fs::write(&script, "print(2)\n").unwrap(),
+        };
+        let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+
+        asked
+            .review(&skills, None, &scratch.pins_file(), &clock)
+            .unwrap();
+
+        let printed = String::from_utf8(asked.output).unwrap();
+        assert!(
+            printed.contains(
+                "approved it:\n\n  the file NOTES.md is new\n  the file fill.py has changed\n"
+            ),
+            "{printed}"
+        );
     }
 
     #[test]
