@@ -12,6 +12,7 @@ mod limited_body;
 mod local_servers;
 mod openai_compatible;
 mod openai_responses;
+mod picture_data;
 mod providers;
 mod request_text;
 mod setup_error;
@@ -27,7 +28,7 @@ pub use local_servers::{
     CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,
     local_servers,
 };
-pub use openai_compatible::OpenaiCompatibleModel;
+pub use openai_compatible::{OpenaiCompatibleModel, PicturePlace};
 pub use openai_responses::{OPENAI_BASE_URL, OpenaiResponsesModel};
 pub use providers::{KNOWN_PROVIDERS, KnownProvider};
 pub use setup_error::SetupError;

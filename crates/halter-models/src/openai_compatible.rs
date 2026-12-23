@@ -11,11 +11,16 @@ use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, Model
 use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
+pub use self::request::PicturePlace;
 use crate::api_key::ApiKey;
 use crate::client::{self, STALL_LIMIT, bearer, client_for, endpoint, transport_failure};
 use crate::request_text::request_text;
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
+
+/// The hosts whose own pages say that a tool result may hold pictures. On any other a result with
+/// one could be refused, so its pictures go in a user message there.
+const HOSTS_WITH_PICTURES_IN_RESULTS: &[&str] = &["api.deepseek.com"];
 
 /// A model behind any server that speaks OpenAI's chat completions format, such as DeepSeek,
 /// OpenRouter, Gemini's OpenAI-style endpoint or a local server.
@@ -29,6 +34,7 @@ pub struct OpenaiCompatibleModel {
     client: reqwest::Client,
     url: Url,
     model: String,
+    pictures_in: PicturePlace,
     // Marked sensitive, so the key never shows in `Debug` output.
     authorization: Option<HeaderValue>,
     key_in_failures: ApiKey,
@@ -42,14 +48,30 @@ impl OpenaiCompatibleModel {
     pub fn new(model: &str, base_url: &str, api_key: Option<&str>) -> Result<Self, SetupError> {
         let authorization = api_key.map(bearer).transpose()?;
         let url = endpoint(base_url, "chat/completions")?;
+        let takes_them_in_results = url
+            .host_str()
+            .is_some_and(|host| HOSTS_WITH_PICTURES_IN_RESULTS.contains(&host));
         Ok(Self {
             client: client_for(&url)?,
             url,
             model: model.to_owned(),
+            pictures_in: if takes_them_in_results {
+                PicturePlace::ToolResult
+            } else {
+                PicturePlace::UserMessage
+            },
             authorization,
             // A server that takes no key gets none, so an empty one hides nothing.
             key_in_failures: ApiKey::new(api_key.unwrap_or_default()),
         })
+    }
+
+    /// The same model with the pictures of tool results in `place`, whatever its host is known to
+    /// take.
+    #[must_use]
+    pub fn with_pictures_in(mut self, place: PicturePlace) -> Self {
+        self.pictures_in = place;
+        self
     }
 
     async fn send(&self, request: &ModelRequest) -> Result<reqwest::Response, ModelFailure> {
@@ -57,7 +79,11 @@ impl OpenaiCompatibleModel {
             .client
             .post(self.url.clone())
             .header(CONTENT_TYPE, "application/json")
-            .body(request_text(request::body(&self.model, request)));
+            .body(request_text(request::body(
+                &self.model,
+                request,
+                self.pictures_in,
+            )));
         if let Some(authorization) = &self.authorization {
             sending = sending.header(AUTHORIZATION, authorization.clone());
         }
@@ -94,5 +120,35 @@ impl ModelClient for OpenaiCompatibleModel {
         self.stream(request, deltas)
             .await
             .map_err(|failure| self.key_in_failures.hide_in(failure))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_host_known_to_take_pictures_in_results_gets_them_there() {
+        let place = |base_url| {
+            OpenaiCompatibleModel::new("example-model", base_url, None).map(|it| it.pictures_in)
+        };
+        for base_url in ["https://api.deepseek.com", "https://api.deepseek.com/v1"] {
+            assert_eq!(place(base_url).unwrap(), PicturePlace::ToolResult);
+        }
+        for base_url in [
+            "http://localhost:8080/v1",
+            "https://api.deepseek.com.example.org",
+            "https://example.org/api.deepseek.com",
+        ] {
+            assert_eq!(place(base_url).unwrap(), PicturePlace::UserMessage);
+        }
+    }
+
+    #[test]
+    fn the_live_check_can_name_the_place() {
+        let model = OpenaiCompatibleModel::new("example-model", "https://api.deepseek.com", None)
+            .unwrap()
+            .with_pictures_in(PicturePlace::UserMessage);
+        assert_eq!(model.pictures_in, PicturePlace::UserMessage);
     }
 }
