@@ -215,6 +215,11 @@ fn a_server_is_shown_before_each_yes_and_a_session_then_uses_what_was_approved()
 
     let listed = output(scratch.halter(&["mcp"]));
     let page = String::from_utf8(listed.stdout.clone()).unwrap();
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let title = format!("The MCP servers in {}", policy.display());
+    // The path can be wider than the page, which then breaks it.
+    let unbroken = |text: &str| text.split_whitespace().collect::<String>();
+    assert!(unbroken(&page).starts_with(&unbroken(&title)), "{page}");
     // No key is set, and a session would say so too.
     assert!(flat(&page).contains("EXAMPLE_TRACKER_TOKEN is not set"));
     assert_eq!(last_error_line(&listed), "halter: 0 of 1 can be used");
