@@ -318,17 +318,29 @@ fn an_editor_asks_about_a_command_nobody_can_read_when_there_is_no_sandbox() {
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": "eval \"$MADE_UP\""})),
         text("Not run."),
+        text("Hello."),
     ]);
     let scratch = Scratch::new(&server.base_url);
     let mut editor = Editor::start(&scratch, &["--sandbox", "outside"]);
 
     let opened = editor.open(&scratch);
     editor.prompt(&opened["result"]["sessionId"], "Run it.");
-    let (questions, _, _) = editor.answer_choosing("refuse");
+    let (questions, updates, _) = editor.answer_choosing("refuse");
 
     assert_eq!(questions.len(), 1, "{questions:?}");
+    let warned = |updates: &[Value]| format!("{updates:?}").contains("say yes by itself");
+    assert!(warned(&updates), "{updates:?}");
     editor.wait();
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
+
+    // Nothing is left to check once the user has said that a person answers.
+    let arguments = ["--sandbox", "outside", "--person-answers"];
+    let mut editor = Editor::start(&scratch, &arguments);
+    let opened = editor.open(&scratch);
+    editor.prompt(&opened["result"]["sessionId"], "Say hello.");
+    let (updates, _) = editor.answer();
+    assert!(!warned(&updates), "{updates:?}");
+    editor.wait();
 }
 
 #[test]

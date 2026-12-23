@@ -63,6 +63,8 @@ pub(crate) struct EventUpdates {
     project: PathBuf,
     /// What the session's commands can reach, and who answers its questions.
     boundary: Option<Box<Boundary>>,
+    /// The hosts of the question that waits for an answer, if it is about hosts.
+    hosts_asked: Vec<String>,
     /// What each call of the last reply was made with, by the id the model gave it.
     called_with: HashMap<String, String>,
 }
@@ -91,6 +93,7 @@ impl EventUpdates {
             used_the_web: false,
             project: PathBuf::new(),
             boundary: None,
+            hosts_asked: Vec::new(),
             called_with: HashMap::new(),
         }
     }
@@ -179,14 +182,28 @@ impl EventUpdates {
             }
             Entry::ApprovalRequested {
                 call_id, question, ..
-            } => self.question(call_id, question).into_iter().collect(),
+            } => {
+                if let Question::Hosts { hosts } = &question {
+                    self.hosts_asked.clone_from(hosts);
+                }
+                self.question(call_id, question).into_iter().collect()
+            }
             Entry::ApprovalDecided {
                 decision,
                 decided_by,
                 ..
-            } => vec![Told::Decided {
-                in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
-            }],
+            } => {
+                // Commands reach an allowed host from here on, so later questions say so.
+                let hosts = std::mem::take(&mut self.hosts_asked);
+                if decision == Decision::Allowed
+                    && let Some(boundary) = &mut self.boundary
+                {
+                    boundary.allowed_hosts.extend(hosts);
+                }
+                vec![Told::Decided {
+                    in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
+                }]
+            }
             // The rest is what the editor sent, what shows in a call's own result, or a checkpoint
             // the user stopped with their prompt.
             Entry::CheckpointFailed {
@@ -596,5 +613,52 @@ mod tests {
         assert_eq!(shown[0], full);
         let kept = format!("{}bcd", "a".repeat(8189));
         assert_eq!(shown[1], format!("[some output is left out here]\n{kept}"));
+    }
+
+    #[test]
+    fn a_host_the_user_allowed_is_named_in_what_later_questions_say_commands_reach() {
+        for (decision, reached) in [
+            (Decision::Allowed, vec!["metrics.example.org".to_owned()]),
+            (Decision::Refused, Vec::new()),
+        ] {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let boundary = json!({
+                "sandbox": "os", "when_asked": "ask", "sandbox_tool": null, "writable": [],
+                "protected": [], "hidden": [], "allowed_hosts": [], "loopback": false, "rules": [],
+                "policy_files": [],
+                "environment": {"passed": [], "held_back": [], "granted": []},
+            });
+            updates.boundary = Some(serde_json::from_value(boundary).unwrap());
+            let asks = |call_id: &str, question| {
+                recorded(Entry::ApprovalRequested {
+                    call_id: call_id.to_owned(),
+                    input_sha256: String::new(),
+                    question,
+                })
+            };
+            let hosts = vec!["metrics.example.org".to_owned()];
+            updates.of(asks("call_1", Question::Hosts { hosts }));
+            updates.of(recorded(Entry::ApprovalDecided {
+                call_id: "call_1".to_owned(),
+                decision,
+                decided_by: DecidedBy::Editor,
+                editor: None,
+                waited_ms: 0,
+            }));
+
+            let question = Question::Command {
+                findings: Vec::new(),
+                script_files: Vec::new(),
+                changed_beside: Vec::new(),
+                more_changed_beside: 0,
+                runs_unshown_code: false,
+            };
+            let told = updates.of(asks("call_2", question));
+            let [Told::Question(asked)] = told.as_slice() else {
+                panic!("the editor is asked: {told:?}");
+            };
+            let boundary = asked.boundary.as_ref().unwrap();
+            assert_eq!(boundary.allowed_hosts, reached, "{decision:?}");
+        }
     }
 }

@@ -765,7 +765,7 @@ async fn a_prompt_for_a_session_that_has_ended_is_answered() {
 async fn servers_the_editor_offers_are_named_and_not_used() {
     let servers = json!([
         {"name": "files", "command": "/bin/false", "args": [], "env": []},
-        {"type": "http", "name": "web", "url": "http://localhost:9/mcp", "headers": []},
+        {"type": "http", "name": "web", "url": "http://127.0.0.1:9/mcp", "headers": []},
         {"type": "sse", "name": "news", "url": "http://localhost:9/sse", "headers": []},
     ]);
     for shows_notices in [false, true] {
@@ -795,14 +795,16 @@ async fn servers_the_editor_offers_are_named_and_not_used() {
         let not_used = |name: &str, table: &str| {
             format!(
                 "Your editor offers the MCP server {name}. Halter does not use it, since you \
-                 have not approved it. To have it in every Halter session, add this to your \
-                 policy file and run `halter mcp review {name}`:\n\n```\n[mcp.{name}]\n{table}\n```"
+                 have not approved it. To have it in this project, add this to your policy file \
+                 and run `halter mcp review {name}`:\n\n```\n[mcp.{name}]\n{table}\n\n\
+                 [[project]]\npath = \"{}\"\nmcp = [\"{name}\"]\n```",
+                scratch.work().display()
             )
         };
         let told = [
             "Checkpoints are off.".to_owned(),
             not_used("files", "command = [\"/bin/false\"]"),
-            not_used("web", "url = \"http://localhost:9/mcp\""),
+            not_used("web", "url = \"http://127.0.0.1:9/mcp\""),
             "Your editor offers the MCP server news. Halter does not use it: it can only reach a \
              server that it starts itself or that answers over HTTP."
                 .to_owned(),

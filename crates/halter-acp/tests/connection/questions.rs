@@ -147,6 +147,9 @@ async fn anything_but_the_answer_that_allows_is_a_no() {
         .await;
     let (updates, _) = editor.answer(asked).await;
 
+    // The user picked neither answer, so none is taken in.
+    let taken_in = |update: &&Value| update.to_string().contains("Taken in");
+    assert_eq!(updates.iter().find(taken_in), None);
     let told = updates[0]["content"]["text"].as_str().unwrap();
     assert!(
         told.contains("could not ask you about this, so the answer is no: Method not found"),

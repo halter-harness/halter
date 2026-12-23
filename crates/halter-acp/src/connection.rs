@@ -36,7 +36,7 @@ use crate::editor_lines::{Room, editor_lines};
 use crate::event_updates::{EventUpdates, Told, prompt_end};
 use crate::offered_servers::server_notices;
 use crate::prompt_words::{prompt_words, with_called_skill};
-use crate::question::{AskedQuestion, QuestionWords, decision_of, permission_request};
+use crate::question::{AskedQuestion, QuestionWords, permission_request, picked};
 
 /// How long an editor that stops Halter, or closes its end, may leave a line unread. One that
 /// has gone without closing the connection must not keep Halter alive.
@@ -309,7 +309,7 @@ impl Sessions {
             questions: new.questions,
         };
         let mut notices = new.notices;
-        notices.extend(server_notices(&request.mcp_servers));
+        notices.extend(server_notices(&request.mcp_servers, &request.cwd));
         let updates = EventUpdates::new(request.cwd);
         locked(&self.tasks).spawn(telling.run(new.handle, updates, notices));
         answered
@@ -425,9 +425,11 @@ impl Telling {
             let event = tokio::select! {
                 event = handle.events.recv() => event,
                 answer = answer_to(&mut open) => {
-                    if let Some(question) = open.take() {
-                        answered = Some(question.asked.question.clone());
-                        self.decide(question.asked.call_id, answer).await;
+                    if let Some(OpenQuestion { asked, .. }) = open.take() {
+                        // Only what the user picked says anything about later sessions.
+                        let choice = self.picked(answer).await;
+                        self.decide(asked.call_id, choice.unwrap_or(Decision::Refused));
+                        answered = choice.map(|_| asked.question);
                     }
                     continue;
                 }
@@ -518,18 +520,22 @@ impl Telling {
         OpenQuestion { asked, answer }
     }
 
-    /// Passes the editor's answer about `call_id` on to the session.
-    async fn decide(&self, call_id: String, answer: Result<RequestPermissionResponse, Error>) {
-        let decision = match answer {
-            Ok(answer) => decision_of(&answer.outcome),
+    /// The answer the user picked. None when they picked none, or their editor could not ask.
+    async fn picked(&self, answer: Result<RequestPermissionResponse, Error>) -> Option<Decision> {
+        match answer {
+            Ok(answer) => picked(&answer.outcome),
             Err(error) => {
                 self.say(format!(
                     "Your editor could not ask you about this, so the answer is no: {error}."
                 ))
                 .await;
-                Decision::Refused
+                None
             }
-        };
+        }
+    }
+
+    /// Passes the answer about `call_id` on to the session.
+    fn decide(&self, call_id: String, decision: Decision) {
         // It fails once the session has ended, or when its queue is full of cancels that the
         // session has yet to reach. Either way the call is not made.
         let _ = self

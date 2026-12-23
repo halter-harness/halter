@@ -86,14 +86,16 @@ pub(crate) fn permission_request(
     RequestPermissionRequest::new(session, call, options)
 }
 
-/// What the editor's answer means. Only the answer that allows is a yes: an editor that sends
-/// anything else has not shown that its user wants the call made.
-pub(crate) fn decision_of(outcome: &RequestPermissionOutcome) -> Decision {
-    match outcome {
-        RequestPermissionOutcome::Selected(chosen) if *chosen.option_id.0 == *ALLOW => {
-            Decision::Allowed
-        }
-        _ => Decision::Refused,
+/// The answer the user picked of the two they were offered. An editor that sends anything else
+/// has not shown what its user wants, so the call is not made.
+pub(crate) fn picked(outcome: &RequestPermissionOutcome) -> Option<Decision> {
+    let RequestPermissionOutcome::Selected(chosen) = outcome else {
+        return None;
+    };
+    match &*chosen.option_id.0 {
+        ALLOW => Some(Decision::Allowed),
+        REFUSE => Some(Decision::Refused),
+        _ => None,
     }
 }
 
@@ -141,16 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_answer_that_allows_is_a_yes() {
+    fn only_the_two_offered_answers_are_what_the_user_picked() {
         let chosen = |id: &'static str| {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
         };
-        assert_eq!(decision_of(&chosen("allow")), Decision::Allowed);
-        assert_eq!(decision_of(&chosen("refuse")), Decision::Refused);
-        assert_eq!(decision_of(&chosen("allow_always")), Decision::Refused);
-        assert_eq!(
-            decision_of(&RequestPermissionOutcome::Cancelled),
-            Decision::Refused
-        );
+        assert_eq!(picked(&chosen("allow")), Some(Decision::Allowed));
+        assert_eq!(picked(&chosen("refuse")), Some(Decision::Refused));
+        assert_eq!(picked(&chosen("allow_always")), None);
+        assert_eq!(picked(&RequestPermissionOutcome::Cancelled), None);
     }
 }

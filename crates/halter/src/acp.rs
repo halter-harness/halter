@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use halter_acp::{ConnectionError, NewSession, Opening, serve};
 use halter_core::clock::SystemClock;
 use halter_core::person_at::PersonAt;
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::open;
 use halter_core::skills::SKILLS_FOLDER;
 use halter_core::unseen_characters::with_unseen_written_out;
+use halter_core::when_asked::WhenAsked;
 use tokio::sync::oneshot;
 
 use crate::AcpArgs;
@@ -99,6 +101,22 @@ fn person_in_the_editor(name: Option<String>, person_answers: bool) -> PersonAt 
     }
 }
 
+/// What the user has to check where an editor's yes is all that a stopped command needs, or none
+/// when a sandbox holds the commands or the user has said that a person answers.
+fn question_warning(
+    person: &PersonAt,
+    when_asked: WhenAsked,
+    sandbox: SandboxSetting,
+) -> Option<&'static str> {
+    let perhaps_nobody = matches!(person, PersonAt::PerhapsEditor(_));
+    (perhaps_nobody && when_asked == WhenAsked::Ask && sandbox == SandboxSetting::Outside)
+        .then_some(
+            "Commands run outside Halter's sandbox here, so your answers are what stops a harmful \
+         one. Check that your editor asks you each time and is not set to say yes by itself. \
+         Once you have, start Halter with --person-answers.",
+        )
+}
+
 /// Opens a session as the editor asks, with the user's own profile and policy.
 async fn new_session(
     args: Arc<AcpArgs>,
@@ -125,6 +143,8 @@ async fn new_session(
         .map_err(|error| format!("a bug in Halter: {error}"))?
         .map_err(|outcome| outcome.status_and_last_line().1)?;
     notices.extend(allow_warning(setup.when_asked, setup.sandbox).map(str::to_owned));
+    let question_warning = question_warning(&setup.person, setup.when_asked, setup.sandbox);
+    notices.extend(question_warning.map(str::to_owned));
     let id = setup.session_id.clone();
     opened
         .lock()

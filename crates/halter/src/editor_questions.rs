@@ -27,7 +27,8 @@ pub(crate) fn questions(workspace: &Path) -> Questions {
                 let choice = choice?;
                 let kept =
                     aside(move || keep_answer(settings.as_ref().as_ref(), &choice, &SystemClock));
-                kept.await.ok()
+                let not_kept = |_| "A bug in Halter kept your answer from being saved.".to_owned();
+                Some(kept.await.unwrap_or_else(not_kept))
             })
         }),
     }

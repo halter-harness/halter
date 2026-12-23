@@ -51,7 +51,7 @@ use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
+use halter_core::session::{Command, Event, SessionHandle, SessionSetup, open, start};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::sha256::sha256_hex;
 use halter_core::tool::ToolSpec;

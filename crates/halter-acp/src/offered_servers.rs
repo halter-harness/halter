@@ -1,53 +1,86 @@
 //! What the user is told of the MCP servers that the editor passes along. Nobody has approved
 //! them, so Halter starts none.
 
-use agent_client_protocol::v1::schema::McpServer;
+use std::path::Path;
+
+use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
+use halter_core::policy::check_user_text;
 use serde_json::Value;
 
 use crate::markdown::{as_text, as_written};
 
-/// A notice for each of `servers`, with the table that would add it to the user's policy file.
-pub(crate) fn server_notices(servers: &[McpServer]) -> Vec<String> {
-    servers.iter().map(server_notice).collect()
+/// What to do about the variables an editor sets for a server that it wants started.
+const VARIABLES: &str = "\n\nThe server gets the variables in `credentials` from the environment \
+                         Halter starts in, so set each of them there. A session doesn't start \
+                         without them. Leave out the ones the server doesn't need.";
+
+/// What to do about the headers an editor wants sent to a server.
+const HEADERS: &str = "\n\nYour editor also sets headers for this server, and Halter doesn't send \
+                       those. If the server needs a key, add `token` with the name of the variable \
+                       that holds it.";
+
+/// A notice for each of `servers`, with the lines that would add it to the user's policy file for
+/// the project in the folder `project`.
+pub(crate) fn server_notices(servers: &[McpServer], project: &Path) -> Vec<String> {
+    let notice = |server| server_notice(server, project);
+    servers.iter().map(notice).collect()
 }
 
-fn server_notice(server: &McpServer) -> String {
-    let (name, reached_by, variables) = match server {
-        McpServer::Stdio(server) => {
-            let program = server.command.to_string_lossy();
-            let words = [program.as_ref()].into_iter();
-            let words = words.chain(server.args.iter().map(String::as_str));
-            let variables: Vec<&str> = server.env.iter().map(|one| one.name.as_str()).collect();
-            (
-                &server.name,
-                format!("command = {}", toml_list(words)),
-                variables,
-            )
-        }
+fn server_notice(server: &McpServer, project: &Path) -> String {
+    let (name, lines, advice) = match server {
+        McpServer::Stdio(server) => (
+            &server.name,
+            started_by(server),
+            if server.env.is_empty() { "" } else { VARIABLES },
+        ),
         McpServer::Http(server) => (
             &server.name,
-            format!("url = {}", toml_text(&server.url)),
-            Vec::new(),
+            format!("url = {}\n", toml_text(&server.url)),
+            if server.headers.is_empty() {
+                ""
+            } else {
+                HEADERS
+            },
         ),
         // Halter speaks neither the older transport nor one that is newer than this code.
         McpServer::Sse(server) => return not_supported(&format!("the MCP server {}", server.name)),
         _ => return not_supported("an MCP server"),
     };
     let named = policy_name(name);
-    // The names of variables only. The editor sends the values too, and they are no part of a policy.
-    let credentials = if variables.is_empty() {
-        String::new()
-    } else {
-        format!("credentials = {}\n", toml_list(variables.into_iter()))
-    };
-    let table = format!("[mcp.{named}]\n{reached_by}\n{credentials}");
+    let table = format!(
+        "[mcp.{named}]\n{lines}\n[[project]]\npath = {}\nmcp = [\"{named}\"]\n",
+        toml_text(&project.to_string_lossy())
+    );
+    let name = as_text(name);
+    // A policy file with a value that can't be used stops every session, so such lines are never
+    // offered.
+    if let Err(problem) = check_user_text(&table, project) {
+        return format!(
+            "Your editor offers the MCP server {name}. Halter does not use it, since you have not \
+             approved it, and your policy file can't take it the way the editor describes it. What \
+             is wrong with {}.",
+            as_text(&problem)
+        );
+    }
+    let table = as_written(&table);
     format!(
-        "Your editor offers the MCP server {}. Halter does not use it, since you have not approved \
-         it. To have it in every Halter session, add this to your policy file and run `halter mcp \
-         review {named}`:\n\n{}",
-        as_text(name),
-        as_written(&table)
+        "Your editor offers the MCP server {name}. Halter does not use it, since you have not \
+         approved it. To have it in this project, add this to your policy file and run `halter \
+         mcp review {named}`:\n\n{table}{advice}"
     )
+}
+
+/// The lines for a server that is a program. They hold the names of its variables only: the editor
+/// sends the values too, and those are no part of a policy.
+fn started_by(server: &McpServerStdio) -> String {
+    let program = server.command.to_string_lossy();
+    let arguments = server.args.iter().map(String::as_str);
+    let command = toml_list([program.as_ref()].into_iter().chain(arguments));
+    if server.env.is_empty() {
+        return format!("command = {command}\n");
+    }
+    let variables = toml_list(server.env.iter().map(|one| one.name.as_str()));
+    format!("command = {command}\ncredentials = {variables}\n")
 }
 
 fn not_supported(server: &str) -> String {
@@ -89,11 +122,13 @@ mod tests {
 
     fn notice(server: Value) -> String {
         let server: McpServer = serde_json::from_value(server).unwrap();
-        server_notices(&[server]).pop().unwrap()
+        server_notices(&[server], Path::new("/work/shop"))
+            .pop()
+            .unwrap()
     }
 
     #[test]
-    fn each_server_comes_with_the_table_that_would_add_it_and_no_secret() {
+    fn each_server_comes_with_the_lines_that_would_add_it_to_the_project_and_no_secret() {
         let started = notice(json!({
             "name": "GitHub (work)",
             "command": "/opt/github/server",
@@ -101,10 +136,12 @@ mod tests {
             "env": [{"name": "GITHUB_TOKEN", "value": "made-up-token-01"}],
         }));
         assert!(
-            started.ends_with(
+            started.contains(
                 "`halter mcp review github-work`:\n\n```\n[mcp.github-work]\n\
                  command = [\"/opt/github/server\", \"--mode\", \"say \\\"hi\\\"\"]\n\
-                 credentials = [\"GITHUB_TOKEN\"]\n```"
+                 credentials = [\"GITHUB_TOKEN\"]\n\n\
+                 [[project]]\npath = \"/work/shop\"\nmcp = [\"github-work\"]\n```\n\n\
+                 The server gets the variables in `credentials` from the environment Halter starts"
             ),
             "{started}"
         );
@@ -115,10 +152,53 @@ mod tests {
             "headers": [{"name": "Authorization", "value": "made-up-token-01"}],
         }));
         assert!(
-            reached.contains("[mcp.tracker]\nurl = \"https://mcp.tracker.example\"\n```"),
+            reached.contains(
+                "[mcp.tracker]\nurl = \"https://mcp.tracker.example\"\n\n\
+                 [[project]]\npath = \"/work/shop\"\nmcp = [\"tracker\"]\n```\n\n\
+                 Your editor also sets headers for this server"
+            ),
             "{reached}"
         );
         assert!(!reached.contains("made-up-token-01"), "{reached}");
+    }
+
+    #[test]
+    fn a_server_with_no_variables_and_no_headers_gets_its_lines_and_nothing_after_them() {
+        for server in [
+            json!({"name": "files", "command": "/opt/files", "args": [], "env": []}),
+            json!({"type": "http", "name": "files", "url": "https://a.example", "headers": []}),
+        ] {
+            let text = notice(server);
+            assert!(text.ends_with("mcp = [\"files\"]\n```"), "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_that_would_break_the_policy_file_are_never_offered() {
+        let variable = json!([{"name": "log level", "value": "debug"}]);
+        for (server, problem) in [
+            (
+                json!({"name": "files", "command": "npx", "args": ["-y", "files"], "env": []}),
+                "npx finds or downloads the code it runs when it starts",
+            ),
+            (
+                json!({"name": "files", "command": "files", "args": [], "env": []}),
+                "What is wrong with mcp.files.command\\[0\\]: it must be absolute",
+            ),
+            (
+                json!({"name": "files", "command": "/opt/files", "args": [], "env": variable}),
+                "the name of the variable",
+            ),
+            (
+                json!({"type": "http", "name": "web", "url": "http://localhost:9/mcp", "headers": []}),
+                "it must start with https://",
+            ),
+        ] {
+            let text = notice(server);
+            assert!(text.contains("your policy file can't take it"), "{text}");
+            assert!(text.contains(problem), "{text}");
+            assert!(!text.contains("[mcp."), "{text}");
+        }
     }
 
     #[test]
