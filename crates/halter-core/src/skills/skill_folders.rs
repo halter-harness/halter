@@ -1,6 +1,5 @@
 //! Where skills are looked for: the project's own folder and the user's.
 
-use std::collections::btree_map::{BTreeMap, Entry};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,10 +31,8 @@ impl FoundSkill {
 /// The skills there are for a session in a project.
 #[derive(Debug, Default)]
 pub struct FoundSkills {
-    /// In the order of their names, at most one of each name.
+    /// In the order of their names. Where both places have a name, the project's comes first.
     pub skills: Vec<FoundSkill>,
-    /// The user's own that the project has one of the same name for, which is in `skills`.
-    pub replaced: Vec<FoundSkill>,
     /// The folders that could not be looked through, with why.
     pub unreadable: Vec<(PathBuf, io::Error)>,
 }
@@ -43,15 +40,20 @@ pub struct FoundSkills {
 /// Looks for skills in `.agents/skills/` of `workspace`, and of `home` when there is one.
 ///
 /// In the project neither `.agents` nor `skills` may be a link: a repository could lead Halter
-/// to any folder with one. The user's own may be links, since nobody else puts them there. A
+/// to any folder with one. The user's own may be links, since nobody else puts them there. When
+/// both lead to one folder, as in a session in the home folder, its skills are the user's own. A
 /// folder that does not exist holds no skills.
 pub fn find_skills(workspace: &Path, home: Option<&Path>) -> FoundSkills {
     let mut found = FoundSkills::default();
-    let mut by_name = BTreeMap::new();
-    let project = project_folder(workspace);
-    let own = home.map(|home| home.join(FOLDERS[0]).join(FOLDERS[1]));
-    // In a session in the home folder itself, the two are one.
-    let own = own.filter(|own| *own != workspace.join(FOLDERS[0]).join(FOLDERS[1]));
+    let inside = |folder: &Path| folder.join(FOLDERS[0]).join(FOLDERS[1]);
+    let own = home.map(inside);
+    let real_own = own.as_ref().and_then(|own| own.canonicalize().ok());
+    let is_own = real_own.is_some() && inside(workspace).canonicalize().ok() == real_own;
+    let project = if is_own {
+        Ok(None)
+    } else {
+        project_folder(workspace)
+    };
     let places = [
         (SkillPlace::Workspace, project),
         (SkillPlace::Home, Ok(own)),
@@ -64,25 +66,17 @@ pub fn find_skills(workspace: &Path, home: Option<&Path>) -> FoundSkills {
         };
         match folders {
             Ok(folders) => {
-                for (name, folder) in folders {
-                    let skill = FoundSkill {
-                        name: name.clone(),
-                        folder,
-                        from,
-                    };
-                    match by_name.entry(name) {
-                        Entry::Occupied(_) => found.replaced.push(skill),
-                        Entry::Vacant(free) => {
-                            free.insert(skill);
-                        }
-                    }
-                }
+                let skills =
+                    folders
+                        .into_iter()
+                        .map(|(name, folder)| FoundSkill { name, folder, from });
+                found.skills.extend(skills);
             }
             Err(problem) => found.unreadable.push(problem),
         }
     }
-    found.replaced.sort_by(|a, b| a.name.cmp(&b.name));
-    found.skills = by_name.into_values().collect();
+    // The sort keeps equal names in the order they were found, the project's first.
+    found.skills.sort_by(|a, b| a.name.cmp(&b.name));
     found
 }
 

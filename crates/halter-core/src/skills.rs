@@ -4,9 +4,9 @@
 //! repository, so nothing in one is believed before the user said yes to its exact content, and
 //! nothing in one grants anything: its `allowed-tools` line is not read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,8 @@ pub struct Skill {
     pub description: String,
     /// Which of the two places it is in.
     pub from: SkillPlace,
+    /// The folder it was read from.
+    pub folder: PathBuf,
     /// Every file in its folder, by its path there.
     pub files: BTreeMap<String, FolderFile>,
 }
@@ -141,8 +143,18 @@ impl Skill {
             description: one_line(&description)?,
             name,
             from: found.from,
+            folder: found.folder.clone(),
             files,
         })
+    }
+
+    /// The first of its files that `is_hidden` says commands may not read. The copy would show it
+    /// to them.
+    pub fn first_hidden(&self, is_hidden: impl Fn(&Path) -> bool) -> Option<&str> {
+        let mut paths = self.files.keys();
+        paths
+            .find(|path| is_hidden(&self.folder.join(path)))
+            .map(String::as_str)
     }
 
     /// The pin of its exact content.
@@ -271,7 +283,7 @@ pub fn waiting_copy(sessions_dir: &Path, session_id: &str) -> PathBuf {
 }
 
 /// Writes `skills` into the new folder `copy`, each in a folder of its name, readable by the user
-/// alone. After a failure nothing of the copy is left, as far as the system lets it be removed.
+/// alone. Every file and folder in it is flushed to the disk. After a failure nothing of the copy is left, as far as the system lets it be removed.
 pub fn copy_skills(skills: &[Skill], copy: &Path) -> io::Result<()> {
     write_copy(skills, copy).inspect_err(|_| {
         // The first failure is the one to report.
@@ -289,18 +301,31 @@ fn write_copy(skills: &[Skill], copy: &Path) -> io::Result<()> {
         private(true).create(above)?;
     }
     private(false).create(copy)?;
+    let mut folders = BTreeSet::from([copy.to_owned()]);
     for skill in skills {
         for (path, file) in &skill.files {
             let path = copy.join(&skill.name).join(path);
             let folder = path.parent().expect("a file in a skill has a folder");
             private(true).create(folder)?;
-            OpenOptions::new()
+            let mut written = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(if file.executable { 0o700 } else { 0o600 })
-                .open(&path)?
-                .write_all(&file.bytes)?;
+                .open(&path)?;
+            written.write_all(&file.bytes)?;
+            flush(&written)?;
+            let inside = folder.ancestors().take_while(|above| *above != copy);
+            folders.extend(inside.map(Path::to_owned));
         }
     }
-    Ok(())
+    folders
+        .iter()
+        .try_for_each(|folder| flush(&File::open(folder)?))
+}
+
+/// Hands what was written to the disk. On a Mac the disk may still hold it in its own memory: the
+/// flush of the record's first line, which follows, empties that for all the files at once, where
+/// doing so for each would take seconds.
+fn flush(file: &File) -> io::Result<()> {
+    Ok(nix::unistd::fsync(file)?)
 }

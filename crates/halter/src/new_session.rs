@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
-use halter_core::extensions::Extensions;
 use halter_core::reviewer::Reviewer;
 use halter_core::session::SessionSetup;
 use uuid::Uuid;
@@ -15,17 +14,17 @@ use crate::checkpoint_setup::checkpoint_setup;
 use crate::credential_warning::credential_warning;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
+use crate::extensions_setup::extensions_setup;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::grant_warning;
 use crate::halter_home::{profile_path, sessions_dir};
-use crate::notes_setup::notes_setup;
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, clear_left_stand_ins, workspace_access};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
-use crate::skills_setup::{copied, skills_setup};
+use crate::skills_setup::skills_setup;
 use crate::when_asked_choice::{
     Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
 };
@@ -110,15 +109,14 @@ pub(crate) fn ready_to_start(
         os_sandbox.as_ref(),
     );
     notices.extend(no_checkpoints);
-    let (notes, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
-    notices.extend(notes_warnings);
-    let (skills, not_copied) = copied(&skills.chosen, &sessions_dir, &session_id);
-    notices.extend(not_copied);
-    let extensions = Extensions {
-        skills,
-        notes,
-        ..Extensions::default()
-    };
+    let (extensions, about_extensions) = extensions_setup(
+        &workspace,
+        skills.chosen,
+        os_sandbox.as_ref(),
+        &sessions_dir,
+        &session_id,
+    );
+    notices.extend(about_extensions);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -136,7 +134,7 @@ pub(crate) fn ready_to_start(
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: extensions.if_any(),
+        extensions,
         added_tools: Vec::new(),
         asks_about_hosts: match answering {
             Answering::AtTheTerminal => true,

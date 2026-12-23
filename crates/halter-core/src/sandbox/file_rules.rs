@@ -291,6 +291,12 @@ impl FileRules {
         Ok(rules)
     }
 
+    /// Whether the user's policy or Halter hides `path` from commands. Its links are followed.
+    pub fn hides(&self, path: &Path) -> bool {
+        let path = resolved(path);
+        self.hidden.iter().any(|hidden| path.starts_with(hidden))
+    }
+
     /// Every writable folder: the workspace unless it is read-only, the temporary folder and
     /// the others.
     pub fn all_writable(&self) -> impl Iterator<Item = &Path> {
@@ -428,7 +434,7 @@ fn resolved_paths(given: &SessionPaths) -> SessionPaths {
 
 /// `path` made absolute, with the links in the part that exists followed. The part that does
 /// not exist yet, such as a session folder still to be made, is kept as given.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let Ok(absolute) = std::path::absolute(path) else {
         return path.to_owned();
     };

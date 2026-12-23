@@ -25,7 +25,7 @@ use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
 use crate::sandbox::extension_files::extension_files;
 use crate::sandbox::file_rules::{
-    FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess,
+    FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
 use crate::sandbox::running_program::ProgramSandbox;
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
@@ -168,7 +168,8 @@ impl SessionSandbox {
             .collect();
         let mut environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
         if let Some(skills) = &paths.skills {
-            let variable = (SKILLS_VARIABLE.into(), skills.clone().into_os_string());
+            // Commands start in the workspace, so a path from Halter's own folder would mislead.
+            let variable = (SKILLS_VARIABLE.into(), resolved(skills).into_os_string());
             environment.passed.push(variable);
         }
         let mut loopback = LoopbackPorts::Closed;
@@ -280,6 +281,11 @@ impl SessionSandbox {
     /// The credentials granted to the session.
     pub fn grants(&self) -> &Grants {
         &self.grants
+    }
+
+    /// Whether commands are kept from reading `path`.
+    pub fn hides(&self, path: &Path) -> bool {
+        self.rules.hides(path)
     }
 
     /// The values of the credentials the session was granted, now or at its start.

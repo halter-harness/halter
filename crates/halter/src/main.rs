@@ -10,6 +10,7 @@ mod drive;
 mod edit_entry;
 mod environment_names;
 mod exit;
+mod extensions_setup;
 mod gate_environment;
 mod gate_verdicts;
 mod grant_warning;

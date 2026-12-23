@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
-use halter_core::extensions::OfferedSkill;
-use halter_core::pins::{PinChange, Pins};
+use halter_core::extensions::{OfferedSkill, SkillPlace};
+use halter_core::pins::{ApprovedPin, PinChange, Pins};
+use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::skills::{
     FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill, copy_skills,
@@ -47,25 +48,48 @@ pub(crate) fn skills_setup(workspace: &Path, sandbox: SandboxSetting) -> SkillsS
 }
 
 /// Writes the session's copy of `chosen` to where its record picks it up. Returns the skills as
-/// line 0 has them, or none and a sentence on why when the copy could not be made.
+/// line 0 has them, and a sentence for each thing the user should know.
+///
+/// One that would show the model a credential the session was granted, or a file that `sandbox`
+/// hides from commands, is left out. When the copy could not be made, all of them are.
 pub(crate) fn copied(
-    chosen: &[Skill],
+    chosen: Vec<Skill>,
+    sandbox: Option<&SessionSandbox>,
     sessions_dir: &Path,
     session_id: &str,
-) -> (Vec<OfferedSkill>, Option<String>) {
-    if chosen.is_empty() {
-        return (Vec::new(), None);
-    }
-    match copy_skills(chosen, &waiting_copy(sessions_dir, session_id)) {
-        Ok(()) => (chosen.iter().map(Skill::offered).collect(), None),
-        Err(error) => {
-            let why = format!(
-                "Halter leaves out every skill, because it can't copy them for this session: \
-                 {error}."
-            );
-            (Vec::new(), Some(why))
+) -> (Vec<OfferedSkill>, Vec<String>) {
+    let mut notices = Vec::new();
+    let mut safe = Vec::new();
+    for skill in chosen {
+        match sandbox.and_then(|sandbox| shows_too_much(&skill, sandbox)) {
+            Some(why) => notices.push(left_out(&[skill.name], &why)),
+            None => safe.push(skill),
         }
     }
+    if safe.is_empty() {
+        return (Vec::new(), notices);
+    }
+    match copy_skills(&safe, &waiting_copy(sessions_dir, session_id)) {
+        Ok(()) => (safe.iter().map(Skill::offered).collect(), notices),
+        Err(error) => {
+            notices.push(format!(
+                "Halter leaves out every skill, because it can't copy them for this session: \
+                 {error}."
+            ));
+            (Vec::new(), notices)
+        }
+    }
+}
+
+/// What in `skill` a session in `sandbox` must not see, if anything.
+fn shows_too_much(skill: &Skill, sandbox: &SessionSandbox) -> Option<String> {
+    let granted = sandbox.granted_values();
+    if granted.are_in(&skill.name) || granted.are_in(&skill.description) {
+        return Some("its description holds a credential this session was granted".to_owned());
+    }
+    skill
+        .first_hidden(|path| sandbox.hides(path))
+        .map(|file| format!("commands are not allowed to read its file {file}"))
 }
 
 /// Of the skills that were `found`, those that `pins` approve and that fit in the list.
@@ -87,25 +111,28 @@ fn choose(found: &FoundSkills, pins: &Pins, sandbox: SandboxSetting) -> SkillsSe
             format!("Halter leaves out the skills in {folder}, because {error}.")
         })
         .collect();
-    for own in found.replaced.iter().filter(|own| is_approved(own)) {
-        notices.push(format!(
-            "Halter leaves out your own skill {0}, because this project has one named {0}.",
-            shown_in_order(&own.name)
-        ));
-    }
     let mut waiting = Vec::new();
-    let mut approved = Vec::new();
+    let mut approved: Vec<Skill> = Vec::new();
     for skill in &found.skills {
-        match pins.skills.get(&skill.approval_name()) {
+        let yes = pins.skills.get(&skill.approval_name());
+        // The project's comes first. One that can't be used leaves the user's own in place.
+        if approved.last().is_some_and(|used| used.name == skill.name) {
+            if yes.is_some() {
+                notices.push(format!(
+                    "Halter leaves out your own skill {0}, because this project has one named {0}.",
+                    shown_in_order(&skill.name)
+                ));
+            }
+            continue;
+        }
+        let Some(yes) = yes else {
             // What nobody approved is not even read.
-            None => waiting.push(skill.name.as_str()),
-            Some(yes) => match Skill::read(skill) {
-                Err(why) => notices.push(left_out(&[&skill.name], &why.to_string())),
-                Ok(read) => match read.pin().changes_since(&yes.pin).as_slice() {
-                    [] => approved.push(read),
-                    changes => notices.push(left_out(&[&skill.name], &changed(changes))),
-                },
-            },
+            waiting.push(name_among(skill, found));
+            continue;
+        };
+        match usable(skill, yes) {
+            Ok(read) => approved.push(read),
+            Err(why) => notices.push(left_out(&[name_among(skill, found)], &why)),
         }
     }
     if !waiting.is_empty() {
@@ -114,7 +141,7 @@ fn choose(found: &FoundSkills, pins: &Pins, sandbox: SandboxSetting) -> SkillsSe
     }
     let (chosen, past) = split_at_limit(approved);
     if !past.is_empty() {
-        let names: Vec<&str> = past.iter().map(|skill| skill.name.as_str()).collect();
+        let names: Vec<String> = past.into_iter().map(|skill| skill.name).collect();
         let limit = format!(
             "a session gets at most {MOST_SKILLS_LISTED} skills and {} KiB of their descriptions",
             MOST_SKILL_LIST_BYTES / 1024
@@ -124,8 +151,27 @@ fn choose(found: &FoundSkills, pins: &Pins, sandbox: SandboxSetting) -> SkillsSe
     SkillsSetup { chosen, notices }
 }
 
+/// The skill as it was approved, or why it can't be used.
+fn usable(skill: &FoundSkill, yes: &ApprovedPin) -> Result<Skill, String> {
+    let read = Skill::read(skill).map_err(|error| error.to_string())?;
+    match read.pin().changes_since(&yes.pin).as_slice() {
+        [] => Ok(read),
+        changes => Err(changed(changes)),
+    }
+}
+
+/// The skill's name, with whose it is when both places have one of that name.
+fn name_among(skill: &FoundSkill, found: &FoundSkills) -> String {
+    let same_name = |other: &&FoundSkill| other.name == skill.name;
+    match skill.from {
+        _ if found.skills.iter().filter(same_name).count() < 2 => skill.name.clone(),
+        SkillPlace::Workspace => format!("{} (this project's)", skill.name),
+        SkillPlace::Home => format!("{} (your own)", skill.name),
+    }
+}
+
 /// The sentence that says the skills `names` are left out, and `why`.
-fn left_out(names: &[&str], why: &str) -> String {
+fn left_out(names: &[String], why: &str) -> String {
     let skills = if names.len() == 1 { "skill" } else { "skills" };
     let sentence = format!(
         "Halter leaves out the {skills} {}, because {why}.",
@@ -136,12 +182,8 @@ fn left_out(names: &[&str], why: &str) -> String {
 }
 
 /// The names as a sentence has them, such as `a, b and c`, and past a few how many more.
-fn names_in_words(names: &[&str]) -> String {
-    let mut words: Vec<String> = names
-        .iter()
-        .take(MOST_NAMES_SAID)
-        .map(|name| (*name).to_owned())
-        .collect();
+fn names_in_words(names: &[String]) -> String {
+    let mut words: Vec<String> = names.iter().take(MOST_NAMES_SAID).cloned().collect();
     if names.len() > MOST_NAMES_SAID {
         words.push(format!("{} more", names.len() - MOST_NAMES_SAID));
     }
@@ -163,8 +205,6 @@ fn changed(changes: &[PinChange]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use halter_core::pins::ApprovedPin;
-
     use super::*;
 
     /// A scratch folder with a project in it, removed when dropped.
@@ -258,10 +298,12 @@ mod tests {
         let file = scratch.0.join("sessions");
         std::fs::write(&file, "").unwrap();
 
-        let (offered, why) = copied(&chosen, &file, "example-session");
+        let (offered, why) = copied(chosen, None, &file, "example-session");
 
         assert_eq!(offered, []);
-        let why = why.unwrap();
+        let [why] = why.as_slice() else {
+            panic!("{why:?}");
+        };
         assert!(
             why.starts_with(
                 "Halter leaves out every skill, because it can't copy them for this session: "

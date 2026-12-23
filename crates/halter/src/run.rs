@@ -14,10 +14,11 @@ use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
+use crate::extensions_setup::extensions_setup;
 use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
-use crate::notes_setup::{notes_setup, warn_before_the_start};
+use crate::notes_setup::warn_before_the_start;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -25,13 +26,12 @@ use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
-use halter_core::extensions::Extensions;
 
 use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
-use crate::skills_setup::{copied, skills_setup};
+use crate::skills_setup::skills_setup;
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
@@ -95,15 +95,14 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox.as_ref(),
     );
     warn_of_no_checkpoints(no_checkpoints);
-    let (notes, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
-    warn_before_the_start(&notes_warnings);
-    let (skills, not_copied) = copied(&skills.chosen, &sessions_dir, &session_id);
-    warn_before_the_start(not_copied.as_slice());
-    let extensions = Extensions {
-        skills,
-        notes,
-        ..Extensions::default()
-    };
+    let (extensions, about_extensions) = extensions_setup(
+        &workspace,
+        skills.chosen,
+        os_sandbox.as_ref(),
+        &sessions_dir,
+        &session_id,
+    );
+    warn_before_the_start(&about_extensions);
     let setup = SessionSetup {
         limits: args.common.caps.limits(&profile.model),
         profile,
@@ -121,7 +120,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: extensions.if_any(),
+        extensions,
         added_tools: Vec::new(),
         asks_about_hosts: false,
     };

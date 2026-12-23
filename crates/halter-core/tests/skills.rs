@@ -106,10 +106,10 @@ fn skills_of_both_places_are_found_by_name_and_the_projects_goes_first() {
         [
             ("changelog", SkillPlace::Workspace),
             ("deploy", SkillPlace::Home),
-            ("pdf", SkillPlace::Workspace)
+            ("pdf", SkillPlace::Workspace),
+            ("pdf", SkillPlace::Home)
         ]
     );
-    assert_eq!(names(&found.replaced), [("pdf", SkillPlace::Home)]);
     assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
     let approval = scratch.path("project/.agents/skills/pdf");
     assert_eq!(
@@ -131,15 +131,29 @@ fn a_project_or_a_home_with_no_skills_has_none_and_no_error() {
 }
 
 #[test]
-fn a_session_in_the_home_folder_finds_each_skill_once() {
+fn a_session_in_the_home_folder_finds_each_skill_once_as_the_users_own() {
     let scratch = Scratch::new();
-    scratch.write("home/.agents/skills/pdf/SKILL.md", PDF);
-    let home = scratch.path("home");
+    scratch.write("dotfiles/.agents/skills/pdf/SKILL.md", PDF);
+    symlink(
+        scratch.path("dotfiles/.agents"),
+        scratch.path("home/.agents"),
+    )
+    .unwrap();
+    symlink(scratch.path("home"), scratch.path("linked-home")).unwrap();
+    let home = scratch.path("linked-home");
 
-    let found = find_skills(&home, Some(&home));
+    // The home folder with its links followed, and a project whose folder the user's own leads to.
+    for workspace in ["home", "dotfiles"] {
+        let found = find_skills(&scratch.path(workspace), Some(&home));
 
-    assert_eq!(names(&found.skills), [("pdf", SkillPlace::Workspace)]);
-    assert!(found.replaced.is_empty(), "{:?}", found.replaced);
+        assert_eq!(names(&found.skills), [("pdf", SkillPlace::Home)]);
+        assert!(found.unreadable.is_empty(), "{:?}", found.unreadable);
+        assert_eq!(
+            found.skills[0].approval_name(),
+            home.join(".agents/skills/pdf").to_str().unwrap(),
+            "a yes counts in every folder"
+        );
+    }
 }
 
 #[test]
@@ -340,6 +354,19 @@ fn a_description_that_is_empty_too_long_or_hides_something_is_refused() {
             )
         );
     }
+}
+
+#[test]
+fn the_first_file_that_is_hidden_is_named_by_its_path_in_the_skill() {
+    let scratch = Scratch::new();
+    let hidden = scratch.write("project/.agents/skills/pdf/keys/token", "made-up-token");
+    let skill = scratch.read("pdf", PDF).unwrap();
+
+    assert_eq!(
+        skill.first_hidden(|path| path == hidden),
+        Some("keys/token")
+    );
+    assert_eq!(skill.first_hidden(|_| false), None);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use halter_core::event::Entry;
-use halter_core::extensions::OfferedSkill;
+use halter_core::extensions::{OfferedSkill, SkillPlace};
 use halter_core::pins::{ApprovedPin, Pins};
 use halter_core::skills::{Skill, find_skills};
 use serde_json::json;
@@ -39,7 +39,7 @@ fn pins_file(scratch: &Scratch) -> PathBuf {
 pub(crate) fn approve_all(scratch: &Scratch) {
     let found = find_skills(&scratch.workspace(), Some(&scratch.path().join("home")));
     let mut pins = Pins::default();
-    for skill in found.skills.iter().chain(&found.replaced) {
+    for skill in &found.skills {
         let yes = ApprovedPin {
             approved_at: "2027-01-10T09:00:00Z".parse().unwrap(),
             pin: Skill::read(skill).unwrap().pin(),
@@ -189,6 +189,96 @@ fn the_projects_skill_goes_before_the_users_own_and_halter_says_so() {
     let notice = "halter: Halter leaves out your own skill pdf, because this project has one named \
                   pdf.\n";
     assert!(errors.contains(notice), "{errors}");
+}
+
+#[test]
+fn a_projects_skill_that_nobody_approved_leaves_the_users_own_in_place() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "home");
+    approve_all(&scratch);
+    fs::create_dir_all(scratch.workspace().join(".agents/skills/pdf")).unwrap();
+
+    let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    assert_eq!(offered(&scratch)[0].from, SkillPlace::Home);
+    let errors = String::from_utf8(run.stderr).unwrap();
+    let notice = "halter: Halter leaves out the skill pdf (this project's), because you have not \
+                  approved it.\n";
+    assert!(errors.contains(notice), "{errors}");
+    assert!(!errors.contains("your own"), "{errors}");
+}
+
+#[test]
+fn a_relative_sessions_folder_still_leads_commands_to_the_skills() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "call_1",
+            "shell",
+            &json!({"command": "cat $HALTER_SKILLS/pdf/SKILL.md"}),
+        ),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let mut run = scratch.halter(&[
+        "run",
+        "Fill in the form.",
+        "--profile",
+        "profile.toml",
+        "--session-dir",
+        "sessions",
+        "--workspace",
+        "workspace",
+        "--sandbox",
+        "os",
+    ]);
+    run.current_dir(scratch.path());
+
+    let run = output(run);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let request = &server.requests()[1].body["messages"];
+    let result = request.as_array().unwrap().last().unwrap().to_string();
+    assert!(result.contains("Run scripts/fill.py."), "{result}");
+}
+
+#[test]
+fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let folder = put_pdf(&scratch, "workspace");
+    fs::write(folder.join(".env"), "TOKEN=made-up-token-02\n").unwrap();
+    let deploy = scratch.path().join("home/.agents/skills/deploy");
+    fs::create_dir_all(&deploy).unwrap();
+    let text = "---\nname: deploy\ndescription: Log in with made-up-token-01.\n---\n";
+    fs::write(deploy.join("SKILL.md"), text).unwrap();
+    approve_all(&scratch);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let hide = format!(
+        "[checkpoints]\nenabled = false\n[files]\nhidden = [\"{}\"]\n",
+        folder.join(".env").display()
+    );
+    fs::write(policy, hide).unwrap();
+
+    let mut run = scratch.run("Say hello.", &["--sandbox", "os", "--grant", "CI_TOKEN"]);
+    run.env("CI_TOKEN", "made-up-token-01");
+    let run = output(run);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let errors = String::from_utf8(run.stderr).unwrap();
+    for notice in [
+        "halter: Halter leaves out the skill deploy, because its description holds a credential \
+         this session was granted.\n",
+        "halter: Halter leaves out the skill pdf, because commands are not allowed to read its \
+         file .env.\n",
+    ] {
+        assert!(errors.contains(notice), "{errors}");
+    }
+    assert_eq!(user_texts(&server.requests()[0].body), ["Say hello."]);
+    assert!(!scratch.record().contains("made-up-token-01"));
 }
 
 #[test]
