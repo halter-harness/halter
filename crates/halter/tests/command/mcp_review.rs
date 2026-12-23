@@ -215,7 +215,7 @@ fn a_stop_ends_the_server_that_runs_for_the_review() {
 }
 
 /// Waits until `holds`. Fails after 10 seconds.
-fn wait_until(what: &str, holds: impl Fn() -> bool) {
+pub(crate) fn wait_until(what: &str, holds: impl Fn() -> bool) {
     let start = Instant::now();
     while !holds() {
         assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");

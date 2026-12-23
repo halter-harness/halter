@@ -8,17 +8,15 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use command_fds::CommandFdExt;
 use nix::dir::Dir;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag};
 use nix::sys::stat::{FchmodatFlags, Mode, SFlag, fchmodat, fstatat};
-use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::task::JoinHandle;
+use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use crate::clock::Clock;
 use crate::grant::Mask;
@@ -30,6 +28,7 @@ use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::extension_files::{COMMAND_LINE_TOOLS, refuse_without_repository};
 use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::first_process::wait_until_gone;
+use crate::sandbox::kept_output::KeptOutput;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::shell::entry_process::EntryProcess;
 
@@ -39,9 +38,6 @@ const DEVELOPER_DIR: &str = "DEVELOPER_DIR";
 
 /// How long a program gets to end once its input has closed, before it is made to.
 pub const END_TIME_LIMIT: Duration = Duration::from_secs(2);
-
-/// How long the error output is still read once the program has ended.
-const LAST_READ: Duration = Duration::from_millis(250);
 
 /// How much of a program's error output is kept: enough for the last lines, which say why it
 /// ended. A server can log for as long as a session lasts.
@@ -81,7 +77,7 @@ pub struct RunningProgram {
     /// What the profile closes on macOS, and nothing on Linux.
     closed: ClosedNames,
     temp: PathBuf,
-    last_words: LastWords,
+    last_words: KeptOutput,
     mask: Mask,
     /// Kept open for as long as the program runs.
     proxy: Option<Arc<RunningProxy>>,
@@ -118,17 +114,23 @@ impl ProgramSandbox {
     ///
     /// # Errors
     ///
-    /// Fails too when a command left something in the workspace that no sandbox may start with.
+    /// Fails too when a command left something in the workspace that no sandbox may start with, and
+    /// when the program may write a workspace that has no repository of its own.
     ///
     /// # Panics
     ///
     /// Never: the program is always started with its input and both outputs on pipes.
     pub fn start(&self) -> Result<(RunningProgram, ProgramPipes), String> {
+        let rules = match &self.launcher {
+            ProgramLauncher::Bubblewrap(bubblewrap) => bubblewrap.rules(),
+            ProgramLauncher::Seatbelt(_, rules) => rules,
+        };
+        refuse_without_repository(rules).map_err(|error| error.to_string())?;
         self.start_telling(None)
     }
 
-    /// As `start`. What runs inside to start the program writes on `status`, when there is one,
-    /// how the program ended, as `EntryReport` reads it.
+    /// As `start`, in a workspace without a repository too. What runs inside to start the program
+    /// writes on `status`, when there is one, how the program ended, as `EntryReport` reads it.
     pub(crate) fn start_telling(
         &self,
         status: Option<PipeWriter>,
@@ -157,7 +159,7 @@ impl ProgramSandbox {
             bubblewrap,
             closed,
             temp: self.temp.clone(),
-            last_words: LastWords::of(errors, self.mask.fresh()),
+            last_words: KeptOutput::end_of(errors, MOST_LAST_WORDS, self.mask.fresh()),
             mask: self.mask.fresh(),
             proxy: self.proxy.clone(),
         };
@@ -200,7 +202,6 @@ impl ProgramSandbox {
         rules: &FileRules,
         status: Option<PipeWriter>,
     ) -> Result<EntryProcess, String> {
-        refuse_without_repository(rules).map_err(|error| error.to_string())?;
         refuse_bare_repository(&rules.workspace)?;
         let mut program = Command::new(SANDBOX_EXEC);
         program
@@ -279,7 +280,7 @@ impl RunningProgram {
             // A process that is still ending could write a file that is put back here.
             wait_until_gone(&mut bubblewrap.info, clock).await;
         }
-        let last_words = self.last_words.end(clock).await;
+        let last_words = self.last_words.end(clock).await.text;
         if let Some(bubblewrap) = self.bubblewrap {
             bubblewrap.start.restore_protected();
         }
@@ -340,55 +341,6 @@ fn open_folders_to_owner(parent: BorrowedFd<'_>, name: &CStr) -> nix::Result<()>
         }
     }
     Ok(())
-}
-
-/// Reads a program's error output for as long as it runs, since a full pipe would stop it, and
-/// keeps the end of it. Dropping it stops the reading.
-struct LastWords {
-    kept: Arc<Mutex<Vec<u8>>>,
-    reading: JoinHandle<()>,
-}
-
-impl LastWords {
-    fn of(mut errors: ChildStderr, mut mask: Mask) -> LastWords {
-        let kept = Arc::new(Mutex::new(Vec::new()));
-        let keep = Arc::clone(&kept);
-        let reading = tokio::spawn(async move {
-            let mut part = [0_u8; 4096];
-            // A failed read ends the output as its close does.
-            while let Ok(read @ 1..) = errors.read(&mut part).await {
-                keep_end(&keep, &mask.push(&part[..read]));
-            }
-            keep_end(&keep, &mask.end());
-        });
-        LastWords { kept, reading }
-    }
-
-    /// What was kept, once the output has closed. A process that got away with a copy of the
-    /// pipe holds this up only a moment.
-    async fn end(&mut self, clock: &impl Clock) -> String {
-        tokio::select! {
-            _ = &mut self.reading => {}
-            () = clock.sleep(LAST_READ) => {}
-        }
-        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8_lossy(&kept).trim().to_owned()
-    }
-}
-
-/// Adds `more` to what is kept, and drops the start of it past the limit. A credential is hidden
-/// by then, since one cut in two would no longer be found.
-fn keep_end(kept: &Mutex<Vec<u8>>, more: &[u8]) {
-    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-    kept.extend_from_slice(more);
-    let too_many = kept.len().saturating_sub(MOST_LAST_WORDS);
-    kept.drain(..too_many);
-}
-
-impl Drop for LastWords {
-    fn drop(&mut self) {
-        self.reading.abort();
-    }
 }
 
 #[cfg(test)]

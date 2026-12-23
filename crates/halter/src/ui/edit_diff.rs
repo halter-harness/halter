@@ -61,18 +61,46 @@ pub(crate) struct EditHashes<'a> {
 /// The diff of an edit that replaced `old_text` with `new_text` in the file at `path`.
 ///
 /// When the file still hashes to what the edit wrote, the diff is of the whole file, with line
-/// numbers and three lines of context. Otherwise, such as when a later command changed the file,
-/// it is the diff of the two pieces of text alone, without numbers.
+/// numbers and three lines of context. Otherwise, such as when a hook changed the file, it is the
+/// `early` one, or the diff of the two pieces of text alone, without numbers.
 pub(crate) fn edit_diff(
     path: &Path,
     old_text: &str,
     new_text: &str,
     hashes: &EditHashes<'_>,
+    early: Option<EditDiff>,
 ) -> EditDiff {
-    match file_before_and_after(path, old_text, new_text, hashes) {
-        Some((before, after)) => whole_file_diff(&before, &after),
-        None => unnumbered(old_text, new_text),
-    }
+    file_before_and_after(path, old_text, new_text, hashes)
+        .map(|(before, after)| whole_file_diff(&before, &after))
+        .or(early)
+        .unwrap_or_else(|| unnumbered(old_text, new_text))
+}
+
+/// The numbered diff of an edit that has just started, for when something else changes the file
+/// before the edit's end is told, as a formatter that runs after each edit does. None when the file
+/// holds neither what it did before the edit nor what it will after it.
+pub(crate) fn early_diff(
+    path: &Path,
+    old_text: &str,
+    new_text: &str,
+    hashes: &EditHashes<'_>,
+) -> Option<EditDiff> {
+    let made = file_before_and_after(path, old_text, new_text, hashes);
+    let (before, after) = made.or_else(|| {
+        let before = match hashes.before {
+            Some(hash) => {
+                read_small_file(path).filter(|text| sha256_hex(text.as_bytes()) == hash)?
+            }
+            None => String::new(),
+        };
+        let after = if old_text.is_empty() {
+            new_text.to_owned()
+        } else {
+            before.replacen(old_text, new_text, 1)
+        };
+        (sha256_hex(after.as_bytes()) == hashes.after).then_some((before, after))
+    })?;
+    Some(whole_file_diff(&before, &after))
 }
 
 /// The file's text before and after the edit, or none when it can no longer be told.
@@ -201,7 +229,7 @@ mod tests {
             after: &sha256_hex(b"line 1\n"),
         };
 
-        let diff = edit_diff(&scratch.0, "", "line 1\n", &hashes);
+        let diff = edit_diff(&scratch.0, "", "line 1\n", &hashes, None);
 
         assert_eq!(diff.rows, [row(RowKind::Added, None, "line 1")]);
     }
@@ -233,7 +261,7 @@ mod tests {
             after: &sha256_hex(after.as_bytes()),
         };
 
-        let diff = edit_diff(&scratch.0, "line 10\n", "line ten\n", &hashes);
+        let diff = edit_diff(&scratch.0, "line 10\n", "line ten\n", &hashes, None);
 
         assert_eq!((diff.added, diff.removed), (1, 1));
         let same = |number: usize| row(RowKind::Same, Some(number), &format!("line {number}"));
@@ -253,6 +281,33 @@ mod tests {
     }
 
     #[test]
+    fn a_diff_from_before_the_edit_is_given_only_for_the_text_the_edit_was_planned_on() {
+        let (before, after) = ("x\nold\n", "x\nnew\n");
+        let hash = |text: &str| sha256_hex(text.as_bytes());
+        let (old_hash, new_hash) = (hash(before), hash(after));
+        let hashes = EditHashes {
+            before: Some(&old_hash),
+            after: &new_hash,
+        };
+        let scratch = Scratch::with("early", before);
+        let early = early_diff(&scratch.0, "old", "new", &hashes);
+        assert_eq!(early, Some(whole_file_diff(before, after)));
+
+        std::fs::write(&scratch.0, "x\nold\nmore\n").unwrap();
+        assert_eq!(early_diff(&scratch.0, "old", "new", &hashes), None);
+        let made = edit_diff(&scratch.0, "old", "new", &hashes, early.clone());
+        assert_eq!(Some(made), early);
+
+        let created = EditHashes {
+            before: None,
+            after: &new_hash,
+        };
+        std::fs::remove_file(&scratch.0).unwrap();
+        let early = early_diff(&scratch.0, "", after, &created);
+        assert_eq!(early, Some(whole_file_diff("", after)));
+    }
+
+    #[test]
     fn the_place_whose_undoing_gives_the_old_hash_is_the_one_numbered() {
         // The new text is on lines 2 and 5 after the edit, and only line 5 was edited.
         let before = "x\nsame\nx\nx\nold\nx\n";
@@ -263,7 +318,7 @@ mod tests {
             after: &sha256_hex(after.as_bytes()),
         };
 
-        let diff = edit_diff(&scratch.0, "old\n", "same\n", &hashes);
+        let diff = edit_diff(&scratch.0, "old\n", "same\n", &hashes, None);
 
         assert!(diff.rows.contains(&row(RowKind::Removed, Some(5), "old")));
         assert!(diff.rows.contains(&row(RowKind::Added, Some(5), "same")));
@@ -279,7 +334,7 @@ mod tests {
             after: &sha256_hex(after.as_bytes()),
         };
 
-        let diff = edit_diff(&scratch.0, before, after, &hashes);
+        let diff = edit_diff(&scratch.0, before, after, &hashes, None);
 
         let gaps = diff.rows.iter().filter(|row| row.kind == RowKind::Gap);
         assert_eq!(gaps.count(), 1);
@@ -295,7 +350,7 @@ mod tests {
             after: &sha256_hex(after.as_bytes()),
         };
 
-        let diff = edit_diff(&scratch.0, "", after, &hashes);
+        let diff = edit_diff(&scratch.0, "", after, &hashes, None);
 
         assert_eq!(
             diff.rows,
@@ -314,7 +369,7 @@ mod tests {
             after: "1",
         };
 
-        let diff = edit_diff(&scratch.0, "keep\nold\n", "keep\nnew\n", &hashes);
+        let diff = edit_diff(&scratch.0, "keep\nold\n", "keep\nnew\n", &hashes, None);
 
         assert_eq!(
             diff.rows,
@@ -334,7 +389,7 @@ mod tests {
             after: "1",
         };
         assert!(
-            edit_diff(missing, "a\n", "b\n", &hashes)
+            edit_diff(missing, "a\n", "b\n", &hashes, None)
                 .rows
                 .iter()
                 .all(|row| row.number.is_none())
@@ -346,7 +401,7 @@ mod tests {
             before: Some(&sha256_hex(b"kept\ngone\n")),
             after: &sha256_hex(after.as_bytes()),
         };
-        let diff = edit_diff(&scratch.0, "gone\n", "", &hashes);
+        let diff = edit_diff(&scratch.0, "gone\n", "", &hashes, None);
         assert_eq!(diff.rows, [row(RowKind::Removed, None, "gone")]);
     }
 
@@ -363,7 +418,7 @@ mod tests {
                 after: &sha256_hex(after.as_bytes()),
             };
 
-            let diff = edit_diff(&scratch.0, "old\n", "edited\n", &hashes);
+            let diff = edit_diff(&scratch.0, "old\n", "edited\n", &hashes, None);
 
             assert_eq!(diff.rows[0].number.is_some(), numbered, "{name} the limit");
         }

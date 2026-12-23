@@ -143,7 +143,7 @@ Halter connects to that address itself and follows no redirect. No command gets 
 
 ## Hooks
 
-A hook is a script of yours that Halter runs before a call. It can refuse the call, such as a command you never want run, and it can't approve one. Set it in your policy file, for every project or in a project's table:
+A hook is a script of yours that Halter runs before or after a call. One before a call can refuse it, such as a command you never want run, and can't approve it. One after a call can tidy up, such as format the file that was edited. Set it in your policy file, for every project or in a project's table:
 
 ```toml
 [[hooks]]
@@ -154,10 +154,10 @@ timeout_s = 10                             # what you get without this line
 
 [[project]]
 path = "~/code/shop"
-hooks = [{ when = "before_call", tools = ["edit"], command = ["~/hooks/no-secrets.sh"] }]
+hooks = [{ when = "after_call", tools = ["edit"], command = ["~/hooks/format.sh"], read = ["~/tools"] }]
 ```
 
-The script reads one line of JSON on its input, with `tool`, `arguments` and `workspace`:
+The script reads one line of JSON on its input, with `tool`, `arguments` and `workspace`. This one stops a command:
 
 ```bash
 #!/bin/bash
@@ -167,9 +167,22 @@ read -r call
 
 Exit status 0 lets the call go on to Halter's own rules. Exit status 2 refuses it, and the model reads what the script wrote to its error output. Any other end refuses the call too: a script that crashed or took too long may have been about to say no. A call you were asked about goes through its hooks again after your yes.
 
+After a call the line has its `status` too, such as `completed` or `failed`. This one formats the file of an edit and says which:
+
+```bash
+#!/bin/bash
+call=$(cat)
+cd "$(jq -r .workspace <<< "$call")" || exit 1
+file=$(jq -r .arguments.path <<< "$call")
+[[ $file == *.py ]] || exit 0
+~/tools/ruff format --quiet -- "$file" && echo "Formatted $file. Read it again before the next edit."
+```
+
+With exit status 0, up to 2 KiB of what the script writes to its output is added to the call's result, for the model to read. With any other end the result says that the hook failed and what it wrote to its error output, or to its output when that is empty, and the work goes on. You see a notice. A rewind takes back what the hook changed along with the call. The hook doesn't run after a call that was refused, that could not be made, that you stopped or that used up the prompt's time.
+
 `halter hooks` lists your hooks and shows each new or changed script before it asks for your yes. While a hook of a project lacks one, no session starts there, so a guard never goes missing unnoticed. Set `enabled = false` to work without it.
 
-A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace and changes nothing there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A script in Python needs a Python with no package installed from a project's source, as `pip install -e` does, since a command could then put code in front of your script. Halter refuses such a hook and names the file. A session with `--sandbox outside` runs no hooks and says so.
+A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace, and only a hook after a call can change files there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A script in Python needs a Python with no package installed from a project's source, as `pip install -e` does, since a command could then put code in front of your script. Halter refuses such a hook and names the file. A session with `--sandbox outside` runs no hooks and says so.
 
 ## Skills
 
