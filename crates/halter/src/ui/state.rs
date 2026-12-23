@@ -353,6 +353,9 @@ pub(crate) struct State {
     /// What to know about this session beside the one it took the place of, which the start
     /// screen says.
     pub(crate) in_place_of: Vec<String>,
+    /// Whether the user changed the policy file from the settings page, or opened it there, so
+    /// that a new session may go by other settings than this one.
+    pub(crate) settings_changed: bool,
     // Whether a new session was asked for, until it takes this one's place or can't start.
     starting_new: bool,
     /// The wait before the send key counts after a rewind.
@@ -517,6 +520,7 @@ impl State {
             rewind_armed: false,
             rewinding: None,
             in_place_of: Vec::new(),
+            settings_changed: false,
             starting_new: false,
             after_rewind: None,
             note: None,
@@ -1815,9 +1819,10 @@ impl State {
         None
     }
 
-    /// Asks for a new session in this one's place. One with no prompt yet is as good as new.
+    /// Asks for a new session in this one's place. One with no prompt yet is as good as new,
+    /// unless its settings may be old.
     fn start_new(&mut self) -> Option<Action> {
-        if self.prompt_count() == 0 {
+        if self.prompt_count() == 0 && !self.settings_changed {
             self.note = Some("This session is new already: it has no prompt yet.".to_owned());
             return None;
         }
@@ -4988,6 +4993,16 @@ mod tests {
         typed(&mut unused, "fix the dates");
         let sent = Some(Action::Send("fix the dates".to_owned()));
         assert_eq!(unused.take_key(enter()), sent);
+
+        let mut with_old_settings = State::new();
+        with_old_settings.take_event(session_started());
+        with_old_settings.settings_changed = true;
+        typed(&mut with_old_settings, "/new");
+        assert_eq!(
+            with_old_settings.take_key(enter()),
+            Some(Action::NewSession)
+        );
+        assert!(!with_old_settings.for_the_next_session().settings_changed);
     }
 
     #[test]

@@ -1451,11 +1451,13 @@ mod tests {
     fn a_new_session_says_where_the_one_before_it_is() {
         let mut state = State::new();
         state.in_place_of = vec![
-            crate::ui::NEW_SESSION.to_owned(),
+            crate::ui::new_session_after("0193f2a1", None),
             crate::ui::NO_LONGER_READ_ONLY.to_owned(),
+            crate::ui::NO_LONGER_IN_THE_SANDBOX.to_owned(),
         ];
         state.take_event(session_started());
         assert_fixture("new-session", &drawn(&mut state, 100, 38, "00:00.000"));
+        state.in_place_of.truncate(2);
         let small = text(&drawn(&mut state, 40, 16, "00:00.000"));
         assert!(small.contains("This is a new session."), "{small}");
     }

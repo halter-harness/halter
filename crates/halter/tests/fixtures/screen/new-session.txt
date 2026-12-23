@@ -17,13 +17,13 @@
       ──────────────┴──────────────────────────────────────────────────────────
 
 
-      This is a new session. The one before it is saved, and halter --resume
-      opens it again.
+      This is a new session. The one before it is saved, and this opens it
+      again: halter --resume 0193f2a1
 
       The session before this one was read-only. This one can change files.
 
-
-
+      The session before this one ran its commands in a sandbox. This one has
+      none, so they can do anything you can on this machine.
 
 
 
