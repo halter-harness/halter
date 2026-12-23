@@ -25,9 +25,19 @@ fn script(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home/hooks/guard.sh")
 }
 
+/// The policy's table of a hook that runs `program` before each call to one of `tools`.
 pub(crate) fn table(program: &Path, tools: &[&str]) -> String {
+    table_at("before_call", program, tools)
+}
+
+/// The same for one that runs after each call.
+pub(crate) fn table_after(program: &Path, tools: &[&str]) -> String {
+    table_at("after_call", program, tools)
+}
+
+fn table_at(when: &str, program: &Path, tools: &[&str]) -> String {
     format!(
-        "[[hooks]]\nwhen = \"before_call\"\ntools = {tools:?}\ncommand = [{:?}]\n",
+        "[[hooks]]\nwhen = {when:?}\ntools = {tools:?}\ncommand = [{:?}]\n",
         program.display().to_string()
     )
 }
@@ -55,10 +65,19 @@ fn look(scratch: &Scratch) -> Dialog {
 
 /// Says yes to the only hook of the policy.
 pub(crate) fn approve(scratch: &Scratch) {
+    approve_all(scratch, 1);
+}
+
+/// Says yes to each of the policy's hooks, of which there are so many.
+pub(crate) fn approve_all(scratch: &Scratch, count: usize) {
     let mut dialog = look(scratch);
     dialog.page();
+    for _ in 1..count {
+        dialog.answer("y");
+    }
     let (status, end) = dialog.end_with("y");
-    assert!(end.contains("halter: approved 1 of 1 hooks"), "{end}");
+    let approved = format!("halter: approved {count} of {count} hooks");
+    assert!(end.contains(&approved), "{end}");
     assert_eq!(status, 0);
 }
 
@@ -360,4 +379,91 @@ fn a_guard_whose_python_loads_modules_from_a_project_is_refused() {
     let (listed, last) = list(&scratch);
     assert!(unspaced(&listed).contains(&unspaced(&wanted)), "{listed}");
     assert!(last.starts_with("halter: 0 of 1 can run"), "{last}");
+}
+
+/// A folder with a hook that puts the project's notes in capitals after each edit and command.
+/// Checkpoints are on, and the project is no Git repository.
+fn with_formatter(base_url: &str, script_end: &str) -> Scratch {
+    let scratch = Scratch::on_disk(base_url);
+    for folder in [".halter", "hooks"] {
+        fs::create_dir_all(scratch.path().join("home").join(folder)).unwrap();
+    }
+    let format = format!(
+        "#!/bin/bash\nread -r call\ncd {:?} || exit 1\n\
+         [[ $call == *'\"status\":\"completed\"'* ]] || exit 1\n\
+         tr a-z A-Z < notes.txt > \"$TMPDIR/new\" && cat \"$TMPDIR/new\" > notes.txt\n{script_end}\n",
+        scratch.workspace().display().to_string()
+    );
+    write_script(&script(&scratch), &format);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::write(policy, table_after(&script(&scratch), &["shell", "edit"])).unwrap();
+    fs::write(scratch.workspace().join("notes.txt"), "Milk.\n").unwrap();
+    approve(&scratch);
+    scratch
+}
+
+/// A session that adds a line to the notes with an edit and then one with a command.
+fn adds_two_notes() -> Vec<crate::model_server::Reply> {
+    let edit = json!({"path": "notes.txt", "old_text": "Milk.\n", "new_text": "Milk.\nEggs.\n"});
+    vec![
+        tool_call("call_1", "edit", &edit),
+        calls_shell("call_2", "cat notes.txt; echo Salt. >> notes.txt"),
+        text("Done."),
+    ]
+}
+
+fn notes(scratch: &Scratch) -> String {
+    fs::read_to_string(scratch.workspace().join("notes.txt")).unwrap()
+}
+
+#[test]
+fn a_hook_after_a_call_changes_files_and_a_rewind_takes_that_back() {
+    let mut replies = adds_two_notes();
+    replies.insert(0, text("Hello."));
+    let server = ModelServer::start(replies);
+    let scratch = with_formatter(&server.base_url, "echo 'Formatted notes.txt.'");
+    let ended = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+
+    let ended = output(scratch.resume(&["Add two notes."]));
+
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    assert_eq!(notes(&scratch), "MILK.\nEGGS.\nSALT.\n");
+    let lines = scratch.lines();
+    assert_eq!(
+        statuses(&lines),
+        [ToolStatus::Completed, ToolStatus::Completed]
+    );
+    let requests = server.finish();
+    let read = requests[3].body["messages"].to_string();
+    assert_eq!(read.matches("Formatted notes.txt.").count(), 2, "{read}");
+    // The command ran on what the hook had made of the edit.
+    assert!(read.contains("MILK.\\nEGGS.\\n"), "{read}");
+
+    let second = lines
+        .iter()
+        .rfind(|line| matches!(line.entry, Entry::PromptStarted { .. }));
+    let before_it = (second.unwrap().seq - 1).to_string();
+    let back = output(scratch.rewind(&["--to", &before_it]));
+
+    assert_eq!(back.status.code(), Some(0), "{back:?}");
+    assert_eq!(notes(&scratch), "Milk.\n");
+}
+
+#[test]
+fn a_hook_after_a_call_that_breaks_is_told_of_and_the_work_goes_on() {
+    let server = ModelServer::start(adds_two_notes());
+    let scratch = with_formatter(&server.base_url, "echo 'no such rule' >&2; exit 3");
+
+    let ended = run(&scratch);
+
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    let read = server.finish()[2].body["messages"].to_string();
+    let failed = "failed: it ended with exit status 3. The call itself was made.";
+    assert_eq!(read.matches(failed).count(), 2, "{read}");
+    assert_eq!(
+        read.matches("It wrote:\\nno such rule").count(),
+        2,
+        "{read}"
+    );
 }

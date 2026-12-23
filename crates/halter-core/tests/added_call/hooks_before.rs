@@ -26,25 +26,39 @@ use crate::{
 
 /// A stand-in for a hook, which ends each run as it was told to.
 #[derive(Debug)]
-struct StandInHook {
+pub(crate) struct StandInHook {
     /// Its endings, the last one first. The first one is given for ever once it is alone.
-    endings: Mutex<Vec<(HookEnding, &'static str)>>,
+    pub(crate) endings: Mutex<Vec<HookRun>>,
     /// What each run read, and its time limit.
-    runs: Mutex<Vec<(String, Duration)>>,
+    pub(crate) runs: Mutex<Vec<(String, Duration)>>,
     /// Whether a run ends only once it is asked to stop.
-    waits_for_the_stop: bool,
+    pub(crate) waits_for_the_stop: bool,
     /// The clock, and how far each run moves it.
-    takes: Option<(ManualClock, Duration)>,
+    pub(crate) takes: Option<(ManualClock, Duration)>,
     /// Told when a run has begun.
-    begun: Notify,
+    pub(crate) begun: Notify,
 }
 
 impl StandInHook {
     fn new(endings: impl IntoIterator<Item = (HookEnding, &'static str)>) -> StandInHook {
-        let mut endings: Vec<_> = endings.into_iter().collect();
+        let mut endings: Vec<HookRun> = endings
+            .into_iter()
+            .map(|(ending, errors)| HookRun {
+                errors: errors.to_owned(),
+                ..HookRun::silent(ending)
+            })
+            .collect();
         endings.reverse();
         StandInHook {
             endings: Mutex::new(endings),
+            ..StandInHook::ending(HookRun::silent(HookEnding::Exited { code: 0 }))
+        }
+    }
+
+    /// A hook whose runs all end as this one.
+    pub(crate) fn ending(run: HookRun) -> StandInHook {
+        StandInHook {
+            endings: Mutex::new(vec![run]),
             runs: Mutex::default(),
             waits_for_the_stop: false,
             takes: None,
@@ -52,12 +66,12 @@ impl StandInHook {
         }
     }
 
-    fn runs(&self) -> Vec<(String, Duration)> {
+    pub(crate) fn runs(&self) -> Vec<(String, Duration)> {
         self.runs.lock().unwrap().clone()
     }
 
     /// How many runs it had.
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.runs().len()
     }
 }
@@ -74,14 +88,10 @@ impl RunHook for StandInHook {
                 stop.await;
             }
             let mut endings = self.endings.lock().unwrap();
-            let (ending, errors) = if endings.len() == 1 {
+            if endings.len() == 1 {
                 endings[0].clone()
             } else {
                 endings.pop().expect("the stand-in has an ending left")
-            };
-            HookRun {
-                ending,
-                errors: errors.to_owned(),
             }
         })
     }
@@ -94,12 +104,12 @@ fn passing() -> Arc<StandInHook> {
     Arc::new(StandInHook::new([PASSES]))
 }
 
-fn refusing() -> Arc<StandInHook> {
+pub(crate) fn refusing() -> Arc<StandInHook> {
     Arc::new(StandInHook::new([REFUSES]))
 }
 
 /// The hook `program`, which `runner` runs before each call to one of `tools`.
-fn hook(program: &str, tools: &[&str], runner: &Arc<StandInHook>) -> Hook {
+pub(crate) fn hook(program: &str, tools: &[&str], runner: &Arc<StandInHook>) -> Hook {
     Hook {
         set: SetHook {
             when: HookTime::BeforeCall,
@@ -117,7 +127,7 @@ fn shell(id: &str, command: &str) -> Block {
 }
 
 /// Runs a session with `hooks` whose model makes the one call `block`.
-async fn run_one_call(
+pub(crate) async fn run_one_call(
     scratch: &Scratch,
     hooks: Vec<Hook>,
     issues: &Arc<StandIn>,
@@ -131,7 +141,7 @@ async fn run_one_call(
 }
 
 /// The lines about calls and their hooks, each in a word or two.
-fn steps(lines: &[Line]) -> Vec<String> {
+pub(crate) fn steps(lines: &[Line]) -> Vec<String> {
     lines
         .iter()
         .filter_map(|line| match &line.entry {
@@ -257,12 +267,11 @@ async fn a_hook_runs_only_before_calls_to_its_tools_that_could_run() {
     let scratch = Scratch::new();
     let issues = StandIn::answering([text("open"), text("open")]);
     let other = refusing();
-    let mut after = hook("/opt/after.sh", &[ISSUE], &other);
-    after.set.when = HookTime::AfterCall;
-    let hooks = vec![
-        hook("/opt/shell.sh", &["shell", "delete_everything"], &other),
-        after,
-    ];
+    let hooks = vec![hook(
+        "/opt/shell.sh",
+        &["shell", "delete_everything"],
+        &other,
+    )];
     let calls = vec![
         issue("call_1"),
         call("call_2", "delete_everything", json!({})),

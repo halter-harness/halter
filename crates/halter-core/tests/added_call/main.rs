@@ -6,6 +6,7 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+mod hooks_after;
 mod hooks_before;
 
 use std::fs;

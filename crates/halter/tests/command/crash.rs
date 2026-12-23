@@ -630,7 +630,7 @@ fn stop_a_rewind_and_go_on(point: &str, clean: &Rewound) {
     assert_eq!(closed_late, [begun && !ended], "{point}");
 }
 
-/// A session with a command and a call to an MCP server.
+/// A session with a command, a call to an MCP server and an edit.
 fn extended_by_turn() -> Vec<fn() -> Reply> {
     vec![
         || {
@@ -638,28 +638,38 @@ fn extended_by_turn() -> Vec<fn() -> Reply> {
             tool_call("call_1", "shell", &input)
         },
         || tool_call("call_2", "tracker__look", &json!({})),
-        || text("Both done."),
+        || {
+            let input = json!({"path": "new.txt", "old_text": "", "new_text": "new\n"});
+            tool_call("call_3", "edit", &input)
+        },
+        || text("All done."),
     ]
 }
 
-/// A folder for that session, whose user approved the server and a hook that lets each of its
-/// calls through.
+/// A folder for that session, whose user approved the server, a hook that lets each of its calls
+/// through and one that notes each call that was made.
 fn extended_scratch(server: &ModelServer) -> Scratch {
     let scratch = Scratch::on_disk(&server.base_url);
     mcp_servers::set_up(&scratch, "");
     mcp_servers::approve(&scratch, &["look"]);
     let script = scratch.path().join("home/guard.sh");
     mcp_servers::write_script(&script, "#!/bin/bash\nread -r call\n");
+    let after = scratch.path().join("home/after.sh");
+    let noted = scratch.workspace().join("noted").display().to_string();
+    let note = format!("#!/bin/bash\nread -r call\necho \"$call\" >> {noted:?}\necho Noted.\n");
+    mcp_servers::write_script(&after, &note);
     let policy = scratch.path().join("home/.halter/policy.toml");
-    let hook = hooks::table(&script, &["shell", "tracker__look"]);
-    let text = fs::read_to_string(&policy).unwrap() + &hook;
+    let tools = ["shell", "tracker__look", "edit"];
+    let text = fs::read_to_string(&policy).unwrap()
+        + &hooks::table(&script, &tools)
+        + &hooks::table_after(&after, &tools);
     fs::write(&policy, text).unwrap();
-    hooks::approve(&scratch);
+    hooks::approve_all(&scratch, 2);
     scratch
 }
 
 #[test]
-fn a_session_with_a_hook_and_a_server_stopped_at_any_line_repeats_no_call_and_skips_no_hook() {
+fn a_session_with_hooks_and_a_server_stopped_at_any_line_repeats_no_call_and_tells_of_each_hook() {
     let server = ModelServer::start_by_turn(extended_by_turn(), 200);
     let scratch = extended_scratch(&server);
     let with_credential = |mut command: Command| {
@@ -676,7 +686,9 @@ fn a_session_with_a_hook_and_a_server_stopped_at_any_line_repeats_no_call_and_sk
     {
         let point = format!("{side}:{seq}");
         fs::remove_dir_all(scratch.sessions()).unwrap();
-        fs::remove_file(scratch.workspace().join("ledger")).unwrap_or_default();
+        for file in ["ledger", "noted", "new.txt"] {
+            fs::remove_file(scratch.workspace().join(file)).unwrap_or_default();
+        }
         let mut stopped = run();
         stopped.env("HALTER_CRASH_AT", &point);
         assert_eq!(output(stopped).status.code(), None, "{point}: not stopped");
@@ -700,12 +712,18 @@ fn a_session_with_a_hook_and_a_server_stopped_at_any_line_repeats_no_call_and_sk
 }
 
 /// Checks that the command ran once at most, that each call has one result which never says that a
-/// call failed that may have been made, and that a hook let each call through that was started.
+/// call failed that may have been made, that a hook let each call through that was started, and
+/// that the hook after it ran once at most and the result tells of it.
 fn check_extended_end(point: &str, scratch: &Scratch) {
     let lines = scratch.lines();
     assert!(ledger(scratch).lines().count() <= 1, "{point}");
     let results = results(&lines);
-    for call in ["call_1", "call_2"] {
+    let noted = fs::read_to_string(scratch.workspace().join("noted")).unwrap_or_default();
+    for (call, tool) in [
+        ("call_1", "shell"),
+        ("call_2", "tracker__look"),
+        ("call_3", "edit"),
+    ] {
         let started = lines.iter().position(
             |line| matches!(&line.entry, Entry::ToolCallStarted { call_id, .. } if call_id == call),
         );
@@ -718,5 +736,24 @@ fn check_extended_end(point: &str, scratch: &Scratch) {
             matches!(result, Some([ToolStatus::Completed | ToolStatus::Unknown])),
             "{point}: {call}: {result:?}"
         );
+        let runs = noted.matches(&format!("\"tool\":{tool:?}")).count();
+        let told = lines.iter().find_map(|line| match &line.entry {
+            Entry::ToolCallFinished {
+                call_id, output, ..
+            } if call_id == call => Some(output),
+            _ => None,
+        });
+        let told = told.unwrap();
+        if told.contains("may not have run") {
+            assert!(runs <= 1, "{point}: {call}: {noted}");
+        } else {
+            assert!(
+                told.ends_with("It says:\nNoted."),
+                "{point}: {call}: {told}"
+            );
+            assert_eq!(runs, 1, "{point}: {call}: {noted}");
+        }
     }
+    let new = fs::read_to_string(scratch.workspace().join("new.txt")).unwrap();
+    assert_eq!(new, "new\n", "{point}");
 }

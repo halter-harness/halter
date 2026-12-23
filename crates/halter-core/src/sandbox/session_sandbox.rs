@@ -26,7 +26,7 @@ use crate::proxy::password::ProxyPassword;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
-use crate::sandbox::extension_files::{ExtensionFiles, extension_files};
+use crate::sandbox::extension_files::{ExtensionFiles, extension_files, refuse_without_repository};
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
@@ -472,6 +472,7 @@ impl SessionSandbox {
         let settings = server.settings;
         let temp = beside(&self.rules.temp, &format!(".mcp-{}", server.name));
         let files = extension_files(&self.rules, server.install, settings.workspace, &temp)?;
+        refuse_without_repository(&files.rules)?;
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
         let password = server.password;
         let mask = mask_for(&settings.credentials, &current)
@@ -525,8 +526,7 @@ impl SessionSandbox {
     /// change only when it runs after a call. It reaches no host and gets no credential. It starts
     /// in a temporary folder that the session's hooks share, so only one may run at a time.
     ///
-    /// Fails when a file of the install lies where a command can write or in a hidden place, and
-    /// when the hook may write a workspace with no repository of its own.
+    /// Fails when a file of the install lies where a command can write or in a hidden place.
     pub fn for_hook(
         &self,
         hook: &HookSettings,
