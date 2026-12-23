@@ -9,7 +9,7 @@ use halter_core::policy::ServerWorkspace;
 use halter_core::tool_word::ToolWord;
 use halter_mcp::Offer;
 
-use crate::credentials::stored_credentials;
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::mcp_pages::{FilesPage, ToolRow, tools_in_full};
 use crate::mcp_review::{Reachable, Reviewed, keep_yes, no_list};
@@ -78,31 +78,42 @@ impl ReadServer {
     /// Reads the server `name` of the policy file for the project in `workspace` and starts nothing,
     /// with all that there is to show of it in rows of at most `width` columns. Fails with a
     /// sentence on why it can't be approved, also when a session could not give it a credential.
-    pub(crate) fn read(name: &str, workspace: &Path, width: usize) -> Result<ReadServer, String> {
-        let server = wait_here(Reviewed::read(name, Some(workspace)))?
+    pub(crate) fn read(
+        name: &str,
+        workspace: &Path,
+        credentials: &Credentials,
+        width: usize,
+    ) -> Result<ReadServer, String> {
+        let server = wait_here(Reviewed::read(name, Some(workspace), credentials))?
             .map_err(|outcome| sentence(&outcome))?;
         if let Reachable::Local { settings, .. } = &server.place {
-            with_credentials(settings, stored_credentials().as_ref())
+            with_credentials(settings, credentials)
                 .map_err(|why| format!("Halter can't review {name} yet: {}", reason(name, &why)))?;
         }
         Ok(of(&server, workspace, width))
     }
 
     /// Starts it in a sandbox with no network and no workspace, asks it for its tools and ends it.
-    /// It gets its credentials only `with_credentials`. One that Halter does not run is asked at
+    /// It gets its `credentials` only `with_credentials`. One that Halter does not run is asked at
     /// its address, with its key. Dropping this ends what runs. Fails with a sentence on why the
     /// server can't be approved, also when it is no longer as it was read.
     pub(crate) async fn start(
         self,
+        credentials: &Credentials,
         with_credentials: bool,
         width: usize,
     ) -> Result<Started, String> {
-        let started = self.started(with_credentials, width).await;
+        let started = self.started(credentials, with_credentials, width).await;
         started.map_err(|outcome| sentence(&outcome))
     }
 
-    async fn started(self, with_credentials: bool, width: usize) -> Result<Started, Outcome> {
-        let server = Reviewed::read(&self.name, Some(&self.workspace)).await?;
+    async fn started(
+        self,
+        credentials: &Credentials,
+        with_credentials: bool,
+        width: usize,
+    ) -> Result<Started, Outcome> {
+        let server = Reviewed::read(&self.name, Some(&self.workspace), credentials).await?;
         if pin_of(&server) != self.pin {
             return Err(Outcome::CannotRun(format!(
                 "{}. Review it again",
@@ -152,9 +163,11 @@ impl OfferingServer {
     pub(crate) fn approve(
         &self,
         tools: &BTreeSet<String>,
+        credentials: &Credentials,
         clock: &impl Clock,
     ) -> Result<(), String> {
-        let now = wait_here(Reviewed::read(&self.read.name, Some(&self.read.workspace)))?
+        let workspace = Some(self.read.workspace.as_path());
+        let now = wait_here(Reviewed::read(&self.read.name, workspace, credentials))?
             .map_err(|outcome| outcome.status_and_last_line().1)?;
         if pin_of(&now) != self.read.pin {
             return Err(self.read.changed());

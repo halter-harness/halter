@@ -18,6 +18,7 @@ use halter_core::rewind_targets::{RewindTarget, TargetPlace, rewind_targets};
 use halter_core::when_asked::WhenAsked;
 
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
+use crate::credentials::Credentials;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
@@ -88,7 +89,7 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
             "line 0 is not the run manifest".to_owned(),
         ));
     };
-    let (policy, sandbox) = prepare(manifest, sessions_dir, &[])?;
+    let (policy, sandbox) = prepare(manifest, sessions_dir, &[], &Credentials::of_this_user())?;
     let workspace = Path::new(&manifest.workspace);
     let (checkpoints, warning) = checkpoint_setup(false, &policy, workspace, sandbox.as_ref());
     warn_of_no_checkpoints(warning);
@@ -108,11 +109,12 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
 
 /// Does the rewind `to` and returns its receipt.
 fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outcome> {
-    let prepared = prepare_before_opening(sessions_dir, id, &[])?;
+    let credentials = Credentials::of_this_user();
+    let prepared = prepare_before_opening(sessions_dir, id, &[], &credentials)?;
     let stopped = StoppedSession::open(sessions_dir, id)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), sessions_dir, &[])?,
+        None => prepare(stopped.manifest(), sessions_dir, &[], &credentials)?,
     };
     // As with a resume, another Halter can have removed the folder before the record was locked.
     if os_sandbox.is_some() {

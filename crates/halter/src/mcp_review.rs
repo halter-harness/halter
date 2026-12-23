@@ -20,7 +20,7 @@ use halter_core::policy::{
 use halter_core::tool_word::ToolWord;
 use halter_mcp::{HostedServer, NoOffer, Offer, ServerTool, first_look};
 
-use crate::credentials::stored_credentials;
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::hosted_servers::hosted_server;
 use crate::install_facts::InstallFacts;
@@ -43,7 +43,7 @@ use crate::typed_answer::{ask, is_yes};
 /// to that. One at an address gets its key with the first yes, which the page before it says.
 /// Dropping this ends the review, with the server it runs.
 pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> {
-    let server = Reviewed::read(name, None).await?;
+    let server = Reviewed::read(name, None, &Credentials::of_this_user()).await?;
     if !is_yes(&ask(&server.first_page(width)).await?) {
         return Ok(nothing_approved(name));
     }
@@ -102,6 +102,7 @@ pub(crate) struct Reviewed {
     /// The project of the session that it is reviewed in, if it is in one.
     open_in: Option<PathBuf>,
     approved: Option<ApprovedServer>,
+    credentials: Credentials,
 }
 
 /// How a reviewed server can be reached.
@@ -117,8 +118,13 @@ pub(crate) enum Reachable {
 
 impl Reviewed {
     /// Reads all that the first page shows. Fails when the server can't be approved whatever its
-    /// tools are, or not for a session in the project `open_in` when there is one.
-    pub(crate) async fn read(name: &str, open_in: Option<&Path>) -> Result<Reviewed, Outcome> {
+    /// tools are, or not for a session in the project `open_in` when there is one. It gets its
+    /// values from `credentials`.
+    pub(crate) async fn read(
+        name: &str,
+        open_in: Option<&Path>,
+        credentials: &Credentials,
+    ) -> Result<Reviewed, Outcome> {
         let place = ReviewPlace::new(open_in)?;
         let settings = settings(&place.policy, name)?;
         let approved = read_pins()?.servers.remove(name);
@@ -137,12 +143,8 @@ impl Reviewed {
                 }
             }
             ServerPlace::Hosted { url, token } => {
-                let server = hosted_server(
-                    url.as_str(),
-                    token.as_deref(),
-                    &place.policy,
-                    stored_credentials().as_ref(),
-                );
+                let server =
+                    hosted_server(url.as_str(), token.as_deref(), &place.policy, credentials);
                 let server = server.map_err(|why| {
                     let why = reason(name, &why);
                     cannot_approve(name, why.trim_end_matches('.'))
@@ -162,6 +164,7 @@ impl Reviewed {
             projects,
             open_in: open_in.map(Path::to_owned),
             approved,
+            credentials: credentials.clone(),
         })
     }
 
@@ -285,7 +288,7 @@ impl Reviewed {
             },
             policy: Arc::clone(&place.policy),
             sandbox,
-            stored: stored_credentials(),
+            credentials: self.credentials.clone(),
         };
         self.looked_at(first_look(&server, &SystemClock).await)
     }
@@ -345,10 +348,9 @@ impl Reviewed {
     /// What there is to say of credentials that are too short to be looked for in what the server
     /// says.
     pub(crate) fn about_short_credentials(&self) -> Option<String> {
-        let short: Vec<&str> =
-            short_credentials(&self.settings.place, stored_credentials().as_ref())
-                .map(String::as_str)
-                .collect();
+        let short: Vec<&str> = short_credentials(&self.settings.place, &self.credentials)
+            .map(String::as_str)
+            .collect();
         if short.is_empty() {
             return None;
         }

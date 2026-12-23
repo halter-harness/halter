@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::adapter::Adapter;
 use crate::checkpoint_setup::checkpoint_setup;
 use crate::credential_warning::credential_warning;
+use crate::credentials::Credentials;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
 use crate::extensions_setup::extensions_setup;
@@ -52,6 +53,8 @@ pub(crate) struct ReadyToStart {
     pub(crate) notices: Vec<String>,
     /// The file the profile came from.
     pub(crate) profile_file: PathBuf,
+    /// The credentials that its servers and its search get.
+    pub(crate) credentials: Credentials,
 }
 
 /// Gets a new session in `workspace` ready, or says why it can't start.
@@ -118,6 +121,7 @@ fn ready_as(
         |provider| price_list::newest_in_home(provider, now),
     )?;
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
+    let credentials = Credentials::of_this_user();
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,
@@ -125,6 +129,7 @@ fn ready_as(
         profile: &profile_file,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
+        credentials: &credentials,
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
@@ -144,12 +149,9 @@ fn ready_as(
     if let Some(sandbox) = &os_sandbox {
         notices.extend(grant_warning(sandbox.grants()));
     }
-    let (checkpoints, no_checkpoints) = checkpoint_setup(
-        args.no_checkpoints,
-        &policy,
-        &workspace,
-        os_sandbox.as_ref(),
-    );
+    let in_sandbox = os_sandbox.as_ref();
+    let (checkpoints, no_checkpoints) =
+        checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     notices.extend(no_checkpoints);
     let (extensions, about_extensions) = extensions_setup(
         &workspace,
@@ -188,6 +190,7 @@ fn ready_as(
         reviewer,
         notices,
         profile_file,
+        credentials,
     })
 }
 
@@ -226,12 +229,13 @@ pub(crate) fn added_tools(
         workspace,
         sessions_dir,
         session_id,
+        credentials,
         ..
     } = *places;
     let session_folder = sessions_dir.join(session_id);
     let hooks = hooks_for_a_session(policy, sandbox)?;
-    let servers = servers_for_a_new_session(policy, sandbox)?;
-    let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
+    let servers = servers_for_a_new_session(policy, sandbox, credentials)?;
+    let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
     let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
     let tools = view.chain(servers.tools).chain(web.tools).chain(proposals);

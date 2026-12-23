@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::adapter::Adapter;
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
+use crate::credentials::Credentials;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
@@ -79,6 +80,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let session_id = Uuid::now_v7().to_string();
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
+    let credentials = Credentials::of_this_user();
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,
@@ -86,6 +88,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         profile: &args.profile,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
+        credentials: &credentials,
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
@@ -101,12 +104,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     if let Some(sandbox) = &os_sandbox {
         warn_of_grants(sandbox.grants());
     }
-    let (checkpoints, no_checkpoints) = checkpoint_setup(
-        args.no_checkpoints,
-        &policy,
-        &workspace,
-        os_sandbox.as_ref(),
-    );
+    let in_sandbox = os_sandbox.as_ref();
+    let (checkpoints, no_checkpoints) =
+        checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     warn_of_no_checkpoints(no_checkpoints);
     let (extensions, about_extensions) = extensions_setup(
         &workspace,

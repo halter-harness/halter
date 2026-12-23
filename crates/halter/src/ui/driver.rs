@@ -35,7 +35,7 @@ use ratatui::crossterm::terminal::{
 use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
-use crate::credentials::stored_credentials;
+use crate::credentials::Credentials;
 use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
@@ -95,6 +95,8 @@ pub(crate) struct Handover {
     pub(crate) skills: Option<SkillsHere>,
     /// The hooks that the open session was given.
     pub(crate) hooks: Vec<Hook>,
+    /// The credentials that the open session's servers and its search get.
+    pub(crate) credentials: Credentials,
     /// The folder the sessions are in, or why there is none.
     pub(crate) sessions: Result<PathBuf, String>,
     /// Set by the session's side to close the list of earlier sessions.
@@ -574,7 +576,8 @@ fn step_of_a_review(
             shown_whole(screen, state, facts, handover, it)?.map(|shown| shown.map(Step::Question))
         }
         SettingsAsk::ReadServer(name) => {
-            ReadServer::read(&name, &facts.workspace, width).map(|server| Some(Step::First(server)))
+            ReadServer::read(&name, &facts.workspace, &handover.credentials, width)
+                .map(|server| Some(Step::First(server)))
         }
         SettingsAsk::StartServer(server, with_credentials) => {
             let stopped = format!("{} was stopped. Nothing was approved.", server.name);
@@ -618,7 +621,7 @@ fn started(
     };
     show(state)?;
     let starts = async {
-        let mut started = pin!(server.start(with_credentials, width));
+        let mut started = pin!(server.start(&handover.credentials, with_credentials, width));
         while !handover.stop_picking.load(Ordering::Relaxed) {
             tokio::select! {
                 started = &mut started => return Ok(Some(started)),
@@ -727,7 +730,10 @@ fn once_approved(
         }
         SettingsAsk::ApproveServer(yes) => {
             let name = yes.server.read.name.clone();
-            (name, yes.server.approve(&yes.tools, clock))
+            (
+                name,
+                yes.server.approve(&yes.tools, &handover.credentials, clock),
+            )
         }
         _ => return (ask, None),
     };
@@ -930,11 +936,11 @@ fn page_file(
     handover: &Handover,
     in_force: &InForce,
 ) -> PolicyFile {
-    let stored = stored_credentials();
+    let credentials = &handover.credentials;
     PolicyFile {
         servers: policy.as_ref().map_or_else(
             |_| Vec::new(),
-            |policy| listed_servers(policy, &in_force.servers, stored.as_ref()),
+            |policy| listed_servers(policy, &in_force.servers, credentials),
         ),
         skills: policy.as_ref().map_or_else(
             |_| Vec::new(),
@@ -947,7 +953,7 @@ fn page_file(
         search_problem: policy
             .as_ref()
             .ok()
-            .and_then(|policy| search_problem(policy, stored.as_ref())),
+            .and_then(|policy| search_problem(policy, credentials)),
         policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,

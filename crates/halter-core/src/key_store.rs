@@ -171,6 +171,12 @@ impl KeyStore {
         Ok(self.read()?.of(owner).cloned().map(StoredKey))
     }
 
+    /// Every key whose owner is a name, by that name.
+    pub fn named_keys(&self) -> Result<BTreeMap<String, StoredKey>, KeyStoreError> {
+        let names = self.read()?.names.into_iter();
+        Ok(names.map(|(name, key)| (name, StoredKey(key))).collect())
+    }
+
     /// Stores `key` for `owner`, which must have no other key yet. One that is the same is fine.
     ///
     /// A kill part way or a full disk leaves the store as it was.
