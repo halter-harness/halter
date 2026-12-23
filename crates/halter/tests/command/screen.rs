@@ -10,6 +10,7 @@ use std::thread;
 
 use crate::checkpoints_off::{off, recorded};
 use crate::model_server::{ModelServer, text, tool_call};
+use crate::notes::{keep, user_texts};
 use crate::scratch::{Scratch, finish, output};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
@@ -988,6 +989,9 @@ const PAGE_ROW: usize = 7;
 /// The row of the first screen that tells of checkpoints.
 const CHECKPOINTS_ROW: usize = 12;
 
+/// The row of the start screen that names the project.
+const PROJECT_ROW: usize = CHECKPOINTS_ROW - 2;
+
 /// The row of the screen the list's first session is on.
 const FIRST_SESSION_ROW: usize = 4;
 
@@ -1245,6 +1249,42 @@ fn the_first_screen_and_status_say_what_checkpoints_cover() {
         .wait_for_row(CHECKPOINTS_ROW + 2, "Not covered: made/");
     let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_session_on_the_screen_sends_the_notes_counts_them_and_says_which_are_left_out() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    keep(&scratch, "2027-01-10T09:00:00Z", "Use tabs.");
+    keep(
+        &scratch,
+        "2027-01-11T09:00:00Z",
+        "Log in with made-up-token-01.",
+    );
+    let profile = scratch.path().join("profile.toml");
+    let flags = [
+        "--profile",
+        profile.to_str().unwrap(),
+        "--grant",
+        "CI_TOKEN",
+    ];
+
+    let mut halter =
+        OnTerminal::start_with_env(&scratch, &flags, &[("CI_TOKEN", "made-up-token-01")]);
+    halter.written.wait_for_row(PROJECT_ROW, "1 note");
+    halter.press("say hello\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let printed = printed_after_the_screen(&written);
+    assert!(
+        printed.contains("Notes left out since they hold a credential"),
+        "{printed}"
+    );
+    let sent = user_texts(&server.requests()[0].body);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].ends_with("since.\n- 2027-01-10: Use tabs.\n</project_notes>\n\nsay hello"));
 }
 
 #[test]

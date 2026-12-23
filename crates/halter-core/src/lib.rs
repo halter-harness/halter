@@ -39,6 +39,7 @@ pub mod meter;
 pub mod model;
 pub mod network_log;
 pub mod network_use;
+pub mod notes;
 mod outside_actions;
 pub mod pinned_files;
 pub mod pins;

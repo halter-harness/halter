@@ -3,6 +3,7 @@
 
 use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
 use halter_core::event::{Entry, Guard, Line, ToolStatus};
+use halter_core::extensions::{Extensions, SentNote};
 use halter_core::model::{Block, ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::ContextSettings;
 use halter_core::receipt::RewindKind;
@@ -333,6 +334,20 @@ fn with_no_size_reported_every_byte_from_line_0_is_counted() {
     record.reply(None);
     // 4,000 tokens of results and a system prompt and tool specs far under 6,000.
     assert_eq!(record.before_turn(), None);
+
+    let Entry::SessionStarted(manifest) = &mut record.lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    let note = SentNote {
+        date: "2027-01-10".to_owned(),
+        text: "a".repeat(300),
+    };
+    // The notes go with the first message, at more than 6,000 tokens here.
+    manifest.extensions = Some(Extensions {
+        notes: vec![note; 80],
+        ..Extensions::default()
+    });
+    assert!(record.before_turn().is_some());
 }
 
 /// Three results of 4 bytes, then a reply reporting 1,000 tokens.
