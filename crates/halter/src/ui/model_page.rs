@@ -1109,6 +1109,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("can't verify the files"), "{text}");
+        assert!(!text.contains("so the conversation leaves"), "{text}");
 
         press(&mut page, &[Down, Down]);
         assert!(shown(&page).contains("Halter needs a model with tool calling."));
@@ -1124,6 +1125,7 @@ mod tests {
         assert!(in_a_row(&page).contains("only once the model is loaded"));
         press(&mut page, &[Up, Up, Up]);
         assert!(!shown(&page).contains("can't verify the files"));
+        assert!(in_a_row(&page).contains("so the conversation leaves this machine."));
     }
 
     #[test]
@@ -1167,6 +1169,31 @@ mod tests {
         press(&mut page, &[Char('/')]);
         write(&mut page, "ollama");
         assert!(shown(&page).contains("2 models match."));
+    }
+
+    #[test]
+    fn what_halter_looked_at_is_a_table_only_where_there_is_room() {
+        let page = page_with_servers().with_looked();
+        // The text takes 9 columns less than the window has.
+        for (width, is_table) in [(40, false), (68, false), (69, true), (100, true)] {
+            let (lines, _, _) = page.lines(at(0), &TimeZone::UTC, width, &DARK);
+            let has_heading = lines
+                .iter()
+                .any(|line| line.to_string().contains("Looked at "));
+            assert_eq!(has_heading, is_table, "{width}");
+        }
+        // What was found stands out from where Halter looked.
+        let (lines, _, _) = page.lines(at(0), &TimeZone::UTC, 100, &DARK);
+        let colour_of = |words: &str| {
+            let mut spans = lines.iter().flat_map(|line| &line.spans);
+            spans
+                .find(|span| span.content.contains(words))
+                .unwrap()
+                .style
+                .fg
+        };
+        assert_eq!(colour_of("ANTHROPIC_API_KEY is set."), Some(DARK.text));
+        assert_eq!(colour_of("environment variables of"), Some(DARK.quiet));
     }
 
     #[test]

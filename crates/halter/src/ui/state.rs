@@ -6539,6 +6539,8 @@ mod tests {
 
         let mut state = on_a_made_up_model(Vec::new());
         state.show_models(made_up_choices_with_servers(), None);
+        state.show_models(made_up_choices_with_servers(), None);
+        assert!(!page(&mut state).shows_looked());
         state.take_key(press(KeyCode::Char('w')));
         state.take_key(press(KeyCode::Char('r')));
         assert_eq!(
