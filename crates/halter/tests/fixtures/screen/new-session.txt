@@ -17,8 +17,8 @@
       ──────────────┴──────────────────────────────────────────────────────────
 
 
-      This is a new session. The one before it is saved, and this opens it
-      again: halter --resume 0193f2a1
+      This is a new session. The one before it is saved, and /resume opens it
+      again.
 
       The session before this one was read-only. This one can change files.
 

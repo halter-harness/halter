@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
-use halter_core::attached_files::words_to_send_again;
+use halter_core::attached_files::{without_called_skill, words_to_send_again};
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -34,6 +34,7 @@ use serde_json::Value;
 
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
+use crate::skill_commands::SkillCommand;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
@@ -157,8 +158,24 @@ const WHEEL_ROWS: usize = 3;
 const NO_UNDO: &str = "No checkpoint could be taken after the rewind, so what it did to the files \
                        can't be undone.";
 
-/// What a key gets that must wait for the new session.
-const STARTING_NEW: &str = "Halter is starting a new session.";
+/// The session that is to take this one's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacedBy {
+    /// A new one.
+    NewSession,
+    /// An earlier one of the project.
+    EarlierSession,
+}
+
+impl ReplacedBy {
+    /// What a key gets that must wait until it is done.
+    fn under_way(self) -> &'static str {
+        match self {
+            ReplacedBy::NewSession => "Halter is starting a new session.",
+            ReplacedBy::EarlierSession => "Halter is opening that session.",
+        }
+    }
+}
 
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
@@ -214,6 +231,8 @@ pub(crate) enum Action {
     Rewind(RewindTo),
     /// Start a new session, and close this one once that has started.
     NewSession,
+    /// Open the earlier session with this id, and close this one once that is open.
+    OpenSession(String),
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -245,6 +264,9 @@ pub(crate) enum ScreenAction {
     Notes(NotesAsk),
     /// Read or change the user's policy file.
     Settings(SettingsAsk),
+    /// Show the project's earlier sessions, and open the one the user picks with
+    /// `open_session`.
+    Sessions,
     /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
     Bell,
 }
@@ -338,6 +360,8 @@ const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores prog
 pub(crate) struct State {
     /// The conversation so far.
     pub(crate) items: Vec<Item>,
+    /// The skills the user can call by typing their names.
+    pub(crate) skills: Vec<SkillCommand>,
     /// The text being written.
     pub(crate) writing: TextArea<'static>,
     /// What the session is doing.
@@ -360,8 +384,8 @@ pub(crate) struct State {
     /// Whether the user changed the policy file from the settings page, or opened it there, so
     /// that a new session may go by other settings than this one.
     pub(crate) settings_changed: bool,
-    // Whether a new session was asked for, until it takes this one's place or can't start.
-    starting_new: bool,
+    // The session that was asked for, until it takes this one's place or can't start.
+    replaced_by: Option<ReplacedBy>,
     /// The wait before the send key counts after a rewind.
     pub(crate) after_rewind: Option<AfterRewind>,
     /// Messages sent while Halter works that it has not read yet, oldest first.
@@ -505,6 +529,7 @@ impl State {
     pub(crate) fn new() -> State {
         State {
             items: Vec::new(),
+            skills: Vec::new(),
             writing: TextArea::default(),
             activity: Activity::Idle,
             meter: None,
@@ -525,7 +550,7 @@ impl State {
             rewinding: None,
             start_says: Vec::new(),
             settings_changed: false,
-            starting_new: false,
+            replaced_by: None,
             after_rewind: None,
             note: None,
             storing: None,
@@ -858,7 +883,8 @@ impl State {
                 self.message_became_a_prompt(text);
                 self.prompt_started = Some(line.ts);
                 self.activity = Activity::Working;
-                self.items.push(Item::Prompt { text: text.clone() });
+                let text = without_called_skill(text).to_owned();
+                self.items.push(Item::Prompt { text });
             }
             Entry::TurnStarted { .. } => {
                 self.activity = Activity::Waiting(line.ts);
@@ -1266,8 +1292,8 @@ impl State {
         if self.runs() || about_to_run {
             return Some("Halter is still working. Press esc twice to stop it.");
         }
-        if self.starting_new {
-            return Some(STARTING_NEW);
+        if let Some(replaced_by) = self.replaced_by {
+            return Some(replaced_by.under_way());
         }
         self.rewinding
             .is_some()
@@ -1447,7 +1473,7 @@ impl State {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let text = self.text();
         let typed_command = slash_command::is_command(&text);
-        let choices = slash_command::choices(&text);
+        let choices = slash_command::choices(&text, &self.skills);
         let new_line = key
             .modifiers
             .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
@@ -1456,7 +1482,13 @@ impl State {
                 self.clear_writing();
                 None
             }
-            KeyCode::Enter if typed_command && !new_line => self.run_typed(&text, &choices),
+            KeyCode::Enter if typed_command && !new_line => {
+                // Only a skill takes more than one line.
+                if slash_command::calls_a_skill(&text, &self.skills) && self.line_goes_on() {
+                    return None;
+                }
+                self.run_typed(&text, &choices)
+            }
             KeyCode::Tab if typed_command => self.complete(&text, &choices),
             KeyCode::Up if !choices.is_empty() => {
                 self.chosen = self.chosen(&choices).saturating_sub(1);
@@ -1609,7 +1641,7 @@ impl State {
             (None, Some(cut_off)) => {
                 self.page.is_none()
                     && (ends || rewinds || key.code == KeyCode::Enter)
-                    && !cut_off.takes_keys_at(now)
+                    && !cut_off.takes_key_at(key.code, now)
             }
             (None, None) => false,
         };
@@ -1617,10 +1649,9 @@ impl State {
             return self.take_key(key);
         }
         if let Some(cut_off) = &mut self.cut_off {
-            if ends || rewinds {
-                // A key that is held down, or a word with two of the letter, never settles.
-                cut_off.shown_at = None;
-            } else {
+            // A key that is held down, or a word with two of the letter, never settles.
+            cut_off.shown_at = None;
+            if key.code == KeyCode::Enter {
                 cut_off.stop_armed = false;
             }
         }
@@ -1767,7 +1798,7 @@ impl State {
 
     /// The rows of the command list for what is written, and which one is chosen.
     pub(crate) fn command_list(&self) -> (Vec<Choice>, usize) {
-        let choices = slash_command::choices(&self.text());
+        let choices = slash_command::choices(&self.text(), &self.skills);
         let chosen = self.chosen(&choices);
         (choices, chosen)
     }
@@ -1793,7 +1824,7 @@ impl State {
                 return None;
             }
             Some(Then::Run(command)) => command.clone(),
-            None => match slash_command::parse(text) {
+            None => match slash_command::parse(text, &self.skills) {
                 Ok(command) => command,
                 Err(why) => {
                     self.note = Some(why);
@@ -1801,7 +1832,13 @@ impl State {
                 }
             },
         };
-        if matches!(command, SlashCommand::New | SlashCommand::Rewind)
+        // Called now, a skill would go to the session that is about to close.
+        let held = matches!(command, SlashCommand::Skill { .. }) && self.replaced_by.is_some();
+        let waits = matches!(
+            command,
+            SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind
+        );
+        if (held || waits)
             && let Some(busy) = self.busy_with()
         {
             self.note = Some(busy.to_owned());
@@ -1841,7 +1878,11 @@ impl State {
             }
             SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
+            SlashCommand::Skill { words, message } => {
+                return Some(self.send_message(words, message));
+            }
             SlashCommand::New => return self.start_new(),
+            SlashCommand::Resume => self.screen_action = Some(ScreenAction::Sessions),
             SlashCommand::Quit => return Some(Action::Quit),
         }
         None
@@ -1854,16 +1895,31 @@ impl State {
             self.note = Some("This session is new already: it has no prompt yet.".to_owned());
             return None;
         }
-        self.starting_new = true;
-        self.note = Some(STARTING_NEW.to_owned());
+        self.wait_for(ReplacedBy::NewSession);
         Some(Action::NewSession)
     }
 
-    /// Says that no new session could start, since `why`, and that this one goes on.
-    pub(crate) fn no_new_session(&mut self, why: &str) {
-        self.starting_new = false;
+    /// Asks for the earlier session that the user picked, in this one's place.
+    pub(crate) fn open_session(&mut self, session_id: String) -> Action {
+        self.wait_for(ReplacedBy::EarlierSession);
+        Action::OpenSession(session_id)
+    }
+
+    /// Holds back what would go to this session until `replaced_by` has taken its place.
+    fn wait_for(&mut self, replaced_by: ReplacedBy) {
+        self.replaced_by = Some(replaced_by);
+        self.note = Some(replaced_by.under_way().to_owned());
+    }
+
+    /// Says that the session that was asked for could not start, since `why`, and that this one
+    /// goes on.
+    pub(crate) fn not_replaced(&mut self, why: &str) {
+        let failed = match self.replaced_by.take() {
+            Some(ReplacedBy::EarlierSession) => "That session could not be opened",
+            Some(ReplacedBy::NewSession) | None => "The new session could not start",
+        };
         self.note = None;
-        let said = format!("The new session could not start, so you are still in this one: {why}");
+        let said = format!("{failed}, so you are still in this one: {why}");
         if self.has_conversation() {
             self.notice(said);
             self.follow_the_newest();
@@ -2164,16 +2220,25 @@ impl State {
             self.writing.insert_newline();
             return None;
         }
+        if self.line_goes_on() {
+            return None;
+        }
+        self.send()
+    }
+
+    /// Starts a new line when a backslash stands before the cursor, which it takes away, and says
+    /// whether it did.
+    fn line_goes_on(&mut self) -> bool {
         let DataCursor(row, column) = self.writing.cursor();
         let before_cursor = column
             .checked_sub(1)
             .and_then(|before| self.writing.lines()[row].chars().nth(before));
-        if before_cursor == Some('\\') {
+        let goes_on = before_cursor == Some('\\');
+        if goes_on {
             self.writing.delete_char();
             self.writing.insert_newline();
-            return None;
         }
-        self.send()
+        goes_on
     }
 
     /// The text being written, its lines joined.
@@ -2250,28 +2315,34 @@ impl State {
         if text.trim().is_empty() {
             return None;
         }
-        if self.starting_new {
+        if let Some(replaced_by) = self.replaced_by {
             // Sent now, it would go to the session that is about to close.
-            self.note = Some(STARTING_NEW.to_owned());
+            self.note = Some(replaced_by.under_way().to_owned());
             return None;
         }
         self.clear_writing();
-        self.sent.push(text.clone());
+        Some(self.send_message(text.clone(), text))
+    }
+
+    /// Sends `message` for the `words` the user wrote, which are the same unless they called a
+    /// skill.
+    fn send_message(&mut self, words: String, message: String) -> Action {
+        self.sent.push(words);
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
-                text: text.clone(),
+                text: message.clone(),
                 recorded: false,
             });
         }
         if self.runs() {
-            return Some(Action::Send(text));
+            return Action::Send(message);
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.follow_the_newest();
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
-        Some(Action::Send(text))
+        Action::Send(message)
     }
 
     /// Drops the waiting message a prompt started from: one sent just as the last prompt ended
@@ -2324,10 +2395,10 @@ impl State {
             .into_iter()
             .partition(|message| message.recorded);
         self.waiting = unread;
-        self.items.extend(
-            read.into_iter()
-                .map(|message| Item::Message { text: message.text }),
-        );
+        self.items
+            .extend(read.into_iter().map(|message| Item::Message {
+                text: without_called_skill(&message.text).to_owned(),
+            }));
     }
 
     /// Shows each of `notices`, such as a warning found before the session started.
@@ -2915,6 +2986,47 @@ mod tests {
     }
 
     #[test]
+    fn a_called_skill_is_sent_whole_and_shown_as_the_words_typed() {
+        let mut state = State::new();
+        let pdf = SkillCommand::new("pdf", "Fills in forms.", "Run fill.py.");
+        let message = |words| pdf.message(words);
+        let sent = |words| Some(Action::Send(message(words)));
+        state.skills = vec![pdf.clone()];
+        typed(&mut state, "/pd");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(state.text(), "/pdf ");
+        typed(&mut state, "a.pdf");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), sent("/pdf a.pdf"));
+        let prompt = serde_json::json!({"prompt": 1, "text": message("/pdf a.pdf")});
+        state.take_event(line(1, "00:00.000", "prompt_started", prompt));
+        state.take_event(turn_started(2, "00:00.000"));
+
+        typed(&mut state, "/pdf b.pdf\\");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        typed(&mut state, "and c.pdf");
+        let words = "/pdf b.pdf\nand c.pdf";
+        assert_eq!(state.take_key(press(KeyCode::Enter)), sent(words));
+        let second = serde_json::json!({"prompt": 1, "text": message(words)});
+        state.take_event(line(3, "00:01.000", "user_message", second));
+        state.take_event(turn_started(4, "00:03.000"));
+
+        assert_eq!(state.waiting, []);
+        assert_eq!(
+            state.items,
+            [
+                Item::Prompt {
+                    text: "/pdf a.pdf".to_owned()
+                },
+                Item::Message {
+                    text: words.to_owned()
+                }
+            ]
+        );
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.text(), words, "sent again, they call the skill");
+    }
+
+    #[test]
     fn the_same_message_sent_twice_is_recorded_once_for_each_line() {
         let mut state = working();
         for _ in 0..2 {
@@ -3078,6 +3190,19 @@ mod tests {
 
         assert_eq!(action, None);
         assert_eq!(written(&state), "one\ntwo");
+    }
+
+    #[test]
+    fn a_backslash_at_the_end_of_halters_own_command_stays() {
+        let mut state = State::new();
+        typed(&mut state, "/remember Build output goes to C:\\out\\");
+
+        let action = state.take_key(press(KeyCode::Enter));
+
+        let note = NoteText::new("Build output goes to C:\\out\\").unwrap();
+        assert_eq!(action, None);
+        let asked = ScreenAction::Notes(NotesAsk::Remember(note));
+        assert_eq!(state.screen_action, Some(asked));
     }
 
     #[test]
@@ -3790,10 +3915,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 8);
+        assert_eq!(choices.len(), 9);
         assert_eq!(chosen, 0);
 
-        for _ in 0..6 {
+        for _ in 0..7 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -4062,7 +4187,7 @@ mod tests {
         for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 7);
+        assert_eq!(state.command_list().1, 8);
 
         typed(&mut state, "v");
 
@@ -4075,7 +4200,8 @@ mod tests {
         typed(&mut state, "/v");
         state.take_key(press(KeyCode::Enter));
         assert_eq!(state.text(), "/view ");
-        let labels: Vec<&str> = state.command_list().0.iter().map(|c| c.label).collect();
+        let (listed, _) = state.command_list();
+        let labels: Vec<&str> = listed.iter().map(|c| c.label.as_ref()).collect();
         assert_eq!(labels, ["outline", "folded", "full"]);
 
         state.take_key(press(KeyCode::Down));
@@ -5066,7 +5192,14 @@ mod tests {
         let mut state = starting_new();
         let said = Some("Halter is starting a new session.".to_owned());
         assert_eq!(state.note, said);
-        for text in ["fix the time zones", "/new", "/rewind"] {
+        state.skills = vec![SkillCommand::new("pdf", "Fills in forms.", "Run fill.py.")];
+        for text in [
+            "fix the time zones",
+            "/new",
+            "/resume",
+            "/rewind",
+            "/pdf fill in a.pdf",
+        ] {
             state.clear_writing();
             typed(&mut state, text);
             assert_eq!(state.take_key(enter()), None);
@@ -5082,7 +5215,7 @@ mod tests {
         let mut state = starting_new();
         state.scrolled_to = Some(0);
 
-        state.no_new_session("no profile at ~/.halter/profile.toml");
+        state.not_replaced("no profile at ~/.halter/profile.toml");
 
         assert_eq!(
             state.items.last(),
@@ -5096,6 +5229,44 @@ mod tests {
         typed(&mut state, "go on");
         let sent = Some(Action::Send("go on".to_owned()));
         assert_eq!(state.take_key(enter()), sent);
+    }
+
+    #[test]
+    fn an_earlier_session_is_picked_on_the_screen_and_then_waited_for() {
+        let mut busy = working();
+        typed(&mut busy, "/resume");
+        assert_eq!(busy.take_key(enter()), None);
+        assert_eq!(
+            (written(&busy), &busy.screen_action),
+            ("/resume".to_owned(), &None)
+        );
+
+        // One with no prompt yet can be left for another too.
+        let mut state = State::new();
+        typed(&mut state, "/resume");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Sessions));
+
+        let picked = Action::OpenSession("0193f2a1".to_owned());
+        assert_eq!(state.open_session("0193f2a1".to_owned()), picked);
+        let said = Some("Halter is opening that session.".to_owned());
+        assert_eq!(state.note, said);
+        typed(&mut state, "go on");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.note, said);
+
+        state.not_replaced("another Halter has it open");
+        assert_eq!(
+            state.start_says,
+            [
+                "That session could not be opened, so you are still in this one: another Halter \
+                 has it open"
+            ]
+        );
+        assert_eq!(
+            state.take_key(enter()),
+            Some(Action::Send("go on".to_owned()))
+        );
     }
 
     #[test]
@@ -5129,7 +5300,7 @@ mod tests {
             with_old_settings.take_key(enter()),
             Some(Action::NewSession)
         );
-        with_old_settings.no_new_session("policy.toml has an error");
+        with_old_settings.not_replaced("policy.toml has an error");
         assert_eq!(
             with_old_settings.start_says,
             [
@@ -5795,8 +5966,12 @@ mod tests {
         let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
         cut_off.drawn_at(at("50:01.000"));
 
-        assert_eq!(state.take_key_at(enter(), at("50:01.400")), None);
-        let carried_on = state.take_key_at(enter(), at("50:01.500"));
+        assert_eq!(state.take_key_at(enter(), at("50:01.900")), None);
+        let held = state.take_key_at(enter(), at("50:02.100"));
+        assert_eq!(held, None, "an early press begins the wait again");
+        let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
+        cut_off.drawn_at(at("50:02.200"));
+        let carried_on = state.take_key_at(enter(), at("50:03.200"));
         assert_eq!(carried_on, Some(Action::CarryOn));
     }
 
@@ -5823,7 +5998,8 @@ mod tests {
         // Enter right after the text is the text's, and one after a pause is a choice.
         let enter = || press(KeyCode::Enter);
         assert_eq!(state.take_key_at(enter(), at("50:12.600")), None);
-        let chosen = state.take_key_at(enter(), at("50:13.100"));
+        seen_at(&mut state, "50:12.700");
+        let chosen = state.take_key_at(enter(), at("50:13.700"));
         assert_eq!(chosen, Some(Action::CarryOn));
     }
 

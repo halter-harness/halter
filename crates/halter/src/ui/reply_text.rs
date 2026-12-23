@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use crate::ui::code_colours::coloured_lines;
-use crate::ui::item_lines::{display_width, pieces};
+use crate::ui::item_lines::{display_width, most_columns, pieces};
 use crate::ui::theme::Theme;
 
 /// One row of a reply, as styled pieces no wider than the width they were made for.
@@ -320,7 +320,7 @@ fn wrap_styled(runs: &[(String, Style)], width: usize, first: &str, hanging: &st
             // A space parts words inside a run. Between runs the text's own spaces sit at the
             // runs' edges, and they come through as empty words.
             let gap = usize::from(index > 0 && !at_start);
-            if !at_start && used + gap + display_width(word) > width {
+            if !at_start && used + gap + most_columns(word) > width {
                 next_row(&mut row, &mut used, &mut rows);
                 at_start = true;
             } else if gap == 1 {
@@ -337,7 +337,7 @@ fn wrap_styled(runs: &[(String, Style)], width: usize, first: &str, hanging: &st
                 row.push(Span::styled(part, *style));
                 next_row(&mut row, &mut used, &mut rows);
             }
-            used += display_width(&last);
+            used += most_columns(&last);
             row.push(Span::styled(last, *style));
             at_start = false;
         }
@@ -616,6 +616,16 @@ mod tests {
             rows.iter()
                 .all(|row| row.iter().map(Span::width).sum::<usize>() <= 10)
         );
+    }
+
+    #[test]
+    fn a_word_that_some_terminals_draw_wider_starts_a_row_and_stays_whole() {
+        // Two columns where the terminal joins the letters, and four where it doesn't.
+        let word = "\u{644}\u{627}\u{644}\u{627}";
+
+        let rows = reply_rows(&format!("ab {word} c"), 5, &DARK).0;
+
+        assert_eq!(text(&rows), ["ab", word, "c"]);
     }
 
     #[test]
