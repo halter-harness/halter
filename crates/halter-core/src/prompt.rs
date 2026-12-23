@@ -84,8 +84,8 @@ mod tests {
 
     use super::*;
     use crate::added_tool::{
-        ANSWERED_WITH_NO_TEXT, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, REFUSED_NEEDS_A_YES,
-        REFUSED_NOT_SET_UP,
+        ANSWERED_WITH_NO_TEXT, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
+        REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP,
     };
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::attached_files::{Attached, with_attached};
@@ -106,9 +106,9 @@ mod tests {
     use crate::rewind::message::{
         CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
     };
+    use crate::tool::output_file::NotSaved;
     use crate::tool::shell::{
-        DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
-        LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, SESSION_LIMIT_REASON,
+        LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
 
@@ -138,15 +138,15 @@ mod tests {
             ),
             (
                 "Reason for a full outputs folder",
-                SESSION_LIMIT_REASON.as_bytes().to_vec(),
+                NotSaved::SessionLimitReached.reason().as_bytes().to_vec(),
             ),
             (
                 "Reason for a nearly full disk",
-                DISK_NEARLY_FULL_REASON.as_bytes().to_vec(),
+                NotSaved::DiskNearlyFull.reason().as_bytes().to_vec(),
             ),
             (
                 "Reason for a slow disk",
-                DISK_TOO_SLOW_REASON.as_bytes().to_vec(),
+                NotSaved::DiskTooSlow.reason().as_bytes().to_vec(),
             ),
             (
                 "Opening line of the project instructions",
@@ -248,6 +248,10 @@ mod tests {
             (
                 "Refusal of a tool that is no longer set up",
                 REFUSED_NOT_SET_UP,
+            ),
+            (
+                "Refusal of a tool call that holds a credential",
+                REFUSED_HOLDS_A_CREDENTIAL,
             ),
             ("Line for a call that got no answer", MAY_HAVE_BEEN_DONE),
             ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),
