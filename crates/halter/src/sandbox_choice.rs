@@ -46,6 +46,7 @@ pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Ve
         SandboxSetting::Os => Vec::new(),
         SandboxSetting::Outside => [
             ("network.allowed_hosts", !policy.allowed_hosts.is_empty()),
+            ("project.public_hosts", !policy.public_hosts.is_empty()),
             ("environment.pass", !policy.pass.is_empty()),
             ("files.hidden", !policy.hidden.is_empty()),
             ("project.writable", !policy.writable.is_empty()),
@@ -78,8 +79,14 @@ fn extension_tables(policy: &Policy) -> impl Iterator<Item = &'static str> {
     let extensions = &policy.extensions;
     [
         ("mcp", !extensions.project_servers.is_empty()),
-        ("search", extensions.search.is_some()),
-        ("hooks", !extensions.hooks.is_empty()),
+        (
+            "search",
+            extensions
+                .search
+                .as_ref()
+                .is_some_and(|search| search.enabled),
+        ),
+        ("hooks", extensions.hooks.iter().any(|hook| hook.enabled)),
     ]
     .into_iter()
     .filter_map(|(name, set)| set.then_some(name))
@@ -115,5 +122,54 @@ pub(crate) fn unapplied_settings_warnings(setting: SandboxSetting, policy: &Poli
 pub(crate) fn warn_of_unapplied_settings(setting: SandboxSetting, policy: &Policy) {
     for line in unapplied_settings_warnings(setting, policy) {
         eprintln!("halter: {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use halter_core::policy::read_policy;
+
+    use super::*;
+
+    /// The names left unapplied outside the sandbox when the user's file holds `text`.
+    fn unapplied(name: &str, text: &str) -> Vec<&'static str> {
+        let folder =
+            std::env::temp_dir().join(format!("halter-choice-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let file = folder.join("user.toml");
+        std::fs::write(&file, text.replace("HERE", folder.to_str().unwrap())).unwrap();
+        let policy = read_policy(Some(&file), &folder, None::<&Path>);
+        std::fs::remove_dir_all(&folder).unwrap();
+        unapplied_settings(SandboxSetting::Outside, &policy.unwrap())
+    }
+
+    const TABLES: &str = r#"
+[mcp.docs]
+command = ["/opt/docs"]
+[search]
+enabled = true
+[[hooks]]
+when = "after_call"
+tools = ["edit"]
+command = ["/opt/format"]
+enabled = true
+[[project]]
+path = "HERE"
+mcp = ["docs"]
+public_hosts = ["docs.example"]
+"#;
+
+    #[test]
+    fn what_is_switched_off_is_not_named_as_left_out() {
+        let on = unapplied("on", TABLES);
+        assert_eq!(on, ["project.public_hosts", "mcp", "search", "hooks"]);
+
+        let switched_off = TABLES
+            .replace("enabled = true", "enabled = false")
+            .replace("public_hosts = [\"docs.example\"]", "mcp_off = [\"docs\"]");
+        assert_eq!(unapplied("off", &switched_off), [] as [&str; 0]);
     }
 }
