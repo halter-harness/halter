@@ -11,6 +11,7 @@ use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, Model
 use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
+use self::request::HostHabits;
 pub use self::request::PicturePlace;
 use crate::api_key::ApiKey;
 use crate::client::{self, STALL_LIMIT, bearer, client_for, endpoint, transport_failure};
@@ -21,6 +22,11 @@ use crate::sse::EventStream;
 /// The hosts whose own pages say that a tool result may hold pictures. On any other a result with
 /// one could be refused, so its pictures go in a user message there.
 const HOSTS_WITH_PICTURES_IN_RESULTS: &[&str] = &["api.deepseek.com"];
+
+/// The hosts that refuse a conversation with tools in which an earlier reply has no reasoning
+/// field. Others may refuse a field they don't know, so only these get a blank one.
+const HOSTS_THAT_NEED_REASONING: &[&str] =
+    &["api.deepseek.com", "api.moonshot.ai", "api.moonshot.cn"];
 
 /// A model behind any server that speaks OpenAI's chat completions format, such as DeepSeek,
 /// OpenRouter, Gemini's OpenAI-style endpoint or a local server.
@@ -34,7 +40,7 @@ pub struct OpenaiCompatibleModel {
     client: reqwest::Client,
     url: Url,
     model: String,
-    pictures_in: PicturePlace,
+    habits: HostHabits,
     // Marked sensitive, so the key never shows in `Debug` output.
     authorization: Option<HeaderValue>,
     key_in_failures: ApiKey,
@@ -48,18 +54,20 @@ impl OpenaiCompatibleModel {
     pub fn new(model: &str, base_url: &str, api_key: Option<&str>) -> Result<Self, SetupError> {
         let authorization = api_key.map(bearer).transpose()?;
         let url = endpoint(base_url, "chat/completions")?;
-        let takes_them_in_results = url
-            .host_str()
-            .is_some_and(|host| HOSTS_WITH_PICTURES_IN_RESULTS.contains(&host));
-        Ok(Self {
-            client: client_for(&url)?,
-            url,
-            model: model.to_owned(),
-            pictures_in: if takes_them_in_results {
+        let is_one_of = |hosts: &[&str]| url.host_str().is_some_and(|host| hosts.contains(&host));
+        let habits = HostHabits {
+            pictures_in: if is_one_of(HOSTS_WITH_PICTURES_IN_RESULTS) {
                 PicturePlace::ToolResult
             } else {
                 PicturePlace::UserMessage
             },
+            needs_reasoning: is_one_of(HOSTS_THAT_NEED_REASONING),
+        };
+        Ok(Self {
+            client: client_for(&url)?,
+            url,
+            model: model.to_owned(),
+            habits,
             authorization,
             // A server that takes no key gets none, so an empty one hides nothing.
             key_in_failures: ApiKey::new(api_key.unwrap_or_default()),
@@ -70,7 +78,7 @@ impl OpenaiCompatibleModel {
     /// take.
     #[must_use]
     pub fn with_pictures_in(mut self, place: PicturePlace) -> Self {
-        self.pictures_in = place;
+        self.habits.pictures_in = place;
         self
     }
 
@@ -82,7 +90,7 @@ impl OpenaiCompatibleModel {
             .body(request_text(request::body(
                 &self.model,
                 request,
-                self.pictures_in,
+                self.habits,
             )));
         if let Some(authorization) = &self.authorization {
             sending = sending.header(AUTHORIZATION, authorization.clone());
@@ -130,7 +138,8 @@ mod tests {
     #[test]
     fn only_a_host_known_to_take_pictures_in_results_gets_them_there() {
         let place = |base_url| {
-            OpenaiCompatibleModel::new("example-model", base_url, None).map(|it| it.pictures_in)
+            OpenaiCompatibleModel::new("example-model", base_url, None)
+                .map(|it| it.habits.pictures_in)
         };
         for base_url in ["https://api.deepseek.com", "https://api.deepseek.com/v1"] {
             assert_eq!(place(base_url).unwrap(), PicturePlace::ToolResult);
@@ -145,10 +154,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_host_known_to_need_a_reasoning_field_gets_a_blank_one() {
+        let needs_one = |base_url| {
+            OpenaiCompatibleModel::new("example-model", base_url, None)
+                .map(|it| it.habits.needs_reasoning)
+        };
+        for base_url in [
+            "https://api.deepseek.com",
+            "https://api.moonshot.ai/v1",
+            "https://api.moonshot.cn/v1",
+        ] {
+            assert!(needs_one(base_url).unwrap());
+        }
+        for base_url in ["http://localhost:8080/v1", "https://api.mistral.ai/v1"] {
+            assert!(!needs_one(base_url).unwrap());
+        }
+    }
+
+    #[test]
     fn the_live_check_can_name_the_place() {
         let model = OpenaiCompatibleModel::new("example-model", "https://api.deepseek.com", None)
             .unwrap()
             .with_pictures_in(PicturePlace::UserMessage);
-        assert_eq!(model.pictures_in, PicturePlace::UserMessage);
+        assert_eq!(model.habits.pictures_in, PicturePlace::UserMessage);
     }
 }

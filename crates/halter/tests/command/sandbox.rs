@@ -936,7 +936,7 @@ fn change_the_model(scratch: &Scratch) {
     "example-model-2".clone_into(&mut profile.model.id);
     profile.model.api_key_env = Some("SECOND_MODEL_LOGIN".to_owned());
     stopped
-        .change_profile(ChangedProfile::new(profile, None), Timestamp::UNIX_EPOCH)
+        .change_profile(&ChangedProfile::new(profile, None), Timestamp::UNIX_EPOCH)
         .unwrap();
 }
 

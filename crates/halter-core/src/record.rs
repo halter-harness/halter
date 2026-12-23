@@ -457,7 +457,7 @@ fn named_parent(entry: &Entry) -> Option<u64> {
 
 /// The oldest record format that has a place for everything `entry` holds.
 fn oldest_version_with(entry: &Entry) -> u32 {
-    let holds_checkpoints = match entry {
+    let needs_the_checkpoint_format = match entry {
         Entry::SessionStarted(manifest) => manifest.checkpoints.is_some(),
         Entry::ToolCallStarted {
             workspace_before, ..
@@ -468,6 +468,8 @@ fn oldest_version_with(entry: &Entry) -> u32 {
             ..
         } => workspace_after.is_some() || *closed_late,
         Entry::SessionResumed { checkpoints, .. } => checkpoints.is_some(),
+        // An older build would go on with the model of line 0.
+        Entry::SessionChanged(change) => change.profile.is_some(),
         Entry::CheckpointFailed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. } => {
             true
         }
@@ -481,13 +483,12 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
         | Entry::ApprovalDecided { .. }
-        | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
         | Entry::ContextCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::PromptEnded { .. } => false,
     };
-    if holds_checkpoints {
+    if needs_the_checkpoint_format {
         FIRST_VERSION_WITH_CHECKPOINTS
     } else {
         OLDEST_SCHEMA_VERSION

@@ -1,6 +1,6 @@
 //! Writes a model request as the body of a Responses call.
 
-use halter_core::model::{Block, Message, ModelRequest, Provider, ToolResult};
+use halter_core::model::{Block, Message, ModelRequest, Provider, ProviderContent, ToolResult};
 use halter_core::tool::ToolSpec;
 use serde_json::{Value, json};
 
@@ -56,13 +56,14 @@ fn input(system: &str, messages: &[Message]) -> Vec<Value> {
                 blocks,
                 provider_content,
                 ..
-            } => match (provider_content.provider, &provider_content.message) {
+            } => match provider_content {
                 // Every item goes back exactly as it arrived, in order: a reasoning item sent
                 // without the item that followed it is refused, and a message's `phase` is
                 // kept because dropping it can make the model do worse.
-                (Provider::OpenaiResponses, Value::Array(items)) => {
-                    written.extend(items.iter().cloned());
-                }
+                Some(ProviderContent {
+                    provider: Provider::OpenaiResponses,
+                    message: Value::Array(items),
+                }) => written.extend(items.iter().cloned()),
                 _ => written.extend(items_from_blocks(blocks)),
             },
             Message::ToolResults { results } => written.extend(results.iter().map(tool_result)),
@@ -102,7 +103,7 @@ fn tool_result(result: &ToolResult) -> Value {
     json!({"type": "function_call_output", "call_id": result.call_id, "output": output})
 }
 
-/// A reply that another adapter read, rebuilt from the plain blocks: one assistant message with
+/// A reply that another model gave, rebuilt from the plain blocks: one assistant message with
 /// its text, then one function call item per tool call, in order.
 fn items_from_blocks(blocks: &[Block]) -> Vec<Value> {
     let text: String = blocks
@@ -142,7 +143,7 @@ mod tests {
     use crate::picture_data::made_up_picture;
     use crate::turn_requests::{turn_requests, with_clears_of};
     use halter_core::file_reader::request::PictureFormat;
-    use halter_core::model::{Effort, ProviderContent};
+    use halter_core::model::Effort;
 
     fn request(messages: Vec<Message>) -> ModelRequest {
         ModelRequest {
@@ -287,10 +288,10 @@ mod tests {
                     error: "EOF while parsing".to_owned(),
                 },
             ],
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::Anthropic,
                 message: json!({"role": "assistant", "content": [{"type": "thinking"}]}),
-            },
+            }),
             earlier_changed: false,
         }]);
         assert_eq!(
@@ -319,10 +320,10 @@ mod tests {
             blocks: vec![Block::Text {
                 text: "Rebuilt text that must not be sent.".to_owned(),
             }],
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::OpenaiResponses,
                 message: items.clone(),
-            },
+            }),
             earlier_changed: false,
         }]);
         let input = body("m", &asked)["input"].clone();
@@ -340,10 +341,10 @@ mod tests {
                 name: "shell".to_owned(),
                 input: json!({}),
             }],
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::OpenaiCompatible,
                 message: Value::Null,
-            },
+            }),
             earlier_changed: false,
         }]);
         let input = body("m", &asked)["input"].clone();

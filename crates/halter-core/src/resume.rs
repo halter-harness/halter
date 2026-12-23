@@ -13,7 +13,7 @@ use crate::approval::{DecidedBy, Decision, Question, need_a_certain_person};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
-use crate::changed_profile::{ChangedProfile, key_variables};
+use crate::changed_profile::{ChangedProfile, is_same_model, key_variables};
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
@@ -138,24 +138,33 @@ impl StoppedSession {
     /// Makes the session go by the profile of `change` from its next request on, in place of the
     /// one before. It is one line of the record, on disk when this returns.
     ///
+    /// A change to another model gets limits that fit that one's window, since they may have been
+    /// written for the one before. The manifest has them afterwards.
+    ///
     /// The model and the sandbox that open the session again are built from the manifest and the
-    /// lines as they are after this. A prompt that was cut off keeps its model, so with one this
-    /// fails and writes nothing.
+    /// lines as they are after this. A prompt that was cut off keeps its model, and a record from
+    /// before checkpoints has no such line, so with either this fails and changes nothing.
     pub fn change_profile(
         &mut self,
-        change: ChangedProfile,
+        change: &ChangedProfile,
         now: Timestamp,
     ) -> Result<(), SessionError> {
         if cut_off_step(self.lines())?.is_some() {
             let prompt = last_prompt_number(self.lines());
             return Err(SessionError::PromptUnfinished { prompt });
         }
-        self.manifest.take_profile(&change);
-        let change = SessionChange {
-            profile: Some(Box::new(change)),
+        let change = if is_same_model(&self.manifest.profile, &change.settings) {
+            change.clone()
+        } else {
+            change.fitted()
+        };
+        let written = SessionChange {
+            profile: Some(Box::new(change.clone())),
             ..SessionChange::default()
         };
-        self.write_change(change, now)
+        self.write_change(written, now)?;
+        self.manifest.take_profile(&change);
+        Ok(())
     }
 
     fn write_change(&mut self, change: SessionChange, now: Timestamp) -> Result<(), SessionError> {

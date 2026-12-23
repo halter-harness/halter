@@ -113,7 +113,7 @@ async fn run(model: &AnthropicModel) -> Result<Vec<Usage>, ModelFailure> {
         let output = made_up_output(call + 1);
         request.messages.push(Message::Assistant {
             blocks: reply.blocks,
-            provider_content: reply.provider_content,
+            provider_content: Some(reply.provider_content),
             earlier_changed: false,
         });
         request.messages.push(Message::ToolResults {

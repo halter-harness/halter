@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use halter_core::changed_profile::ChangedProfile;
+use halter_core::changed_profile::{ChangedProfile, profile_now};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::{Clock, ManualClock};
 use halter_core::context::{build_request, request_sha256};
@@ -19,8 +19,8 @@ use halter_core::guards::Guards;
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, ProfileDefaults};
 use halter_core::model::{
-    Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
-    ProviderContent, StopReason, Usage,
+    Block, DeltaSink, Effort, Message, ModelClient, ModelFailure, ModelReply, ModelRequest,
+    Provider, ProviderContent, StopReason, Usage,
 };
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -2102,7 +2102,7 @@ where
     change(&mut changed);
     let changed = ChangedProfile::new(changed, None);
     stopped
-        .change_profile(changed.clone(), clock().now())
+        .change_profile(&changed, clock().now())
         .expect("the change is written");
     assert_eq!(stopped.manifest().profile, changed.settings);
     assert_eq!(stopped.manifest().profile_sha256, changed.sha256);
@@ -2156,7 +2156,7 @@ async fn the_model_is_not_changed_under_a_prompt_that_was_cut_off() {
     let before = stopped.manifest().clone();
 
     let change = ChangedProfile::new(before.profile.clone(), None);
-    let refused = stopped.change_profile(change, clock().now());
+    let refused = stopped.change_profile(&change, clock().now());
 
     assert!(matches!(
         refused,
@@ -2164,6 +2164,98 @@ async fn the_model_is_not_changed_under_a_prompt_that_was_cut_off() {
     ));
     assert_eq!(stopped.manifest(), &before);
     assert_eq!(scratch.record(), kept);
+}
+
+#[tokio::test]
+async fn another_model_gets_limits_that_fit_its_window() {
+    let (_, scratch) = run(vec![done("done")], limits()).await;
+    let mut stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let mut models = 1;
+    let mut changed = |window: Option<u64>, output: u32, clear_at: u64, batch: u64| {
+        models += 1;
+        let mut settings = stopped.manifest().profile.clone();
+        settings.model.id = format!("example-model-{models}");
+        settings.model.window_tokens = window;
+        settings.model.max_output_tokens = output;
+        settings.context = Some(ContextSettings {
+            clear_at_tokens: clear_at,
+            keep_results: 3,
+            clear_at_least_tokens: batch,
+        });
+        let change = ChangedProfile::new(settings, None);
+        stopped.change_profile(&change, clock().now()).unwrap();
+        let profile = profile_now(stopped.lines()).unwrap();
+        assert_eq!(&stopped.manifest().profile, profile);
+        assert_eq!(stopped.manifest().profile_sha256, profile.sha256());
+        let context = profile.context.unwrap();
+        (
+            profile.model.max_output_tokens,
+            context.clear_at_tokens,
+            context.clear_at_least_tokens,
+        )
+    };
+    let window = Some(100_000);
+    // A reply gets a quarter at most, and what fits stays.
+    assert_eq!(
+        changed(window, 64_000, 50_000, 60_000),
+        (25_000, 50_000, 60_000)
+    );
+    assert_eq!(changed(window, 25_000, 75_000, 0), (25_000, 75_000, 0));
+    // The longest reply still fits after the point to clear at.
+    assert_eq!(changed(window, 25_000, 75_001, 9), (25_000, 75_000, 9));
+    assert_eq!(
+        changed(window, 10_000, 100_000, 40_000),
+        (10_000, 90_000, 40_000)
+    );
+    // Limits for a larger window fall back to the default shares.
+    assert_eq!(
+        changed(window, 10_000, 100_001, 40_000),
+        (10_000, 80_000, 10_000)
+    );
+    assert_eq!(
+        changed(window, 10_000, 100_001, 4_000),
+        (10_000, 80_000, 4_000)
+    );
+    assert_eq!(
+        changed(None, 64_000, 900_000, 90_000),
+        (64_000, 900_000, 90_000)
+    );
+    assert_eq!(changed(Some(1), 5, 5, 5), (1, 1, 0));
+}
+
+#[tokio::test]
+async fn a_change_that_keeps_the_model_keeps_its_limits() {
+    let (_, scratch) = run(vec![done("done")], limits()).await;
+    let mut stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let mut settings = stopped.manifest().profile.clone();
+    settings.model.window_tokens = Some(20_000);
+    settings.model.max_output_tokens = 9_000;
+    settings.model.effort = Some(Effort::Low);
+
+    let change = ChangedProfile::new(settings.clone(), None);
+    stopped.change_profile(&change, clock().now()).unwrap();
+
+    assert_eq!(stopped.manifest().profile, settings);
+}
+
+#[tokio::test]
+async fn a_session_from_before_checkpoints_keeps_its_model() {
+    let (_, scratch) = run(vec![done("done")], limits()).await;
+    let record = scratch.record();
+    let old = record.replacen("\"schema_version\":3", "\"schema_version\":2", 1);
+    assert_ne!(old, record);
+    let path = scratch.sessions().join(SESSION).join("record.jsonl");
+    fs::write(path, &old).unwrap();
+    let mut stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let before = stopped.manifest().clone();
+    let mut settings = before.profile.clone();
+    "example-model-2".clone_into(&mut settings.model.id);
+
+    let refused = stopped.change_profile(&ChangedProfile::new(settings, None), clock().now());
+
+    assert!(matches!(refused, Err(SessionError::Record(_))));
+    assert_eq!(stopped.manifest(), &before);
+    assert_eq!(scratch.record(), old);
 }
 
 #[tokio::test]
@@ -2239,7 +2331,7 @@ async fn a_session_with_a_cost_cap_does_not_go_on_with_a_model_without_prices() 
     let mut unpriced = stopped.manifest().profile.clone();
     unpriced.price_usd_per_million_tokens = None;
     stopped
-        .change_profile(ChangedProfile::new(unpriced, None), clock().now())
+        .change_profile(&ChangedProfile::new(unpriced, None), clock().now())
         .unwrap();
     let capped = Limits {
         max_cost_usd: Some(100.0),
