@@ -24,6 +24,15 @@ use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
 use crate::when_asked::WhenAsked;
 
+mod extension_settings;
+
+use extension_settings::{HookTable, NotesTable, SearchTable, ServerTable};
+
+pub use extension_settings::{
+    ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
+    ServerSettings, ServerWorkspace, offered_tool_name,
+};
+
 /// Where a project keeps its own rules, relative to the workspace.
 pub const PROJECT_RULES_FILE: &str = ".halter/policy.toml";
 
@@ -77,6 +86,8 @@ pub struct Policy {
     pub grant_use: BTreeMap<String, GrantUse>,
     /// The rules of both files, the user's first.
     pub rules: Vec<SourcedRule>,
+    /// The servers, the hooks, the search and the notes, which only the user's file sets up.
+    pub extensions: ExtensionSettings,
     /// The files that were read, the user's first. A file that does not exist is not listed.
     pub sources: Vec<PolicySource>,
 }
@@ -147,6 +158,9 @@ pub enum PolicyRule {
     Ask(Vec<String>),
 }
 
+/// A key of a policy file, and what is wrong with its value.
+type BadValue = (String, String);
+
 /// Why a policy file stops the session before it starts.
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
@@ -207,6 +221,13 @@ struct UserFile {
     project: Vec<ProjectTable>,
     #[serde(default)]
     rules: RulesTable,
+    #[serde(default)]
+    mcp: BTreeMap<String, ServerTable>,
+    search: Option<SearchTable>,
+    #[serde(default)]
+    hooks: Vec<HookTable>,
+    #[serde(default)]
+    notes: NotesTable,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +287,10 @@ struct ProjectTable {
     hidden: Vec<String>,
     #[serde(default)]
     grant_use: BTreeMap<String, GrantUse>,
+    #[serde(default)]
+    mcp: Vec<String>,
+    #[serde(default)]
+    hooks: Vec<HookTable>,
 }
 
 /// Whether a project's commands may reach the machine's local ports.
@@ -472,44 +497,11 @@ fn apply_user_file(
         let hidden = expand(hidden, home).map_err(|problem| bad(&key, problem))?;
         policy.hidden.push(hidden);
     }
+    apply_extension_tables(file.mcp, file.hooks, file.search, &file.notes, home, policy)
+        .map_err(|(key, problem)| bad(&key, problem))?;
     for (index, project) in file.project.into_iter().enumerate() {
-        let key = |field: &str| format!("project[{index}].{field}");
-        let folder = expand(&project.path, home).map_err(|problem| bad(&key("path"), problem))?;
-        let mut writable = Vec::new();
-        for (entry, folder) in project.writable.iter().enumerate() {
-            let entry_key = key(&format!("writable[{entry}]"));
-            let folder = expand(folder, home).map_err(|problem| bad(&entry_key, problem))?;
-            writable.push(folder);
-        }
-        check_hosts(&project.allowed_hosts, &key("allowed_hosts"))
-            .map_err(|(key, problem)| bad(&key, problem))?;
-        let mut hidden = Vec::new();
-        for (entry, path) in project.hidden.iter().enumerate() {
-            let entry_key = key(&format!("hidden[{entry}]"));
-            hidden.push(inside_workspace(path).map_err(|problem| bad(&entry_key, problem))?);
-        }
-        for (entry, name) in project.grant_use.keys().enumerate() {
-            if !is_variable_name(name) {
-                return Err(bad(
-                    &key(&format!("grant_use, entry {entry}")),
-                    "its name is not a variable name: capital letters, digits and '_', in \
-                     short words"
-                        .to_owned(),
-                ));
-            }
-        }
-        if let Some(folder) = applied_folder(&folder, workspace) {
-            policy.writable.append(&mut writable);
-            policy.allowed_hosts.extend(project.allowed_hosts);
-            policy.loopback |= project.loopback == Loopback::Open;
-            policy
-                .hidden
-                .extend(hidden.iter().map(|path| folder.join(path)));
-            for (name, used) in project.grant_use {
-                let kept = policy.grant_use.entry(name).or_insert(used);
-                *kept = (*kept).min(used);
-            }
-        }
+        apply_project_table(project, workspace, home, policy)
+            .map_err(|(key, problem)| bad(&format!("project[{index}].{key}"), problem))?;
     }
     if let Some(review) = file.review {
         let profile =
@@ -528,6 +520,88 @@ fn apply_user_file(
         });
     }
     add_rules(file.rules, path, &mut policy.rules)
+}
+
+/// Adds the servers, the hooks, the search and the notes of the user's file. The hooks and the
+/// project tables name servers, so this comes before the project tables.
+fn apply_extension_tables(
+    servers: BTreeMap<String, ServerTable>,
+    hooks: Vec<HookTable>,
+    search: Option<SearchTable>,
+    notes: &NotesTable,
+    home: Option<&Path>,
+    policy: &mut Policy,
+) -> Result<(), BadValue> {
+    let extensions = &mut policy.extensions;
+    extensions.servers = extension_settings::servers(servers, home)?;
+    extensions.hooks = extension_settings::hooks(hooks, &extensions.servers, home)?;
+    extensions.search = search.map(extension_settings::search).transpose()?;
+    extensions.notes = extension_settings::notes(notes);
+    let passed = policy.pass.iter().position(|name| {
+        extensions
+            .credentials()
+            .any(|credential| credential == name)
+    });
+    if let Some(index) = passed {
+        return Err((
+            format!("environment.pass[{index}]"),
+            "a server or the search uses it as a credential, and commands never get those"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a project table, and adds what it says when it applies to `workspace`. A key in a
+/// failure is relative to the table.
+fn apply_project_table(
+    project: ProjectTable,
+    workspace: &Path,
+    home: Option<&Path>,
+    policy: &mut Policy,
+) -> Result<(), BadValue> {
+    let folder = expand(&project.path, home).map_err(|problem| ("path".to_owned(), problem))?;
+    let mut writable = Vec::new();
+    for (entry, folder) in project.writable.iter().enumerate() {
+        let folder =
+            expand(folder, home).map_err(|problem| (format!("writable[{entry}]"), problem))?;
+        writable.push(folder);
+    }
+    check_hosts(&project.allowed_hosts, "allowed_hosts")?;
+    let mut hidden = Vec::new();
+    for (entry, path) in project.hidden.iter().enumerate() {
+        let path =
+            inside_workspace(path).map_err(|problem| (format!("hidden[{entry}]"), problem))?;
+        hidden.push(path);
+    }
+    for (entry, name) in project.grant_use.keys().enumerate() {
+        if !is_variable_name(name) {
+            return Err((
+                format!("grant_use, entry {entry}"),
+                "its name is not a variable name: capital letters, digits and '_', in short \
+                 words"
+                    .to_owned(),
+            ));
+        }
+    }
+    let servers = &policy.extensions.servers;
+    extension_settings::check_project_servers(&project.mcp, servers)?;
+    let hooks = extension_settings::hooks(project.hooks, servers, home)?;
+    if let Some(folder) = applied_folder(&folder, workspace) {
+        policy.writable.append(&mut writable);
+        policy.allowed_hosts.extend(project.allowed_hosts);
+        policy.loopback |= project.loopback == Loopback::Open;
+        policy
+            .hidden
+            .extend(hidden.iter().map(|path| folder.join(path)));
+        for (name, used) in project.grant_use {
+            let kept = policy.grant_use.entry(name).or_insert(used);
+            *kept = (*kept).min(used);
+        }
+        policy.extensions.project_servers.extend(project.mcp);
+        policy.extensions.hooks.extend(hooks);
+    }
+    Ok(())
 }
 
 /// The settings a `[checkpoints]` table gives, with Halter's own for each key it leaves out. Fails
@@ -661,7 +735,8 @@ fn expand(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
         return Err("it starts with ~, and HOME is not set".to_owned());
     };
     match rest.strip_prefix('/') {
-        Some(below) => Ok(home.join(below)),
+        // Joining a path that starts with a slash would leave the home folder.
+        Some(below) => Ok(home.join(below.trim_start_matches('/'))),
         None if rest.is_empty() => Ok(home.to_owned()),
         // `~name` means another user's home, which Halter does not look up.
         None => Err(not_absolute()),
@@ -684,7 +759,7 @@ fn inside_workspace(text: &str) -> Result<PathBuf, String> {
 
 /// Checks that each host reads as the proxy will read it, and names the first that does not by
 /// its key under `list`.
-fn check_hosts(hosts: &[String], list: &str) -> Result<(), (String, String)> {
+fn check_hosts(hosts: &[String], list: &str) -> Result<(), BadValue> {
     match hosts.iter().position(|host| !check_host(host)) {
         Some(index) => Err((
             format!("{list}[{index}]"),
@@ -704,6 +779,14 @@ fn check_words(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a name in capital letters ends the way the name of a credential usually does.
+fn ends_like_a_credential(name: &str) -> bool {
+    let singular = name.strip_suffix('S').unwrap_or(name);
+    CREDENTIAL_ENDINGS
+        .iter()
+        .any(|ending| singular.ends_with(ending))
+}
+
 /// Checks a variable the user passes to every command: a plain name that does not read like a
 /// credential's.
 fn check_passed_name(name: &str) -> Result<(), String> {
@@ -713,12 +796,7 @@ fn check_passed_name(name: &str) -> Result<(), String> {
         );
     }
     // A name of that shape is safe to print: a pasted token has small letters or long runs.
-    let singular = name.strip_suffix('S').unwrap_or(name);
-    if CREDENTIAL_ENDINGS
-        .iter()
-        .any(|ending| singular.ends_with(ending))
-        || CREDENTIAL_NAMES.contains(&name)
-    {
+    if ends_like_a_credential(name) || CREDENTIAL_NAMES.contains(&name) {
         return Err(format!(
             "{name} reads like a credential; grant it to one session with --grant {name}"
         ));
@@ -734,6 +812,7 @@ mod tests {
     fn a_tilde_path_is_expanded_and_a_relative_one_refused() {
         let home = Some(Path::new("/home/dev"));
         assert_eq!(expand("~/data", home), Ok(PathBuf::from("/home/dev/data")));
+        assert_eq!(expand("~//data", home), Ok(PathBuf::from("/home/dev/data")));
         assert_eq!(expand("~", home), Ok(PathBuf::from("/home/dev")));
         assert_eq!(expand("/srv/data", None), Ok(PathBuf::from("/srv/data")));
         assert!(expand("data", home).is_err());

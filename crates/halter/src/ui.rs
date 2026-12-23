@@ -73,9 +73,9 @@ use crate::halter_home::{sessions_dir, ui_settings_path};
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::project_notes::ProjectNotes;
-use crate::resume::{ReadyToResume, get_ready};
+use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
-use crate::sandbox_choice::warn_of_unapplied_settings;
+use crate::sandbox_choice::unapplied_settings_warnings;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
@@ -305,7 +305,11 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         &args.session.caps,
     )?;
     let manifest = stopped.manifest();
-    let mut start_notices = reviewer_warnings(reviewer.as_ref(), &manifest.profile.model.id);
+    let mut start_notices = unapplied_settings_warnings(recorded_sandbox(manifest), &setup.policy);
+    start_notices.extend(reviewer_warnings(
+        reviewer.as_ref(),
+        &manifest.profile.model.id,
+    ));
     if let Some(sandbox) = &setup.os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
         start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
@@ -377,7 +381,6 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         args.when_asked,
         Answering::AtTheTerminal,
     )?;
-    warn_of_unapplied_settings(setup.sandbox, &setup.policy);
     warn_of_allow(setup.when_asked, setup.sandbox);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let session_dir = args.session.session_dir;

@@ -14,7 +14,6 @@ use crate::closed_session::tidy_closed_session;
 use crate::exit::Outcome;
 use crate::halter_home::sessions_dir;
 use crate::new_session::{ReadyToStart, ready_to_start};
-use crate::sandbox_choice::unapplied_warning;
 use crate::signals::{Request, Signals, exit_at_once};
 use crate::when_asked_choice::{Answering, allow_warning};
 
@@ -102,7 +101,6 @@ async fn new_session(
         .await
         .map_err(|error| format!("a bug in Halter: {error}"))?
         .map_err(|outcome| outcome.status_and_last_line().1)?;
-    notices.extend(unapplied_warning(setup.sandbox, &setup.policy));
     notices.extend(allow_warning(setup.when_asked, setup.sandbox).map(str::to_owned));
     let id = setup.session_id.clone();
     opened

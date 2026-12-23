@@ -67,30 +67,53 @@ pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Ve
         ]
         .into_iter()
         .filter_map(|(name, set)| set.then_some(name))
+        // A command there can reach Halter's home and so the approvals, and a server's key.
+        .chain(extension_tables(policy))
         .collect(),
     }
 }
 
-/// Which of the policy's settings the session runs without, in a sentence, or none when it
-/// applies them all.
-pub(crate) fn unapplied_warning(setting: SandboxSetting, policy: &Policy) -> Option<String> {
-    let unapplied = unapplied_settings(setting, policy);
-    (!unapplied.is_empty()).then(|| {
-        format!(
-            "the sandbox is outside, so Halter does not apply the policy's {}",
-            unapplied.join(", ")
-        )
-    })
+/// The names of the policy's tables that set up something for this workspace to run or ask.
+fn extension_tables(policy: &Policy) -> impl Iterator<Item = &'static str> {
+    let extensions = &policy.extensions;
+    [
+        ("mcp", !extensions.project_servers.is_empty()),
+        ("search", extensions.search.is_some()),
+        ("hooks", !extensions.hooks.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(name, set)| set.then_some(name))
 }
 
-/// Says on standard error which of the policy's settings the session runs without, so a policy
+/// A line for each reason the session runs without some of the policy's settings, so a policy
 /// that is ignored is never ignored quietly.
+pub(crate) fn unapplied_settings_warnings(setting: SandboxSetting, policy: &Policy) -> Vec<String> {
+    let mut lines = Vec::new();
+    let unapplied = unapplied_settings(setting, policy);
+    if !unapplied.is_empty() {
+        lines.push(format!(
+            "the sandbox is outside, so Halter does not apply the policy's {}",
+            unapplied.join(", ")
+        ));
+    }
+    // TODO: each name goes once sessions use its table.
+    let unused: Vec<_> = extension_tables(policy).collect();
+    if setting == SandboxSetting::Os && !unused.is_empty() {
+        lines.push(format!(
+            "this version of Halter reads the policy's {} and does not use them yet",
+            unused.join(", ")
+        ));
+    }
+    lines
+}
+
+/// Says the `unapplied_settings_warnings` on standard error.
 #[expect(
     clippy::print_stderr,
-    reason = "the warning goes to the terminal before the session starts"
+    reason = "the warnings go to the terminal before the session starts"
 )]
 pub(crate) fn warn_of_unapplied_settings(setting: SandboxSetting, policy: &Policy) {
-    if let Some(warning) = unapplied_warning(setting, policy) {
-        eprintln!("halter: {warning}");
+    for line in unapplied_settings_warnings(setting, policy) {
+        eprintln!("halter: {line}");
     }
 }

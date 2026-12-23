@@ -23,7 +23,7 @@ use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::run::{profile, utc_day};
-use crate::sandbox_choice::sandbox_setting;
+use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
 use crate::when_asked_choice::{
     Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
 };
@@ -88,6 +88,7 @@ pub(crate) fn ready_to_start(
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    notices.extend(unapplied_settings_warnings(sandbox, &policy));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
     if let Some(sandbox) = &os_sandbox {
         notices.extend(grant_warning(sandbox.grants()));
