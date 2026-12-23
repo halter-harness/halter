@@ -266,6 +266,16 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
+    fn only_a_folder_that_is_missing_counts_as_removed() {
+        let scratch = std::env::temp_dir().join(format!("halter-removed-{}", std::process::id()));
+        fs::create_dir_all(&scratch).unwrap();
+        assert!(remove_folder(&scratch.join("missing")).is_ok());
+        fs::write(scratch.join("file"), "").unwrap();
+        assert!(remove_folder(&scratch.join("file/below")).is_err());
+        fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
     fn a_folder_its_owner_cannot_write_is_emptied_and_no_link_in_it_is_followed() {
         let scratch =
             std::env::temp_dir().join(format!("halter-running-program-{}", std::process::id()));
