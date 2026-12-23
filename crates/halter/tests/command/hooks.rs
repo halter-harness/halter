@@ -24,9 +24,9 @@ fn script(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home/hooks/guard.sh")
 }
 
-fn table(program: &Path) -> String {
+pub(crate) fn table(program: &Path, tools: &[&str]) -> String {
     format!(
-        "[[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\ncommand = [{:?}]\n",
+        "[[hooks]]\nwhen = \"before_call\"\ntools = {tools:?}\ncommand = [{:?}]\n",
         program.display().to_string()
     )
 }
@@ -44,7 +44,7 @@ fn with_guard(base_url: &str) -> Scratch {
         fs::create_dir_all(scratch.path().join("home").join(folder)).unwrap();
     }
     write_script(&script(&scratch), GUARD);
-    write_policy(&scratch, &table(&script(&scratch)));
+    write_policy(&scratch, &table(&script(&scratch), &["shell"]));
     scratch
 }
 
@@ -52,7 +52,8 @@ fn look(scratch: &Scratch) -> Dialog {
     Dialog::start(scratch.halter(&["hooks"]))
 }
 
-fn approve(scratch: &Scratch) {
+/// Says yes to the only hook of the policy.
+pub(crate) fn approve(scratch: &Scratch) {
     let mut dialog = look(scratch);
     dialog.page();
     let (status, end) = dialog.end_with("y");
@@ -229,7 +230,7 @@ fn a_hook_that_commands_could_change_can_not_be_approved() {
 fn a_hook_that_is_switched_off_does_not_run() {
     let server = ModelServer::start(vec![calls_shell("call_1", "echo deploy"), text("Done.")]);
     let scratch = with_guard(&server.base_url);
-    let off = table(&script(&scratch)) + "enabled = false\n";
+    let off = table(&script(&scratch), &["shell"]) + "enabled = false\n";
     write_policy(&scratch, &off);
 
     assert_eq!(run(&scratch).status.code(), Some(0));

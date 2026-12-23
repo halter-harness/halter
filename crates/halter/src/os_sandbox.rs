@@ -8,7 +8,7 @@ use halter_core::clock::SystemClock;
 use halter_core::policy::Policy;
 use halter_core::record::{RecordError, lock_session};
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
-use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
+use halter_core::sandbox::session_sandbox::{HOOK_FOLDER_ENDING, SandboxProgram, SessionSandbox};
 use halter_core::sandbox::stand_in::remove_left_stand_ins;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
@@ -147,22 +147,28 @@ fn remove_temp_unless_in_use(temp: &Path, sessions_dir: &Path, session_id: &str)
         // `remove_dir_all` does not follow links, so a link a command left there is removed
         // and not what it points at.
         let _ = fs::remove_dir_all(temp);
-        for left in left_by_servers(temp) {
+        for left in left_by_extensions(temp) {
             let _ = fs::remove_dir_all(&left).or_else(|_| fs::remove_file(&left));
         }
     }
 }
 
-/// What servers that were killed left beside `temp`: their own folders and their proxies'
-/// sockets. One that ended took its own away.
-fn left_by_servers(temp: &Path) -> Vec<PathBuf> {
+/// What servers and hooks that were killed left beside `temp`: their own folders and the sockets of
+/// the servers' proxies. One that ended took its own away.
+fn left_by_extensions(temp: &Path) -> Vec<PathBuf> {
     let (Some(beside), Some(name)) = (temp.parent(), temp.file_name()) else {
         return Vec::new();
     };
-    let start = format!("{}.mcp-", name.to_string_lossy());
+    let name = name.to_string_lossy();
+    let of_hooks = format!("{name}{HOOK_FOLDER_ENDING}");
+    let of_a_server = format!("{name}.mcp-");
     let entries = fs::read_dir(beside).into_iter().flatten().flatten();
     entries
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&start))
+        .filter(|entry| {
+            let found = entry.file_name();
+            let found = found.to_string_lossy();
+            found == of_hooks || found.starts_with(&of_a_server)
+        })
         .map(|entry| entry.path())
         .collect()
 }
@@ -402,11 +408,18 @@ mod tests {
     }
 
     #[test]
-    fn what_killed_servers_left_goes_with_the_folder_of_their_session() {
+    fn what_killed_servers_and_hooks_left_goes_with_the_folder_of_their_session() {
         let scratch =
             std::env::temp_dir().join(format!("halter-left-by-servers-{}", std::process::id()));
         fs::create_dir_all(scratch.join("sessions")).unwrap();
-        for folder in ["s1", "s1.mcp-github/cache", "s2.mcp-github", "s10"] {
+        for folder in [
+            "s1",
+            "s1.mcp-github/cache",
+            "s1.hook",
+            "s2.mcp-github",
+            "s2.hook",
+            "s10",
+        ] {
             fs::create_dir_all(scratch.join(folder)).unwrap();
         }
         fs::write(scratch.join("s1.mcp-github.proxy"), "").unwrap();
@@ -417,7 +430,7 @@ mod tests {
             .collect();
         left.sort();
         fs::remove_dir_all(&scratch).unwrap();
-        assert_eq!(left, ["s10", "s2.mcp-github", "sessions"]);
+        assert_eq!(left, ["s10", "s2.hook", "s2.mcp-github", "sessions"]);
     }
 
     #[test]

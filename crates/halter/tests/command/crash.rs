@@ -7,10 +7,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::process::Command;
 
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use serde_json::json;
 
+use crate::hooks;
+use crate::mcp_servers;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output};
 
@@ -625,4 +628,95 @@ fn stop_a_rewind_and_go_on(point: &str, clean: &Rewound) {
         })
         .collect();
     assert_eq!(closed_late, [begun && !ended], "{point}");
+}
+
+/// A session with a command and a call to an MCP server.
+fn extended_by_turn() -> Vec<fn() -> Reply> {
+    vec![
+        || {
+            let input = json!({"command": "echo call_1 >> ledger"});
+            tool_call("call_1", "shell", &input)
+        },
+        || tool_call("call_2", "tracker__look", &json!({})),
+        || text("Both done."),
+    ]
+}
+
+/// A folder for that session, whose user approved the server and a hook that lets each of its
+/// calls through.
+fn extended_scratch(server: &ModelServer) -> Scratch {
+    let scratch = Scratch::on_disk(&server.base_url);
+    mcp_servers::set_up(&scratch, "");
+    mcp_servers::approve(&scratch, &["look"]);
+    let script = scratch.path().join("home/guard.sh");
+    mcp_servers::write_script(&script, "#!/bin/bash\nread -r call\n");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let hook = hooks::table(&script, &["shell", "tracker__look"]);
+    let text = fs::read_to_string(&policy).unwrap() + &hook;
+    fs::write(&policy, text).unwrap();
+    hooks::approve(&scratch);
+    scratch
+}
+
+#[test]
+fn a_session_with_a_hook_and_a_server_stopped_at_any_line_repeats_no_call_and_skips_no_hook() {
+    let server = ModelServer::start_by_turn(extended_by_turn(), 200);
+    let scratch = extended_scratch(&server);
+    let with_credential = |mut command: Command| {
+        command.env(mcp_servers::TOKEN_NAME, mcp_servers::TOKEN);
+        command
+    };
+    let run = || with_credential(scratch.run(TASK, &["--sandbox", "os"]));
+    let clean = output(run());
+    assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
+    let last = scratch.lines().last().unwrap().seq;
+    for (side, seq) in ["before", "after"]
+        .into_iter()
+        .flat_map(|side| (1..=last).map(move |seq| (side, seq)))
+    {
+        let point = format!("{side}:{seq}");
+        fs::remove_dir_all(scratch.sessions()).unwrap();
+        fs::remove_file(scratch.workspace().join("ledger")).unwrap_or_default();
+        let mut stopped = run();
+        stopped.env("HALTER_CRASH_AT", &point);
+        assert_eq!(output(stopped).status.code(), None, "{point}: not stopped");
+
+        let prompt: &[&str] = if point == "before:1" { &[TASK] } else { &[] };
+        let resumed = output(with_credential(scratch.resume(prompt)));
+
+        let expected = if point == format!("after:{last}") {
+            2
+        } else {
+            0
+        };
+        assert_eq!(
+            resumed.status.code(),
+            Some(expected),
+            "{point}: {}",
+            last_error_line(&resumed)
+        );
+        check_extended_end(&point, &scratch);
+    }
+}
+
+/// Checks that the command ran once at most, that each call has one result which never says that a
+/// call failed that may have been made, and that a hook let each call through that was started.
+fn check_extended_end(point: &str, scratch: &Scratch) {
+    let lines = scratch.lines();
+    assert!(ledger(scratch).lines().count() <= 1, "{point}");
+    let results = results(&lines);
+    for call in ["call_1", "call_2"] {
+        let started = lines.iter().position(
+            |line| matches!(&line.entry, Entry::ToolCallStarted { call_id, .. } if call_id == call),
+        );
+        let hook = lines.iter().position(
+            |line| matches!(&line.entry, Entry::HookFinished { call_id, .. } if call_id == call),
+        );
+        assert!(hook.unwrap() < started.unwrap(), "{point}: {call}");
+        let result = results.get(call).map(Vec::as_slice);
+        assert!(
+            matches!(result, Some([ToolStatus::Completed | ToolStatus::Unknown])),
+            "{point}: {call}: {result:?}"
+        );
+    }
 }
