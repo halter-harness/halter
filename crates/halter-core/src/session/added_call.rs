@@ -104,14 +104,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// The status and the text of the result of a call to `tool` while the user has it or its
     /// server switched off, or none while both are on.
     fn refused_as_off(&self, tool: &AddedTool) -> Option<(ToolStatus, String)> {
-        let servers_off = recorded_servers_off(&self.log.lines);
-        let server = tool.server.as_ref().map(|server| &server.name);
-        let server_off = server.filter(|server| servers_off.contains(*server));
-        let tool_off =
-            || (self.word_on(tool) == ToolWord::Off).then(|| tool_switched_off(&tool.spec.name));
-        let text = server_off
-            .map(|server| switched_off(server))
-            .or_else(tool_off)?;
+        let off = recorded_servers_off(&self.log.lines);
+        let text = match &tool.server {
+            Some(server) if off.contains(&server.name) => switched_off(&server.name),
+            Some(_) | None if self.word_on(tool) == ToolWord::Off => {
+                tool_switched_off(&tool.spec.name)
+            }
+            Some(_) | None => return None,
+        };
         Some((ToolStatus::RefusedByBoundary, text))
     }
 

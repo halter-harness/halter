@@ -55,9 +55,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     let first_servers = manifest
         .and_then(|manifest| manifest.extensions.as_ref())
         .map_or(&[][..], |extensions| &extensions.servers);
-    let mut servers = first_servers;
-    // What the user changed about them since the process of the last resume began.
-    let mut changed: BTreeMap<&str, ToolWord> = BTreeMap::new();
+    let mut words = Words::of(first_servers);
     let mut asked = None;
     let mut allowed = None;
     // Calls run one at a time, so a command that a line has started ends before the next one.
@@ -71,13 +69,9 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 ..
             } => {
                 boundary = own.as_deref().or(first);
-                servers = own_servers.as_deref().unwrap_or(first_servers);
-                changed.clear();
+                words = Words::of(own_servers.as_deref().unwrap_or(first_servers));
             }
-            Entry::SessionChanged(change) => {
-                let tools = change.tools.iter();
-                changed.extend(tools.map(|(name, word)| (name.as_str(), *word)));
-            }
+            Entry::SessionChanged(change) => words.change(&change.tools),
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => {
@@ -114,9 +108,8 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     let action = started(line.seq, command, grants, allowed_when_asked);
                     running = Some((call_id, action));
                 }
-                let word = changed.get(name.as_str()).copied();
                 if let Some(server) = server
-                    && word.or_else(|| word_on(servers, name)) != Some(ToolWord::Read)
+                    && words.on(name) != Some(ToolWord::Read)
                 {
                     calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
                 }
@@ -195,10 +188,26 @@ fn finished(
     action
 }
 
-/// The user's word on the tool the model calls by `name`, as `servers` has it.
-fn word_on(servers: &[OfferedServer], name: &str) -> Option<ToolWord> {
-    let mut tools = servers.iter().flat_map(|server| &server.tools);
-    tools.find(|tool| tool.name == name).map(|tool| tool.word)
+/// The user's words on the tools of the servers that one process of the session had.
+struct Words<'a>(BTreeMap<&'a str, ToolWord>);
+
+impl<'a> Words<'a> {
+    /// The words the process began with.
+    fn of(servers: &'a [OfferedServer]) -> Words<'a> {
+        let tools = servers.iter().flat_map(|server| &server.tools);
+        Words(tools.map(|tool| (tool.name.as_str(), tool.word)).collect())
+    }
+
+    /// Takes in the words the user gave `tools` since.
+    fn change(&mut self, tools: &'a BTreeMap<String, ToolWord>) {
+        let given = tools.iter().map(|(name, word)| (name.as_str(), *word));
+        self.0.extend(given);
+    }
+
+    /// The word on the tool the model calls by `name`.
+    fn on(&self, name: &str) -> Option<ToolWord> {
+        self.0.get(name).copied()
+    }
 }
 
 /// What came of a call that ended with `status`, or none when it was never sent.
