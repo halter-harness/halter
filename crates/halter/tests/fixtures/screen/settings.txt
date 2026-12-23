@@ -6,6 +6,7 @@
 
       This project    Now
    ❯  MCP servers     None
+      Skills          None
       Hooks           None
       Allowed hosts   None
 
@@ -22,7 +23,6 @@
       program runs in a sandbox of its own.
 
       To set one up, add an [mcp.NAME] table to policy.toml.
-
 
       ↑ ↓   choose a row
       e     open policy.toml in your editor

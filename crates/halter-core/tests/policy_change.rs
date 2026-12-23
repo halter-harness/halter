@@ -5,6 +5,7 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -446,6 +447,33 @@ async fn a_server_is_switched_in_this_project_alone() {
     let scratch = Scratch::with(&off);
     let blog = scratch.read_in(&scratch.home().join("work/blog"));
     assert!(blog.extensions.project_servers.contains("docs"));
+}
+
+#[tokio::test]
+async fn a_skill_is_switched_in_this_project_alone() {
+    let skill = |on| PolicyChange::Skill {
+        name: "pdf".to_owned(),
+        on,
+    };
+    let above = "[[project]]\npath = \"~/work\"\nskills_off = [\"changelog\"]\n";
+    let off = format!("{above}\n[[project]]\npath = \"~/work/shop\"\nskills_off = [\"pdf\"]\n");
+    assert_change(above, skill(false), &off).await;
+    let on = off.replace("[\"pdf\"]", "[]");
+    assert_change(&off, skill(true), &on).await;
+
+    let scratch = Scratch::with(&off);
+    let changelog = BTreeSet::from(["changelog".to_owned()]);
+    let shop = scratch.read().extensions;
+    assert_eq!(
+        shop.skills_off,
+        ["changelog", "pdf"].map(str::to_owned).into()
+    );
+    assert_eq!(shop.skills_off_above, changelog);
+    let blog = scratch.read_in(&scratch.home().join("work/blog"));
+    assert_eq!(blog.extensions.skills_off, changelog);
+    let work = scratch.read_in(&scratch.home().join("work")).extensions;
+    assert_eq!(work.skills_off, changelog);
+    assert_eq!(work.skills_off_above, BTreeSet::new());
 }
 
 #[tokio::test]

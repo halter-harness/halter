@@ -96,6 +96,9 @@ pub struct SessionChange {
     /// policy file again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<SwitchedHook>,
+    /// The skills that the user switched on or off. The next prompt tells the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SwitchedSkill>,
     /// The tools that the model is offered from here on beside those it had, which stay for the
     /// rest of the session.
     // Left out of the line when absent, so the schema has no null for it.
@@ -110,6 +113,15 @@ pub struct SwitchedHook {
     /// The hook.
     pub hook: SetHook,
     /// Whether it runs from the next call on.
+    pub on: bool,
+}
+
+/// A skill that the user switched on or off in an open session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchedSkill {
+    /// The skill, as the session has it.
+    pub skill: OfferedSkill,
+    /// Whether commands can read it from here on.
     pub on: bool,
 }
 
@@ -354,7 +366,7 @@ pub enum Entry {
         pictures: Vec<SavedPicture>,
     },
     /// The user changed a setting of the open session.
-    SessionChanged(SessionChange),
+    SessionChanged(Box<SessionChange>),
     /// One of the user's hooks ran for a call, or should have and could not start. One before
     /// the call has its line before the call's `tool_call_started`, and one after the call has
     /// its line just before the call's result.

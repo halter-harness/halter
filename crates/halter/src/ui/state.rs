@@ -13,9 +13,10 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{
-    CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus, Totals,
+    CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, SwitchedSkill,
+    ToolStatus, Totals,
 };
-use halter_core::extensions::SetHook;
+use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
@@ -31,6 +32,8 @@ use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
 };
+use halter_core::session_skills::SessionSkill;
+use halter_core::skills::FoundSkill;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
@@ -322,6 +325,10 @@ pub(crate) enum SettingsAsk {
     /// Switch the hook with settings of this SHA-256 on or off in the open session, and leave the
     /// file as it is.
     SwitchHook(String, bool),
+    /// Switch the skill of this name on or off in the open session, and leave the policy file.
+    SwitchSkill(String, bool),
+    /// Show what this skill says to the model in the user's pager.
+    ShowSkill(FoundSkill),
     /// Show the script of a hook with this command in the user's pager.
     ShowScript(Vec<String>),
     /// Give the tool that the model calls by this name another word in the open session, and leave
@@ -431,6 +438,8 @@ pub(crate) struct State {
     servers_switched: BTreeMap<String, bool>,
     // The hooks that the user switched on this screen, the last one last, for the same reason.
     hooks_switched: Vec<SwitchedHook>,
+    // The skills that the user switched on this screen, by name, for the same reason.
+    skills_switched: BTreeMap<String, SessionSkill>,
     // The words that the user gave tools of MCP servers on this screen, for the same reason.
     tools_given: BTreeMap<String, ToolWord>,
     // The session that was asked for, until it takes this one's place or can't start.
@@ -610,6 +619,7 @@ impl State {
             settings_changed: false,
             servers_switched: BTreeMap::new(),
             hooks_switched: Vec::new(),
+            skills_switched: BTreeMap::new(),
             tools_given: BTreeMap::new(),
             replaced_by: None,
             joining: BTreeSet::new(),
@@ -1530,6 +1540,8 @@ impl State {
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
+            settings_page::Asked::SwitchSkill(name, on) => SettingsAsk::SwitchSkill(name, on),
+            settings_page::Asked::ShowSkill(skill) => SettingsAsk::ShowSkill(skill),
             settings_page::Asked::SwitchHook(hook, on) => SettingsAsk::SwitchHook(hook, on),
             settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
@@ -1598,6 +1610,44 @@ impl State {
         self.hooks_switched.push(switched.clone());
         Action::Change(SessionChange {
             hooks: vec![switched],
+            ..SessionChange::default()
+        })
+    }
+
+    /// The skills that the user switched on or off on this screen, by name.
+    pub(crate) fn skills_switched(&self) -> &BTreeMap<String, SessionSkill> {
+        &self.skills_switched
+    }
+
+    /// Takes in that the user switched `skill` off, which they can't call any more, and returns
+    /// what tells the session.
+    pub(crate) fn skill_is_off(&mut self, skill: OfferedSkill) -> Action {
+        self.skills.retain(|command| !command.is_for(&skill.name));
+        self.skill_switched(skill, false)
+    }
+
+    /// Takes in that the user switched `skill` on, which they can call by `command` if there is one,
+    /// and returns what tells the session.
+    pub(crate) fn skill_is_on(
+        &mut self,
+        skill: OfferedSkill,
+        command: Option<SkillCommand>,
+    ) -> Action {
+        self.skills.retain(|command| !command.is_for(&skill.name));
+        self.skills.extend(command);
+        self.skill_switched(skill, true)
+    }
+
+    fn skill_switched(&mut self, skill: OfferedSkill, is_on: bool) -> Action {
+        let switched = SwitchedSkill {
+            skill: skill.clone(),
+            on: is_on,
+        };
+        let name = skill.name.clone();
+        self.skills_switched
+            .insert(name, SessionSkill { skill, is_on });
+        Action::Change(SessionChange {
+            skills: vec![switched],
             ..SessionChange::default()
         })
     }
@@ -7096,6 +7146,39 @@ mod tests {
         events.push(session_resumed(7, "20:00.000", &serde_json::json!({})));
         let state = opened_again(events);
         assert_eq!(state.boundary, state.first_boundary);
+    }
+
+    #[test]
+    fn a_skill_is_a_command_only_while_it_is_on() {
+        let offered = |name: &str| OfferedSkill {
+            name: name.to_owned(),
+            description: "Any.".to_owned(),
+            from: halter_core::extensions::SkillPlace::Home,
+            pin_sha256: "77aa".to_owned(),
+        };
+        let command = |name: &str, says: &str| SkillCommand::new(name, "Any.", says);
+        let mut state = State::new();
+        state.skills = vec![command("notes", "Old."), command("pdf", "Old.")];
+
+        let told = state.skill_is_off(offered("pdf"));
+        assert_eq!(state.skills, [command("notes", "Old.")]);
+        assert!(!state.skills_switched()["pdf"].is_on);
+        let switched = SwitchedSkill {
+            skill: offered("pdf"),
+            on: false,
+        };
+        let change = SessionChange {
+            skills: vec![switched],
+            ..SessionChange::default()
+        };
+        assert_eq!(told, Action::Change(change));
+
+        state.skill_is_on(offered("pdf"), Some(command("pdf", "New.")));
+        state.skill_is_on(offered("notes"), None);
+        assert_eq!(state.skills, [command("pdf", "New.")]);
+        let switched: Vec<_> = state.skills_switched().values().collect();
+        assert!(switched.iter().all(|skill| skill.is_on), "{switched:?}");
+        assert_eq!(switched.len(), 2);
     }
 
     #[test]

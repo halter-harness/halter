@@ -257,7 +257,7 @@ mod tests {
             ..file(written)
         };
         let mut page = SettingsPage::new(file, in_force);
-        press_all(&mut page, &[KeyCode::Down; 3]);
+        press_all(&mut page, &[KeyCode::Down; 4]);
         assert!(text(&page).contains("Gives the model web_search and web_fetch."));
         page
     }

@@ -28,7 +28,7 @@ fn open_the_settings(halter: &mut OnTerminal, rows: usize, about: &str) {
 /// Turns proposed notes on, where the open session gets them with its next prompt, and closes the
 /// page.
 fn turn_the_notes_on(halter: &mut OnTerminal) {
-    open_the_settings(halter, 4, "gets it from the next prompt on");
+    open_the_settings(halter, 5, "gets it from the next prompt on");
     halter.press("\r");
     halter.written.wait_for_a_row("On from the next prompt");
     halter.press("\u{1b}");
@@ -59,7 +59,7 @@ fn what_is_turned_on_in_an_open_session_is_there_from_its_next_prompt() {
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
 
-    open_the_settings(&mut halter, 3, "Gives the model web_search");
+    open_the_settings(&mut halter, 4, "Gives the model web_search");
     halter.press("\r");
     halter.written.wait_for_a_row("Turn the web search on?");
     // A yes counts only once the question has been in sight for a moment.
@@ -73,7 +73,7 @@ fn what_is_turned_on_in_an_open_session_is_there_from_its_next_prompt() {
     halter
         .written
         .wait_for_a_row("reads the whole conversation without the cache");
-    halter.press(&format!("\r{}", "\u{1b}[A".repeat(4)));
+    halter.press(&format!("\r{}", "\u{1b}[A".repeat(5)));
     halter.written.wait_for_a_row("open the MCP servers");
     halter.press("\r");
     halter.written.wait_for_a_row("Tool definitions");
@@ -141,7 +141,7 @@ fn what_was_switched_off_in_the_session_alone_stays_off_when_it_is_given_more() 
     set_policy(&scratch, "[search]\nenabled = false");
     let mut halter = OnTerminal::start(&scratch);
     halter.written.wait_for("Type what you want done");
-    open_the_settings(&mut halter, 4, "Lets the model propose notes");
+    open_the_settings(&mut halter, 5, "Lets the model propose notes");
     halter.press("\r");
     halter.written.wait_for_a_row("can't propose notes in this");
     halter.press("\u{1b}");
@@ -150,7 +150,7 @@ fn what_was_switched_off_in_the_session_alone_stays_off_when_it_is_given_more() 
     set_policy(&scratch, "[search]\nenabled = false");
     let policy = scratch.path().join("home/.halter/policy.toml");
 
-    open_the_settings(&mut halter, 3, "gets it from the next prompt on");
+    open_the_settings(&mut halter, 4, "gets it from the next prompt on");
     halter.press("\r");
     halter.written.wait_for_a_row("Turn the web search on?");
     halter.press_until("y", || {
@@ -196,7 +196,7 @@ fn goes_on_without_more_under(now: &str) {
     let policy = scratch.path().join("home/.halter/policy.toml");
     let mut halter = OnTerminal::start(&scratch);
     halter.written.wait_for("Type what you want done");
-    open_the_settings(&mut halter, 4, "gets it from the next prompt on");
+    open_the_settings(&mut halter, 5, "gets it from the next prompt on");
     halter.press("\r");
     halter.written.wait_for_a_row("On from the next prompt");
     fs::write(&policy, now).unwrap();
@@ -226,7 +226,7 @@ fn what_was_off_when_the_session_was_given_more_can_be_given_to_it_later() {
     set_policy(&scratch, "[search]\nenabled = false");
     let mut halter = OnTerminal::start(&scratch);
     halter.written.wait_for("Type what you want done");
-    open_the_settings(&mut halter, 4, "Lets the model propose notes");
+    open_the_settings(&mut halter, 5, "Lets the model propose notes");
     halter.press("\r");
     halter.written.wait_for_a_row("can't propose notes in this");
     halter.press("\u{1b}[A");
@@ -245,7 +245,7 @@ fn what_was_off_when_the_session_was_given_more_can_be_given_to_it_later() {
         .written
         .wait_for_a_row("On in this session now: the web search.");
 
-    open_the_settings(&mut halter, 4, "its tools are still in the prompt");
+    open_the_settings(&mut halter, 5, "its tools are still in the prompt");
     halter.press("\r");
     halter.written.wait_for_a_row("On from the next prompt");
     halter.press("\u{1b}");

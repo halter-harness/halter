@@ -36,6 +36,11 @@ impl SkillCommand {
         }
     }
 
+    /// Whether it calls the skill `name`.
+    pub(crate) fn is_for(&self, name: &str) -> bool {
+        self.name == name
+    }
+
     /// The skill as an editor lists it.
     pub(crate) fn for_an_editor(self) -> CallableSkill {
         CallableSkill {

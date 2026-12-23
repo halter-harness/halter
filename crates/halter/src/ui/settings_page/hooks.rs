@@ -24,15 +24,6 @@ pub(super) fn settings_row(hooks: &[ListedHook], in_force: &InForce) -> Row {
         let waits = hook.in_file.as_ref().is_some_and(needs_review);
         waits && !here(hook, in_force)
     });
-    let value = match (hooks, on, need_review.count()) {
-        ([], ..) => "None".to_owned(),
-        (_, 0, 0) => "None on".to_owned(),
-        (_, on, 0) => format!("{on} on"),
-        (_, 0, 1) => "1 needs review".to_owned(),
-        (_, 0, waiting) => format!("{waiting} need review"),
-        (_, on, 1) => format!("{on} on, 1 needs review"),
-        (_, on, waiting) => format!("{on} on, {waiting} need review"),
-    };
     let mut about = vec![
         "Scripts of yours that Halter runs before or after a call. One before a call can block it."
             .to_owned(),
@@ -45,12 +36,26 @@ pub(super) fn settings_row(hooks: &[ListedHook], in_force: &InForce) -> Row {
     };
     Row {
         name: "Hooks".to_owned(),
-        value,
+        value: how_many(hooks.is_empty(), on, need_review.count()),
         more: Vec::new(),
         about,
         does: "open the hooks".to_owned(),
         then,
         removes: None,
+    }
+}
+
+/// How many of the user's hooks or skills are `on` in the open session and how many are `waiting`
+/// for a review, unless there are none.
+pub(super) fn how_many(is_empty: bool, on: usize, waiting: usize) -> String {
+    match (on, waiting) {
+        _ if is_empty => "None".to_owned(),
+        (0, 0) => "None on".to_owned(),
+        (on, 0) => format!("{on} on"),
+        (0, 1) => "1 needs review".to_owned(),
+        (0, waiting) => format!("{waiting} need review"),
+        (on, 1) => format!("{on} on, 1 needs review"),
+        (on, waiting) => format!("{on} on, {waiting} need review"),
     }
 }
 
@@ -417,7 +422,7 @@ pub(crate) mod tests {
     /// The page on its list of hooks, with the first one chosen.
     fn page(hooks: Vec<ListedHook>, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(PolicyFile { hooks, ..file("") }, in_force);
-        press_all(&mut page, &[KeyCode::Down, RETURN]);
+        press_all(&mut page, &[KeyCode::Down, KeyCode::Down, RETURN]);
         page
     }
 

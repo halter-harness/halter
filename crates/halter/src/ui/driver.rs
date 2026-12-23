@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
+use halter_core::extensions::OfferedSkill;
 use halter_core::hook::Hook;
 use halter_core::meter::CallOutcome;
 use halter_core::notes::NoteAnswer;
@@ -19,6 +20,7 @@ use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
+use halter_core::skills::Skill;
 use halter_core::tool_word::ToolWord;
 use jiff::Timestamp;
 use nix::errno::Errno;
@@ -34,9 +36,12 @@ use crate::additions::Addition;
 use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
+use crate::listed_skills::listed_skills;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
 use crate::session_hooks::pinned_key;
+use crate::skill_page::skill_page;
+use crate::skills_here::SkillsHere;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -50,7 +55,8 @@ use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
     BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, hook_stays_off, hook_switched_here,
     proposals_switched_here, saved, search_switched_here, server_switched_here, set_here,
-    taken_back, words_for_proposals, words_for_the_search,
+    skill_not_shown, skill_not_switched, skill_switched_here, taken_back, words_for_proposals,
+    words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -80,6 +86,8 @@ pub(crate) struct Handover {
     pub(crate) policy: Option<PolicySettings>,
     /// The open session's public hosts, or none when it runs without Halter's sandbox.
     pub(crate) public_hosts: Option<PublicHosts>,
+    /// The place that the open session has for skills, or none when it can get no more.
+    pub(crate) skills: Option<SkillsHere>,
     /// The hooks that the open session was given.
     pub(crate) hooks: Vec<Hook>,
     /// The folder the sessions are in, or why there is none.
@@ -418,45 +426,12 @@ fn do_with_settings(
     let mut in_force = in_force_now(state, facts, handover);
     match ask {
         SettingsAsk::Show => {}
-        SettingsAsk::Change(shown, change) => match settings.change(&shown, &change, clock) {
-            Ok(ChangeOutcome::Written(new)) => {
-                if let (PolicyChange::Host { host, .. }, Some(hosts)) =
-                    (&change, &handover.public_hosts)
-                {
-                    hosts.update(host, &new.public_hosts);
-                    in_force = in_force_now(state, facts, handover);
-                    state.policy_hosts_are(in_force.policy_hosts.clone());
-                    changed = Some(Action::Change(SessionChange {
-                        public_hosts: Some(hosts.as_written()),
-                        ..SessionChange::default()
-                    }));
-                }
-                changed = switch_here(&change, state, &in_force)
-                    .into_action()
-                    .or(changed);
-                in_force = in_force_now(state, facts, handover);
-                said = Some(saved(&change, &new, &in_force));
-                state.settings_changed = true;
-                policy = Some(new);
-            }
-            Ok(ChangeOutcome::NotWritten(new)) => {
-                said = Some(CHANGED_MEANWHILE.to_owned());
-                policy = Some(new);
-            }
-            Err(why) => {
-                said = Some(format!("Nothing was saved: {why}."));
-                if let Some(on_or_off) = holds_unsaved(&change)
-                    && let switched = switch_here(&change, state, &in_force)
-                    && switched != SwitchedHere::Not
-                {
-                    changed = switched.into_action();
-                    in_force = in_force_now(state, facts, handover);
-                    said = Some(format!(
-                        "{on_or_off} in this session only. Nothing was saved: {why}."
-                    ));
-                }
-            }
-        },
+        SettingsAsk::Change(shown, change) => {
+            let answer = settings.change(&shown, &change, clock);
+            let outcome = after_a_change(&change, answer, state, facts, handover);
+            (said, changed, policy) = (Some(outcome.said), outcome.told, outcome.policy);
+            in_force = in_force_now(state, facts, handover);
+        }
         SettingsAsk::TakeBack(host) => {
             if let Some(hosts) = &handover.public_hosts {
                 hosts.take_back(&host);
@@ -473,6 +448,24 @@ fn do_with_settings(
             in_force = in_force_now(state, facts, handover);
             said = Some(server_switched_here(&name, on, &in_force));
         }
+        SettingsAsk::SwitchSkill(name, on) => {
+            let switched = switch_skill_here(&name, on, state, &in_force, handover.skills.as_ref());
+            said = Some(match &switched {
+                SwitchedHere::Failed(why) => why.clone(),
+                SwitchedHere::Told(_) | SwitchedHere::AtTheNextPrompt | SwitchedHere::Not => {
+                    skill_switched_here(&name, on)
+                }
+            });
+            changed = switched.into_action();
+            in_force = in_force_now(state, facts, handover);
+        }
+        SettingsAsk::ShowSkill(found) => match Skill::read(&found) {
+            Ok(skill) => {
+                let text = skill_page(&skill, usize::from(screen.size()?.width));
+                show_in_pager(screen, state, handover, &state.glyphs.text(text))?;
+            }
+            Err(why) => said = Some(skill_not_shown(&found.name, &why.to_string())),
+        },
         SettingsAsk::SwitchHook(settings_sha256, on) => {
             if let Some(set) = set_with(&in_force.hooks, &settings_sha256) {
                 said = Some(hook_switched_here(&set.command, on));
@@ -510,6 +503,93 @@ fn do_with_settings(
     Ok(changed)
 }
 
+/// What became of a change to the policy file.
+struct Outcome {
+    /// What the page says of it.
+    said: String,
+    /// What the session is to write to its record.
+    told: Option<Action>,
+    /// The policy that the file holds now, unless it can't be read.
+    policy: Option<Policy>,
+}
+
+/// Switches in the open session too what `change` changed in the policy file, by the `answer` of the
+/// file. Where nothing could be written, that is what has to hold without the file.
+fn after_a_change(
+    change: &PolicyChange,
+    answer: Result<ChangeOutcome, String>,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+) -> Outcome {
+    let in_force = in_force_now(state, facts, handover);
+    let skills = handover.skills.as_ref();
+    match answer {
+        Ok(ChangeOutcome::Written(new)) => {
+            state.settings_changed = true;
+            let hosts = hosts_written(change, &new, state, facts, handover);
+            let switched = switch_here(change, state, &in_force, skills);
+            let said = match &switched {
+                SwitchedHere::Failed(why) => {
+                    format!("Saved to policy.toml for new sessions. {why}")
+                }
+                SwitchedHere::Told(_) | SwitchedHere::AtTheNextPrompt | SwitchedHere::Not => {
+                    saved(change, &new, &in_force_now(state, facts, handover))
+                }
+            };
+            Outcome {
+                said,
+                told: switched.into_action().or(hosts),
+                policy: Some(new),
+            }
+        }
+        Ok(ChangeOutcome::NotWritten(new)) => Outcome {
+            said: CHANGED_MEANWHILE.to_owned(),
+            told: None,
+            policy: Some(new),
+        },
+        Err(why) => {
+            let nothing_saved = format!("Nothing was saved: {why}.");
+            let held = holds_unsaved(change).map(|on_or_off| {
+                let switched = switch_here(change, state, &in_force, skills);
+                (on_or_off, switched)
+            });
+            let said = match &held {
+                Some((on_or_off, SwitchedHere::Told(_) | SwitchedHere::AtTheNextPrompt)) => {
+                    format!("{on_or_off} in this session only. {nothing_saved}")
+                }
+                Some((_, SwitchedHere::Failed(why))) => format!("{nothing_saved} {why}"),
+                Some((_, SwitchedHere::Not)) | None => nothing_saved,
+            };
+            Outcome {
+                said,
+                told: held.and_then(|(_, switched)| switched.into_action()),
+                policy: None,
+            }
+        }
+    }
+}
+
+/// Lets the open session's commands reach the hosts of the `new` policy, when `change` was one to
+/// its hosts, and returns what tells the session.
+fn hosts_written(
+    change: &PolicyChange,
+    new: &Policy,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+) -> Option<Action> {
+    let (PolicyChange::Host { host, .. }, Some(hosts)) = (change, &handover.public_hosts) else {
+        return None;
+    };
+    hosts.update(host, &new.public_hosts);
+    state.policy_hosts_are(in_force_now(state, facts, handover).policy_hosts);
+    Some(Action::Change(SessionChange {
+        public_hosts: Some(hosts.as_written()),
+        ..SessionChange::default()
+    }))
+}
+
 /// `ask`, or an ask that changes nothing with why, when it turns on a hook that could not start, as
 /// after its script has changed. Turned on, that hook would refuse each call as a guard, and no new
 /// session would start. A hook that the open session was not given can't be checked here.
@@ -521,6 +601,8 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::Change(..)
         | SettingsAsk::TakeBack(_)
         | SettingsAsk::SwitchServer(..)
+        | SettingsAsk::SwitchSkill(..)
+        | SettingsAsk::ShowSkill(_)
         | SettingsAsk::SwitchHook(_, false)
         | SettingsAsk::ShowScript(_)
         | SettingsAsk::SetToolHere(..)
@@ -552,6 +634,10 @@ fn page_file(
             |_| Vec::new(),
             |policy| listed_servers(policy, &in_force.servers),
         ),
+        skills: policy.as_ref().map_or_else(
+            |_| Vec::new(),
+            |policy| listed_skills(policy, &facts.workspace, &in_force.skills),
+        ),
         hooks: policy.as_ref().map_or_else(
             |_| Vec::new(),
             |policy| listed_hooks(policy, &facts.workspace, &in_force.hooks),
@@ -577,6 +663,8 @@ enum SwitchedHere {
     AtTheNextPrompt,
     /// Nothing, since the session has no such thing.
     Not,
+    /// Nothing, for the reason that this sentence gives the user.
+    Failed(String),
 }
 
 impl SwitchedHere {
@@ -584,7 +672,7 @@ impl SwitchedHere {
     fn into_action(self) -> Option<Action> {
         match self {
             SwitchedHere::Told(action) => Some(action),
-            SwitchedHere::AtTheNextPrompt | SwitchedHere::Not => None,
+            SwitchedHere::AtTheNextPrompt | SwitchedHere::Not | SwitchedHere::Failed(_) => None,
         }
     }
 
@@ -597,9 +685,16 @@ impl SwitchedHere {
     }
 }
 
-/// Switches in the open session what `change` switches in the policy file.
-fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> SwitchedHere {
+/// Switches in the open session, which may have a place for `skills`, what `change` switches in the
+/// policy file.
+fn switch_here(
+    change: &PolicyChange,
+    state: &mut State,
+    in_force: &InForce,
+    skills: Option<&SkillsHere>,
+) -> SwitchedHere {
     match change {
+        PolicyChange::Skill { name, on } => switch_skill_here(name, *on, state, in_force, skills),
         PolicyChange::Server { name, on } => switch_server_here(name, *on, state, in_force),
         PolicyChange::Hook { hook, on } => match in_the_session(&in_force.hooks, hook) {
             Some(hook) => SwitchedHere::Told(state.switch_hook(hook.set.clone(), *on)),
@@ -632,6 +727,41 @@ fn switch_server_here(name: &str, on: bool, state: &mut State, in_force: &InForc
         return SwitchedHere::Told(state.switch_server(name, true));
     }
     joins
+}
+
+/// Switches the skill `name` in the open session, where that has a place for `skills`. The copy that
+/// commands read is changed first, so the session's record never names a skill as on that they
+/// can't read.
+fn switch_skill_here(
+    name: &str,
+    on: bool,
+    state: &mut State,
+    in_force: &InForce,
+    skills: Option<&SkillsHere>,
+) -> SwitchedHere {
+    let Some(skills) = skills else {
+        return SwitchedHere::Not;
+    };
+    let failed = |why: String| SwitchedHere::Failed(skill_not_switched(name, on, &why));
+    let mut on_now = in_force.skills.iter().filter(|skill| skill.is_on);
+    if on {
+        let others = on_now.filter(|skill| skill.skill.name != name);
+        let others: Vec<&OfferedSkill> = others.map(|skill| &skill.skill).collect();
+        return match skills.turn_on(name, &others) {
+            Ok(new) => {
+                state.add_notices(new.notices);
+                SwitchedHere::Told(state.skill_is_on(new.skill, new.command))
+            }
+            Err(why) => failed(why),
+        };
+    }
+    let Some(here) = on_now.find(|skill| skill.skill.name == name) else {
+        return SwitchedHere::Not;
+    };
+    match skills.turn_off(name) {
+        Ok(()) => SwitchedHere::Told(state.skill_is_off(here.skill.clone())),
+        Err(why) => failed(why),
+    }
 }
 
 /// Switches the web search in the open session, which gets it with its next prompt where it runs
@@ -667,6 +797,7 @@ fn join(addition: Addition, on: bool, state: &mut State, in_force: &InForce) -> 
 fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
     match change {
         PolicyChange::Server { on, .. }
+        | PolicyChange::Skill { on, .. }
         | PolicyChange::Search(on)
         | PolicyChange::NoteProposals(on) => (!on).then_some("Off"),
         PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
@@ -687,6 +818,11 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.uncached_once = uncached_once(state, facts.price_of_a_cache_miss);
     for hook in &mut in_force.hooks {
         hook.is_on = state.hook_switched(&hook.set).unwrap_or(hook.is_on);
+    }
+    in_force.may_get_skills = handover.skills.is_some();
+    for (name, switched) in state.skills_switched() {
+        in_force.skills.retain(|skill| skill.skill.name != *name);
+        in_force.skills.push(switched.clone());
     }
     in_force.search_was_asked_about(state.search_choice());
     in_force.tools.extend(state.words_given());
@@ -858,6 +994,13 @@ mod tests {
         }
     }
 
+    fn skill(on: bool) -> PolicyChange {
+        PolicyChange::Skill {
+            name: "pdf".to_owned(),
+            on,
+        }
+    }
+
     /// The switch of a made-up hook with this program.
     fn hook(program: &str, on: bool) -> PolicyChange {
         let hook = [("command".to_owned(), serde_json::json!([program]))].into();
@@ -900,9 +1043,10 @@ mod tests {
             (PolicyChange::NoteProposals(false), &session, false),
             (hook("/opt/guard.sh", true), &session, true),
             (hook("/opt/other.sh", true), &session, false),
+            (skill(false), &session, false),
             (PolicyChange::Checkpoints(false), &session, false),
         ] {
-            let switched = switch_here(&change, &mut State::new(), session);
+            let switched = switch_here(&change, &mut State::new(), session, None);
             let is_told = matches!(switched, SwitchedHere::Told(_));
             assert_eq!(is_told, is_switched, "{change:?}");
             assert!(is_switched || switched == SwitchedHere::Not, "{change:?}");
@@ -928,9 +1072,9 @@ mod tests {
                 PolicyChange::Search(on),
                 PolicyChange::NoteProposals(on),
             ] {
-                let switched = switch_here(&change, &mut state, &session);
+                let switched = switch_here(&change, &mut state, &session, None);
                 assert_eq!(switched, then, "{change:?}");
-                let there = switch_here(&change, &mut State::new(), &outside);
+                let there = switch_here(&change, &mut State::new(), &outside, None);
                 assert_eq!(there, SwitchedHere::Not, "{change:?}");
             }
             assert_eq!(state.joining().len(), if on { 3 } else { 0 });
@@ -943,7 +1087,7 @@ mod tests {
         session.servers_off = ["docs".to_owned()].into();
         let mut state = State::new();
 
-        let switched = switch_here(&server("docs", true), &mut state, &session);
+        let switched = switch_here(&server("docs", true), &mut state, &session, None);
 
         assert!(matches!(switched, SwitchedHere::Told(_)), "{switched:?}");
         let docs = Addition::Server("docs".to_owned());
@@ -974,6 +1118,8 @@ mod tests {
             (server("github", true), None),
             (tool("get_issue", ToolWord::Off), Some("Off")),
             (tool("get_issue", ToolWord::Ask), None),
+            (skill(false), Some("Off")),
+            (skill(true), None),
             (PolicyChange::Search(false), Some("Off")),
             (PolicyChange::Search(true), None),
             (PolicyChange::NoteProposals(false), Some("Off")),

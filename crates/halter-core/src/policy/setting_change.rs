@@ -42,6 +42,14 @@ pub enum PolicyChange {
         /// Whether it is on.
         on: bool,
     },
+    /// Whether the skills of a name are on in this workspace, where the user approved them. Other
+    /// projects keep what they have.
+    Skill {
+        /// The skill's name.
+        name: String,
+        /// Whether they are on.
+        on: bool,
+    },
     /// The word on a server's tool.
     Tool {
         /// The server's name.
@@ -90,6 +98,10 @@ impl PolicyChange {
             PolicyChange::Server { name, .. } => Some(PolicyChange::Server {
                 name: name.clone(),
                 on: extensions.project_servers.contains(name),
+            }),
+            PolicyChange::Skill { name, .. } => Some(PolicyChange::Skill {
+                name: name.clone(),
+                on: !extensions.skills_off.contains(name),
             }),
             PolicyChange::Tool { server, tool, .. } => {
                 let word = *extensions.servers.get(server)?.tools.get(tool)?;

@@ -524,10 +524,10 @@ mod tests {
             [question, decided("call_1", decision, DecidedBy::Person)]
         };
         let switched = |tool: &str, word| {
-            Entry::SessionChanged(SessionChange {
+            Entry::SessionChanged(Box::new(SessionChange {
                 tools: [(tool.to_owned(), word)].into(),
                 ..SessionChange::default()
-            })
+            }))
         };
         let search = WebTool::Search.name();
         for (switch, choice) in [

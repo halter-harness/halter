@@ -57,6 +57,11 @@ pub struct ExtensionSettings {
     /// The names of the servers that are on in this workspace. Where the project tables that
     /// apply differ on one, the table of the deepest folder decides.
     pub project_servers: BTreeSet<String>,
+    /// The names of the skills that are off in this workspace, whatever else the user said to them.
+    pub skills_off: BTreeSet<String>,
+    /// Those of `skills_off` that the table of a folder above this workspace has off, so a setting
+    /// of this workspace can't turn them on.
+    pub skills_off_above: BTreeSet<String>,
     /// What each project table says that bears on extensions, in the file's order. These are all
     /// tables, whichever the workspace is.
     pub projects: Vec<ProjectExtensions>,

@@ -50,29 +50,19 @@ impl Skills {
     /// Reads a skill as a session would, or says why none can use it.
     pub(crate) fn read(&self, skill: &FoundSkill) -> Result<Skill, String> {
         let read = Skill::read(skill).map_err(|error| error.to_string())?;
-        self.refusal(&read).map_or(Ok(read), Err)
-    }
-
-    /// Why a session leaves out a skill whose files can be read, as far as that is known before
-    /// one starts.
-    fn refusal(&self, skill: &Skill) -> Option<String> {
-        let followed = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
-        let rules = FileRules {
-            workspace: self.workspace.clone(),
-            workspace_access: WorkspaceAccess::Writable,
-            temp: self.workspace.clone(),
-            writable: self.policy.writable.iter().map(followed).collect(),
-            readable: Vec::new(),
-            protected: Vec::new(),
-            hidden: self.policy.hidden.iter().map(followed).collect(),
-        };
-        holds_a_hidden_file(skill, |path| rules.hides(path))
+        let refusal = hidden_by_the_policy(&self.policy, &self.workspace);
+        refusal(&read).map_or(Ok(read), Err)
     }
 
     /// What becomes of each skill in a session, in the order they were found. One that nobody
     /// approved is read, so that one no yes could switch on is told apart.
     pub(crate) fn standings(&self) -> Vec<Standing> {
-        let mut standings = standings(&self.found, &self.pins, |skill| self.refusal(skill));
+        let mut standings = standings(
+            &self.found,
+            &self.pins,
+            &self.policy.extensions.skills_off,
+            hidden_by_the_policy(&self.policy, &self.workspace),
+        );
         for (skill, standing) in self.found.skills.iter().zip(&mut standings) {
             if let Standing::NotApproved = standing
                 && let Err(why) = self.read(skill)
@@ -82,6 +72,25 @@ impl Skills {
         }
         standings
     }
+}
+
+/// Why a session in `workspace` that goes by `policy` leaves out a skill whose files can be read, as
+/// far as that is known before one starts.
+pub(crate) fn hidden_by_the_policy(
+    policy: &Policy,
+    workspace: &Path,
+) -> impl Fn(&Skill) -> Option<String> {
+    let followed = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+    let rules = FileRules {
+        workspace: workspace.to_owned(),
+        workspace_access: WorkspaceAccess::Writable,
+        temp: workspace.to_owned(),
+        writable: policy.writable.iter().map(followed).collect(),
+        readable: Vec::new(),
+        protected: Vec::new(),
+        hidden: policy.hidden.iter().map(followed).collect(),
+    };
+    move |skill| holds_a_hidden_file(skill, |path| rules.hides(path))
 }
 
 /// Prints the skills for the project in `workspace` to standard output.
@@ -122,11 +131,12 @@ fn table(found: &FoundSkills, standings: &[Standing]) -> String {
             Standing::NotApproved | Standing::Changed(_) => "Needs review",
             Standing::Unusable(_) => "Can't be used",
             Standing::BehindTheProjects | Standing::PastTheLimit => "Left out",
+            Standing::Off(_) => "Off",
         };
         row(&in_one_row(&skill.name), status, place_words(skill.from));
         let name = [name_among(skill, found)];
         match standing {
-            Standing::On(_) | Standing::NotApproved => {}
+            Standing::On(_) | Standing::NotApproved | Standing::Off(_) => {}
             Standing::Changed(changes) => {
                 let why = format!("it changed since you approved it: {}", changed(changes));
                 sentences.push(left_out(&name, &why));

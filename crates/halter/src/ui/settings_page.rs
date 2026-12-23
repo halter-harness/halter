@@ -11,6 +11,8 @@ use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::session_skills::SessionSkill;
+use halter_core::skills::FoundSkill;
 use halter_core::tool_word::ToolWord;
 use halter_core::unseen_characters::with_unseen_written_out;
 use halter_core::web_tools::WebTool;
@@ -23,6 +25,7 @@ use ratatui::text::{Line, Span};
 use crate::additions::Addition;
 use crate::listed_hooks::{ListedHook, SessionHook};
 use crate::listed_servers::ListedServer;
+use crate::listed_skills::ListedSkill;
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
@@ -40,6 +43,7 @@ mod hooks;
 mod joining;
 mod note_proposals;
 mod servers;
+mod skills;
 mod tool_permission;
 mod web_search;
 
@@ -53,6 +57,9 @@ pub(crate) use servers::server_switched_here;
 use servers::switched_here;
 #[cfg(test)]
 pub(crate) use servers::tests as server_examples;
+#[cfg(test)]
+pub(crate) use skills::tests as skill_examples;
+pub(crate) use skills::{skill_not_shown, skill_not_switched, skill_switched_here};
 use tool_permission::SetTool;
 pub(crate) use tool_permission::set_here;
 pub(crate) use web_search::{search_switched_here, words_for_the_search};
@@ -80,6 +87,7 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
         PolicyChange::Server { name, on } => return servers::saved_server(name, *on, in_force),
+        PolicyChange::Skill { name, on } => return skills::saved_skill(name, *on, in_force),
         PolicyChange::Hook { hook, on } => return hooks::saved_hook(hook, *on, in_force),
         PolicyChange::Tool { server, tool, word } => {
             return tool_permission::saved_tool(server, tool, *word, in_force);
@@ -111,6 +119,8 @@ pub(crate) struct PolicyFile {
     pub(crate) leads_to: Option<String>,
     /// The MCP servers in it, with what the user has approved of each.
     pub(crate) servers: Vec<ListedServer>,
+    /// The skills of the project and of the user, and those that only the open session has.
+    pub(crate) skills: Vec<ListedSkill>,
     /// The hooks in it that count in the project, and those that only the open session has.
     pub(crate) hooks: Vec<ListedHook>,
     /// What would keep new sessions from the web search with it turned on.
@@ -160,6 +170,10 @@ pub(crate) struct InForce {
     /// What a model call costs more once the conversation is read without the cache, in words, or
     /// none before there is a conversation.
     pub(crate) uncached_once: Option<String>,
+    /// The skills that it was given, those that are off included.
+    pub(crate) skills: Vec<SessionSkill>,
+    /// Whether it has a place for skills, so it can be given more.
+    pub(crate) may_get_skills: bool,
     /// The hooks that it was set up with, those that are switched off included.
     pub(crate) hooks: Vec<SessionHook>,
     /// The user's word on each of its MCP servers' tools and web tools, by the name the model
@@ -238,6 +252,11 @@ pub(crate) enum Asked {
     /// To switch this MCP server on or off in the open session alone, since the policy file has
     /// it that way already.
     SwitchServer(String, bool),
+    /// To switch this skill on or off in the open session alone, since the policy file has it that
+    /// way already.
+    SwitchSkill(String, bool),
+    /// To show what a skill says to the model.
+    ShowSkill(FoundSkill),
     /// To switch the hook with settings of this SHA-256 on or off in the open session alone, since
     /// the policy file has it that way already or no longer has it.
     SwitchHook(String, bool),
@@ -303,6 +322,8 @@ enum Sheet {
     Server(String),
     /// The permission of a server's tool, by the names of both.
     Tool(String, String),
+    /// The skills of the project, of the user and of the open session.
+    Skills,
     /// The hooks that count in the project.
     Hooks,
     /// The hosts that commands may reach.
@@ -390,6 +411,8 @@ enum OnReturn {
     Change(PolicyChange),
     /// To switch an MCP server on or off in the open session alone.
     SwitchServer(String, bool),
+    /// To switch a skill on or off in the open session alone.
+    SwitchSkill(String, bool),
     /// To switch a hook on or off in the open session alone, by the SHA-256 of its settings.
     SwitchHook(String, bool),
     /// To give a tool another word in the open session alone, by the name the model calls it by.
@@ -535,6 +558,7 @@ impl SettingsPage {
         let servers = &self.file.servers;
         let is_gone = |open: &OpenSheet| match &open.sheet {
             Sheet::Server(name) => servers.iter().all(|server| server.name != *name),
+            Sheet::Skills => self.file.skills.is_empty(),
             Sheet::Hooks => self.file.hooks.is_empty(),
             Sheet::Tool(name, tool) => {
                 let tools = servers.iter().filter(|server| server.name == *name);
@@ -549,7 +573,7 @@ impl SettingsPage {
         }
         let rows = self.rows(look);
         let is_it = |row: &Row| Some(&row.name) == name.as_ref();
-        // Two hooks can have one name, so the row in the same place comes first.
+        // Two hooks or two skills can have one name, so the row in the same place comes first.
         let same_place = rows.get(self.sheet().chosen).is_some_and(is_it);
         let same_row = (!same_place).then(|| rows.iter().position(is_it)).flatten();
         let last = rows.len().saturating_sub(1);
@@ -635,6 +659,7 @@ impl SettingsPage {
             | Sheet::Servers
             | Sheet::Server(_)
             | Sheet::Tool(..)
+            | Sheet::Skills
             | Sheet::Hooks
             | Sheet::Hosts
             | Sheet::Checkpoints
@@ -649,12 +674,7 @@ impl SettingsPage {
             KeyCode::Up => self.go_to(self.sheet().chosen.saturating_sub(1)),
             KeyCode::Down => self.go_to((self.sheet().chosen + 1).min(last)),
             KeyCode::Char('e' | 'E') => return Asked::OpenFile(None),
-            KeyCode::Char('d' | 'D') if self.sheet().sheet == Sheet::Hooks => {
-                let hook = self.file.hooks.get(self.sheet().chosen);
-                return hook.map_or(Asked::Nothing, |hook| {
-                    Asked::ShowScript(hook.command.clone())
-                });
-            }
+            KeyCode::Char('d' | 'D') => return self.shows(),
             KeyCode::Char('x' | 'X') => {
                 let row = rows.into_iter().nth(self.sheet().chosen);
                 return match row.and_then(|row| row.removes) {
@@ -673,6 +693,23 @@ impl SettingsPage {
             _ => {}
         }
         Asked::Nothing
+    }
+
+    /// What `d` shows of the chosen row.
+    fn shows(&self) -> Asked {
+        let chosen = self.sheet().chosen;
+        let shown = match self.sheet().sheet {
+            Sheet::Skills => {
+                let skill = self.file.skills.get(chosen);
+                skill.map(|skill| Asked::ShowSkill(skill.found.clone()))
+            }
+            Sheet::Hooks => {
+                let hook = self.file.hooks.get(chosen);
+                hook.map(|hook| Asked::ShowScript(hook.command.clone()))
+            }
+            _ => None,
+        };
+        shown.unwrap_or(Asked::Nothing)
     }
 
     /// Takes a key where a host is typed, of which `typed` is there so far.
@@ -729,6 +766,7 @@ impl SettingsPage {
             }
             Some(OnReturn::Change(change)) => Asked::Change(Box::new(policy), change),
             Some(OnReturn::SwitchServer(name, on)) => Asked::SwitchServer(name, on),
+            Some(OnReturn::SwitchSkill(name, on)) => Asked::SwitchSkill(name, on),
             Some(OnReturn::SwitchHook(hook, on)) => Asked::SwitchHook(hook, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
@@ -784,8 +822,10 @@ impl SettingsPage {
                 keys.push(KeyHint::new("x", "remove it"));
             }
         }
-        if self.sheet().sheet == Sheet::Hooks {
-            keys.push(KeyHint::new("d", "show the script"));
+        match self.sheet().sheet {
+            Sheet::Skills => keys.push(KeyHint::new("d", "show SKILL.md")),
+            Sheet::Hooks => keys.push(KeyHint::new("d", "show the script")),
+            _ => {}
         }
         if !matches!(self.sheet().sheet, Sheet::Appearance | Sheet::Look(_)) {
             keys.push(KeyHint::new("e", "open policy.toml in your editor"));
@@ -1021,6 +1061,7 @@ impl Sheet {
             Sheet::Question(question) => return question.title(),
             Sheet::Settings => "Settings",
             Sheet::Servers => "MCP servers",
+            Sheet::Skills => "Skills",
             Sheet::Hooks => "Hooks",
             Sheet::Hosts => "Allowed hosts",
             Sheet::AddHost(_) => "Add a host",
@@ -1071,6 +1112,7 @@ fn tables(
                 ["This project", "Now"],
                 vec![
                     servers::settings_row(servers, in_force),
+                    skills::settings_row(&file.skills, in_force),
                     hooks::settings_row(&file.hooks, in_force),
                     allowed_hosts::settings_row(policy, in_force),
                 ],
@@ -1094,6 +1136,7 @@ fn tables(
                 tool_permission::choices(server, tool, servers, in_force)
             })]
         }
+        Sheet::Skills => vec![skills::skills_table(&file.skills, in_force)],
         Sheet::Hooks => vec![hooks::hooks_table(&file.hooks, in_force)],
         Sheet::Hosts => {
             let add = Table {
@@ -1603,6 +1646,7 @@ pub(crate) mod tests {
             policy: policy.map_err(|error| BrokenFile::new(&error, &path, true)),
             leads_to: None,
             servers: Vec::new(),
+            skills: Vec::new(),
             hooks: Vec::new(),
             search_problem: None,
         }
@@ -1622,6 +1666,8 @@ pub(crate) mod tests {
             told_of: BTreeSet::new(),
             joining: BTreeSet::new(),
             uncached_once: None,
+            skills: Vec::new(),
+            may_get_skills: true,
             hooks: Vec::new(),
             tools: BTreeMap::new(),
             sandbox: SandboxSetting::Os,
@@ -1657,7 +1703,7 @@ pub(crate) mod tests {
     /// The page with its row for checkpoints chosen, which is the third under "All projects".
     fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file, in_force);
-        press_all(&mut page, &[DOWN; 5]);
+        press_all(&mut page, &[DOWN; 6]);
         page
     }
 

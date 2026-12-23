@@ -204,7 +204,7 @@ pub(crate) fn get_ready(
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), sessions_dir, granted)?,
     };
-    let skills = skills_for_a_resume(stopped.manifest(), sessions_dir, os_sandbox.as_ref())
+    let skills = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox.as_ref())
         .map_err(Outcome::CannotRun)?;
     // A Halter that was closing the session can have removed the folder after the sandbox was
     // checked and before the record was locked.

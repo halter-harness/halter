@@ -6,6 +6,7 @@
 
       This project    Now
       MCP servers     None
+      Skills          None
    ❯  Hooks           1 on
       Allowed hosts   None
 
@@ -19,7 +20,6 @@
 
 
       Scripts of yours that Halter runs before or after a call. One before a call can block it.
-
 
 
 
@@ -37,8 +37,8 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

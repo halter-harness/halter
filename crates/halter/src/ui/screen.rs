@@ -3039,7 +3039,7 @@ mod tests {
         assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));
         assert_fixture("settings-80", &drawn(&mut state, 80, 24, "00:50.000"));
         assert_fixture("settings-40", &drawn(&mut state, 40, 12, "00:50.000"));
-        press(&mut state, &[DOWN; 3]);
+        press(&mut state, &[DOWN; 4]);
         assert_fixture("settings-search", &drawn(&mut state, 100, 30, "00:50.000"));
         assert_fixture(
             "settings-search-80",
@@ -3086,7 +3086,7 @@ mod tests {
             "[network]\nallowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]\n\
              [[project]]\npath = \"/project\"\npublic_hosts = [\"api.dates.example\"]\n",
         );
-        press(&mut state, &[DOWN, DOWN, ENTER, DOWN, DOWN]);
+        press(&mut state, &[DOWN, DOWN, DOWN, ENTER, DOWN, DOWN]);
         assert_fixture("settings-hosts", &drawn(&mut state, 100, 30, "00:50.000"));
         press(&mut state, &[DOWN]);
         assert_fixture("settings-hosts-80", &drawn(&mut state, 80, 24, "00:50.000"));
@@ -3168,6 +3168,66 @@ mod tests {
     }
 
     #[test]
+    fn the_skills_are_listed_with_their_switch_and_where_each_is() {
+        use halter_core::extensions::SkillPlace::{Home, Workspace};
+
+        use crate::listed_skills::{ListedSkill, SkillProblem};
+        use crate::ui::settings_page::PolicyFile;
+        use crate::ui::settings_page::skill_examples::{session_with, skill};
+        use crate::ui::settings_page::tests::file;
+
+        let mut state = finished();
+        let skills = vec![
+            ListedSkill {
+                description: Some(
+                    "Writes a changelog entry from the commits since the last release.".to_owned(),
+                ),
+                ..skill("changelog", Home, true)
+            },
+            ListedSkill {
+                description: None,
+                problem: Some(SkillProblem::NotApproved),
+                ..skill("migrate-db", Workspace, true)
+            },
+            skill("release", Workspace, false),
+        ];
+        let in_force = session_with(&[&skills[0], &skills[2]]);
+        let file = PolicyFile { skills, ..file("") };
+        state.show_settings(file, in_force, None);
+        press(&mut state, &[DOWN]);
+        assert_fixture(
+            "settings-with-skills",
+            &drawn(&mut state, 100, 30, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        for (name, columns, rows) in [
+            ("settings-skills", 100, 30),
+            ("settings-skills-80", 80, 24),
+            ("settings-skills-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        press(&mut state, &[KeyCode::Char('d')]);
+        assert!(matches!(
+            state.screen_action.take(),
+            Some(ScreenAction::Settings(SettingsAsk::ShowSkill(skill))) if skill.name == "changelog"
+        ));
+        press(&mut state, &[DOWN]);
+        assert_fixture(
+            "settings-skill-to-review",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        press(&mut state, &[DOWN, ENTER]);
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::Change(
+                _,
+                PolicyChange::Skill { ref name, on: true }
+            ))) if name == "release"
+        ));
+    }
+
+    #[test]
     fn the_hooks_are_listed_with_their_switch_and_a_guard_is_turned_off_with_a_yes() {
         use halter_core::extensions::HookTime;
 
@@ -3183,7 +3243,7 @@ mod tests {
         let in_force = session_with(&hooks);
         let file = PolicyFile { hooks, ..file("") };
         state.show_settings(file, in_force, None);
-        press(&mut state, &[DOWN]);
+        press(&mut state, &[DOWN; 2]);
         assert_fixture(
             "settings-with-hooks",
             &drawn(&mut state, 100, 30, "00:50.000"),
@@ -3260,7 +3320,10 @@ mod tests {
     #[test]
     fn a_yes_on_the_settings_page_waits_a_moment_and_leaving_does_not() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, ENTER]);
+        press(
+            &mut state,
+            &[DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, ENTER],
+        );
         drawn(&mut state, 100, 30, "00:50.000");
         let yes = KeyEvent::from(KeyCode::Char('y'));
         assert_eq!(state.take_key_at(yes, at("00:50.010")), None);
@@ -3270,7 +3333,10 @@ mod tests {
         assert_eq!(state.page, None);
 
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, ENTER]);
+        press(
+            &mut state,
+            &[DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, ENTER],
+        );
         drawn(&mut state, 100, 30, "00:50.000");
         state.take_key_at(yes, at("00:55.000"));
         assert!(matches!(
@@ -3302,7 +3368,7 @@ mod tests {
         let mut state = on_the_settings_page("");
         press(
             &mut state,
-            &[DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, DOWN],
+            &[DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, DOWN],
         );
         state.take_paste("\ny\n");
         assert_eq!(state.screen_action, None);

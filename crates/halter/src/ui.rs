@@ -80,6 +80,7 @@ use halter_core::session::{
 };
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, last_prompt, sessions_of};
+use halter_core::session_skills::SessionSkill;
 use halter_core::skills::SKILLS_FOLDER;
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
@@ -101,6 +102,7 @@ use crate::project_notes::ProjectNotes;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
+use crate::skills_here::SkillsHere;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::driver::News;
@@ -299,6 +301,8 @@ struct Begins {
     notes: Result<ProjectNotes, String>,
     /// Its public hosts, or none when it runs without Halter's sandbox.
     public_hosts: Option<PublicHosts>,
+    /// Its place for skills, or none when it has none.
+    skills: Option<SkillsHere>,
     /// The hooks it was given.
     hooks: Vec<Hook>,
 }
@@ -502,6 +506,13 @@ fn ready_again(
         &setup.added_tools,
     );
     in_force.hooks = session_hooks(&setup.hooks);
+    let given = manifest.extensions.iter().flat_map(|now| &now.skills);
+    in_force.skills = given
+        .map(|skill| SessionSkill {
+            is_on: offered.contains(skill),
+            skill: skill.clone(),
+        })
+        .collect();
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
     in_force.told_of = manifest
@@ -521,6 +532,11 @@ fn ready_again(
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let hooks = setup.hooks.clone();
+    let skills = SkillsHere::of_session(
+        setup.os_sandbox.as_ref(),
+        Path::new(&manifest.workspace),
+        &sessions_folder.join(session_id),
+    );
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
     Ok(Opening {
@@ -537,6 +553,7 @@ fn ready_again(
             before: Before::Earlier(earlier),
             notes,
             public_hosts,
+            skills,
             hooks,
         },
         offered,
@@ -603,6 +620,8 @@ fn in_force(
         told_of: tools.iter().map(|tool| tool.spec.name.clone()).collect(),
         joining: BTreeSet::new(),
         uncached_once: None,
+        skills: Vec::new(),
+        may_get_skills: false,
         hooks: Vec::new(),
         tools: words_on(tools),
         sandbox,
@@ -649,6 +668,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     )?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let session_dir = args.session.session_dir.clone();
+    let offered = offered_skills(setup.extensions.as_ref());
     let facts = facts(
         &setup.profile,
         with_home_as_tilde(&profile_file, home.as_deref()),
@@ -656,6 +676,11 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.session_id,
         session_dir.as_deref(),
         InForce {
+            skills: offered
+                .iter()
+                .cloned()
+                .map(|skill| SessionSkill { skill, is_on: true })
+                .collect(),
             hooks: session_hooks(&setup.hooks),
             ..in_force(
                 args,
@@ -670,7 +695,11 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
-    let offered = offered_skills(setup.extensions.as_ref());
+    let skills = SkillsHere::of_session(
+        setup.os_sandbox.as_ref(),
+        &setup.workspace,
+        &setup.sessions_dir.join(&setup.session_id),
+    );
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let hooks = setup.hooks.clone();
     Ok(Opening {
@@ -689,6 +718,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             before: Before::Nothing,
             notes,
             public_hosts,
+            skills,
             hooks,
         },
         offered,
@@ -1233,6 +1263,7 @@ fn show_session(
         notes: begins.notes,
         policy: PolicySettings::new(&facts.workspace, facts.in_force.sandbox),
         public_hosts: begins.public_hosts,
+        skills: begins.skills,
         hooks: begins.hooks,
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),

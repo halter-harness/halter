@@ -2,10 +2,10 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
-      Settings
 
       This project    Now
       MCP servers     None
+      Skills          None
       Hooks           None
       Allowed hosts   None
 

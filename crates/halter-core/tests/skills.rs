@@ -420,6 +420,11 @@ fn skill_with_line(scratch: &Scratch, name: &str, bytes: usize) -> Skill {
     skill
 }
 
+/// What the list has of a skill.
+fn in_the_list(skill: &Skill) -> (&str, &str) {
+    (&skill.name, &skill.description)
+}
+
 #[test]
 fn the_list_ends_at_twenty_skills_or_eight_kibibytes() {
     let scratch = Scratch::new();
@@ -427,7 +432,10 @@ fn the_list_ends_at_twenty_skills_or_eight_kibibytes() {
         .map(|number| skill_with_line(&scratch, &format!("skill-{number}"), 100))
         .collect();
 
-    assert_eq!(fitting_in_the_list(many.iter()), MOST_SKILLS_LISTED);
+    assert_eq!(
+        fitting_in_the_list(many.iter().map(in_the_list)),
+        MOST_SKILLS_LISTED
+    );
 
     let half = MOST_SKILL_LIST_BYTES / 2;
     let two = |second: usize| {
@@ -435,7 +443,7 @@ fn the_list_ends_at_twenty_skills_or_eight_kibibytes() {
             skill_with_line(&scratch, "first", half),
             skill_with_line(&scratch, "second", second),
         ];
-        fitting_in_the_list(skills.iter())
+        fitting_in_the_list(skills.iter().map(in_the_list))
     };
     assert_eq!(two(half), 2);
     assert_eq!(two(half + 1), 1);

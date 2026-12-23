@@ -262,19 +262,19 @@ fn one_line(description: &str) -> Result<String, SkillError> {
 }
 
 /// The line that tells the model of a skill, and where to read it.
-fn list_line(name: &str, description: &str) -> String {
+pub(crate) fn list_line(name: &str, description: &str) -> String {
     format!("- {name}: {description} (${SKILLS_VARIABLE}/{name}/{SKILL_FILE})\n")
 }
 
-/// How many of `skills`, which are in the order the model is told of them, have a place in the
-/// list: those before the first that would pass [`MOST_SKILLS_LISTED`] or
-/// [`MOST_SKILL_LIST_BYTES`].
-pub fn fitting_in_the_list<'a>(skills: impl Iterator<Item = &'a Skill>) -> usize {
+/// How many of the skills with these names and descriptions, which are in the order the model is
+/// told of them, have a place in the list: those before the first that would pass
+/// [`MOST_SKILLS_LISTED`] or [`MOST_SKILL_LIST_BYTES`].
+pub fn fitting_in_the_list<'a>(skills: impl Iterator<Item = (&'a str, &'a str)>) -> usize {
     let mut bytes = 0;
     skills
         .take(MOST_SKILLS_LISTED)
-        .take_while(|skill| {
-            bytes += list_line(&skill.name, &skill.description).len();
+        .take_while(|(name, description)| {
+            bytes += list_line(name, description).len();
             bytes <= MOST_SKILL_LIST_BYTES
         })
         .count()

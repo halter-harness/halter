@@ -79,7 +79,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
-    let skills = FoundAndApproved::in_workspace(&workspace);
+    let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,

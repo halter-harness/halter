@@ -3487,7 +3487,7 @@ impl Inbox {
                 Some(Command::ReadDifferences(to)) => return Some(WhileIdle::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WhileIdle::Changes),
                 Some(Command::Change(change)) => {
-                    return Some(WhileIdle::Changed(Entry::SessionChanged(change)));
+                    return Some(WhileIdle::Changed(Entry::SessionChanged(Box::new(change))));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
@@ -3510,7 +3510,7 @@ impl Inbox {
                 Some(Command::ReadDifferences(to)) => return Some(WithCutOff::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WithCutOff::Changes),
                 Some(Command::Change(change)) => {
-                    return Some(WithCutOff::Changed(Entry::SessionChanged(change)));
+                    return Some(WithCutOff::Changed(Entry::SessionChanged(Box::new(change))));
                 }
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
@@ -3536,7 +3536,9 @@ impl Inbox {
                 Some(Arrival::Cancel)
             }
             Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
-            Command::Change(change) => Some(Arrival::Changed(Entry::SessionChanged(change))),
+            Command::Change(change) => {
+                Some(Arrival::Changed(Entry::SessionChanged(Box::new(change))))
+            }
         }
     }
 }
@@ -3874,10 +3876,10 @@ mod tests {
     fn a_servers_last_switch_counts_whatever_a_rewind_leaves() {
         let switched = |servers: &[(&str, bool)]| {
             let servers = servers.iter().map(|&(name, on)| (name.to_owned(), on));
-            Entry::SessionChanged(SessionChange {
+            Entry::SessionChanged(Box::new(SessionChange {
                 servers: servers.collect(),
                 ..SessionChange::default()
-            })
+            }))
         };
         let mut lines = recorded(vec![
             asked_hosts("w", &[]),
@@ -3892,10 +3894,10 @@ mod tests {
 
     #[test]
     fn a_host_taken_back_stays_so_after_a_rewind_until_it_is_allowed_again() {
-        let taken_back = Entry::SessionChanged(SessionChange {
+        let taken_back = Entry::SessionChanged(Box::new(SessionChange {
             hosts_taken_back: vec!["back.example".to_owned()],
             ..SessionChange::default()
-        });
+        }));
         let mut lines = recorded(vec![
             asked_hosts("w", &["back.example", "kept.example"]),
             decided("w", Decision::Allowed),

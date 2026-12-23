@@ -67,6 +67,8 @@ fn edited(
                 text => text,
             }
         }
+        PolicyChange::Skill { name, on: false } => with_name(text, project, "skills_off", name),
+        PolicyChange::Skill { name, on: true } => without_name(text, project, "skills_off", name),
         PolicyChange::Host {
             host,
             allowed: true,

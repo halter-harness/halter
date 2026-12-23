@@ -90,7 +90,7 @@ pub(crate) fn ready_to_start(
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
-    let skills = FoundAndApproved::in_workspace(&workspace);
+    let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,

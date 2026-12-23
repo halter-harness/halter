@@ -1,6 +1,7 @@
 //! The tools that an open session was given after its start.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::event::{Entry, Line};
 use crate::extensions::{Extensions, OfferedServer, SearchService};
 use crate::manifest::Manifest;
+use crate::session_skills::{SessionSkill, recorded_skills};
 use crate::tool::ToolSpec;
 
 /// Tools that the model is offered from the next request on, beside those it had.
@@ -65,6 +67,7 @@ pub fn manifest_now(lines: &[Line]) -> Option<Manifest> {
     for more in added(lines) {
         manifest.add(more);
     }
+    manifest.add_skills(recorded_skills(lines));
     Some(manifest)
 }
 
@@ -78,5 +81,20 @@ impl Manifest {
         let extensions = self.extensions.get_or_insert_with(Extensions::default);
         extensions.servers.extend_from_slice(&more.servers);
         extensions.search = more.search.or(extensions.search);
+    }
+
+    /// Takes in `skills`, which are all that the session has been given, in their last version.
+    fn add_skills(&mut self, mut skills: BTreeMap<String, SessionSkill>) {
+        if skills.is_empty() {
+            return;
+        }
+        let extensions = self.extensions.get_or_insert_with(Extensions::default);
+        for skill in &mut extensions.skills {
+            if let Some(now) = skills.remove(&skill.name) {
+                *skill = now.skill;
+            }
+        }
+        let new = skills.into_values().map(|new| new.skill);
+        extensions.skills.extend(new);
     }
 }
