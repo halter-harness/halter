@@ -662,6 +662,11 @@ mod tests {
         let files = scratch
             .files_under(&rules, "install/serve", &[], ServerWorkspace::None)
             .unwrap();
-        assert!(files.rules.hidden.contains(&PathBuf::from("/usr/lib/made-up")));
+        assert!(
+            files
+                .rules
+                .hidden
+                .contains(&PathBuf::from("/usr/lib/made-up"))
+        );
     }
 }

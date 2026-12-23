@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -681,50 +681,67 @@ async fn a_server_that_is_started_again_finds_nothing_of_the_first() {
     assert!(!place.path("home/.halter/temp/s1.mcp-example").exists());
 }
 
-/// Names the folder of a test that plays a Halter with a running server, until it is killed.
+/// Set for a test that plays a Halter with a running server, until it is killed.
 const PLAYS_HALTER: &str = "HALTER_TEST_PLAYS_HALTER";
+
+/// What comes before the pipe's path in the output of that test.
+const PIPE_AT: &str = "the server holds ";
+
+/// Starts a server that holds a named pipe open, says where the pipe is, and waits.
+#[expect(
+    clippy::print_stdout,
+    reason = "the test that started this one reads it"
+)]
+async fn play_halter() {
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Write;
+    let made = Command::new("mkfifo").arg(place.path("work/held")).status();
+    assert!(made.is_ok_and(|status| status.success()));
+    println!("\n{PIPE_AT}{}", place.path("work/held").display());
+    let mut server = place.start_in_workspace(&settings).await;
+    // The first process of a session of its own holds the pipe as well as the server.
+    let apart = in_its_own_session("sleep 60");
+    let held = server
+        .does(&format!("exec 3> held; {apart} & echo ready >&3"))
+        .await;
+    assert_eq!(held, "0");
+    std::future::pending::<()>().await;
+}
 
 #[tokio::test]
 async fn a_server_is_gone_once_halter_is_killed() {
-    if let Some(pipe) = std::env::var_os(PLAYS_HALTER) {
-        let place = Place::new();
-        let mut settings = place.settings();
-        settings.workspace = ServerWorkspace::Write;
-        let held = place.path("work/held");
-        fs::hard_link(Path::new(&pipe), &held).unwrap();
-        let mut server = place.start(&settings);
-        server.go_to(&place.paths.workspace).await;
-        // The first process of a session of its own holds the pipe as well as the server.
-        let apart = in_its_own_session("sleep 60");
-        server
-            .does(&format!("exec 3> held; {apart} & echo ready >&3"))
-            .await;
-        std::future::pending::<()>().await;
+    if std::env::var_os(PLAYS_HALTER).is_some() {
+        play_halter().await;
     }
-    let scratch = Scratch::new();
-    let pipe = scratch.path("outside/held");
-    let made = Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.unwrap().success());
     let test = "server::a_server_is_gone_once_halter_is_killed";
     let mut halter = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
-        .env(PLAYS_HALTER, &pipe)
-        .stdout(Stdio::null())
+        .env(PLAYS_HALTER, "yes")
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let said = std::io::BufReader::new(halter.stdout.take().unwrap());
     let (ready, is_ready) = tokio::sync::oneshot::channel();
     let (gone, is_gone) = tokio::sync::oneshot::channel();
     // A thread of its own, since a test that failed would wait for one of the runtime's.
     std::thread::spawn(move || {
-        let mut held = fs::File::open(pipe).unwrap();
+        let pipe = said
+            .lines()
+            .find_map(|line| Some(line.unwrap().strip_prefix(PIPE_AT)?.to_owned()));
+        let pipe = PathBuf::from(pipe.expect("the other test says where the pipe is"));
+        let mut held = fs::File::open(&pipe).unwrap();
         let mut said = [0; 6];
         held.read_exact(&mut said).unwrap();
         ready.send(()).unwrap();
         held.read_to_end(&mut Vec::new()).unwrap();
-        gone.send(()).unwrap();
+        gone.send(pipe).unwrap();
     });
     within_3_seconds(is_ready).await.unwrap();
     halter.kill().unwrap();
     halter.wait().unwrap();
-    within_3_seconds(is_gone).await.unwrap();
+    let pipe = within_3_seconds(is_gone).await.unwrap();
+    // The one that was killed left its folder.
+    let scratch = pipe.ancestors().nth(2).unwrap();
+    fs::remove_dir_all(scratch).unwrap();
 }
