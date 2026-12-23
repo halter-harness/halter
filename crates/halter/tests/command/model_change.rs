@@ -247,6 +247,25 @@ fn the_picked_model_is_saved_for_new_sessions_unless_it_is_for_this_one_alone() 
         .replace("example-model-2", "example-model-1")
         .replace(OTHER_KEY.0, "EXAMPLE_API_KEY");
     assert_eq!(saved, wanted);
+
+    // The model in use can be made the one of new sessions too.
+    save_another_model(&scratch, true);
+    halter.press("/model\r");
+    halter
+        .written
+        .wait_for_a_row("New ones use example-model-2.");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("New sessions use example-model-1 too now.");
+    let saved = fs::read_to_string(own_profile(&scratch)).unwrap();
+    assert!(saved.contains("example-model-1"), "{saved}");
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("and so do new ones.");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("This session uses example-model-1 already, and so do new ones.");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
