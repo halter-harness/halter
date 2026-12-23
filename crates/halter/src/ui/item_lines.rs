@@ -12,10 +12,10 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::outline_lines;
 use crate::ui::reply_text::reply_rows;
 use crate::ui::rewind_receipt;
-use crate::ui::state::{Activity, Item, seconds_between};
+use crate::ui::state::{Activity, Item, SentFile, seconds_between};
 use crate::ui::step_lines::{
     Run, Unended, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
-    rewound_lines,
+    rewound_lines, sent_rows,
 };
 use crate::ui::theme::{Theme, marks};
 
@@ -138,7 +138,7 @@ fn icon_column(item: &Item, view: View, width: usize) -> usize {
 /// mark and a command beside its `$`. Other items have none.
 fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
     match item {
-        Item::Prompt { text } => {
+        Item::Prompt { text, .. } => {
             let below = match layout.view {
                 View::Outline => 0,
                 View::Folded | View::Full => usize::from(layout.spacing.padding()),
@@ -168,7 +168,7 @@ fn item_lines(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     match item {
-        Item::Prompt { text } => band(text, width, layout.spacing, theme),
+        Item::Prompt { text, files } => band(text, files, width, layout.spacing, theme),
         Item::Reply { text } => reply(text, width, theme).0,
         Item::Command {
             mark,
@@ -208,7 +208,7 @@ fn item_lines(
             kind,
             receipt,
         } => rewound_lines(place, *kind, receipt, layout.view, width, theme),
-        Item::Message { text } => message_lines(text, width, theme),
+        Item::Message { text, files } => message_lines(text, files, width, theme),
         Item::End {
             end,
             totals,
@@ -220,7 +220,7 @@ fn item_lines(
 /// The one line of an item in the outline view.
 fn outline_line(item: &Item, unended: Unended, width: usize, theme: &Theme) -> Line<'static> {
     match item {
-        Item::Prompt { text } => {
+        Item::Prompt { text, .. } => {
             let first = plain(text.trim())
                 .lines()
                 .next()
@@ -259,7 +259,7 @@ fn outline_line(item: &Item, unended: Unended, width: usize, theme: &Theme) -> L
             let summary = rewind_receipt::summary(place, *kind, receipt);
             outline_lines::note_line(marks::REWOUND, &summary, width, theme)
         }
-        Item::Message { text } => outline_lines::note_line(marks::MESSAGE, text, width, theme),
+        Item::Message { text, .. } => outline_lines::note_line(marks::MESSAGE, text, width, theme),
         Item::End {
             end,
             totals,
@@ -284,6 +284,12 @@ fn band_words_width(width: usize) -> usize {
 
 /// One row of a prompt's band: the bar, the fill and the words in bold.
 fn band_row(words: String, width: usize, theme: &Theme) -> Line<'static> {
+    let bold = Style::new().fg(theme.text).add_modifier(Modifier::BOLD);
+    styled_band_row(words, bold, width, theme)
+}
+
+/// One row of a prompt's band with its words in this `style`.
+fn styled_band_row(words: String, style: Style, width: usize, theme: &Theme) -> Line<'static> {
     let band_width = width.saturating_sub(2 * MARGIN);
     let fill = Style::new().bg(theme.band_fill);
     let used = 3 + display_width(&words);
@@ -291,14 +297,20 @@ fn band_row(words: String, width: usize, theme: &Theme) -> Line<'static> {
         Span::raw(" ".repeat(MARGIN)),
         Span::styled(marks::BAR, fill.fg(theme.amber)),
         Span::styled("  ", fill),
-        Span::styled(words, fill.fg(theme.text).add_modifier(Modifier::BOLD)),
+        Span::styled(words, fill.patch(style)),
         Span::styled(" ".repeat(band_width.saturating_sub(used)), fill),
     ])
 }
 
 /// The user's prompt in its band, with an empty row of fill above and below the words when
 /// the spacing is roomy.
-fn band(text: &str, width: usize, spacing: Spacing, theme: &Theme) -> Vec<Line<'static>> {
+fn band(
+    text: &str,
+    files: &[SentFile],
+    width: usize,
+    spacing: Spacing,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let padding = usize::from(spacing.padding());
     let mut lines = vec![band_row(String::new(), width, theme); padding];
     lines.extend(
@@ -306,6 +318,15 @@ fn band(text: &str, width: usize, spacing: Spacing, theme: &Theme) -> Vec<Line<'
             .into_iter()
             .map(|words| band_row(words, width, theme)),
     );
+    if !files.is_empty() {
+        lines.extend(vec![band_row(String::new(), width, theme); padding]);
+        let quiet = Style::new().fg(theme.quiet);
+        lines.extend(
+            sent_rows(files, band_words_width(width))
+                .into_iter()
+                .map(|words| styled_band_row(words, quiet, width, theme)),
+        );
+    }
     lines.extend(vec![band_row(String::new(), width, theme); padding]);
     lines
 }
@@ -680,6 +701,7 @@ mod tests {
         let row = |text: &str| {
             let items = [Item::Prompt {
                 text: text.to_owned(),
+                files: Vec::new(),
             }];
             conversation_lines(
                 &items,

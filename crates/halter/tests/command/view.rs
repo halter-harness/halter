@@ -11,12 +11,13 @@ use crate::scratch::{Scratch, last_error_line, output, statuses};
 use crate::web_search::{offered, set_policy};
 
 /// A picture of one red pixel.
-const RED_PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\
+pub(crate) const RED_PIXEL: &[u8] =
+    b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\
     \x90wS\xde\0\0\0\x0cIDATx\x9cc\xf8\xcf\xc0\0\0\x03\x01\x01\0\xc9\xfe\x92\xef\0\0\0\0IEND\
     \xaeB`\x82";
 
 /// A workspace with a picture, and a model that reads pictures.
-fn with_a_picture(model: &ModelServer) -> Scratch {
+pub(crate) fn with_a_picture(model: &ModelServer) -> Scratch {
     let scratch = Scratch::on_disk(&model.base_url);
     fs::write(scratch.workspace().join("red.png"), RED_PIXEL).unwrap();
     let profile = scratch.path().join("profile.toml");
@@ -32,7 +33,7 @@ fn look(id: &str) -> Reply {
 }
 
 /// How many pictures a request holds.
-fn pictures(body: &Value) -> usize {
+pub(crate) fn pictures(body: &Value) -> usize {
     body.to_string()
         .matches("data:image/png;base64,iVBOR")
         .count()

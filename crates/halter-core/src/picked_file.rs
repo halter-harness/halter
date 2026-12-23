@@ -68,6 +68,38 @@ pub enum NotPicked {
 }
 
 impl PickedFile {
+    /// The picture named `name` at `place`, of which the model sees `picture`. Its bytes are `shown`,
+    /// and stand for those of the file too.
+    pub fn picture(
+        name: &str,
+        place: &Path,
+        picture: WrittenPicture,
+        shown: Vec<u8>,
+    ) -> PickedFile {
+        PickedFile {
+            name: name.to_owned(),
+            place: place.to_path_buf(),
+            bytes: shown.clone(),
+            made: Made::Picture {
+                picture,
+                bytes: shown,
+            },
+        }
+    }
+
+    /// The PDF named `name` at `place` with the bytes `bytes`, of which the model reads `words`.
+    pub fn pdf(name: &str, place: &Path, bytes: Vec<u8>, text: PdfText, words: &str) -> PickedFile {
+        PickedFile {
+            name: name.to_owned(),
+            place: place.to_path_buf(),
+            bytes,
+            made: Made::Text {
+                text,
+                words: words.to_owned(),
+            },
+        }
+    }
+
     /// The file, as the user named it.
     pub fn name(&self) -> &str {
         &self.name
@@ -120,25 +152,16 @@ impl<C: Clock> FilePicker<C> {
         }
     }
 
-    /// Reads and decodes the file that the user named `name`.
+    /// Reads and decodes the file at `path`, which the user named `name`.
     ///
     /// A link is followed, and what counts is where the opened file lies: a path that is changed
     /// while this looks leads to no hidden file. Dropping the future gives the file up. A read that
     /// hangs on a network disk then goes on by itself, and changes nothing.
-    pub async fn pick(&self, name: &str) -> Result<PickedFile, NotPicked> {
-        let path = self.workspace.join(name);
+    pub async fn pick(&self, name: &str, path: &Path) -> Result<PickedFile, NotPicked> {
+        let path = self.workspace.join(path);
         let rules = self.rules.clone();
-        let reading = tokio::task::spawn_blocking(move || read_shown(&path, rules.as_ref()));
-        let (place, bytes) = tokio::select! {
-            biased;
-            read = reading => read.unwrap_or_else(|error| Err(NotPicked::NotRead(error.to_string())))?,
-            () = self.clock.sleep(READ_LIMIT) => {
-                let seconds = READ_LIMIT.as_secs();
-                return Err(NotPicked::NotRead(format!(
-                    "opening this file took more than {seconds} seconds"
-                )));
-            }
-        };
+        let read = self.in_time(move || read_shown(&path, rules.as_ref()));
+        let (place, bytes) = read.await??;
         let decoded = self.decoder.decode(None, None, &bytes, &self.clock).await;
         let made = decoded.map_err(|problem| self.not_picked(&problem))?;
         Ok(PickedFile {
@@ -147,6 +170,38 @@ impl<C: Clock> FilePicker<C> {
             bytes,
             made,
         })
+    }
+
+    /// Whether there is a file at `path`, with links followed. It is not opened, so this says nothing
+    /// of whether it can be picked. A disk that doesn't answer in time is a failure.
+    pub async fn finds(&self, path: &Path) -> Result<bool, NotPicked> {
+        let path = self.workspace.join(path);
+        self.in_time(move || path.is_file()).await
+    }
+
+    /// What `work` gives on a file, which goes on by itself when it takes too long.
+    async fn in_time<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, NotPicked> {
+        tokio::select! {
+            biased;
+            done = tokio::task::spawn_blocking(work) => {
+                done.map_err(|error| NotPicked::NotRead(error.to_string()))
+            }
+            () = self.clock.sleep(READ_LIMIT) => {
+                let seconds = READ_LIMIT.as_secs();
+                Err(NotPicked::NotRead(format!(
+                    "opening this file took more than {seconds} seconds"
+                )))
+            }
+        }
+    }
+
+    /// Whether the file at `path` lies in a hidden place, links followed, so that it can't be picked.
+    pub fn hides(&self, path: &Path) -> bool {
+        let rules = self.rules.as_ref();
+        rules.is_some_and(|rules| rules.hides(&self.workspace.join(path)))
     }
 
     fn not_picked(&self, problem: &NotDecoded) -> NotPicked {
