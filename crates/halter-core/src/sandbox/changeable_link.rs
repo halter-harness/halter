@@ -29,6 +29,27 @@ pub(crate) fn follow_links_outside(
     path: &Path,
     is_changeable: impl Fn(&Path) -> bool,
 ) -> Result<PathBuf, PathBuf> {
+    follow_links(path, |folder, _| is_changeable(folder))
+}
+
+/// Every link on the way to `path`, which counts too, each by its real place. `path` has to be
+/// absolute. Those after a place that can't be looked at are left out.
+pub(crate) fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
+    let mut links = Vec::new();
+    // Only the links count here, and not where they lead in the end.
+    let _ = follow_links(path, |_, link| {
+        links.push(link.to_owned());
+        false
+    });
+    links
+}
+
+/// The folder `path` leads to, or the first link for which `stops` is true. It gets the real
+/// folder the link lies in, and the link. A place that can't be looked at stops the way too.
+fn follow_links(
+    path: &Path,
+    mut stops: impl FnMut(&Path, &Path) -> bool,
+) -> Result<PathBuf, PathBuf> {
     let mut ahead: VecDeque<PathBuf> = steps(path).collect();
     let mut reached = PathBuf::from("/");
     let mut links = 0;
@@ -57,7 +78,7 @@ pub(crate) fn follow_links_outside(
                     Err(_) => return Err(next),
                 };
                 links += 1;
-                if is_changeable(&reached) || links > MOST_LINKS {
+                if stops(&reached, &next) || links > MOST_LINKS {
                     return Err(next);
                 }
                 for step in steps(&target).rev() {
@@ -156,5 +177,24 @@ mod tests {
 
         fs::remove_dir_all(&scratch).unwrap();
         assert_eq!(answers, [Ok(scratch.join("work/real/new")), Err(link(1))]);
+    }
+
+    #[test]
+    fn every_link_on_the_way_is_named_by_its_real_place() {
+        let scratch = std::env::temp_dir().join(format!("halter-way-{}", std::process::id()));
+        fs::create_dir_all(scratch.join("real/deep")).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        symlink("real", scratch.join("first")).unwrap();
+        symlink("deep", scratch.join("real/second")).unwrap();
+
+        let through_links = links_on_the_way(&scratch.join("first/second/missing"));
+        let through_none = links_on_the_way(&scratch.join("real/deep"));
+
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(
+            through_links,
+            [scratch.join("first"), scratch.join("real/second")]
+        );
+        assert_eq!(through_none, [] as [PathBuf; 0]);
     }
 }

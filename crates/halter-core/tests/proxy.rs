@@ -6,10 +6,13 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use halter_core::clock::ManualClock;
 use halter_core::host_rule::HostRule;
 use halter_core::network_log::NetworkLog;
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
+use halter_core::proxy::password::ProxyPassword;
 use halter_core::proxy::{HEAD_TIME_LIMIT, LOOKUP_TIME_LIMIT, Proxy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -46,15 +49,24 @@ impl Running {
         L: Fn(String, u16) -> F + Clone + Send + Sync + 'static,
         F: Future<Output = io::Result<Vec<IpAddr>>> + Send + 'static,
     {
+        let rule = HostRule::new(allowed, &[]).expect("the test hosts are valid");
+        let log = Arc::new(NetworkLog::default());
+        let proxy = Proxy::new(rule, clock, lookup, room, Arc::clone(&log));
+        Running::serving(proxy, log).await
+    }
+
+    /// Serves `proxy`, which notes its hosts in `log`.
+    async fn serving<L, F>(proxy: Proxy<ManualClock, L>, log: Arc<NetworkLog>) -> Running
+    where
+        L: Fn(String, u16) -> F + Clone + Send + Sync + 'static,
+        F: Future<Output = io::Result<Vec<IpAddr>>> + Send + 'static,
+    {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("a loopback port is free");
         let address = listener
             .local_addr()
             .expect("a bound listener has an address");
-        let rule = HostRule::new(allowed, &[]).expect("the test hosts are valid");
-        let log = Arc::new(NetworkLog::default());
-        let proxy = Proxy::new(rule, clock, lookup, room, Arc::clone(&log));
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(proxy.serve(listener, async {
             let _ = stopped.await;
@@ -512,6 +524,54 @@ async fn a_connection_on_a_unix_socket_past_the_limit_gets_a_503_at_once() {
         );
         task.abort();
         std::fs::remove_dir_all(&folder).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_proxy_with_a_password_lets_through_only_those_who_give_it() {
+    within_3_seconds(async {
+        let (server, echo) = echo_server().await;
+        let rule = HostRule::new(&[server.to_string()], &[]).unwrap();
+        let log = Arc::new(NetworkLog::default());
+        let proxy = Proxy::new(rule, clock(), finding_nothing, 8, Arc::clone(&log))
+            .asking_for(ProxyPassword::new([7; 16]));
+        let proxy = Running::serving(proxy, log).await;
+        let header = |password: &str| {
+            let given = STANDARD.encode(format!("halter:{password}"));
+            format!("proxy-authorization: Basic {given}\r\n")
+        };
+
+        // A host off the list too: who may not use the proxy learns nothing of its hosts.
+        for (host, header) in [
+            (server.to_string(), String::new()),
+            (server.to_string(), header("made-up")),
+            ("example.com:443".to_owned(), String::new()),
+        ] {
+            let request = format!("CONNECT {host} HTTP/1.1\r\n{header}\r\n");
+            let answer = exchange(proxy.address, request.as_bytes()).await;
+            assert!(answer.starts_with("HTTP/1.1 407 "), "{answer}");
+            assert!(
+                answer.contains("\r\nProxy-Authenticate: Basic "),
+                "{answer}"
+            );
+            assert!(!answer.contains(&host), "{answer}");
+        }
+        assert_eq!(proxy.log.take(), NetworkUse::default());
+
+        let mut client = TcpStream::connect(proxy.address).await.unwrap();
+        let header = header(&"07".repeat(16));
+        client
+            .write_all(format!("CONNECT {server} HTTP/1.1\r\n{header}\r\n").as_bytes())
+            .await
+            .unwrap();
+        let expected = "HTTP/1.1 200 ";
+        let mut answer = vec![0_u8; expected.len()];
+        client.read_exact(&mut answer).await.unwrap();
+        assert_eq!(String::from_utf8(answer).unwrap(), expected);
+        drop(client);
+        echo.await.unwrap();
+        proxy.stop().await;
     })
     .await;
 }
