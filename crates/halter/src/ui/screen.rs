@@ -2660,7 +2660,10 @@ mod tests {
         };
         let whole = format!("/{name}  skill: Fills in forms.");
         assert_eq!(row(&wide), Some(whole));
-        assert_eq!(row(&narrow).as_deref(), Some("/fill-in-the-form…  skill: …"));
+        assert_eq!(
+            row(&narrow).as_deref(),
+            Some("/fill-in-the-form…  skill: …")
+        );
     }
 
     #[test]

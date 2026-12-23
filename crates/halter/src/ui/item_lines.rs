@@ -491,7 +491,7 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
     let mut line = String::new();
     for word in text.split(' ') {
         let gap = usize::from(!line.is_empty());
-        if display_width(&line) + gap + display_width(word) <= width {
+        if most_columns(&line) + gap + most_columns(word) <= width {
             if gap == 1 {
                 line.push(' ');
             }
@@ -516,13 +516,24 @@ pub(crate) fn pieces(word: &str, width: usize) -> Vec<String> {
     let mut pieces = vec![String::new()];
     for character in word.chars() {
         let piece = pieces.last_mut().expect("pieces always holds one piece");
-        if display_width(piece) + display_width(&character.to_string()) > width {
+        if most_columns(piece) + most_columns(&character.to_string()) > width {
             pieces.push(character.to_string());
         } else {
             piece.push(character);
         }
     }
     pieces
+}
+
+/// The most columns text takes on any screen. Some terminals join characters, such as those of a
+/// Khmer or an Arabic pair, and others draw each one in columns of its own, which must not push
+/// a row past its end.
+fn most_columns(text: &str) -> usize {
+    let one_by_one = text.chars().map(|character| {
+        let mut bytes = [0; 4];
+        display_width(character.encode_utf8(&mut bytes))
+    });
+    display_width(text).max(one_by_one.sum())
 }
 
 /// How many columns text takes on screen.
@@ -538,6 +549,22 @@ mod tests {
     #[test]
     fn text_wraps_at_spaces_and_keeps_its_own_breaks() {
         assert_eq!(wrap("one two three\nfour", 7), ["one two", "three", "four"]);
+    }
+
+    #[test]
+    fn characters_that_some_terminals_join_wrap_as_where_each_has_its_own_columns() {
+        let khmer = "\u{1780}\u{17d2}";
+        let arabic = "\u{644}\u{627}";
+        assert_eq!(
+            wrap(&khmer.repeat(20), 10),
+            [khmer.repeat(10), khmer.repeat(10)]
+        );
+        assert_eq!(
+            wrap(&arabic.repeat(10), 10),
+            [arabic.repeat(5), arabic.repeat(5)]
+        );
+        let words = vec![khmer.repeat(4); 4].join(" ");
+        assert_eq!(wrap(&words, 10).len(), 2);
     }
 
     #[test]
