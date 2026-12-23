@@ -6,12 +6,12 @@
    │  looks up the real length of the month, and the test passes.
    ╰─ Done. It took 42s and cost $0.0041.
 
-
       /view       choose how much of each step to show
       /spacing    choose roomy or compact spacing
       /theme      choose the colour theme
       /status     see tokens, cache hits, cost and context for every turn
       /rewind     rewind the files and the conversation to an earlier prompt
+      /settings   change checkpoints, approvals and appearance
       /notes      read, answer and change your notes about this project
       /remember   add a note about this project that new sessions get
       /help       see every key
@@ -27,8 +27,8 @@
 
 
 
-
    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww

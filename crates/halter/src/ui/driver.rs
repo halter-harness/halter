@@ -3,13 +3,14 @@
 
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::notes::NoteAnswer;
+use halter_core::policy::ChangeOutcome;
 use halter_core::session::Event;
 use jiff::Timestamp;
 use nix::errno::Errno;
@@ -21,6 +22,7 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
+use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
@@ -31,7 +33,8 @@ use crate::ui::item_lines::conversation_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
-use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, State};
+use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, PolicyFile, SAVED};
+use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
 
@@ -54,6 +57,8 @@ pub(crate) struct Handover {
     pub(crate) clipboard: Clipboard,
     /// The user's notes about the project, or why there is nowhere to keep them.
     pub(crate) notes: Result<ProjectNotes, String>,
+    /// The user's policy file, or none when Halter has no home folder.
+    pub(crate) policy: Option<PolicySettings>,
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -217,6 +222,15 @@ fn do_screen_action(
                 }
             },
         },
+        ScreenAction::Settings(ask) => match &handover.policy {
+            Some(policy) => do_with_settings(screen, state, facts, handover, policy, clock, ask)?,
+            None => {
+                state.note = Some(
+                    "Halter has no settings to show: neither HALTER_HOME nor HOME is set."
+                        .to_owned(),
+                );
+            }
+        },
         ScreenAction::Bell => {
             let out = screen.backend_mut();
             out.write_all(BELL)?;
@@ -280,6 +294,73 @@ fn do_with_notes(
         Err(why) => state.note = Some(format!("Halter can't show your notes: {why}.")),
     }
     Ok(())
+}
+
+/// Does what a key asked of the user's policy file, and shows on the settings page what came of
+/// it.
+fn do_with_settings(
+    screen: &mut Screen,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    settings: &PolicySettings,
+    clock: &impl Clock,
+    ask: SettingsAsk,
+) -> io::Result<()> {
+    let mut said = None;
+    let mut policy = None;
+    match ask {
+        SettingsAsk::Show => {}
+        SettingsAsk::Change(shown, change) => match settings.change(&shown, &change, clock) {
+            Ok(ChangeOutcome::Written(new)) => {
+                said = Some(SAVED.to_owned());
+                policy = Some(new);
+            }
+            Ok(ChangeOutcome::NotWritten(new)) => {
+                said = Some(CHANGED_MEANWHILE.to_owned());
+                policy = Some(new);
+            }
+            Err(why) => said = Some(format!("Nothing was saved: {why}.")),
+        },
+        SettingsAsk::OpenFile(line) => {
+            said = opened(screen, handover, &settings.file, line)?;
+        }
+    }
+    let file = PolicyFile {
+        policy: policy.map_or_else(|| settings.read(), Ok).map_err(|error| {
+            BrokenFile::new(
+                &error,
+                &settings.file,
+                editor::takes_a_line(&handover.editor),
+            )
+        }),
+        leads_to: settings.leads_to(),
+    };
+    state.show_settings(file, facts.in_force.clone(), said);
+    Ok(())
+}
+
+/// Opens `file` in the user's editor, and says why where it could not. The outer error is the
+/// terminal's.
+fn opened(
+    screen: &mut Screen,
+    handover: &Handover,
+    file: &Path,
+    line: Option<usize>,
+) -> io::Result<Option<String>> {
+    terminal::give_back();
+    let opened = editor::open_file(
+        &handover.editor,
+        file,
+        line,
+        io::stdin().as_fd(),
+        &handover.open_program,
+    );
+    terminal::take_back(handover.mouse)?;
+    redraw_everything(screen)?;
+    Ok(opened
+        .err()
+        .map(|error| format!("Your editor could not start: {error}.")))
 }
 
 /// Opens `text` in the user's editor and returns what it left, or why it left nothing. The outer
