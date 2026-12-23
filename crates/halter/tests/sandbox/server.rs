@@ -338,8 +338,9 @@ async fn a_program_reached_by_links_starts_and_finds_what_lies_beside_it() {
 }
 
 fn write_module(file: &Path) {
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(file, "a module\n").unwrap();
+    let folder = file.parent().expect("a file lies in a folder");
+    fs::create_dir_all(folder).expect("the scratch folder is writable");
+    fs::write(file, "a module\n").expect("the scratch folder is writable");
 }
 
 #[tokio::test]
