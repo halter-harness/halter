@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      All models
+
+   ┃  deep
+
+                                             Price per 1M tokens
+      Model            Runs on    Effort     Input     Output    Context
+
+   ❯  deepseek-flash   DeepSeek   ‹ high ›   $0.25     $1.25     1M
+      deepseek-chat    DeepSeek              $0.125    $0.625    128K
+      deepseek-new     DeepSeek              unknown   unknown
+
+      3 models match. Models without tool calling are hidden, because Halter needs it.
+
+
+
+
+
+
+
+
+
+
+      return   use this model in this session
+      ← →      change the reasoning effort
+
+   esc clear the search                                      context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

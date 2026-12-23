@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Choose a model
+
+      This session uses deepseek-flash.
+
+                                                     Price per 1M tokens
+      Model              Runs on          Effort     Input     Output
+
+   ❯  deepseek-flash     DeepSeek         ‹ high ›   $0.25     $1.25
+      example-local      localhost:8080              unknown   unknown
+      claude-example-5   Anthropic        max        $4.00     $20.00
+
+
+      Provider    Models   API key
+
+
+      return   use this model in this session
+      ← →      change the reasoning effort
+      /        search all models
+
+   esc close                             context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+

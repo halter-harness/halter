@@ -72,6 +72,17 @@ fn stored(store: &KeyStore, owner: &KeyOwner) -> Option<String> {
 }
 
 #[test]
+fn the_owners_with_a_key_are_told_from_those_without_one() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let [with, without] = ["https://api.example.com/v1", "https://other.example/v1"].map(at);
+    let both = || vec![without.clone(), with.clone()];
+    assert_eq!(store.with_a_key(both()).unwrap(), []);
+    store.add(&with, KEY).unwrap();
+    assert_eq!(store.with_a_key(both()).unwrap(), [with]);
+}
+
+#[test]
 fn a_key_goes_only_to_the_exact_address_it_was_stored_for() {
     let scratch = Scratch::new();
     let store = scratch.store();

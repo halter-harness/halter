@@ -29,6 +29,8 @@ pub(crate) enum SlashCommand {
     Rewind,
     /// Shows every file Halter changed in the session.
     Diff,
+    /// Shows the models the session can change to, or takes the one that this names.
+    Model(Option<String>),
     /// Shows Halter's settings.
     Settings,
     /// Shows the user's notes about the project.
@@ -69,8 +71,11 @@ pub(crate) enum Then {
 /// The command that takes a note after it.
 const REMEMBER: &str = "/remember";
 
+/// The command that can take a model's name after it.
+const MODEL: &str = "/model";
+
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 10] = [
+static COMMANDS: [Choice; 11] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -95,6 +100,11 @@ static COMMANDS: [Choice; 10] = [
         label: Cow::Borrowed("/status"),
         about: Cow::Borrowed("see tokens, cache hits, cost and context for every turn"),
         then: Then::Run(SlashCommand::Status),
+    },
+    Choice {
+        label: Cow::Borrowed(MODEL),
+        about: Cow::Borrowed("change the model or its reasoning effort"),
+        then: Then::Run(SlashCommand::Model(None)),
     },
     Choice {
         label: Cow::Borrowed("/settings"),
@@ -329,6 +339,9 @@ pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand,
             .map(SlashCommand::Remember)
             .map_err(|why| format!("The note was not kept: {why}."));
     }
+    if command.label == MODEL && !rest.is_empty() {
+        return Ok(SlashCommand::Model(Some(rest.join(" "))));
+    }
     match (&command.then, rest) {
         (Then::Run(run), []) => Ok(run.clone()),
         (Then::Run(_), _) => Err(format!("{name} takes nothing after it.")),
@@ -378,6 +391,7 @@ mod tests {
                 "/rewind",
                 "/diff",
                 "/status",
+                "/model",
                 "/settings",
                 "/remember",
                 "/notes",
@@ -409,6 +423,18 @@ mod tests {
         assert_eq!(labels("/e"), Vec::<String>::new());
         assert!(["/undo", "/view", "/quit"].into_iter().all(is_built_in));
         assert!(!is_built_in("/pdf"));
+    }
+
+    #[test]
+    fn a_model_can_be_named_after_its_command() {
+        let model = |name: Option<&str>| Ok(SlashCommand::Model(name.map(str::to_owned)));
+        assert_eq!(parse("/model", &[]), model(None));
+        assert_eq!(
+            parse("/model  claude   opus ", &[]),
+            model(Some("claude opus"))
+        );
+        assert_eq!(labels("/m"), ["/model"]);
+        assert_eq!(labels("/model o"), Vec::<String>::new());
     }
 
     #[test]
@@ -505,8 +531,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[9..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[10].about, "skill: Fills in forms.");
+        assert_eq!(last[10..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[11].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

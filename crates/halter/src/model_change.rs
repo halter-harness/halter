@@ -1,0 +1,234 @@
+//! Changes the model of a session, which is closed and opened again for it.
+
+use std::path::Path;
+
+use halter_core::changed_profile::ChangedProfile;
+use halter_core::clock::{Clock, SystemClock};
+use halter_core::event::{Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
+use halter_core::manifest::Manifest;
+use halter_core::more_tools::manifest_now;
+use halter_core::profile::{ModelSettings, Profile};
+use halter_core::record::read_lines;
+use halter_core::resume::StoppedSession;
+use halter_core::session::SessionError;
+use jiff::Timestamp;
+
+use crate::adapter::Adapter;
+use crate::additions::on_trial;
+use crate::credentials::Credentials;
+use crate::exit::Outcome;
+use crate::model_catalog::{Wanted, fill_from, provider_to_ask};
+use crate::model_choices::is_one_model;
+use crate::price_list;
+use crate::resume::recorded_sandbox;
+use crate::run::utc_day;
+use crate::sandbox_choice::setting_of;
+use crate::stored_keys::stored_keys;
+use crate::when_asked_choice::WhenAskedChoice;
+
+/// How Halter opens the session again after the change.
+pub(crate) struct OpensWith<'a> {
+    /// The names of the credentials its commands get.
+    pub(crate) granted: &'a [String],
+    /// The flag `--when-asked`.
+    pub(crate) when_asked: Option<WhenAskedChoice>,
+    /// Whether the session has a cost cap, which needs prices.
+    pub(crate) has_cost_cap: bool,
+}
+
+/// Checks that the open session `session_id` can change to the model of `to`, and returns the
+/// change with what the newest catalog says of the model. For the model it goes by already only the
+/// effort changes.
+///
+/// It can take seconds. The session itself stays as it is, and when this fails nothing is left
+/// behind.
+pub(crate) fn check_change(
+    to: &Profile,
+    sessions_dir: &Path,
+    session_id: &str,
+    opens_with: &OpensWith,
+) -> Result<ChangedProfile, Outcome> {
+    let mut lines = read_lines(sessions_dir, session_id).map_err(SessionError::from)?;
+    let Some(manifest) = manifest_now(&lines) else {
+        return Err(Outcome::Bug("an open session has no first line".to_owned()));
+    };
+    let now = SystemClock.now();
+    let change = filled(to, &manifest, now);
+    if let Some(why) = why_not(&change.settings, &manifest, opens_with.has_cost_cap) {
+        return Err(Outcome::CannotRun(why));
+    }
+    // As the record will be, so that the trial's sandbox hides the new model's key too.
+    lines.extend(line_of(&change, &lines, now));
+    let (granted, when_asked) = (opens_with.granted, opens_with.when_asked);
+    on_trial(
+        &manifest,
+        &lines,
+        sessions_dir,
+        granted,
+        &Credentials::of_this_user(),
+        when_asked,
+        |_, sandbox| {
+            let stored = stored_keys(setting_of(sandbox));
+            Adapter::new(&change.settings.model, stored.as_ref())
+                .map(|_| ())
+                .map_err(Outcome::CannotRun)
+        },
+    )?;
+    Ok(change)
+}
+
+/// Why the session of `manifest` can't go on with the profile `to`, or none when it can.
+fn why_not(to: &Profile, manifest: &Manifest, has_cost_cap: bool) -> Option<String> {
+    if manifest.schema_version < FIRST_VERSION_WITH_CHECKPOINTS {
+        return Some(
+            "an older Halter began this session, and it keeps its model. /new starts one that can \
+             change it"
+                .to_owned(),
+        );
+    }
+    if let Err(error) = to.check() {
+        return Some(error.to_string());
+    }
+    let no_prices = to.price_usd_per_million_tokens.is_none();
+    (has_cost_cap && no_prices).then(|| {
+        format!(
+            "this session has a cost cap, and Halter has no prices for {}",
+            to.model.id
+        )
+    })
+}
+
+/// What to say of a `change` that leaves the model `before` in place, or none for another model,
+/// which the conversation itself says.
+pub(crate) fn effort_words(change: &ChangedProfile, before: &ModelSettings) -> Option<String> {
+    let now = &change.settings.model;
+    let effort = now.effort.filter(|_| is_one_model(now, before))?;
+    Some(format!("The reasoning effort is {} now.", effort.name()))
+}
+
+/// Writes `change` into the record of the session `session_id`, which has closed. It is there
+/// for good when this returns, and a failure leaves the session on its model.
+pub(crate) fn make_change(
+    change: &ChangedProfile,
+    sessions_dir: &Path,
+    session_id: &str,
+) -> Result<(), Outcome> {
+    let mut stopped = StoppedSession::open(sessions_dir, session_id)?;
+    stopped.change_profile(change, SystemClock.now())?;
+    Ok(())
+}
+
+/// The change to `to` for the session that goes by `manifest`.
+fn filled(to: &Profile, manifest: &Manifest, now: Timestamp) -> ChangedProfile {
+    let mut settings = to.clone();
+    if is_one_model(&to.model, &manifest.profile.model) {
+        settings.clone_from(&manifest.profile);
+        settings.model.effort = to.model.effort;
+        return ChangedProfile::new(settings, manifest.profile_defaults.clone());
+    }
+    let wanted = Wanted::in_a_session(recorded_sandbox(manifest));
+    let defaults = provider_to_ask(&settings, wanted).and_then(|provider| {
+        let list = price_list::newest_in_home(provider, now);
+        fill_from(&mut settings, &list, &utc_day(now), wanted)
+    });
+    ChangedProfile::new(settings, defaults)
+}
+
+/// The line of the record that `change` would be after `lines`.
+fn line_of(change: &ChangedProfile, lines: &[Line], now: Timestamp) -> Option<Line> {
+    let last = lines.last()?;
+    let change = SessionChange {
+        profile: Some(Box::new(change.clone())),
+        ..SessionChange::default()
+    };
+    Some(Line {
+        seq: last.seq + 1,
+        parent: Some(last.seq),
+        ts: now,
+        entry: Entry::SessionChanged(Box::new(change)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use halter_core::changed_profile::key_variables;
+    use halter_core::model::Effort;
+
+    use super::*;
+
+    const RECORD: &str = include_str!("../../halter-core/tests/fixtures/record.jsonl");
+
+    fn lines() -> Vec<Line> {
+        let first = RECORD.lines().next().unwrap();
+        vec![serde_json::from_str(first).unwrap()]
+    }
+
+    fn manifest() -> Manifest {
+        manifest_now(&lines()).unwrap()
+    }
+
+    fn at_noon() -> Timestamp {
+        "2026-12-22T12:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn a_session_with_no_place_for_a_change_or_a_cap_it_cannot_keep_stays_on_its_model() {
+        let mut manifest = manifest();
+        let mut to = manifest.profile.clone();
+        assert_eq!(why_not(&to, &manifest, true), None);
+
+        to.price_usd_per_million_tokens = None;
+        assert_eq!(why_not(&to, &manifest, false), None);
+        let why = why_not(&to, &manifest, true).unwrap();
+        assert!(why.contains("no prices for example-model-1"), "{why}");
+
+        to.model.max_output_tokens = 0;
+        assert!(why_not(&to, &manifest, false).is_some());
+
+        to.clone_from(&manifest.profile);
+        manifest.schema_version = FIRST_VERSION_WITH_CHECKPOINTS - 1;
+        let why = why_not(&to, &manifest, false).unwrap();
+        assert!(why.contains("older Halter"), "{why}");
+    }
+
+    #[test]
+    fn another_effort_of_the_same_model_changes_nothing_else() {
+        let mut manifest = manifest();
+        manifest.profile.model.window_tokens = Some(100_000);
+        let mut to = manifest.profile.clone();
+        to.model.base_url = Some("http://localhost:8080/v1".to_owned());
+        to.model.window_tokens = None;
+        to.price_usd_per_million_tokens = None;
+        to.model.effort = Some(Effort::Low);
+
+        let change = filled(&to, &manifest, at_noon());
+
+        let mut wanted = manifest.profile.clone();
+        wanted.model.effort = Some(Effort::Low);
+        assert_eq!(change.settings, wanted);
+        let words = effort_words(&change, &manifest.profile.model);
+        assert_eq!(words.as_deref(), Some("The reasoning effort is low now."));
+    }
+
+    #[test]
+    fn a_change_of_model_says_nothing_of_its_effort() {
+        let manifest = manifest();
+        let mut to = manifest.profile.clone();
+        "example-model-2".clone_into(&mut to.model.id);
+        let change = filled(&to, &manifest, at_noon());
+        assert_eq!(change.settings, to);
+        assert_eq!(effort_words(&change, &manifest.profile.model), None);
+    }
+
+    #[test]
+    fn the_trial_hides_the_key_of_the_new_model_too() {
+        let mut lines = lines();
+        let mut to = manifest().profile;
+        to.model.api_key_env = Some("OTHER_API_KEY".to_owned());
+        let change = ChangedProfile::new(to, None);
+        let line = line_of(&change, &lines, at_noon()).unwrap();
+        assert_eq!((line.seq, line.parent), (1, Some(0)));
+        lines.push(line);
+        assert_eq!(key_variables(&lines), ["EXAMPLE_API_KEY", "OTHER_API_KEY"]);
+    }
+}
