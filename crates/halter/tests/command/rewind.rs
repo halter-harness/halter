@@ -131,7 +131,7 @@ fn rewind_goes_back_and_is_undone(flags: &[&str], outside: &str) {
 
     assert_receipt(
         &said,
-        "rewound to before prompt 2 · files and conversation\n\
+        "rewound to before prompt 2, files and conversation\n\
          restored     3 files\n\
          \x20            kept.txt          contents put back\n\
          \x20            out/deep/new.txt  removed, created since\n\
@@ -222,7 +222,7 @@ fn a_preview_says_what_would_be_done_and_changes_nothing() {
 
     assert_receipt(
         &said,
-        "rewind to before prompt 2 · files and conversation\n\
+        "rewind to before prompt 2, files and conversation\n\
          restore      3 files\n\
          \x20            kept.txt          contents will be put back\n\
          \x20            out/deep/new.txt  created since, will be removed\n\
@@ -245,7 +245,7 @@ fn a_rewind_takes_back_the_files_or_the_conversation_alone() {
     let said = rewound(&scratch, &["--to", &target, "--conversation"]);
     assert_receipt(
         &said,
-        "rewound to before prompt 2 · conversation only\n",
+        "rewound to before prompt 2, conversation only\n",
         NO_SANDBOX,
     );
     assert_eq!(files(&scratch), worked);
@@ -294,7 +294,7 @@ fn the_model_is_told_nothing_when_all_is_as_the_conversation_says() {
     // The user hears of the folders in Halter's home that the command could write to.
     assert_receipt(
         &said,
-        "rewound to before prompt 2 · files and conversation\n\
+        "rewound to before prompt 2, files and conversation\n\
          restored     1 file\n\
          \x20            new.txt  removed, created since\n",
         SANDBOX_FOLDERS,
@@ -340,10 +340,7 @@ fn a_rewind_with_no_call_to_take_back_names_nothing_no_checkpoint_holds() {
 
     let said = rewound(&scratch, &["--to", &before_prompt(&scratch, 2)]);
 
-    assert_eq!(
-        said,
-        "rewound to before prompt 2 · files and conversation\n"
-    );
+    assert_eq!(said, "rewound to before prompt 2, files and conversation\n");
     let last = scratch.lines().pop().expect("the record has lines");
     assert!(
         matches!(last.entry, Entry::Rewound { message: None, .. }),
@@ -445,14 +442,14 @@ fn without_checkpoints_only_the_conversation_goes_back() {
     assert_eq!(ended.status.code(), Some(2));
     assert_eq!(
         last_error_line(&ended),
-        "halter: the files can't be put back: the session takes no checkpoints; --conversation \
+        "halter: the files can't be restored: the session takes no checkpoints; --conversation \
          takes back the conversation alone"
     );
     let said = rewound(&scratch, &["--to", &target]);
 
     assert_receipt(
         &said,
-        "rewound to before prompt 2 · files and conversation\n\
+        "rewound to before prompt 2, files and conversation\n\
          files        no file was touched: the session takes no checkpoints\n",
         NO_SANDBOX,
     );
@@ -485,7 +482,7 @@ fn a_store_that_lost_a_snapshot_leaves_every_file_alone() {
     assert_eq!(ended.status.code(), Some(2));
     assert_eq!(
         last_error_line(&ended),
-        "halter: the files can't be put back: the checkpoint store no longer has the snapshots; \
+        "halter: the files can't be restored: the checkpoint store no longer has the snapshots; \
          --conversation takes back the conversation alone"
     );
     assert_eq!(files(&scratch), worked);

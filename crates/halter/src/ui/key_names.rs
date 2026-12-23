@@ -33,8 +33,6 @@ pub(crate) struct KeyNames {
     pub(crate) redraw: &'static str,
     /// What scrolls by a few rows: a Mac's trackpad, or a mouse's wheel.
     pub(crate) wheel: &'static str,
-    /// How the key list reads on the other kind of keyboard.
-    pub(crate) elsewhere: &'static str,
 }
 
 /// A Mac's labels. Its keyboard says return, and its system fonts have the ⌃ sign.
@@ -53,7 +51,6 @@ pub(crate) const MAC: KeyNames = KeyNames {
     copy: "⌃Y",
     redraw: "⌃L",
     wheel: "trackpad",
-    elsewhere: "Keys are named for your keyboard. On Linux the same list reads enter, ctrl+j and pgup.",
 };
 
 /// The labels elsewhere, in plain letters that every font has.
@@ -72,7 +69,6 @@ pub(crate) const OTHER: KeyNames = KeyNames {
     copy: "ctrl+y",
     redraw: "ctrl+l",
     wheel: "wheel",
-    elsewhere: "Keys are named for your keyboard. On a Mac the same list reads return, ⌃J and fn↑ fn↓.",
 };
 
 /// The labels for the machine Halter was built for.
