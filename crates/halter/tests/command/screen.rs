@@ -1195,6 +1195,32 @@ fn a_new_session_that_cannot_start_leaves_the_user_in_the_one_they_had() {
 }
 
 #[test]
+fn a_new_session_that_cannot_start_leaves_no_folder_behind() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let usual_profile = scratch.path().join("home/.halter/profile.toml");
+    fs::create_dir_all(usual_profile.parent().unwrap()).unwrap();
+    fs::copy(scratch.path().join("profile.toml"), usual_profile).unwrap();
+    let mut halter = OnTerminal::start_with(&scratch, &[]);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    // Commands that could write there could change what the next session may do.
+    let project = scratch.workspace();
+    let writable = format!("[[project]]\npath = {project:?}\nwritable = [\"~/.halter\"]\n");
+    set_policy(&scratch, &writable);
+
+    halter.press("/new\r");
+    halter
+        .written
+        .wait_for_a_row("The new session could not start");
+
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
+}
+
+#[test]
 fn a_new_session_after_a_read_only_one_says_that_it_can_change_files() {
     let server = ModelServer::start(vec![text("The dates are wrong.")]);
     let scratch = Scratch::new(&server.base_url);
@@ -1358,6 +1384,38 @@ fn a_quit_while_a_new_session_is_got_ready_leaves_halter() {
     assert_terminal_given_back(&written);
     let printed = printed_after_the_screen(&written);
     assert!(printed.contains("The dates are fixed."), "{printed:?}");
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
+}
+
+#[test]
+fn a_quit_while_an_earlier_session_is_opened_keeps_count_of_the_torn_line_it_cut() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let torn = "{\"seq\":9";
+    let earlier = scratch.sessions().join(scratch.session_id());
+    let record = earlier.join("record.jsonl");
+    let whole = scratch.record();
+    fs::write(&record, format!("{whole}{torn}")).unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    // The list takes return once it was in sight a second.
+    while halter.written.read_within(1050) {}
+
+    let (ended, written) = halter.end_with(Last::Keys("\r\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let now = fs::read_to_string(&record).unwrap();
+    let added = now.strip_prefix(&whole).unwrap();
+    let first: Line = serde_json::from_str(added.lines().next().unwrap()).unwrap();
+    let Entry::SessionResumed { bytes_cut, .. } = first.entry else {
+        panic!("the record goes on with {first:?}");
+    };
+    assert_eq!(bytes_cut, torn.len() as u64);
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
 }
 
 #[test]

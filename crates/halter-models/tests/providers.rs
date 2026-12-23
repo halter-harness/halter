@@ -68,3 +68,14 @@ fn a_provider_is_found_by_the_host_of_a_url() {
         assert_eq!(name(unknown), None, "{unknown}");
     }
 }
+
+#[test]
+fn the_most_usual_key_variable_that_is_set_is_found() {
+    let google = KnownProvider::at("https://generativelanguage.googleapis.com").unwrap();
+    assert_eq!(google.key_set(|_| true), Some("GEMINI_API_KEY"));
+    assert_eq!(
+        google.key_set(|name| name == "GOOGLE_API_KEY" || name == "OPENAI_API_KEY"),
+        Some("GOOGLE_API_KEY")
+    );
+    assert_eq!(google.key_set(|name| name == "OPENAI_API_KEY"), None);
+}

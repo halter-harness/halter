@@ -1257,6 +1257,7 @@ dependencies = [
 name = "halter-models"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "futures-util",
  "halter-core",
  "http",

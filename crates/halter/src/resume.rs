@@ -14,6 +14,7 @@ use halter_core::record::read_lines;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as resume_session};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::session_list::cut_off;
 use halter_core::skills::SKILLS_VARIABLE;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
@@ -173,10 +174,23 @@ pub(crate) struct AskedOfAResume<'a> {
 ///
 /// Everything that can be refused is refused before the record is opened when it can be, since
 /// opening cuts a torn last line and a resume refused after that leaves no line that says so.
+/// A refused resume leaves no temporary folder behind either, unless a prompt that was cut off
+/// may need it.
 pub(crate) fn get_ready(
     sessions_dir: &Path,
     asked: AskedOfAResume,
 ) -> Result<ReadyToResume, Outcome> {
+    let session_id = asked.session_id;
+    let ready = open_and_check(sessions_dir, asked);
+    // A session that is not in this folder can be one of another folder, which may run right now.
+    if ready.is_err() && read_lines(sessions_dir, session_id).is_ok_and(|lines| !cut_off(&lines)) {
+        remove_session_temp(sessions_dir, session_id);
+    }
+    ready
+}
+
+/// Opens the session and checks all it needs, as [`get_ready`] says.
+fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToResume, Outcome> {
     let AskedOfAResume {
         session_id,
         granted,
