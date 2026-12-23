@@ -378,7 +378,7 @@ fn open(folder: &Path, path: &Path) -> io::Result<File> {
 
 /// The file name for the command whose `tool_call_started` line has record number `seq`. A
 /// call id comes from the model, so it never goes into a path.
-fn file_name(seq: u64) -> String {
+pub(crate) fn file_name(seq: u64) -> String {
     format!("{seq}.txt")
 }
 
