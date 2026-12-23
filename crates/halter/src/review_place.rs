@@ -72,6 +72,7 @@ impl ReviewPlace {
             session_id: &self.folders.id,
             profile: &self.profile,
             workspace_access: WorkspaceAccess::Writable,
+            may_have_skills: false,
         };
         session_sandbox(&places, &self.policy, &[])
     }

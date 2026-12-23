@@ -81,7 +81,7 @@ impl From<NoteText> for String {
 }
 
 /// The first character of `text` that a screen shows nothing for where it stands.
-fn first_unseen(text: &str) -> Option<char> {
+pub(crate) fn first_unseen(text: &str) -> Option<char> {
     let before = std::iter::once(None).chain(text.chars().map(Some));
     text.chars()
         .zip(before)

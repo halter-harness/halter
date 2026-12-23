@@ -8,6 +8,7 @@ use crate::event::{Entry, Line};
 use crate::model::{ModelFailure, Usage};
 use crate::notes;
 use crate::profile::ContextSettings;
+use crate::skills;
 
 /// The bytes Halter counts as one token when it estimates, since it carries no tokenizer.
 const BYTES_PER_TOKEN: u64 = 4;
@@ -34,7 +35,7 @@ pub struct Batch {
 /// The estimate is the size the provider reported for the last call that reported one, its
 /// reply's output included, plus a token for every 4 bytes of text the record gained since,
 /// less any output cleared since. With no reported size at all, every byte from line 0 on is
-/// counted, the system prompt, the tool specs and the user's notes included.
+/// counted, the system prompt, the tool specs, the list of skills and the user's notes included.
 pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64) -> Option<Batch> {
     let path = active_path(lines);
     let batch = batch(&path, settings)?;
@@ -218,12 +219,12 @@ fn text_bytes(entry: &Entry) -> u64 {
     match entry {
         Entry::SessionStarted(manifest) => {
             let tools = serde_json::to_string(&manifest.tools).map_or(0, |json| json.len());
-            let notes = manifest
-                .extensions
-                .as_ref()
-                .and_then(|extensions| notes::block(&extensions.notes));
+            let extensions = manifest.extensions.as_ref();
+            let skills = extensions.and_then(|extensions| skills::block(&extensions.skills));
+            let notes = extensions.and_then(|extensions| notes::block(&extensions.notes));
             byte_count(&manifest.prompt.text)
                 .saturating_add(widen(tools))
+                .saturating_add(skills.as_deref().map_or(0, byte_count))
                 .saturating_add(notes.as_deref().map_or(0, byte_count))
         }
         Entry::PromptStarted { text, .. }

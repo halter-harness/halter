@@ -79,6 +79,7 @@ pub mod session_list;
 pub mod sha256;
 mod shell_invocation;
 mod shell_word;
+pub mod skills;
 pub mod tool;
 mod tool_arguments;
 mod tool_call;

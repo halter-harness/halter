@@ -26,13 +26,14 @@ use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
 use crate::sandbox::extension_files::{ExtensionFiles, extension_files};
 use crate::sandbox::file_rules::{
-    FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess,
+    FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
 use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::sha256::sha256_hex;
+use crate::skills::SKILLS_VARIABLE;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 use crate::workspace_path::WorkspacePath;
@@ -164,6 +165,11 @@ impl SessionSandbox {
             .cloned()
             .collect();
         let mut environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
+        if let Some(skills) = &paths.skills {
+            // Commands start in the workspace, so a path from Halter's own folder would mislead.
+            let variable = (SKILLS_VARIABLE.into(), resolved(skills).into_os_string());
+            environment.passed.push(variable);
+        }
         let mut loopback = LoopbackPorts::Closed;
         let proxy;
         let (launcher, tool) = match program {
@@ -271,6 +277,11 @@ impl SessionSandbox {
     /// The credentials granted to the session.
     pub fn grants(&self) -> &Grants {
         &self.grants
+    }
+
+    /// Whether commands are kept from reading `path`.
+    pub fn hides(&self, path: &Path) -> bool {
+        self.rules.hides(path)
     }
 
     /// The values of the credentials the session was granted, now or at its start.
@@ -618,6 +629,7 @@ mod tests {
             halter_home: PathBuf::from("/no-such-root/home/.halter"),
             sessions: PathBuf::from("/no-such-root/home/.halter/sessions"),
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
+            skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         }
     }
@@ -721,6 +733,18 @@ mod tests {
         assert_eq!(found("tracker"), ["other/bin", "free/bin", "home"]);
         assert_eq!(found("wiki"), ["code/bin", "extra", "free/bin", "home"]);
         fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn halter_s_home_is_hidden_from_commands_and_the_workspace_is_not() {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let access = WorkspaceAccess::Writable;
+        let policy = Policy::default();
+        let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], [], access).unwrap();
+        assert!(sandbox.hides(Path::new("/no-such-root/home/.halter/policy.toml")));
+        assert!(!sandbox.hides(Path::new("/no-such-root/work/notes.txt")));
     }
 
     #[test]
