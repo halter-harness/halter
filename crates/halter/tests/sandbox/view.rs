@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use halter_core::event::{Entry, ToolStatus};
 use halter_core::model::{Block, Message, StopReason};
@@ -180,10 +180,10 @@ async fn a_file_picked_for_a_message_may_lie_anywhere_but_in_a_hidden_place() {
 
     within_3_seconds(async {
         // The reader is tried out on this folder first, and nothing could get at one that is missing.
-        let early = files.pick(elsewhere.to_str().unwrap()).await;
+        let early = files.pick("scan.png", &elsewhere).await;
         assert!(matches!(early, Err(NotPicked::NotRead(_))), "{early:?}");
         fs::create_dir_all(&session_folder).unwrap();
-        let picked = files.pick(elsewhere.to_str().unwrap()).await.unwrap();
+        let picked = files.pick("scan.png", &elsewhere).await.unwrap();
         assert!(matches!(picked.what(), Picked::Pdf(_)), "{picked:?}");
         for (name, place) in [
             (hidden.to_str().unwrap(), &hidden),
@@ -191,8 +191,13 @@ async fn a_file_picked_for_a_message_may_lie_anywhere_but_in_a_hidden_place() {
             (record.to_str().unwrap(), &record),
         ] {
             let place = fs::canonicalize(place).unwrap();
-            assert_eq!(files.pick(name).await, Err(NotPicked::Hidden(place)));
+            assert!(files.hides(Path::new(name)), "the list leaves out {name}");
+            assert_eq!(
+                files.pick(name, Path::new(name)).await,
+                Err(NotPicked::Hidden(place))
+            );
         }
+        assert!(!files.hides(&elsewhere));
     })
     .await;
 }

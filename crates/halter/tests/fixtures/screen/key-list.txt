@@ -13,18 +13,18 @@
       ↑ ↓            recall an earlier prompt      fn→            go to the newest line
       ⌃G             write in your editor          ⌃T             open the conversation in
       /              list the commands                            your pager
-      tab            complete a command            ⌃Y             copy the latest reply
-      esc esc        rewind, if nothing is typed   drag           select and copy text
-                                                   ⧉              click it to copy the text
-                                                                  beside it
-      While Halter works                           ⌃L             redraw the screen
+      @              add a file, such as a         ⌃Y             copy the latest reply
+                     picture or a PDF              drag           select and copy text
+      tab            complete a command or a       ⧉              click it to copy the text
+                     file's name                                  beside it
+      esc esc        rewind, if nothing is typed   ⌃L             redraw the screen
                                                    ?              show this list
-      return         add a message
-      esc esc        stop the run
-      ⌃C             stop the run with one press   Leaving
 
-                                                   ⌃D             quit, if nothing is typed
-                                                   ⌃C ⌃C          quit, if nothing runs or is
+      While Halter works
+                                                   Leaving
+      return         add a message
+      esc esc        stop the run                  ⌃D             quit, if nothing is typed
+      ⌃C             stop the run with one press   ⌃C ⌃C          quit, if nothing runs or is
                                                                   typed
                                                    /quit          quit
 

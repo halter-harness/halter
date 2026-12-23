@@ -1,13 +1,15 @@
 //! What the terminal UI shows, built from the session's events and the keys pressed. It holds
 //! no terminal code, so tests drive it with events and keys alone.
 
+mod naming_files;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
-use halter_core::attached_files::{without_called_skill, words_to_send_again};
+use halter_core::attached_files::{own_words, without_called_skill, words_to_send_again};
 use halter_core::boundary::Boundary;
 use halter_core::changed_profile::profile_now;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
@@ -20,9 +22,11 @@ use halter_core::event::{
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
+use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
+use halter_core::picked_file::PickedFile;
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
@@ -39,7 +43,7 @@ use halter_core::skills::FoundSkill;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
-use halter_core::view_tool::{VIEW, asked_for};
+use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
@@ -48,6 +52,8 @@ use ratatui::crossterm::event::{
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
+pub(crate) use self::naming_files::SentFile;
+use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::project_notes::ListedNote;
@@ -66,6 +72,7 @@ use crate::ui::layout::{Spacing, View};
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
+use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
@@ -93,6 +100,8 @@ pub(crate) enum Item {
     Prompt {
         /// What the user wrote.
         text: String,
+        /// The files that came with it.
+        files: Vec<SentFile>,
     },
     /// Halter's reply, as it streams and once it is whole.
     Reply {
@@ -156,6 +165,8 @@ pub(crate) enum Item {
     Message {
         /// What the user wrote.
         text: String,
+        /// The files that came with it.
+        files: Vec<SentFile>,
     },
     /// The end of a prompt.
     End {
@@ -218,6 +229,8 @@ const QUICK_TURN: SignedDuration = SignedDuration::from_millis(500);
 pub(crate) struct Waiting {
     /// What the user wrote.
     pub(crate) text: String,
+    /// The files that came with it, once it is recorded.
+    files: Vec<SentFile>,
     /// Whether the session has written it to the record, so the next model call reads it.
     recorded: bool,
 }
@@ -242,6 +255,12 @@ pub(crate) struct StepEnd {
 pub(crate) enum Action {
     /// Start a prompt with this text.
     Send(String),
+    /// Start a prompt with this text, or add it to the running one, with these files.
+    SendWithFiles(String, Vec<PickedFile>),
+    /// Read the file that is typed like this after an `@`.
+    ReadFile(String),
+    /// Find the files in this folder, as it is typed, or in the project when there is none.
+    ListFiles(Option<String>),
     /// Carry on a prompt that was cut off.
     CarryOn,
     /// Stop the running prompt, or end one that was cut off.
@@ -544,8 +563,20 @@ pub(crate) struct State {
     pub(crate) page_top: usize,
     /// Whether the whole page fitted at the last draw.
     pub(crate) page_fits: bool,
-    // The row of the command list that Enter picks.
+    // The row of the open list that Enter picks.
     chosen: usize,
+    // The files that the text names.
+    named: NamedFiles,
+    // Every name that was picked from the list or came with a message, for one that comes back.
+    picked_names: BTreeSet<String>,
+    // The files of the list behind an `@`, while it is open.
+    listed: Option<Listed>,
+    // The byte of the `@` whose name the last key changed, which has the list open.
+    naming_at: Option<usize>,
+    // The byte of the `@` whose list the user closed.
+    list_closed: Option<usize>,
+    // Whether the text is sent once its files are read.
+    send_held: bool,
     // Where each item started among the lines at the last draw.
     item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
@@ -704,6 +735,12 @@ impl State {
             page_top: 0,
             page_fits: true,
             chosen: 0,
+            named: NamedFiles::default(),
+            picked_names: BTreeSet::new(),
+            listed: None,
+            naming_at: None,
+            list_closed: None,
+            send_held: false,
             item_starts: Vec::new(),
             copy_rows: Vec::new(),
             selection: None,
@@ -836,11 +873,12 @@ impl State {
     pub(crate) fn show_earlier(&mut self, lines: &[Line]) {
         self.show_path(lines);
         for line in active_path(lines) {
-            if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
+            if let Entry::PromptStarted { text, attached, .. }
+            | Entry::UserMessage { text, attached, .. } = &line.entry
             {
-                // What came with it stays out: a file's name sent again would count as the
-                // user's own words.
-                self.sent.push(words_to_send_again(text));
+                self.sent.push(words_that_come_back(text, attached));
+                let names = attached.iter().map(|file| file.path.clone());
+                self.picked_names.extend(names);
             }
         }
         self.lines = lines.to_vec();
@@ -1056,13 +1094,16 @@ impl State {
             cut_off.open = true;
         }
         let taken_back = lines.iter().find_map(|line| match &line.entry {
-            Entry::PromptStarted { text, .. } if line.parent == Some(target) => Some(text),
+            Entry::PromptStarted { text, attached, .. } if line.parent == Some(target) => {
+                Some(words_that_come_back(text, attached))
+            }
             _ => None,
         });
         if let Some(text) = taken_back
             && (self.writing.is_empty() || std::mem::take(&mut self.command_held))
         {
-            self.set_text(&words_to_send_again(text));
+            self.set_text(&text);
+            self.read_files_again();
         }
     }
 
@@ -1074,12 +1115,8 @@ impl State {
         }
         match &line.entry {
             Entry::SessionStarted(manifest) => self.session_started(manifest),
-            Entry::PromptStarted { text, .. } => {
-                self.message_became_a_prompt(text);
-                self.prompt_started = Some(line.ts);
-                self.activity = Activity::Working;
-                let text = without_called_skill(text).to_owned();
-                self.items.push(Item::Prompt { text });
+            Entry::PromptStarted { text, attached, .. } => {
+                self.prompt_recorded(line.ts, text, attached);
             }
             Entry::TurnStarted { .. } => {
                 self.activity = Activity::Waiting(line.ts);
@@ -1146,7 +1183,7 @@ impl State {
             Entry::CheckpointFailed { failure, .. } => {
                 self.notice(failed_checkpoint_words(failure));
             }
-            Entry::UserMessage { text, .. } => self.message_recorded(text),
+            Entry::UserMessage { text, attached, .. } => self.message_recorded(text, attached),
             // A guard's message is Halter's, not the person's, so it shows as a notice.
             Entry::GuardMessage { guard, .. } => self.notice(guard_words(*guard)),
             Entry::ApprovalRequested {
@@ -1312,10 +1349,10 @@ impl State {
                 }
             }
             _ => Item::Command {
-                mark: if name == "shell" {
-                    marks::COMMAND
-                } else {
-                    marks::TOOL
+                mark: match name {
+                    "shell" => marks::COMMAND,
+                    VIEW => marks::PICTURE,
+                    _ => marks::TOOL,
                 },
                 call_id: call_id.to_owned(),
                 seq,
@@ -1359,8 +1396,11 @@ impl State {
                 ..
             } if id == call_id => {
                 // Only a command has an exit code.
-                if *mark == marks::TOOL {
+                if *mark != marks::COMMAND {
                     ended.passed = ended.status == ToolStatus::Completed;
+                }
+                if *mark == marks::PICTURE {
+                    ended.output = shown_to_a_person(&ended.output);
                 }
                 Some((end, None))
             }
@@ -1509,6 +1549,7 @@ impl State {
         let stop_armed = std::mem::take(&mut self.stop_armed);
         let command_held = std::mem::take(&mut self.command_held);
         let rewind_armed = std::mem::take(&mut self.rewind_armed);
+        let send_held = std::mem::take(&mut self.send_held);
         self.note = None;
         if let Some(cut_off) = &mut self.cut_off {
             let ends_armed = std::mem::take(&mut cut_off.stop_armed);
@@ -1518,6 +1559,10 @@ impl State {
         }
         if key.code == KeyCode::Esc && !self.runs() && self.writing.is_empty() {
             self.escape_at_rest(rewind_armed);
+            return None;
+        }
+        if key.code == KeyCode::Esc && send_held {
+            self.leave_out_unread();
             return None;
         }
         // The note under a command that has to wait says to stop Halter this way.
@@ -2027,6 +2072,9 @@ impl State {
         quit_armed: bool,
         stop_armed: bool,
     ) -> Option<Action> {
+        if self.key_in_file_list(key) {
+            return None;
+        }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let text = self.text();
         let typed_command = slash_command::is_command(&text);
@@ -2120,6 +2168,9 @@ impl State {
                     // command list starts again from its top row.
                     self.recall = None;
                     self.chosen = 0;
+                    self.name_typed();
+                } else {
+                    self.naming_at = None;
                 }
                 None
             }
@@ -2430,7 +2481,11 @@ impl State {
             self.command_held = true;
             return None;
         }
-        self.clear_writing();
+        if !matches!(command, SlashCommand::Skill { .. }) {
+            self.clear_writing();
+        } else if self.waits_for_files(text) {
+            return None;
+        }
         self.run_command(command)
     }
 
@@ -2527,6 +2582,9 @@ impl State {
         {
             return Some(Action::PreviewRewind(to));
         }
+        if let Some(action) = self.due_for_files() {
+            return Some(action);
+        }
         if !self.is_at_rest() || self.leaving {
             return None;
         }
@@ -2602,6 +2660,8 @@ impl State {
             sent: self.sent,
             recall: self.recall,
             chosen: self.chosen,
+            named: self.named.unread(),
+            picked_names: self.picked_names,
             view: self.view,
             theme: self.theme,
             spacing: self.spacing,
@@ -2625,6 +2685,9 @@ impl State {
         self.writing = TextArea::default();
         self.recall = None;
         self.chosen = 0;
+        self.named = NamedFiles::default();
+        self.naming_at = None;
+        self.list_closed = None;
     }
 
     /// Takes in a mouse event that came at `now`: a click on a copy icon copies, a drag
@@ -2839,6 +2902,11 @@ impl State {
             return;
         }
         self.command_held = false;
+        if std::mem::take(&mut self.send_held) {
+            // It said that the message goes by itself.
+            self.note = None;
+        }
+        self.naming_at = None;
         self.recall = None;
         self.chosen = 0;
         self.writing
@@ -2927,6 +2995,7 @@ impl State {
     /// Puts `text` in the writing area in place of what was there, with the cursor at its end.
     fn set_text(&mut self, text: &str) {
         self.writing = TextArea::new(text.split('\n').map(str::to_owned).collect());
+        self.naming_at = None;
         self.chosen = 0;
         self.writing.move_cursor(CursorMove::Bottom);
         self.writing.move_cursor(CursorMove::End);
@@ -2967,6 +3036,7 @@ impl State {
         recall.index = recall.index.saturating_sub(1);
         let text = self.sent[recall.index].clone();
         self.set_text(&text);
+        self.read_files_again();
     }
 
     /// Down on the last row shows the text sent after the one shown, and past the newest, what
@@ -2984,6 +3054,7 @@ impl State {
             draft
         };
         self.set_text(&text);
+        self.read_files_again();
     }
 
     /// Enter sends the text: as a prompt when it is the user's turn, and else as a message
@@ -2998,55 +3069,78 @@ impl State {
             self.note = Some(replaced_by.under_way().to_owned());
             return None;
         }
-        self.clear_writing();
+        if self.waits_for_files(&text) {
+            return None;
+        }
         Some(self.send_message(text.clone(), text))
     }
 
     /// Sends `message` for the `words` the user wrote, which are the same unless they called a
     /// skill.
     fn send_message(&mut self, words: String, message: String) -> Action {
+        let files = self.files_for(&words);
+        self.clear_writing();
+        let sent = if files.is_empty() {
+            Action::Send(message.clone())
+        } else {
+            Action::SendWithFiles(message.clone(), files)
+        };
         self.sent.push(words);
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
-                text: message.clone(),
+                text: message,
+                files: Vec::new(),
                 recorded: false,
             });
         }
         if self.runs() {
-            return Action::Send(message);
+            return sent;
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.follow_the_newest();
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
-        Action::Send(message)
+        sent
+    }
+
+    fn prompt_recorded(&mut self, at: Timestamp, text: &str, attached: &[MessageFile]) {
+        self.message_became_a_prompt(text, attached);
+        self.prompt_started = Some(at);
+        self.activity = Activity::Working;
+        self.items.push(Item::Prompt {
+            text: shown_words(text, attached),
+            files: sent_files(attached),
+        });
     }
 
     /// Drops the waiting message a prompt started from: one sent just as the last prompt ended
     /// starts the next one instead.
-    fn message_became_a_prompt(&mut self, text: &str) {
-        if let Some(index) = self
-            .waiting
-            .iter()
-            .position(|message| !message.recorded && message.text == text)
-        {
+    fn message_became_a_prompt(&mut self, text: &str, attached: &[MessageFile]) {
+        if let Some(index) = self.waiting.iter().position(|message| {
+            !message.recorded && is_the_same_message(&message.text, text, attached)
+        }) {
             self.waiting.remove(index);
         }
     }
 
     /// Marks a waiting message as recorded, so the next model call reads it.
-    fn message_recorded(&mut self, text: &str) {
+    fn message_recorded(&mut self, text: &str, attached: &[MessageFile]) {
+        let files = sent_files(attached);
         match self
             .waiting
             .iter_mut()
-            .find(|message| !message.recorded && message.text == text)
+            .find(|message| !message.recorded && is_the_same_message(&message.text, text, attached))
         {
-            Some(message) => message.recorded = true,
+            Some(message) => {
+                message.files = files;
+                message.recorded = true;
+            }
             // A message this screen did not send, which no screen does today, still shows until
             // Halter reads it.
             None => self.waiting.push(Waiting {
-                text: text.to_owned(),
+                text: shown_words(text, attached),
+                files,
                 recorded: true,
             }),
         }
@@ -3076,6 +3170,7 @@ impl State {
         self.items
             .extend(read.into_iter().map(|message| Item::Message {
                 text: without_called_skill(&message.text).to_owned(),
+                files: message.files,
             }));
     }
 
@@ -3266,10 +3361,34 @@ fn called_name(name: &str, server: Option<&CalledServer>) -> String {
     }
 }
 
+/// The user's words of a message as the conversation shows them. The files `attached` to it have
+/// rows of their own.
+fn shown_words(text: &str, attached: &[MessageFile]) -> String {
+    let words = if attached.is_empty() {
+        without_called_skill(text)
+    } else {
+        own_words(text)
+    };
+    words.to_owned()
+}
+
+/// The user's words of an earlier message, for them to send again. The files `attached` to it are
+/// named in the words, so they come again too. What an editor sent along does not.
+fn words_that_come_back(text: &str, attached: &[MessageFile]) -> String {
+    if attached.is_empty() {
+        words_to_send_again(text)
+    } else {
+        own_words(text).to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::ui::named_files::{Answer, NamedFile};
     use halter_core::attached_files::{Attached, with_attached};
     use halter_core::extensions::HookTime;
+    use halter_core::file_reader::request::FileKind;
+    use halter_core::picked_file::NotPicked;
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
@@ -3683,7 +3802,8 @@ mod tests {
         assert_eq!(
             state.items.last(),
             Some(&Item::Message {
-                text: "also check leap years".to_owned()
+                text: "also check leap years".to_owned(),
+                files: Vec::new(),
             })
         );
     }
@@ -3718,10 +3838,12 @@ mod tests {
             state.items,
             [
                 Item::Prompt {
-                    text: "/pdf a.pdf".to_owned()
+                    text: "/pdf a.pdf".to_owned(),
+                    files: Vec::new(),
                 },
                 Item::Message {
-                    text: words.to_owned()
+                    text: words.to_owned(),
+                    files: Vec::new(),
                 }
             ]
         );
@@ -3821,7 +3943,7 @@ mod tests {
         assert_eq!(state.waiting, []);
         let last_two = &state.items[state.items.len() - 2..];
         assert!(
-            matches!(&last_two[0], Item::Message { text } if text == "also check leap years"),
+            matches!(&last_two[0], Item::Message { text, .. } if text == "also check leap years"),
             "{last_two:?}"
         );
         assert!(matches!(last_two[1], Item::End { .. }), "{last_two:?}");
@@ -4318,8 +4440,8 @@ mod tests {
     }
 
     #[test]
-    fn a_look_at_a_file_names_it_with_its_page() {
-        use crate::ui::sample::own_call_started;
+    fn a_look_at_a_file_names_it_with_its_page_and_says_what_was_sent() {
+        use crate::ui::sample::{call_finished, own_call_started};
         let mut state = working();
         let input = serde_json::json!({"path": "scan.pdf", "page": 3});
         state.take_event(own_call_started(3, "00:01.000", "call-1", ("view", &input)));
@@ -4327,6 +4449,21 @@ mod tests {
             panic!("{:?}", state.items.last());
         };
         assert_eq!(command, "view scan.pdf, page 3");
+
+        let told = "scan.pdf, page 3: shown to you at 952x1232.";
+        let end = call_finished(4, "00:02.000", "call-1", "completed", told, None, None);
+        state.take_event(end);
+        let Some(Item::Command {
+            mark,
+            end: Some(end),
+            ..
+        }) = state.items.last()
+        else {
+            panic!("{:?}", state.items.last());
+        };
+        assert_eq!(*mark, marks::PICTURE);
+        assert_eq!(end.output, "scan.pdf, page 3: sent at 952x1232.");
+        assert!(end.passed);
     }
 
     #[test]
@@ -5933,6 +6070,7 @@ mod tests {
             id: "example-model-1".to_owned(),
             window_known: false,
             prices_known: true,
+            reads_pictures: None,
             price_of_a_cache_miss: None,
         };
         let mut state = State::new();
@@ -5988,7 +6126,7 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Prompt { text } => Some(text.as_str()),
+                Item::Prompt { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -6117,6 +6255,7 @@ mod tests {
         let mut state = before_the_rewind(&[]);
         let waits = |text: &str, recorded| Waiting {
             text: text.to_owned(),
+            files: Vec::new(),
             recorded,
         };
         state.waiting = vec![waits("use pytest", true), waits("and then", false)];
@@ -7768,7 +7907,8 @@ mod tests {
         assert_eq!(
             state.items.last(),
             Some(&Item::Message {
-                text: "try again".to_owned()
+                text: "try again".to_owned(),
+                files: Vec::new(),
             })
         );
     }
@@ -7790,6 +7930,7 @@ mod tests {
             state.waiting,
             [Waiting {
                 text: "use python3".to_owned(),
+                files: Vec::new(),
                 recorded: true
             }]
         );
@@ -8136,5 +8277,26 @@ mod tests {
                 ..SessionChange::default()
             })
         );
+    }
+
+    #[test]
+    fn a_question_puts_the_files_of_the_message_away_until_it_is_answered() {
+        let mut state = working();
+        typed(&mut state, "see @a.txt and @");
+        assert_eq!(state.due(), Some(Action::ReadFile("a.txt".to_owned())));
+        let text = NamedFile {
+            name: "a.txt".to_owned(),
+            leads_to: None,
+            read: Err(NotPicked::AnotherKind(FileKind::Text)),
+        };
+        state.file_read("a.txt", Answer::File(Box::new(text)));
+        assert_eq!(state.named_files().len(), 1);
+        assert_eq!(state.due(), Some(Action::ListFiles(None)));
+        assert!(state.file_list().is_some());
+
+        stop_a_command(&mut state);
+
+        assert_eq!(state.file_list(), None);
+        assert_eq!(state.named_files(), Vec::<&NamedFile>::new());
     }
 }
