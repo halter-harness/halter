@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
+use super::hooks_before::HookVerdict;
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
     only_when_sent, recorded_servers_off, recorded_tool_words, until_done,
@@ -24,11 +25,12 @@ use crate::tool_word::ToolWord;
 use crate::when_asked::WhenAsked;
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
-    /// Runs a call to a tool beyond the shell and the edit tool, and writes its lines. A call that
-    /// can't run or is refused gets only its result line, after the question about it if there was
-    /// one. A call that was `allowed` before a resume is not asked about again. Only a call that
-    /// may write in the workspace gets a snapshot before and after it. Returns the reason the
-    /// prompt ends, if it was stopped.
+    /// Runs a call to a tool beyond the shell and the edit tool, and writes its lines. A call
+    /// that can't run or is refused gets only its result line, after the question about it if
+    /// there was one. A call that was `allowed` before a resume is not asked about again. The
+    /// user's hooks see the call before the question, and again after a yes. Only a call that may
+    /// write in the workspace gets a snapshot before and after it. Returns the reason the prompt
+    /// ends, if it was stopped.
     pub(super) async fn run_added(
         &mut self,
         call_id: String,
@@ -43,6 +45,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
+        if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
+            return Ok(ends);
+        }
         let mut allowed = allowed;
         if let ControlFlow::Break(ends) =
             self.ask_once(&call_id, &tool, &input, &mut allowed).await?
@@ -102,7 +107,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     }
 
     /// Asks about a call to `tool` with `input` where it needs an answer and has none yet, which
-    /// `allowed` says and keeps. Breaks with how the prompt goes on when the call was refused.
+    /// `allowed` says and keeps. A yes runs the user's hooks before the call again. Breaks with
+    /// how the prompt goes on when the call was refused.
     async fn ask_once(
         &mut self,
         call_id: &str,
@@ -116,6 +122,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             match self.ask_about(call_id, tool, input, findings).await? {
                 Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
                 Answer::Allowed(_) => *allowed = true,
+            }
+            // What a hook looks at may have changed while the question was open.
+            if let HookVerdict::Over(ends) = self.run_hooks_before(call_id, name, input).await? {
+                return Ok(ControlFlow::Break(ends));
             }
         }
         Ok(ControlFlow::Continue(()))

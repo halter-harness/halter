@@ -528,7 +528,7 @@ async fn a_call_that_got_no_answer_asks_before_it_is_made_again_unless_the_tool_
         let runner = StandIn::answering([text("open")]);
         let setup = asking(&scratch, word, WhenAsked::Refuse, &runner);
         run(setup, vec![vec![issue("call_1")]]).await;
-        scratch.cut_after_the_call_started();
+        scratch.cut_after("tool_call_started");
         let runner = StandIn::answering([text("open")]);
 
         let setup = scratch.resume_setup(vec![marked(word, &runner)]);
