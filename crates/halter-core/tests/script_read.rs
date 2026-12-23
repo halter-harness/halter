@@ -1,6 +1,7 @@
 //! Tests for reading the script files a questioned command runs.
 
 use std::fs;
+use std::ops::Deref;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +15,26 @@ use halter_core::tool::script_read::{
 
 const NONE: [ReadScript; 0] = [];
 
-fn folder() -> PathBuf {
+/// A folder of one test, which goes when the test ends. One that stayed could belong to another user
+/// by the time a later process has the same id.
+struct Folder(PathBuf);
+
+impl Deref for Folder {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // A drop cannot report an error, and a folder left in the temporary folder is harmless.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn folder() -> Folder {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let name = format!(
         "halter-script-read-test-{}-{}",
@@ -23,7 +43,7 @@ fn folder() -> PathBuf {
     );
     let path = std::env::temp_dir().join(name);
     fs::create_dir_all(&path).expect("the temporary folder is writable");
-    path.canonicalize().expect("the folder was just made")
+    Folder(path.canonicalize().expect("the folder was just made"))
 }
 
 fn request(workspace: &Path, paths: &[&str], writable: Option<Vec<PathBuf>>) -> ScriptRequest {
