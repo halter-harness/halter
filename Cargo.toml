@@ -46,6 +46,11 @@ toml = "1.2"
 url = "2.5"
 uuid = { version = "1.29", default-features = false }
 
+# A panic's backtrace still names each file and line. Leaving out what only a debugger reads makes
+# every build and test link faster.
+[profile.dev]
+debug = "line-tables-only"
+
 [workspace.lints.rust]
 # The core runs model-written commands, so it never opts out of Rust's memory checks.
 unsafe_code = "forbid"

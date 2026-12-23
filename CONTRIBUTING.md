@@ -8,7 +8,7 @@ There is no CLA and no sign-off. A contribution is accepted under the Apache Lic
 
 ## Before you open a pull request
 
-Run the same checks CI runs:
+Run the same checks GitHub runs on your pull request:
 
 ```sh
 scripts/check.sh
