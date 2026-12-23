@@ -14,7 +14,7 @@ mod server_start;
 mod watched;
 
 pub use answer::{Answer, AnswerPart};
-pub use client::{CallEnd, Client, Opening, ServerTool};
+pub use client::{CallEnd, Client, ServerTool};
 pub use fault::{Fault, ServerError};
 pub use hosted_server::{HostedServer, HostedServerError};
 pub use server_life::ServerLife;

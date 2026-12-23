@@ -142,9 +142,9 @@ impl Grants {
 }
 
 /// The mask for a session that was granted the credentials `names`, with their values from
-/// `current`. It finds a value as it is, in the escaped text a path is shown as, and
-/// percent-encoded as in a URL, with its slashes encoded or left as they are. It finds each of
-/// these in lower case too, since programs write the host names they were given that way.
+/// `current`. It finds a value as it is, in the escaped text a path is shown as, inside a JSON
+/// string, and percent-encoded as in a URL, with its slashes encoded or left as they are. It finds
+/// each of these in lower case too, since programs write the host names they were given that way.
 ///
 /// No command gets a value by this, so nothing is refused: a name that is not set is left out.
 pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Mask {
@@ -155,8 +155,12 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
             continue;
         }
         let replacement = format!("[{}]", name.display()).into_bytes();
+        let in_json = json_escaped(value);
         let mut forms = vec![
             value.to_vec(),
+            // Some programs write a slash in JSON with a backslash in front.
+            in_json.replace('/', "\\/").into_bytes(),
+            in_json.into_bytes(),
             raw_text::escape(value).into_bytes(),
             percent_encoded(value, b"-._~", CAPITAL_HEX),
             percent_encoded(value, b"-._~", LOWER_HEX),
@@ -172,6 +176,12 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
         }
     }
     Mask::new(values)
+}
+
+/// `value` as it is written between the quotes of a JSON string.
+fn json_escaped(value: &[u8]) -> String {
+    let quoted = serde_json::Value::from(String::from_utf8_lossy(value)).to_string();
+    quoted[1..quoted.len() - 1].to_owned()
 }
 
 /// The digits most programs percent-encode with.
@@ -275,6 +285,14 @@ impl Mask {
             values,
             held: Vec::new(),
         }
+    }
+
+    /// This mask, which also puts `replacement` in place of each of `values`.
+    pub(crate) fn also_hiding(self, values: &[String], replacement: &str) -> Mask {
+        let more = values
+            .iter()
+            .map(|value| (value.clone().into_bytes(), replacement.as_bytes().to_vec()));
+        Mask::new(self.values.into_iter().chain(more).collect())
     }
 
     /// A fresh mask with the same values and nothing held, for one more stream.
@@ -515,6 +533,14 @@ mod tests {
         }
         let shown = format!("{granted:?}");
         assert!(!shown.contains("4711") && !shown.contains(TOKEN), "{shown}");
+    }
+
+    #[test]
+    fn a_value_is_masked_as_it_stands_in_a_json_string() {
+        let mask = masking_token("ab\"cd/ef\\gh");
+        for written in [r#"{"key":"ab\"cd/ef\\gh"}"#, r#"{"key":"ab\"cd\/ef\\gh"}"#] {
+            assert_eq!(mask.text(written), r#"{"key":"[CI_TOKEN]"}"#, "{written}");
+        }
     }
 
     #[test]

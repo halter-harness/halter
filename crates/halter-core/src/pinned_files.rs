@@ -278,6 +278,13 @@ fn children(folder: &Path, allowance: &Allowance) -> Result<Vec<PathBuf>, PinErr
         .map_err(|error| unreadable(folder, error))
 }
 
+/// Opens the file at `path`, which a pin has by its real path. What took its place since is
+/// refused unless it is a regular file too, and the open waits for nothing.
+pub(crate) fn open_pinned(path: &Path) -> Result<File, PinError> {
+    let found = fs::symlink_metadata(path).map_err(|error| unreadable(path, error))?;
+    open_file(path, &found).map(|(file, _)| file)
+}
+
 /// Opens a regular file with what the opened file is. `found` says what was at its path: a socket
 /// or a device is refused without an open. A link or a pipe that took the file's place since is
 /// refused too, and the open waits for nothing.

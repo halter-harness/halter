@@ -1,8 +1,9 @@
 //! Tells whether a file is a program compiled for macOS, from the way it begins.
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+
+use crate::pinned_files::open_pinned;
 
 /// How a compiled file for one 64-bit processor begins, on every Mac there is.
 const ONE_PROCESSOR: u32 = 0xfeed_facf;
@@ -13,12 +14,10 @@ const SEVERAL_PROCESSORS: u32 = 0xcafe_babe;
 /// The type of a compiled file that is started. The others are libraries and parts of programs.
 const PROGRAM: u32 = 2;
 
-/// Whether `file` is a program compiled for macOS. A library is none, and neither is a file that
-/// cannot be read.
+/// Whether `file`, which a pin has by its real path, is a program compiled for macOS. A library is
+/// none, and neither is a file that cannot be read.
 pub(crate) fn is_mach_program(file: &Path) -> bool {
-    File::open(file)
-        .and_then(|mut file| has_program_type(&mut file))
-        .unwrap_or(false)
+    open_pinned(file).is_ok_and(|mut file| has_program_type(&mut file).unwrap_or(false))
 }
 
 /// Fails when the file ends before its type is told.
@@ -91,6 +90,15 @@ pub(crate) mod tests {
         let mut class = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61];
         class.resize(200, 1);
         assert!(!is_program(class));
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_the_file_is_no_program_and_is_not_waited_for() {
+        let pipe = std::env::temp_dir().join(format!("halter-mach-pipe-{}", std::process::id()));
+        nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let found = is_mach_program(&pipe);
+        std::fs::remove_file(&pipe).unwrap();
+        assert!(!found);
     }
 
     #[cfg(target_os = "macos")]

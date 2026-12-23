@@ -73,8 +73,12 @@ pub trait ServerProgram: Debug + Send + Sync {
     /// The hosts the program reached and was refused since the last time this was asked.
     fn take_network_use(&self) -> NetworkUse;
 
+    /// `written`, which came from the program, with a name in place of each secret that the program
+    /// was given, so that neither the model nor the record gets one.
+    fn hide_secrets(&self, written: &[u8]) -> Vec<u8>;
+
     /// Ends the program and all it started, and returns the last of what it wrote to its error
-    /// output, with its credentials hidden. The caller has dropped the program's pipes, so a
+    /// output, with its secrets hidden. The caller has dropped the program's pipes, so a
     /// server that ends when its input closes gets a moment to.
     fn end(self: Box<Self>) -> EndingProgram;
 }

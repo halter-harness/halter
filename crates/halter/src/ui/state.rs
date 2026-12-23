@@ -11,7 +11,7 @@ use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
+use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, ToolStatus, Totals};
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
@@ -49,6 +49,7 @@ use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::settings_page::{self, Appearance, InForce, PolicyFile, SettingsPage};
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
+use crate::ui::theme::marks;
 use crate::ui::theme::{ColourSupport, Theme, ThemeName};
 
 /// The rows a page key scrolls a page shown in place of the conversation by.
@@ -71,13 +72,15 @@ pub(crate) enum Item {
         /// The reply's text so far.
         text: String,
     },
-    /// A shell command, running or ended.
+    /// A shell command, running or ended, or a call to any other tool than the edit.
     Command {
+        /// The mark in front of it, which tells the two apart.
+        mark: &'static str,
         /// The id of the tool call, which its end is matched by.
         call_id: String,
         /// The `seq` of its started line, which its live output is matched by.
         seq: u64,
-        /// The command as the model wrote it.
+        /// The command as the model wrote it. For another tool its name and its input.
         command: String,
         /// When it started, for the counter while it runs.
         started: Timestamp,
@@ -181,6 +184,8 @@ pub(crate) struct StepEnd {
     pub(crate) duration_ms: Option<u64>,
     /// What the model was shown.
     pub(crate) output: String,
+    /// Whether it went well: a command by its exit code, any other tool by its word.
+    pub(crate) passed: bool,
 }
 
 /// What a key press asks the session to do.
@@ -859,15 +864,7 @@ impl State {
                 self.activity = Activity::Waiting(line.ts);
                 self.place_read_messages();
             }
-            Entry::AssistantMessage { blocks, .. } => {
-                self.drop_streamed_reply();
-                self.activity = Activity::Working;
-                let text = reply_text(blocks);
-                if !text.is_empty() {
-                    self.items.push(Item::Reply { text });
-                }
-                self.calls = calls(blocks);
-            }
+            Entry::AssistantMessage { blocks, .. } => self.reply_recorded(blocks),
             Entry::ModelCallFailed {
                 attempt,
                 failure,
@@ -887,10 +884,12 @@ impl State {
                 input,
                 before_sha256,
                 after_sha256,
+                server,
                 ..
             } => {
                 let hashes = (before_sha256.as_deref(), after_sha256.as_deref());
-                self.start_step(line.seq, line.ts, call_id, name, input, hashes);
+                let name = called_name(name, server.as_ref());
+                self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
             Entry::ToolCallFinished {
                 call_id,
@@ -906,6 +905,7 @@ impl State {
                     exit_code: *exit_code,
                     duration_ms: *duration_ms,
                     output: output.clone(),
+                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
                 },
             ),
             Entry::PromptEnded {
@@ -1017,7 +1017,18 @@ impl State {
         self.end_prompt(end);
     }
 
-    /// Adds a step for a tool call that is starting.
+    /// Puts a whole reply in the place of the one that was streamed.
+    fn reply_recorded(&mut self, blocks: &[Block]) {
+        self.drop_streamed_reply();
+        self.activity = Activity::Working;
+        let text = reply_text(blocks);
+        if !text.is_empty() {
+            self.items.push(Item::Reply { text });
+        }
+        self.calls = calls(blocks);
+    }
+
+    /// Adds a step for a call that is starting. `name` is the tool's, with its server's in front.
     fn start_step(
         &mut self,
         seq: u64,
@@ -1044,9 +1055,18 @@ impl State {
                 }
             }
             _ => Item::Command {
+                mark: if name == "shell" {
+                    marks::COMMAND
+                } else {
+                    marks::TOOL
+                },
                 call_id: call_id.to_owned(),
                 seq,
-                command: text("command"),
+                command: if name == "shell" {
+                    text("command")
+                } else {
+                    format!("{name} {input}")
+                },
                 started: at,
                 live: String::new(),
                 end: None,
@@ -1056,16 +1076,23 @@ impl State {
     }
 
     /// Puts a tool call's end on its step, or adds a step for a call that never started.
-    fn end_step(&mut self, call_id: &str, ended: StepEnd) {
+    fn end_step(&mut self, call_id: &str, mut ended: StepEnd) {
         let running_edit = self.running_edit.take();
         // Only a step still running is matched, since a provider may use an id again on a
         // later turn.
         let step = self.items.iter_mut().rev().find_map(|item| match item {
             Item::Command {
+                mark,
                 call_id: id,
                 end: end @ None,
                 ..
-            } if id == call_id => Some((end, None)),
+            } if id == call_id => {
+                // Only a command has an exit code.
+                if *mark == marks::TOOL {
+                    ended.passed = ended.status == ToolStatus::Completed;
+                }
+                Some((end, None))
+            }
             Item::Edit {
                 call_id: id,
                 path,
@@ -2461,6 +2488,14 @@ pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
     u64::try_from(end.duration_since(start).as_secs()).unwrap_or(0)
 }
 
+/// The name of a tool as a step shows it: a server's with the server in front.
+fn called_name(name: &str, server: Option<&CalledServer>) -> String {
+    match server {
+        Some(server) => format!("{} {}", server.name, server.tool),
+        None => name.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use halter_core::attached_files::{Attached, with_attached};
@@ -2471,6 +2506,8 @@ mod tests {
     use ratatui::crossterm::event::KeyEventState;
 
     use super::*;
+    use crate::ui::item_lines::conversation_lines;
+    use crate::ui::layout::Layout;
     use crate::ui::note_words::made_up_notes;
 
     #[test]
@@ -3351,6 +3388,88 @@ mod tests {
         release.kind = KeyEventKind::Release;
 
         assert_eq!(state.take_key(release), None);
+    }
+
+    #[test]
+    fn a_call_to_a_server_shows_the_server_the_tool_and_whether_it_went_well() {
+        for (status, output, result) in [
+            (
+                "completed",
+                "The MCP server tracker answered:\nopen",
+                "✓ finished in 0.0s",
+            ),
+            (
+                "failed",
+                "The MCP server tracker answered:\ngone",
+                "✗ failed",
+            ),
+            ("failed", "tracker could not be started.", "✗ tracker could"),
+        ] {
+            let mut state = working();
+            let input = serde_json::json!({"issue": 12});
+            state.take_event(crate::ui::sample::server_call_started(
+                3,
+                "00:01.000",
+                "call-1",
+                &input,
+            ));
+            let ended = crate::ui::sample::call_finished(
+                4,
+                "00:01.020",
+                "call-1",
+                status,
+                output,
+                None,
+                Some(10),
+            );
+            state.take_event(ended);
+            for view in [View::Outline, View::Folded, View::Full] {
+                let layout = Layout {
+                    view,
+                    spacing: Spacing::Compact,
+                };
+                let shown = conversation_lines(
+                    &state.items,
+                    state.activity,
+                    "2027-01-10T09:00:02Z".parse().unwrap(),
+                    80,
+                    layout,
+                    &DARK,
+                );
+                let copied = shown.copies.last().unwrap();
+                assert_eq!(copied.what, "the call");
+                assert_eq!(copied.text, "tracker look {\"issue\":12}");
+                let shown: Vec<_> = shown.lines.iter().map(ToString::to_string).collect();
+                let shown = shown.join("\n");
+                assert!(shown.contains("◇  tracker look {\"issue\":12}"), "{shown}");
+                assert!(shown.contains(result), "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_another_call_leaves_a_running_one_running() {
+        let mut state = working();
+        state.take_event(crate::ui::sample::command_started(
+            3,
+            "00:01.000",
+            "call-1",
+            "make",
+        ));
+        state.take_event(crate::ui::sample::call_finished(
+            4,
+            "00:01.010",
+            "call-2",
+            "rejected",
+            "there is no tool called read_file",
+            None,
+            None,
+        ));
+        let make = state
+            .items
+            .iter()
+            .find(|item| matches!(item, Item::Command { .. }));
+        assert!(matches!(make, Some(Item::Command { end: None, .. })));
     }
 
     #[test]
