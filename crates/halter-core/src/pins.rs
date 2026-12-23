@@ -5,9 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -15,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::millisecond_time;
 use crate::pinned_files::PinnedFiles;
+use crate::private_file::replace_private_file;
 use crate::sha256::sha256_hex;
 
 /// The version of the pins file this build writes and reads.
@@ -217,33 +217,10 @@ impl Pins {
         // A tool's input schema can be nested deeper than the reader goes, and one such file
         // would cost the user every approval in it.
         serde_json::from_slice::<Pins>(&bytes)?;
-        let folder = path.parent().unwrap_or(path);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
+        // Named after the process, since two may write their approvals at once.
         let beside = path.with_extension(format!("json.{}", std::process::id()));
-        write_new(&beside, &bytes)
-            .and_then(|()| fs::rename(&beside, path))
-            .inspect_err(|_| {
-                // The first failure is the one to report. A file left behind harms nothing.
-                let _ = fs::remove_file(&beside);
-            })?;
-        // Without this a power cut could bring back an approval the user took away.
-        File::open(folder)?.sync_all()
+        replace_private_file(path, &beside, &bytes)
     }
-}
-
-/// Writes `bytes` to a file only the user can read, and waits until the disk has them.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file: File = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 impl Pin {

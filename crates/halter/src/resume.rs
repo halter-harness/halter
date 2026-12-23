@@ -44,10 +44,11 @@ use crate::reviewer_choice::{
     fallback, hidden_keys, reviewer, reviewer_warnings, warn_about_reviewer,
 };
 use crate::run::utc_day;
-use crate::sandbox_choice::{unapplied_settings_warning, warn_of_unapplied_settings};
+use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unapplied_settings};
 use crate::session_hooks::hooks_for_a_session;
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
+use crate::stored_keys::{readable_keys_warning, stored_keys};
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
@@ -86,6 +87,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let sandbox = recorded_sandbox(stopped.manifest());
     warn_of_allow(setup.when_asked, sandbox);
     warn_of_unapplied_settings(sandbox, &setup.policy);
+    warn_before_the_start(readable_keys_warning(sandbox).as_slice());
     if let Some(sandbox) = &setup.os_sandbox {
         warn_of_grants(sandbox.grants());
         warn_of_unhidden(stopped.manifest(), sandbox.grants());
@@ -126,6 +128,7 @@ impl ReadyToResume {
         let manifest = self.stopped.manifest();
         let unapplied = unapplied_settings_warning(recorded_sandbox(manifest), &self.setup.policy);
         let mut notices = Vec::from_iter(unapplied);
+        notices.extend(readable_keys_warning(recorded_sandbox(manifest)));
         notices.extend(reviewer_warnings(
             self.reviewer.as_ref(),
             &manifest.profile.model.id,
@@ -199,10 +202,12 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     } = asked;
     let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
     let now = SystemClock.now();
-    let who_answers = |policy: &Policy| who_answers(when_asked, policy, &person, now);
+    let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
+        who_answers(when_asked, policy, setting_of(sandbox), &person, now)
+    };
     let (who, hooks) = match &prepared {
         Some((policy, sandbox)) => (
-            Some(who_answers(policy)?),
+            Some(who_answers(policy, sandbox.as_ref())?),
             Some(hooks_for_a_session(policy, sandbox.as_ref())?),
         ),
         None => (None, None),
@@ -221,14 +226,13 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     }
     let (when_asked, reviewer) = match who {
         Some(who) => who,
-        None => who_answers(&policy)?,
+        None => who_answers(&policy, os_sandbox.as_ref())?,
     };
     let hooks = match hooks {
         Some(hooks) => hooks,
         None => hooks_for_a_session(&policy, os_sandbox.as_ref())?,
     };
-    // The model and its endpoint come from the record, so the session carries on as it began.
-    let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
+    let model = recorded_model(stopped.manifest(), os_sandbox.as_ref())?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(no_checkpoints, &policy, workspace, os_sandbox.as_ref());
@@ -291,11 +295,21 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     })
 }
 
+/// The model that line 0 names, at the endpoint it names, so the session carries on as it began.
+fn recorded_model(
+    manifest: &Manifest,
+    sandbox: Option<&SessionSandbox>,
+) -> Result<Adapter, Outcome> {
+    let stored = stored_keys(setting_of(sandbox));
+    Adapter::new(&manifest.profile.model, stored.as_ref()).map_err(Outcome::CannotRun)
+}
+
 /// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives
 /// where `person` is, and the reviewer model when it is one.
 pub(crate) fn who_answers(
     when_asked: Option<WhenAskedChoice>,
     policy: &Policy,
+    sandbox: SandboxSetting,
     person: &PersonAt,
     now: Timestamp,
 ) -> Result<(WhenAsked, Option<Reviewer<Adapter>>), Outcome> {
@@ -305,6 +319,7 @@ pub(crate) fn who_answers(
         policy,
         fallback(when_asked, person),
         &utc_day(now),
+        stored_keys(sandbox).as_ref(),
         |provider| price_list::newest_in_home(provider, now),
     )?;
     Ok((setting, reviewer))

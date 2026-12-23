@@ -1,5 +1,7 @@
 //! Runs sessions that stay open: several prompts, messages added mid-run, cancels and the close.
 
+#[path = "open_session/pictures.rs"]
+mod pictures;
 #[path = "open_session/rewinding.rs"]
 mod rewinding;
 
