@@ -450,6 +450,11 @@ pub(crate) mod tests {
         // One that can't be used can still be taken off the project.
         let asked = press(&mut on(unreviewed("wiki", true), here()), RETURN);
         assert!(switches(&asked, "wiki", false), "{asked:?}");
+        // This session has one that new ones can't use, on or off in it.
+        let asked = press(&mut on(unreviewed("github", false), here()), RETURN);
+        assert_eq!(asked, Asked::SwitchServer("github".to_owned(), false));
+        let asked = press(&mut on(unreviewed("docs", true), here()), RETURN);
+        assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
     }
 
     #[test]
@@ -472,6 +477,24 @@ pub(crate) mod tests {
         large.is_on = true;
         let asked = press(&mut on(large, here()), RETURN);
         assert!(switches(&asked, "wiki", false), "{asked:?}");
+    }
+
+    #[test]
+    fn only_a_server_that_needs_a_review_is_listed_as_not_reviewed() {
+        for (server, definitions) in [
+            (unreviewed("wiki", true), "Not reviewed yet"),
+            (
+                ListedServer {
+                    tools: Vec::new(),
+                    ..unusable("wiki", true)
+                },
+                "0 tokens",
+            ),
+            (server("wiki", true), "212 tokens"),
+        ] {
+            let table = servers_table(&[server], &here());
+            assert_eq!(table.rows[0].more[1], definitions);
+        }
     }
 
     #[test]

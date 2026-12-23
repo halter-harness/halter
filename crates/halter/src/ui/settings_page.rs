@@ -737,7 +737,7 @@ pub(crate) struct PageLines {
     pub(crate) in_sight: Range<usize>,
     /// The line of the first row, under its heading.
     pub(crate) first_row: usize,
-    /// Where the words under the tables start.
+    /// Where the words under the tables start while no row is folded.
     words_from: usize,
 }
 
@@ -767,7 +767,6 @@ impl PageLines {
         let mark = format!("{}{}", " ".repeat(TEXT_START), marks::FOLDED);
         self.lines.splice(left_out, [Line::from(mark)]);
         self.in_sight.end -= fewer;
-        self.words_from -= fewer;
         self
     }
 }
@@ -1522,6 +1521,18 @@ pub(crate) mod tests {
             press_all(&mut page, &[RETURN, RETURN]),
             Asked::Change(_, PolicyChange::Checkpoints(true))
         ));
+    }
+
+    #[test]
+    fn a_rows_name_stands_out_from_what_it_says() {
+        let page = SettingsPage::new(file(""), in_force());
+        let lines = page.lines(LOOK, 80, &DARK).lines;
+        let colour_of = |words: &str| {
+            let mut spans = lines.iter().flat_map(|line| &line.spans);
+            spans.find(|span| span.content == words).unwrap().style.fg
+        };
+        assert_eq!(colour_of("Checkpoints"), Some(DARK.text));
+        assert_eq!(colour_of("On, kept for 30 days"), Some(DARK.quiet));
     }
 
     #[test]
