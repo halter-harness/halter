@@ -49,16 +49,16 @@ impl RunHook for SandboxedHook {
             let ready = tokio::select! {
                 biased;
                 ready = aside(move || hook.ready()) => ready.flatten(),
-                () = &mut stop => return ended(HookEnding::Cancelled),
+                () = &mut stop => return HookRun::silent(HookEnding::Cancelled),
                 () = SystemClock.sleep(MOST_READING) => {
                     let seconds = MOST_READING.as_secs();
                     let reason = format!("reading its files took longer than {seconds} s");
-                    return ended(HookEnding::NotStarted { reason });
+                    return HookRun::silent(HookEnding::NotStarted { reason });
                 }
             };
             match ready {
                 Ok(sandbox) => sandbox.run_once(input, limit, stop, &SystemClock).await,
-                Err(reason) => ended(HookEnding::NotStarted { reason }),
+                Err(reason) => HookRun::silent(HookEnding::NotStarted { reason }),
             }
         })
     }
@@ -105,12 +105,4 @@ pub(crate) fn can_be_started(settings: &HookSettings) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// A run that ended before the hook wrote anything.
-fn ended(ending: HookEnding) -> HookRun {
-    HookRun {
-        ending,
-        errors: String::new(),
-    }
 }

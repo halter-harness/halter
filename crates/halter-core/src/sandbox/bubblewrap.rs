@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::closed_paths::{ClosedPaths, is_missing};
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
-use crate::sandbox::extension_files::{ExtensionFiles, refuse_without_repository, system_folders};
+use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::sandbox::stand_in::{
     HeldStandIns, StandInLock, is_left_stand_in, open_parent_to_owner, remove_stand_in,
@@ -216,6 +216,11 @@ impl Bubblewrap {
         bubblewrap
     }
 
+    /// The rules its sandboxes keep.
+    pub(crate) fn rules(&self) -> &FileRules {
+        &self.rules
+    }
+
     /// The bubblewrap program.
     pub fn program(&self) -> &Path {
         &self.program
@@ -259,15 +264,13 @@ impl Bubblewrap {
 
     /// Every argument before a program that is started without a shell, with bubblewrap's own
     /// standard input, output and error output. bubblewrap is told `info`, the number of the pipe
-    /// where it names its first process inside. Fails as `start` does, and when the program may
-    /// write a workspace that has no repository of its own.
+    /// where it names its first process inside. Fails as `start` does.
     pub(crate) fn start_program(
         &self,
         info: RawFd,
         status: Option<RawFd>,
     ) -> Result<BubblewrapStart, String> {
         self.refuse_planted_repository()?;
-        refuse_without_repository(&self.rules).map_err(|error| error.to_string())?;
         let mut start = self.start_with_rules()?;
         start.arguments.push("--info-fd".into());
         start.arguments.push(info.to_string().into());
