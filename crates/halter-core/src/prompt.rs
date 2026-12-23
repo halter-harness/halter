@@ -96,6 +96,7 @@ mod tests {
     };
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE};
+    use crate::notes::{NOTES_CLOSE, NOTES_OPEN};
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
@@ -206,6 +207,10 @@ mod tests {
             ),
         ]);
         texts.extend(added_tool_texts());
+        texts.extend([
+            ("Opening lines of the notes", NOTES_OPEN.as_bytes().to_vec()),
+            ("Closing line of the notes", NOTES_CLOSE.as_bytes().to_vec()),
+        ]);
         texts
     }
 

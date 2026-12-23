@@ -16,6 +16,7 @@ mod inherited_files;
 mod meter;
 mod meter_line;
 mod model_catalog;
+mod notes_setup;
 mod os_sandbox;
 mod output;
 mod own_runtime;
