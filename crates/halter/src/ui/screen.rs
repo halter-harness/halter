@@ -4317,6 +4317,30 @@ mod tests {
     }
 
     #[test]
+    fn a_question_asks_for_a_bigger_window_only_where_its_last_row_is_out_of_sight() {
+        let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
+        for width in [SMALLEST.0, 60, 100] {
+            let mut answered = 0;
+            for height in SMALLEST.1..=40 {
+                let mut state = questioned(&steps.join("\n"));
+                drawn(&mut state, width, height, "00:03.000");
+                for _ in 0..40 {
+                    state.take_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+                }
+
+                let screen = text(&drawn(&mut state, width, height, "00:03.000"));
+
+                // The last line about the command ends with these words, however it wraps.
+                let whole = screen.contains("step 40") && screen.contains("session).");
+                let bigger = screen.contains("needs a bigger window");
+                assert_eq!(bigger, !whole, "{width}x{height}:\n{screen}");
+                answered += u32::from(whole);
+            }
+            assert!(answered > 0, "no height at {width} columns shows it all");
+        }
+    }
+
+    #[test]
     fn a_chosen_roomy_spacing_in_a_short_window_still_shows_the_keys() {
         let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
         let mut state = questioned(&steps.join("\n"));

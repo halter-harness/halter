@@ -99,8 +99,8 @@ type Found = (Servers, Vec<(String, LeftOut)>);
 
 /// The servers a new session in `sandbox` gets, which are none without a sandbox of Halter's.
 ///
-/// Fails when a credential of an approved server is not set or cannot be masked, and when the tools would take too
-/// much of every request.
+/// Fails when a credential of an approved server is not set or cannot be masked, and when the
+/// tools would take too much of every request.
 pub(crate) fn servers_for_a_new_session(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
@@ -166,17 +166,28 @@ pub(crate) fn servers_to_add(
     others: &[AddedTool],
 ) -> Result<Servers, String> {
     let sandbox = sandbox.ok_or("the session runs without Halter's sandbox")?;
-    let found = servers(policy, sandbox)?;
+    let mut servers = not_there_yet(name, servers(policy, sandbox)?, manifest, others)?;
+    servers.notices = unmasked(policy, &servers.offered);
+    Ok(servers)
+}
+
+/// The server `name` of those that were `found`, for a session that is as `manifest` says and gets
+/// `others` too, or none when the session had it before.
+fn not_there_yet(
+    name: &str,
+    found: Found,
+    manifest: &Manifest,
+    others: &[AddedTool],
+) -> Result<Servers, String> {
     let extensions = manifest.extensions.iter();
     let mut had = extensions.flat_map(|extensions| &extensions.servers);
     if let Some(server) = had.find(|server| server.name == name) {
         return comes_back(server, found).map(|()| Servers::default());
     }
-    let mut servers = only_server(name, found)?;
+    let servers = only_server(name, found)?;
     let others = others.iter().filter(|tool| tool.server.is_some());
     let more = others.chain(&servers.tools).map(|tool| &tool.spec);
     check_sizes(&sizes(tools_of_servers(manifest).chain(more)))?;
-    servers.notices = unmasked(policy, &servers.offered);
     Ok(servers)
 }
 
@@ -862,6 +873,35 @@ pub(crate) mod tests {
         let left_out = vec![("docs".to_owned(), LeftOut::NotApproved)];
         let why = only_server("docs", found(left_out)).unwrap_err();
         assert!(why.starts_with("you have not approved it."), "{why}");
+    }
+
+    #[test]
+    fn a_session_is_given_only_a_server_that_it_never_had() {
+        let settings = settings(ServerWorkspace::None, &[]);
+        let Event::Recorded(line) = session_started() else {
+            panic!("it is a line of the record");
+        };
+        let Entry::SessionStarted(mut manifest) = line.entry else {
+            panic!("it is the first line");
+        };
+        manifest.extensions = Some(Extensions {
+            servers: tracker(&settings).offered,
+            ..Extensions::default()
+        });
+        let given = |name: &str| {
+            let mut servers = tracker(&settings);
+            servers.add(
+                "wiki",
+                &settings,
+                &approved(&settings),
+                Box::new(NeverStarted),
+            );
+            not_there_yet(name, (servers, Vec::new()), &manifest, &[]).unwrap()
+        };
+
+        assert_eq!(given("wiki").tools.len(), 2);
+        // It has this one's tools from its start.
+        assert!(given("tracker").tools.is_empty());
     }
 
     #[test]

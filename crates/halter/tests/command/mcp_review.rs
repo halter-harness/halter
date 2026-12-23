@@ -708,6 +708,26 @@ fn a_server_sees_no_workspace_before_the_yes_and_the_page_says_it_will() {
 }
 
 #[test]
+fn only_on_a_mac_and_with_a_host_is_the_check_of_certificates_told_of() {
+    let scratch = serving();
+    let is_told = || {
+        let mut dialog = review(&scratch);
+        let page = flat(&dialog.page());
+        assert!(page.contains("A session gives the server these hosts"));
+        dialog.end_with("n");
+        page.contains("may ask macOS to check the certificates of its hosts")
+    };
+    assert_eq!(is_told(), cfg!(target_os = "macos"));
+
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let with_a_host = fs::read_to_string(&policy).unwrap();
+    let without = with_a_host.replace("hosts = [\"tracker.example\"]\n", "");
+    assert_ne!(without, with_a_host);
+    fs::write(&policy, without).unwrap();
+    assert!(!is_told());
+}
+
+#[test]
 fn a_server_of_one_file_is_shown_with_its_hash() {
     let scratch = serving();
     let program = scratch.path().join("home/tracker/serve");

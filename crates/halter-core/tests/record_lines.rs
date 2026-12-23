@@ -1,11 +1,14 @@
 //! Reads made-up session records line by line and writes each line back.
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
-use halter_core::event::{CalledServer, EndReason, Entry, Line, SCHEMA_VERSION, ToolStatus};
+use halter_core::event::{
+    CalledServer, EndReason, Entry, Line, SCHEMA_VERSION, SessionChange, ToolStatus,
+};
 use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
 use halter_core::model::ModelFailure;
 use halter_core::network_use::HostRefusal;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::session::switched_since_opened;
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 
@@ -360,4 +363,45 @@ fn a_session_with_nothing_set_up_writes_no_word_about_extensions() {
             assert!(!written.contains(field), "{field} is in {written}");
         }
     }
+}
+
+#[test]
+fn what_was_switched_is_kept_from_the_last_opening_alone() {
+    let changed = |changes: fn(&mut SessionChange)| {
+        let text = EXTENSION_RECORD.lines().nth(22).unwrap();
+        let mut line = parse(text);
+        let Entry::SessionChanged(change) = &mut line.entry else {
+            panic!("line 22 is {:?}", line.entry);
+        };
+        changes(change);
+        line
+    };
+    let named = |name: &str, word| [(name.to_owned(), word)].into();
+    let resumed = parse(RECORD.lines().nth(10).unwrap());
+    assert!(matches!(resumed.entry, Entry::SessionResumed { .. }));
+    let before = changed(|_| {});
+    let tool = changed(|change| {
+        change.tools = [("tracker__find".to_owned(), ToolWord::Free)].into();
+        change.hooks.clear();
+    });
+    let hook = changed(|change| {
+        change.tools.clear();
+        change.hooks[0].on = true;
+    });
+    let Entry::SessionChanged(last) = &hook.entry else {
+        panic!("it is {:?}", hook.entry);
+    };
+    let hooks = last.hooks.clone();
+
+    let switched = switched_since_opened(&[before.clone(), resumed, tool, hook]);
+
+    let expected = SessionChange {
+        tools: named("tracker__find", ToolWord::Free),
+        hooks,
+        ..SessionChange::default()
+    };
+    assert_eq!(switched, expected);
+    let whole = switched_since_opened(&[before]);
+    assert_eq!(whole.tools, named("github__get_issue", ToolWord::Ask));
+    assert_eq!(whole.hooks.len(), 1);
 }

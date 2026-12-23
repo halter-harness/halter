@@ -7248,6 +7248,19 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_the_session_read_is_text_from_outside() {
+        let mut state = State::new();
+        for (seq, from_outside) in [(1, false), (2, true)] {
+            let page = serde_json::json!({
+                "call_id": "c1", "status": "completed", "output": "A page.", "exit_code": null,
+                "duration_ms": 5, "bytes_left_out": 0, "outside_text": from_outside,
+            });
+            state.take_event(line(seq, "00:00.000", "tool_call_finished", page));
+            assert_eq!(state.has_outside_text(), from_outside);
+        }
+    }
+
+    #[test]
     fn the_last_answer_about_the_web_search_is_the_records() {
         let mut state = opened_again(vec![session_started()]);
         assert_eq!(state.search_choice(), None);
