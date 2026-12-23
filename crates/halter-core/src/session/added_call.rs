@@ -18,22 +18,55 @@ use crate::call_gate::findings_text;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
+use crate::network_use::NetworkUse;
 use crate::notes::proposal;
 use crate::person_at::PersonAt;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
+use crate::tool::shell::KeptAnswer;
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
 use crate::web_tools::{REFUSED_ADDRESS, the_user_answered_last};
 use crate::when_asked::WhenAsked;
+
+/// The answer to a call that was made, once it is saved.
+struct SavedAnswer {
+    status: ToolStatus,
+    /// A call that was never sent has no duration.
+    was_sent: bool,
+    kept: KeptAnswer,
+    network: Option<NetworkUse>,
+    outside_text: bool,
+    addresses: Vec<String>,
+}
+
+impl SavedAnswer {
+    /// The call's result line.
+    fn line(self, call_id: String, lasted: Duration, workspace_after: Option<String>) -> Entry {
+        Entry::ToolCallFinished {
+            call_id,
+            status: self.status,
+            output: self.kept.text,
+            exit_code: None,
+            duration_ms: self.was_sent.then(|| millis(lasted)),
+            bytes_left_out: self.kept.bytes_left_out,
+            output_file: self.kept.output_file,
+            network: self.network.map(Box::new),
+            workspace_after,
+            closed_late: false,
+            outside_text: self.outside_text,
+            addresses: self.addresses,
+        }
+    }
+}
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs a call to a tool beyond the shell and the edit tool, and writes its lines. A call
     /// that can't run or is refused gets only its result line, after the question about it if
     /// there was one. A call that was `allowed` before a resume is not asked about again. The
     /// user's hooks see the call before the question, and again after a yes. Only a call that may
-    /// write in the workspace gets a snapshot before and after it. Returns the reason the prompt
-    /// ends, if it was stopped.
+    /// write in the workspace, by itself or by a hook after it, gets a snapshot before and after
+    /// it. Returns the reason the prompt ends, if it was stopped.
     pub(super) async fn run_added(
         &mut self,
         call_id: String,
@@ -83,8 +116,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(ends);
             }
         }
+        let can_write = tool.writes_workspace || self.has_hook_after(&name);
         let mut before = None;
-        if tool.writes_workspace {
+        if can_write {
             before = match self.checkpoint_before(&call_id).await? {
                 Before::Ready(snapshot) => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
@@ -98,7 +132,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             after_sha256: None,
             workspace_before: before,
             server: tool.server.clone(),
-            cannot_write_workspace: !tool.writes_workspace,
+            cannot_write_workspace: !can_write,
         })
         .await?;
         let seq = self.last_seq();
@@ -111,16 +145,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             self.inbox.cancel_waiting = true;
         }
         let mut ends = (asked_to_stop && !answered).then_some(EndReason::Cancelled);
+        let mut answer = self.keep(answer, asked_to_stop, seq);
+        if ends.is_none() && answer.was_sent {
+            let result = &mut answer.kept.text;
+            ends = self
+                .run_hooks_after(&call_id, &name, &input, answer.status, result)
+                .await?;
+        }
         let mut after = None;
-        if tool.writes_workspace {
+        if can_write {
             let taken = self.checkpoint_after(&call_id).await?;
             after = taken.snapshot;
             if taken.stopped {
                 ends = Some(EndReason::Cancelled);
             }
         }
-        let line = self.answer_line(call_id, seq, answer, asked_to_stop, lasted, after);
-        self.write(line).await?;
+        self.write(answer.line(call_id, lasted, after)).await?;
         Ok(ends)
     }
 
@@ -189,17 +229,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .await
     }
 
-    /// The result line of a call that was made, whose `tool_call_started` line is `seq`. Its text
-    /// is shortened as a command's output is, and saved whole.
-    fn answer_line(
-        &mut self,
-        call_id: String,
-        seq: u64,
-        answer: ToolAnswer,
-        asked_to_stop: bool,
-        lasted: Duration,
-        workspace_after: Option<String>,
-    ) -> Entry {
+    /// Saves the answer to the call whose `tool_call_started` line is `seq` whole, and shortens its
+    /// text as a command's output is.
+    fn keep(&mut self, answer: ToolAnswer, asked_to_stop: bool, seq: u64) -> SavedAnswer {
         let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
         let (status, mut text) = ended_as(answer.ending, asked_to_stop);
         // At the end, which is kept when the middle is cut out.
@@ -211,18 +243,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if let Some(network) = &mut network {
             self.mask.network(network);
         }
-        let kept = self.shell.keep_answer(&text, seq);
-        Entry::ToolCallFinished {
-            call_id,
+        SavedAnswer {
             status,
-            output: kept.text,
-            exit_code: None,
-            duration_ms: was_sent.then(|| millis(lasted)),
-            bytes_left_out: kept.bytes_left_out,
-            output_file: kept.output_file,
-            network: network.map(Box::new),
-            workspace_after,
-            closed_late: false,
+            was_sent,
+            kept: self.shell.keep_answer(&text, seq),
+            network,
             outside_text: answer.outside_text,
             addresses: answer.addresses,
         }

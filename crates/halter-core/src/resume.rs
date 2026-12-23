@@ -16,7 +16,7 @@ use crate::call_gate::findings_text;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
-use crate::extensions::{OfferedServer, OfferedSkill, OfferedTool};
+use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
 use crate::hook::Hook;
@@ -639,6 +639,8 @@ pub(crate) struct InDoubt {
     pub(crate) started: Timestamp,
     /// The snapshot taken just before it, if one was.
     pub(crate) workspace_before: Option<String>,
+    /// Whether a hook that runs after it has ended, so the call itself had ended too.
+    pub(crate) hook_after_ended: bool,
 }
 
 /// Works out the next step from a record's lines and the prompt given, if any.
@@ -650,6 +652,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     let message_unseen = message_unseen(lines);
     let can_clear = can_clear_after_too_long(lines);
     let new_number = last_prompt_number(lines) + 1;
+    let hook_after_ended = hook_ended_after_last_call(lines);
     // A process that took over and stopped again leaves only its `session_resumed` line, which
     // changes nothing about where the session is. A user's message can sit anywhere in a
     // prompt, even between a call and its result, and moves the loop on only where a prompt
@@ -702,7 +705,32 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     if prompt.is_some() {
         return Err(SessionError::PromptUnfinished { prompt: number });
     }
-    step_in_prompt(number, &lines[start..], message_unseen, can_clear)
+    let mut step = step_in_prompt(number, &lines[start..], message_unseen, can_clear)?;
+    if let Step::CloseCalls {
+        in_doubt: Some(in_doubt),
+        ..
+    } = &mut step
+    {
+        in_doubt.hook_after_ended = hook_after_ended;
+    }
+    Ok(step)
+}
+
+/// Whether a hook that runs after a call has ended since the last call started.
+fn hook_ended_after_last_call(lines: &[Line]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .take_while(|line| !matches!(line.entry, Entry::ToolCallStarted { .. }))
+        .any(|line| {
+            matches!(
+                line.entry,
+                Entry::HookFinished {
+                    when: HookTime::AfterCall,
+                    ..
+                }
+            )
+        })
 }
 
 /// The highest number a prompt of the record has, on any branch, or 0 before the first prompt.
@@ -897,6 +925,7 @@ fn pair_calls(
                             },
                             started,
                             workspace_before: workspace_before.clone(),
+                            hook_after_ended: false,
                         }));
                     }
                     Some(_) => {

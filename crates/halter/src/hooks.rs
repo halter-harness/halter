@@ -23,7 +23,7 @@ use crate::page_lines::{groups_text, keys, or_none};
 use crate::pins_file::{read_pins, write_pins};
 use crate::policy_file::policy_file;
 use crate::review_place::ReviewPlace;
-use crate::session_hooks::{hook_key, not_in_this_version, program};
+use crate::session_hooks::{hook_key, program};
 use crate::standing::{Standing, day};
 use crate::typed_answer::{ask, is_yes, print};
 
@@ -143,7 +143,6 @@ fn state(
     if !hook.settings.enabled {
         return State::Off;
     }
-    let install = not_in_this_version(&hook.settings).and(install);
     let install = match (install, approved) {
         (Ok(install), Some(yes)) => install.with_approved_caches(&yes.pin.files),
         (Ok(install), None) => install,

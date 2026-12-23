@@ -508,7 +508,7 @@
           "type": "string"
         },
         "cannot_write_workspace": {
-          "description": "Whether the tool has no way to change the workspace, so the call has no snapshots and\na rewind has nothing of it to take back.",
+          "description": "Whether neither the tool nor a hook after the call can change the workspace, so the\ncall has no snapshots and a rewind has nothing of it to take back.",
           "type": "boolean"
         },
         "input": {

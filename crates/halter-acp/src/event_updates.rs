@@ -8,6 +8,7 @@ use halter_core::approval::{DecidedBy, Decision, Question};
 use halter_core::boundary::Boundary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line};
+use halter_core::hook::failure_after_a_call;
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::session::Event;
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
@@ -188,18 +189,11 @@ impl EventUpdates {
                 decision,
                 decided_by,
                 ..
-            } => {
-                // Commands reach an allowed host from here on, so later questions say so.
-                let hosts = std::mem::take(&mut self.hosts_asked);
-                if decision == Decision::Allowed
-                    && let Some(boundary) = &mut self.boundary
-                {
-                    boundary.allowed_hosts.extend(hosts);
-                }
-                vec![Told::Decided {
-                    in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
-                }]
-            }
+            } => vec![self.decided(decision, decided_by)],
+            entry @ Entry::HookFinished { .. } => failure_after_a_call(&entry)
+                .map(Told::Notice)
+                .into_iter()
+                .collect(),
             // The rest is what the editor sent, what shows in a call's own result, or a checkpoint
             // the user stopped with their prompt.
             Entry::CheckpointFailed {
@@ -209,7 +203,6 @@ impl EventUpdates {
             | Entry::UserMessage { .. }
             | Entry::GuardMessage { .. }
             | Entry::ApprovalReviewed { .. }
-            | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
@@ -263,6 +256,20 @@ impl EventUpdates {
         let rest = words.strip_prefix(&shown).unwrap_or(&words);
         let rest = (!rest.is_empty()).then(|| self.message(rest.to_owned()));
         rest.into_iter().chain(calls).collect()
+    }
+
+    /// Takes in the answer to the last question.
+    fn decided(&mut self, decision: Decision, decided_by: DecidedBy) -> Told {
+        // Commands reach an allowed host from here on, so later questions say so.
+        let hosts = std::mem::take(&mut self.hosts_asked);
+        if decision == Decision::Allowed
+            && let Some(boundary) = &mut self.boundary
+        {
+            boundary.allowed_hosts.extend(hosts);
+        }
+        Told::Decided {
+            in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
+        }
     }
 
     /// The question about `call_id`, when the user of the editor answers it. A setting or the
@@ -370,6 +377,7 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::ContentBlock;
+    use halter_core::extensions::{HookEnding, HookTime};
     use halter_core::model::{Provider, ProviderContent};
     use serde_json::json;
 
@@ -464,6 +472,40 @@ mod tests {
                 0
             )
         );
+    }
+
+    #[test]
+    fn a_hook_that_failed_after_a_call_is_told_in_a_sentence() {
+        let told = |when, code| {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let ended = recorded(Entry::HookFinished {
+                call_id: "call_1".to_owned(),
+                when,
+                command: vec!["/opt/format.sh".to_owned()],
+                ending: HookEnding::Exited { code },
+                duration_ms: 12,
+            });
+            let told = updates.of(ended);
+            told.into_iter()
+                .map(|told| match told {
+                    Told::Notice(text) => text,
+                    other @ (Told::Update(_) | Told::Question(_) | Told::Decided { .. }) => {
+                        panic!("{other:?}")
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            told(HookTime::AfterCall, 3),
+            [
+                "The hook /opt/format.sh failed after this call: it ended with exit status 3. \
+                 What it does to files may be missing or half done. The model was told, and the \
+                 work goes on."
+            ]
+        );
+        let nothing: [String; 0] = [];
+        assert_eq!(told(HookTime::AfterCall, 0), nothing);
+        assert_eq!(told(HookTime::BeforeCall, 3), nothing);
     }
 
     #[test]
