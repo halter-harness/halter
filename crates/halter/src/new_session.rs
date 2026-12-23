@@ -25,6 +25,7 @@ use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
+use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::when_asked_choice::{
     Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
 };
@@ -87,6 +88,7 @@ pub(crate) fn ready_to_start(
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
+    let hooks = hooks_for_a_session(&policy, os_sandbox.as_ref())?;
     let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
@@ -122,8 +124,9 @@ pub(crate) fn ready_to_start(
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: with_servers(extensions, servers.offered),
+        extensions: with_hooks(with_servers(extensions, servers.offered), &hooks),
         added_tools: servers.tools,
+        hooks,
         asks_about_hosts: match answering {
             Answering::AtTheTerminal => true,
             Answering::Later | Answering::InAnEditor => false,

@@ -31,6 +31,7 @@ use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
+use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::start_warnings::warn_before_the_start;
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
@@ -80,6 +81,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
+    let hooks = hooks_for_a_session(&policy, os_sandbox.as_ref())?;
     let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
@@ -113,8 +115,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: with_servers(extensions, servers.offered),
+        extensions: with_hooks(with_servers(extensions, servers.offered), &hooks),
         added_tools: servers.tools,
+        hooks,
         asks_about_hosts: false,
     };
     let folder = setup.sessions_dir.clone();

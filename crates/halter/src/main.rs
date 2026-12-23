@@ -14,7 +14,10 @@ mod gate_environment;
 mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
+mod hook_page;
+mod hooks;
 mod inherited_files;
+mod install_facts;
 mod mcp;
 mod mcp_list;
 mod mcp_pages;
@@ -29,6 +32,9 @@ mod notes_setup;
 mod os_sandbox;
 mod output;
 mod own_runtime;
+mod page_command;
+mod page_lines;
+mod pins_file;
 mod policy_file;
 mod policy_settings;
 mod price_list;
@@ -49,11 +55,14 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
+mod session_hooks;
 mod signals;
 mod snapshot_entry;
+mod standing;
 mod start_warnings;
 mod text_log;
 mod typed_answer;
@@ -183,6 +192,8 @@ enum Command {
     Notes(NotesArgs),
     /// List the MCP servers in your policy file, and look at one before you approve it.
     Mcp(McpArgs),
+    /// List the hooks in your policy file, and look at each script before you approve it.
+    Hooks,
     /// Print the gate's verdict on each command read from standard input, one JSON string per
     /// line. For measuring the gate.
     #[command(hide = true)]
@@ -502,6 +513,7 @@ fn main() -> ExitCode {
             Some(Command::Mcp(McpArgs {
                 command: Some(McpCommand::Review { name }),
             })) => mcp::mcp_review(&name),
+            Some(Command::Hooks) => hooks::hooks(),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(
                 &args.profile,

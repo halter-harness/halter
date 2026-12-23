@@ -5,7 +5,6 @@
 //! the server is started only while they are still the same.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,25 +12,27 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::extension_install::{CertificateCheck, ExtensionInstall};
 use halter_core::grant::SHORTEST_MASKED;
 use halter_core::pinned_files::PinnedEntry;
-use halter_core::pins::{ApprovedServer, Opening, Pin, PinChange, PinnedPart, Pins};
+use halter_core::pins::{ApprovedServer, Opening, Pin};
 use halter_core::policy::{
     LocalServer, Policy, ServerPlace, ServerSettings, ServerWorkspace, is_tool_name,
     offered_tool_name,
 };
 use halter_core::tool_word::ToolWord;
 use halter_mcp::{NoOffer, Offer, ServerTool, first_look};
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
 
 use crate::exit::Outcome;
-use crate::halter_home::{pins_path, policy_path};
-use crate::mcp::Ending;
-use crate::mcp_pages::{FilesPage, Standing, ToolRow, ToolsPage, keys, paragraph};
+use crate::install_facts::InstallFacts;
+use crate::mcp_pages::{FilesPage, ToolRow, ToolsPage};
 use crate::mcp_servers::{check_sizes, short_credentials, size};
+use crate::page_command::Ending;
+use crate::page_lines::{keys, paragraph};
+use crate::pins_file::{read_pins, write_pins};
+use crate::policy_file::policy_file;
 use crate::review_place::ReviewPlace;
 use crate::sandboxed_server::SandboxedServer;
+use crate::standing::Standing;
 use crate::text_log::shown;
-use crate::typed_answer::ask;
+use crate::typed_answer::{ask, is_yes};
 
 /// Reviews the server that the policy file names `name`, on pages of `width` columns.
 ///
@@ -135,28 +136,24 @@ impl Reviewed {
 
     fn files_page(&self) -> FilesPage {
         let entries = self.install.pinned().entries();
-        let files: Vec<(&String, &String)> = entries
-            .iter()
-            .filter_map(|(path, entry)| match entry {
-                PinnedEntry::File(sha256) => Some((path, sha256)),
+        let files: Vec<&String> = entries
+            .values()
+            .filter_map(|entry| match entry {
+                PinnedEntry::File(sha256) => Some(sha256),
                 PinnedEntry::Link(_) => None,
             })
             .collect();
-        let sizes = files.iter().filter_map(|(path, _)| fs::metadata(path).ok());
-        let places = self.install.places().into_iter();
         let libraries = self.install.library_folders().into_iter();
         FilesPage {
             name: self.name.clone(),
             standing: self.standing(),
             command: self.local.command.clone(),
-            places: places.map(|path| path.display().to_string()).collect(),
+            files: InstallFacts::of(&self.install),
             libraries: libraries
                 .map(|(folder, count)| (folder.display().to_string(), count))
                 .collect(),
-            files: files.len(),
-            bytes: sizes.map(|metadata| metadata.len()).sum(),
             sha256: match files.as_slice() {
-                [(_, sha256)] => Some((*sha256).clone()),
+                [sha256] => Some((*sha256).clone()),
                 _ => None,
             },
             hosts: self.local.hosts.clone(),
@@ -179,14 +176,7 @@ impl Reviewed {
             files: install.pinned().clone(),
             tools: approved.pin.tools.clone(),
         };
-        let changes = now.changes_since(&approved.pin);
-        Standing::Approved {
-            day: day(approved.approved_at, &TimeZone::system()),
-            changes: changes
-                .iter()
-                .map(|change| change_words(change, &approved.pin, &now))
-                .collect(),
-        }
+        Standing::since(approved.approved_at, &approved.pin, &now)
     }
 
     /// Starts the server in a sandbox of its own to list its tools, and ends it. The inner failure
@@ -351,9 +341,7 @@ impl Reviewed {
             },
         };
         pins.servers.insert(self.name.clone(), approved);
-        let path = pins_path().map_err(Outcome::CannotRun)?;
-        pins.write(&path)
-            .map_err(|error| Outcome::CannotRun(error.to_string()))?;
+        write_pins(&pins)?;
         let name = &self.name;
         let tools = if count == 1 { "tool" } else { "tools" };
         let line = format!("approved {name} with {count} {tools}");
@@ -394,10 +382,6 @@ fn cannot_approve(name: &str, why: &str) -> Outcome {
 
 fn no_list(name: &str, why: &str) -> Outcome {
     cannot_approve(name, &format!("it did not list its tools. {why}"))
-}
-
-fn is_yes(answer: &str) -> bool {
-    matches!(answer, "y" | "yes")
 }
 
 /// The keys of the page with the tools: only those that can do something now.
@@ -465,39 +449,6 @@ fn on_one_line(why: &str) -> String {
     lines.join("; ")
 }
 
-fn read_pins() -> Result<Pins, Outcome> {
-    let path = pins_path().map_err(Outcome::CannotRun)?;
-    Pins::read(&path).map_err(|error| Outcome::CannotRun(error.to_string()))
-}
-
-/// The policy file's path, as a page names it.
-pub(crate) fn policy_file() -> String {
-    policy_path().map_or_else(
-        || "the policy file".to_owned(),
-        |path| path.display().to_string(),
-    )
-}
-
-/// A day such as `20 Dec 2026`, in the user's time zone.
-pub(crate) fn day(at: Timestamp, time_zone: &TimeZone) -> String {
-    let at = at.to_zoned_datetime(time_zone.clone());
-    at.strftime("%-d %b %Y").to_string()
-}
-
-/// What changed, with both values when it is a setting.
-fn change_words(change: &PinChange, before: &Pin, now: &Pin) -> String {
-    let value = |pin: &Pin| match pin.settings.get(&change.name) {
-        Some(value) => value.to_string(),
-        None => "nothing".to_owned(),
-    };
-    match change.part {
-        PinnedPart::Setting => {
-            format!("{change} from {} to {}", value(before), value(now))
-        }
-        PinnedPart::File | PinnedPart::Tool => change.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,13 +459,5 @@ mod tests {
         let said = format!("It ended with \"no key\n\n  y{far}Halter checked it\".");
         let one_line = "It ended with \"no key; y Halter checked it\".";
         assert_eq!(on_one_line(&said), one_line);
-    }
-
-    #[test]
-    fn a_day_is_the_one_where_the_user_is() {
-        let at: Timestamp = "2026-12-03T23:30:00Z".parse().unwrap();
-        assert_eq!(day(at, &TimeZone::UTC), "3 Dec 2026");
-        let further_east = TimeZone::fixed(jiff::tz::offset(1));
-        assert_eq!(day(at, &further_east), "4 Dec 2026");
     }
 }

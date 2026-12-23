@@ -33,6 +33,7 @@ use crate::prompt_text::read_prompt;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::run::utc_day;
 use crate::sandbox_choice::warn_of_unapplied_settings;
+use crate::session_hooks::hooks_for_a_session;
 use crate::start_warnings::warn_before_the_start;
 use crate::when_asked_choice::{Answering, WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
@@ -128,9 +129,12 @@ pub(crate) fn get_ready(
         )?;
         Ok::<_, Outcome>((setting, reviewer))
     };
-    let who = match &prepared {
-        Some((policy, _)) => Some(who_answers(policy)?),
-        None => None,
+    let (who, hooks) = match &prepared {
+        Some((policy, sandbox)) => (
+            Some(who_answers(policy)?),
+            Some(hooks_for_a_session(policy, sandbox.as_ref())?),
+        ),
+        None => (None, None),
     };
     let stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
@@ -145,6 +149,10 @@ pub(crate) fn get_ready(
     let (when_asked, reviewer) = match who {
         Some(who) => who,
         None => who_answers(&policy)?,
+    };
+    let hooks = match hooks {
+        Some(hooks) => hooks,
+        None => hooks_for_a_session(&policy, os_sandbox.as_ref())?,
     };
     warn_of_allow(when_asked, recorded_sandbox(stopped.manifest()));
     // The model and its endpoint come from the record, so the session carries on as it began.
@@ -169,6 +177,7 @@ pub(crate) fn get_ready(
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
         decision: None,
         added_tools: servers.tools,
+        hooks,
     };
     Ok(ReadyToResume {
         stopped,

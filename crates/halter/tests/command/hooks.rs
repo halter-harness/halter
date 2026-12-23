@@ -1,0 +1,253 @@
+//! `halter hooks` on a pseudo-terminal, and sessions whose calls go through the scripts it
+//! approved.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use halter_core::event::{Entry, ToolStatus};
+use halter_core::extensions::HookEnding;
+use serde_json::json;
+
+use crate::dialog::Dialog;
+use crate::mcp_servers::write_script;
+use crate::model_server::{ModelServer, text, tool_call};
+use crate::scratch::{Scratch, last_error_line, output, statuses};
+
+/// A guard that refuses each command with `deploy` in it.
+const GUARD: &str = r#"#!/bin/bash
+read -r call
+[[ $call != *deploy* ]] || { echo "ask Kim before you deploy" >&2; exit 2; }
+"#;
+
+fn script(scratch: &Scratch) -> PathBuf {
+    scratch.path().join("home/hooks/guard.sh")
+}
+
+fn table(program: &Path) -> String {
+    format!(
+        "[[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\ncommand = [{:?}]\n",
+        program.display().to_string()
+    )
+}
+
+/// Makes `tables` the policy, with checkpoints off.
+fn write_policy(scratch: &Scratch, tables: &str) {
+    let policy = format!("[checkpoints]\nenabled = false\n{tables}");
+    fs::write(scratch.path().join("home/.halter/policy.toml"), policy).unwrap();
+}
+
+/// A folder whose policy has the guard, which nobody has approved yet.
+fn with_guard(base_url: &str) -> Scratch {
+    let scratch = Scratch::on_disk(base_url);
+    for folder in [".halter", "hooks"] {
+        fs::create_dir_all(scratch.path().join("home").join(folder)).unwrap();
+    }
+    write_script(&script(&scratch), GUARD);
+    write_policy(&scratch, &table(&script(&scratch)));
+    scratch
+}
+
+fn look(scratch: &Scratch) -> Dialog {
+    Dialog::start(scratch.halter(&["hooks"]))
+}
+
+fn approve(scratch: &Scratch) {
+    let mut dialog = look(scratch);
+    dialog.page();
+    let (status, end) = dialog.end_with("y");
+    assert!(end.contains("halter: approved 1 of 1 hooks"), "{end}");
+    assert_eq!(status, 0);
+}
+
+/// The list on a pipe, where nothing is asked, and the last line beside it.
+fn list(scratch: &Scratch) -> (String, String) {
+    let listed = output(scratch.halter(&["hooks"]));
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let last = last_error_line(&listed);
+    (String::from_utf8(listed.stdout).unwrap(), last)
+}
+
+fn run(scratch: &Scratch) -> Output {
+    output(scratch.run("Deploy it.", &["--sandbox", "os"]))
+}
+
+fn calls_shell(id: &str, command: &str) -> crate::model_server::Reply {
+    tool_call(id, "shell", &json!({ "command": command }))
+}
+
+/// Checks that no session starts, and returns why not.
+fn why_no_session_starts(scratch: &Scratch) -> String {
+    let ended = run(scratch);
+    assert_eq!(ended.status.code(), Some(2), "{ended:?}");
+    assert!(!scratch.sessions().exists() || fs::read_dir(scratch.sessions()).unwrap().count() == 0);
+    last_error_line(&ended)
+}
+
+#[test]
+fn a_script_is_shown_before_the_yes_and_then_stops_the_calls_it_refuses() {
+    let server = ModelServer::start(vec![
+        calls_shell("call_1", "echo deploy"),
+        calls_shell("call_2", "echo tested"),
+        text("Done."),
+    ]);
+    let scratch = with_guard(&server.base_url);
+    let path = script(&scratch).display().to_string();
+
+    let mut dialog = look(&scratch);
+    let page = dialog.page();
+    for wanted in [
+        "State         not approved\n",
+        "When          before a call\nTools         shell\nProjects      all\n",
+        "Time limit    10 s\nWorkspace     read\nNetwork       none\n",
+        "  read -r call\n",
+        "y   approve this hook\n",
+    ] {
+        assert!(page.contains(wanted), "{wanted}: {page}");
+    }
+    let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(&format!("{path} is a hook that you have not approved")));
+    // The system's own bash is no part of what the yes covers.
+    assert!(flat.contains("Files 1 file, "), "{page}");
+    let (status, _) = dialog.end_with("y");
+    assert_eq!(status, 0);
+    let ended = run(&scratch);
+
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    let lines = scratch.lines();
+    assert_eq!(
+        statuses(&lines),
+        [ToolStatus::RefusedByBoundary, ToolStatus::Completed]
+    );
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is {:?}", lines[0]);
+    };
+    let hooks = &manifest.extensions.as_ref().unwrap().hooks;
+    assert_eq!(hooks[0].command, [path.as_str()]);
+    let requests = server.finish();
+    let read = requests[1].body["messages"].to_string();
+    assert!(read.contains("ask Kim before you deploy"), "{read}");
+}
+
+#[test]
+fn enter_alone_approves_nothing_and_no_session_starts_without_its_hook() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let mut dialog = look(&scratch);
+    dialog.page();
+
+    let (status, end) = dialog.end_with("");
+
+    assert!(end.contains("halter: approved 0 of 1 hooks"), "{end}");
+    assert_eq!(status, 0);
+    assert!(!scratch.path().join("home/.halter/pins.json").exists());
+    let why = why_no_session_starts(&scratch);
+    for wanted in [
+        "guard.sh can't run: you have not approved it.",
+        "Look at it with `halter hooks`, or set `enabled = false`",
+    ] {
+        assert!(why.contains(wanted), "{why}");
+    }
+}
+
+#[test]
+fn a_script_that_changed_stops_new_sessions_until_a_new_yes() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    approve(&scratch);
+    let (listed, last) = list(&scratch);
+    assert!(listed.contains("State         approved on "), "{listed}");
+    assert_eq!(last, "halter: 1 of 1 can run");
+    write_script(&script(&scratch), "#!/bin/bash\nexit 0\n");
+
+    let why = why_no_session_starts(&scratch);
+
+    assert!(
+        why.contains("guard.sh has changed since you approved it"),
+        "{why}"
+    );
+    let (listed, last) = list(&scratch);
+    assert!(
+        listed.contains("changed since you approved it on "),
+        "{listed}"
+    );
+    let line = "halter: 0 of 1 can run, and no session starts while one of its hooks can't";
+    assert_eq!(last, line);
+    let page = look(&scratch).page();
+    let wanted = "- the file ";
+    assert!(page.contains(wanted), "{page}");
+    approve(&scratch);
+    assert_eq!(list(&scratch).1, "halter: 1 of 1 can run");
+}
+
+#[test]
+fn a_script_that_breaks_refuses_the_call_and_the_session_goes_on() {
+    let server = ModelServer::start(vec![calls_shell("call_1", "echo tested"), text("Done.")]);
+    let scratch = with_guard(&server.base_url);
+    write_script(
+        &script(&scratch),
+        "#!/bin/bash\nread -r call; kill -SEGV $$\n",
+    );
+    approve(&scratch);
+
+    let ended = run(&scratch);
+
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    let lines = scratch.lines();
+    assert_eq!(statuses(&lines), [ToolStatus::RefusedByBoundary]);
+    let endings: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::HookFinished { ending, .. } => Some(ending.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(endings, [HookEnding::Signalled { signal: 11 }]);
+}
+
+#[test]
+fn a_hook_that_commands_could_change_can_not_be_approved() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let inside = scratch.workspace().join("guard.sh");
+    write_script(&inside, GUARD);
+    let project = format!(
+        "[[project]]\npath = {:?}\nhooks = [{{ when = \"before_call\", tools = [\"edit\"], command = [{:?}] }}]\n",
+        scratch.workspace().display().to_string(),
+        inside.display().to_string()
+    );
+    write_policy(&scratch, &project);
+
+    let (status, seen) = look(&scratch).end();
+
+    assert_eq!(status, 0);
+    assert!(seen.contains("can't run: "), "{seen}");
+    let flat = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let wanted = "where the commands of a session could change it. Move it outside your projects";
+    assert!(flat.contains(wanted), "{flat}");
+    assert!(why_no_session_starts(&scratch).contains("you have not approved it"));
+}
+
+#[test]
+fn a_hook_that_is_switched_off_does_not_run() {
+    let server = ModelServer::start(vec![calls_shell("call_1", "echo deploy"), text("Done.")]);
+    let scratch = with_guard(&server.base_url);
+    let off = table(&script(&scratch)) + "enabled = false\n";
+    write_policy(&scratch, &off);
+
+    assert_eq!(run(&scratch).status.code(), Some(0));
+
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+    let (listed, last) = list(&scratch);
+    assert!(
+        listed.contains("switched off in the policy file"),
+        "{listed}"
+    );
+    assert_eq!(last, "halter: 0 of 0 can run");
+}
+
+#[test]
+fn without_a_hook_there_is_nothing_to_list() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    write_policy(&scratch, "");
+    let (listed, last) = list(&scratch);
+    assert_eq!(listed, "");
+    assert!(last.starts_with("halter: no hook is set up in /"), "{last}");
+}
