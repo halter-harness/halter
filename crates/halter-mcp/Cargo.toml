@@ -8,12 +8,14 @@ repository.workspace = true
 
 [dependencies]
 base64.workspace = true
+halter-core = { path = "../halter-core" }
 rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "macros"] }
 
 [dev-dependencies]
+jiff.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util"] }
 
 [lints]
