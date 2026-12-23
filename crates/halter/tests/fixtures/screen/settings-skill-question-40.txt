@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Approve migrate-db?
+
+      The model will follow the text
+      you were just shown, and it can
+      run the skill's files as
+      commands in Halter's sandbox.
+      y approve it and turn it on
+
+   esc leave it out      cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

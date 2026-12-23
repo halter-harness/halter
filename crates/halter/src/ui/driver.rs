@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -53,10 +54,10 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, hook_stays_off, hook_switched_here,
-    proposals_switched_here, saved, search_switched_here, server_switched_here, set_here,
-    skill_not_shown, skill_not_switched, skill_switched_here, taken_back, words_for_proposals,
-    words_for_the_search,
+    BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, ToReview,
+    hook_stays_off, hook_switched_here, new_sessions_only, proposals_switched_here, saved,
+    search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
+    skill_switched_here, taken_back, words_for_proposals, words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -420,12 +421,15 @@ fn do_with_settings(
     clock: &impl Clock,
     ask: SettingsAsk,
 ) -> io::Result<Option<Action>> {
+    let (ask, approved) = once_approved(ask, settings, &facts.workspace, clock);
     let (ask, mut said) = unless_the_hook_cannot_start(ask, &handover.hooks);
+    let mut in_force = in_force_now(state, facts, handover);
     let mut changed = None;
     let mut policy = None;
-    let mut in_force = in_force_now(state, facts, handover);
+    let mut asks_about = None;
     match ask {
-        SettingsAsk::Show => {}
+        // A yes has become what is left to do after it.
+        SettingsAsk::Show | SettingsAsk::Approve(_) => {}
         SettingsAsk::Change(shown, change) => {
             let answer = settings.change(&shown, &change, clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
@@ -452,7 +456,8 @@ fn do_with_settings(
             let switched = switch_skill_here(&name, on, state, &in_force, handover.skills.as_ref());
             said = Some(match &switched {
                 SwitchedHere::Failed(why) => why.clone(),
-                SwitchedHere::Told(_) | SwitchedHere::AtTheNextPrompt | SwitchedHere::Not => {
+                SwitchedHere::Not => new_sessions_only(&in_force),
+                SwitchedHere::Told(_) | SwitchedHere::AtTheNextPrompt => {
                     skill_switched_here(&name, on)
                 }
             });
@@ -465,6 +470,10 @@ fn do_with_settings(
                 show_in_pager(screen, state, handover, &state.glyphs.text(text))?;
             }
             Err(why) => said = Some(skill_not_shown(&found.name, &why.to_string())),
+        },
+        SettingsAsk::Review(it) => match shown_whole(screen, state, facts, handover, it)? {
+            Ok(reviewed) => asks_about = reviewed,
+            Err(why) => said = Some(why),
         },
         SettingsAsk::SwitchHook(settings_sha256, on) => {
             if let Some(set) = set_with(&in_force.hooks, &settings_sha256) {
@@ -497,10 +506,109 @@ fn do_with_settings(
             state.settings_changed = true;
         }
     }
+    if let Some(approved) = approved {
+        said = Some(approved.said_with(said.as_deref()));
+    }
     let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = page_file(policy, settings, facts, handover, &in_force);
     state.show_settings(file, in_force, said);
+    if let Some(reviewed) = asks_about {
+        state.ask_about(reviewed);
+    }
     Ok(changed)
+}
+
+/// What the page says when a pager that was to show something for a review ended with a failure.
+const PAGER_FAILED: &str = "Your pager ended with an error, so it may not have shown you \
+    everything. Nothing was approved. Check what PAGER is set to.";
+
+/// Shows all of `it` in the user's pager and returns it as it was shown, or none when the pager
+/// could not start. The inner failure says why it can't be shown.
+fn shown_whole(
+    screen: &mut Screen,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    it: ToReview,
+) -> io::Result<Result<Option<Reviewed>, String>> {
+    let width = usize::from(screen.size()?.width);
+    let (reviewed, page) = match it.read(&facts.workspace, width) {
+        Ok(read) => read,
+        Err(why) => return Ok(Err(why)),
+    };
+    let ended = show_in_pager(screen, state, handover, &state.glyphs.text(page))?;
+    Ok(match ended {
+        Some(status) if !status.success() => Err(PAGER_FAILED.to_owned()),
+        Some(_) => Ok(Some(reviewed)),
+        None => Ok(None),
+    })
+}
+
+/// What came of the user's yes to what a review showed them.
+enum Approval {
+    /// The yes to this is kept, with what there is to say where nothing is left to do.
+    Kept(Reviewed, &'static str),
+    /// It is not, as this sentence says.
+    NotKept(String),
+}
+
+impl Approval {
+    /// What the page says of it, with what it `said` of turning it on.
+    fn said_with(self, said: Option<&str>) -> String {
+        match self {
+            Approval::Kept(reviewed, then) => reviewed.approved(said.unwrap_or(then)),
+            Approval::NotKept(why) => why,
+        }
+    }
+}
+
+/// `ask`, or where it is a yes to what a review showed, what is left to do once that is kept: to
+/// turn it on in the policy file or, for a skill that the file has on, in the open session.
+fn once_approved(
+    ask: SettingsAsk,
+    settings: &PolicySettings,
+    workspace: &Path,
+    clock: &impl Clock,
+) -> (SettingsAsk, Option<Approval>) {
+    let SettingsAsk::Approve(reviewed) = ask else {
+        return (ask, None);
+    };
+    if let Err(why) = reviewed.approve(workspace, clock) {
+        let why = reviewed.not_approved(&why);
+        return (SettingsAsk::Show, Some(Approval::NotKept(why)));
+    }
+    let (left, then) = match settings.read() {
+        Ok(policy) => (turn_on(&reviewed, policy), NEW_ONES_RUN_IT),
+        // The page says what is wrong with the file.
+        Err(_) => (SettingsAsk::Show, NOT_TURNED_ON),
+    };
+    (left, Some(Approval::Kept(reviewed, then)))
+}
+
+/// What the page says once something is approved and the policy file can't be read.
+const NOT_TURNED_ON: &str = "Halter can't read policy.toml now, so it could not turn it on.";
+
+/// What turns on something that the user approved, as `policy` has it.
+fn turn_on(reviewed: &Reviewed, policy: Policy) -> SettingsAsk {
+    let on = true;
+    let change = match reviewed {
+        Reviewed::Skill(skill) => {
+            let name = skill.found.name.clone();
+            if !policy.extensions.skills_off.contains(&name) {
+                return SettingsAsk::SwitchSkill(name, on);
+            }
+            PolicyChange::Skill { name, on }
+        }
+        Reviewed::Hook { hook, .. } => {
+            let hook = hook.settings.pinned();
+            let mut hooks = policy.extensions.hooks.iter();
+            if hooks.any(|other| other.enabled && other.pinned() == hook) {
+                return SettingsAsk::Show;
+            }
+            PolicyChange::Hook { hook, on }
+        }
+    };
+    SettingsAsk::Change(Box::new(policy), change)
 }
 
 /// What became of a change to the policy file.
@@ -603,6 +711,8 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::SwitchServer(..)
         | SettingsAsk::SwitchSkill(..)
         | SettingsAsk::ShowSkill(_)
+        | SettingsAsk::Review(_)
+        | SettingsAsk::Approve(_)
         | SettingsAsk::SwitchHook(_, false)
         | SettingsAsk::ShowScript(_)
         | SettingsAsk::SetToolHere(..)
@@ -815,7 +925,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.servers_off = state.servers_off();
     in_force.has_outside_text = state.has_outside_text();
     in_force.joining.clone_from(state.joining());
-    in_force.uncached_once = uncached_once(state, facts.price_of_a_cache_miss);
+    in_force.uncached_once = uncached_once(state, state.model(&facts.model).price_of_a_cache_miss);
     for hook in &mut in_force.hooks {
         hook.is_on = state.hook_switched(&hook.set).unwrap_or(hook.is_on);
     }
@@ -902,13 +1012,13 @@ fn edited(
 }
 
 /// Hands the terminal to the user's pager showing `text`, and takes it back once the pager
-/// closes. A pager that could not start leaves a note.
+/// closes. Returns how the pager ended, or none when it could not start, which leaves a note.
 fn show_in_pager(
     screen: &mut Screen,
     state: &mut State,
     handover: &Handover,
     text: &str,
-) -> io::Result<()> {
+) -> io::Result<Option<ExitStatus>> {
     terminal::give_back();
     let shown = pager::show(
         &handover.pager,
@@ -918,10 +1028,13 @@ fn show_in_pager(
     );
     terminal::take_back(handover.mouse)?;
     redraw_everything(screen)?;
-    if let Err(error) = shown {
-        state.note = Some(format!("The pager could not start: {error}"));
+    match shown {
+        Ok(status) => Ok(Some(status)),
+        Err(error) => {
+            state.note = Some(format!("The pager could not start: {error}"));
+            Ok(None)
+        }
     }
-    Ok(())
 }
 
 /// Clears the terminal and makes the next frame draw every cell.
@@ -971,10 +1084,13 @@ mod tests {
     use std::io::Write;
 
     use halter_core::extensions::{HookTime, SetHook};
+    use halter_core::pins::Pin;
+    use halter_core::policy::HookSettings;
     use halter_core::sandbox_setting::SandboxSetting;
     use nix::pty::openpty;
 
     use super::*;
+    use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
     use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
     use crate::ui::settings_page::tests::in_force;
@@ -1005,6 +1121,42 @@ mod tests {
     fn hook(program: &str, on: bool) -> PolicyChange {
         let hook = [("command".to_owned(), serde_json::json!([program]))].into();
         PolicyChange::Hook { hook, on }
+    }
+
+    #[test]
+    fn a_yes_turns_on_the_hook_it_is_for_and_no_other() {
+        let settings = |program: &str, enabled| HookSettings {
+            when: HookTime::BeforeCall,
+            tools: vec!["shell".to_owned()],
+            command: vec![program.to_owned()],
+            read: Vec::new(),
+            time_limit: Duration::from_secs(5),
+            enabled,
+        };
+        for (guard_is_on, other_is_on) in [(true, true), (true, false), (false, true)] {
+            let mut policy = Policy::default();
+            let guard = settings("/guard.sh", guard_is_on);
+            policy.extensions.hooks = vec![settings("/other.sh", other_is_on), guard.clone()];
+            let turns_on = PolicyChange::Hook {
+                hook: guard.pinned(),
+                on: true,
+            };
+            let reviewed = Reviewed::Hook {
+                hook: Box::new(ReadHook {
+                    settings: guard,
+                    pin: Pin::default(),
+                }),
+                is_on: guard_is_on,
+            };
+            match turn_on(&reviewed, policy) {
+                SettingsAsk::Show => assert!(guard_is_on),
+                SettingsAsk::Change(_, change) => {
+                    assert!(!guard_is_on);
+                    assert_eq!(change, turns_on);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

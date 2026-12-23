@@ -346,15 +346,24 @@ impl OnTerminal {
         self.press_every(50, keys, done);
     }
 
+    /// Presses `keys` as `press_until` does, until some row of the screen shows `wanted`.
+    pub(crate) fn press_until_a_row(&mut self, keys: &str, wanted: &str) {
+        self.press_until_seen(50, keys, |written| written.has_a_row(wanted));
+    }
+
     /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 6 seconds.
     fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
+        self.press_until_seen(pause, keys, |_| done());
+    }
+
+    fn press_until_seen(&mut self, pause: u16, keys: &str, done: impl Fn(&Written) -> bool) {
         for _ in 0..6000 / pause {
             self.press(keys);
             let next = Instant::now() + Duration::from_millis(pause.into());
             while let Some(left) = next.checked_duration_since(Instant::now()) {
                 self.written
                     .read_within(u16::try_from(left.as_millis()).unwrap() + 1);
-                if done() {
+                if done(&self.written) {
                     return;
                 }
             }
@@ -2317,13 +2326,17 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
 
 /// Opens the list of hooks on the settings page, where the first one can be turned `on_or_off`.
 fn open_the_hooks(halter: &mut OnTerminal, on_or_off: &str) {
+    open_the_hooks_at(halter, &format!("turn guard.sh {on_or_off}"));
+}
+
+/// Opens the list of hooks on the settings page, where return on the first one does `first`.
+pub(crate) fn open_the_hooks_at(halter: &mut OnTerminal, first: &str) {
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
     halter.press("\u{1b}[B\u{1b}[B");
     halter.written.wait_for_a_row("open the hooks");
     halter.press("\r");
-    let switch = format!("turn guard.sh {on_or_off}");
-    halter.written.wait_for_a_row(&switch);
+    halter.written.wait_for_a_row(first);
 }
 
 /// Closes the settings page from the list of hooks, sends `prompt` and waits for the end of the

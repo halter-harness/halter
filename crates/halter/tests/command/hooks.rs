@@ -92,7 +92,7 @@ fn list(scratch: &Scratch) -> (String, String) {
     (String::from_utf8(listed.stdout).unwrap(), last)
 }
 
-fn run(scratch: &Scratch) -> Output {
+pub(crate) fn run(scratch: &Scratch) -> Output {
     output(scratch.run("Deploy it.", &["--sandbox", "os"]))
 }
 

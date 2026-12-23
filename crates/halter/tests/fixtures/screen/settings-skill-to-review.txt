@@ -10,16 +10,16 @@
       release      Off            .agents/skills in this project
 
 
-      You have not approved migrate-db. To read and approve it, run `halter
-      skills review migrate-db` in a terminal.
+      You have not approved migrate-db, so no session uses it. A review shows
+      you all of it first.
 
 
 
 
-
-      ↑ ↓   choose a row
-      d     show SKILL.md
-      e     open policy.toml in your editor
+      ↑ ↓      choose a row
+      return   review migrate-db
+      d        show SKILL.md
+      e        open policy.toml in your editor
 
    esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills

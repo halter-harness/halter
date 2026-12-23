@@ -2194,6 +2194,66 @@ async fn old_results_are_cleared_as_the_profile_in_force_says() {
     assert_eq!(calls, ["call_1"]);
 }
 
+/// The session's cost at the end of its last prompt.
+fn session_cost(ended: &Ended) -> Option<f64> {
+    let Entry::PromptEnded { session_totals, .. } = ended.last_entry() else {
+        panic!("the last line is prompt_ended");
+    };
+    session_totals.cost_usd
+}
+
+#[tokio::test]
+async fn a_reply_costs_what_the_model_that_gave_it_charges() {
+    let (one, _scratch) = run(vec![done("done")], limits()).await;
+    let one = session_cost(&one).expect("the profile has prices");
+    let ten_times = |profile: &mut Profile| {
+        let prices = profile.price_usd_per_million_tokens.as_mut().unwrap();
+        for price in [
+            &mut prices.input,
+            &mut prices.output,
+            &mut prices.cache_read,
+            &mut prices.cache_write,
+        ] {
+            *price *= 10.0;
+        }
+    };
+
+    let ended = run_changed(limits(), ten_times, ScriptedModel::new(vec![done("done")])).await;
+
+    let both = session_cost(&ended).expect("both profiles have prices");
+    assert!((both / one - 11.0).abs() < 1e-9, "{both} after {one}");
+}
+
+#[tokio::test]
+async fn a_session_whose_new_model_has_no_prices_has_no_known_cost() {
+    let unpriced = |profile: &mut Profile| profile.price_usd_per_million_tokens = None;
+    let ended = run_changed(limits(), unpriced, ScriptedModel::new(vec![done("done")])).await;
+
+    assert_eq!(session_cost(&ended), None);
+}
+
+#[tokio::test]
+async fn a_session_with_a_cost_cap_does_not_go_on_with_a_model_without_prices() {
+    let (_, scratch) = run(vec![done("done")], limits()).await;
+    let mut stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let mut unpriced = stopped.manifest().profile.clone();
+    unpriced.price_usd_per_million_tokens = None;
+    stopped
+        .change_profile(ChangedProfile::new(unpriced, None), clock().now())
+        .unwrap();
+    let capped = Limits {
+        max_cost_usd: Some(100.0),
+        ..limits()
+    };
+
+    let model = ScriptedModel::new(vec![done("never sent")]);
+    let prompt = Some("go on".to_owned());
+    let refused = resume(stopped, resume_setup(capped), prompt, model, None);
+
+    let why = refused.expect_err("the session does not go on");
+    assert!(why.to_string().contains("prices"), "{why}");
+}
+
 /// Clears only when the provider refuses a request, and keeps the newest result.
 const ONLY_WHEN_REFUSED: ContextSettings = ContextSettings {
     clear_at_tokens: 1_000_000,

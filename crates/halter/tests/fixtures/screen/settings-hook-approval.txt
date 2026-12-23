@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Approve no-publish.sh?
+
+      Halter will run it before shell commands, without asking you. It can
+      read the workspace and block a call. It runs in a sandbox with no
+      network and no credentials. Your yes covers these settings and files as
+      they were shown. When one of them changes, no new session starts until
+      you approve it again.
+
+
+
+
+
+
+
+
+
+
+      y   approve it
+
+   esc leave it as it is       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

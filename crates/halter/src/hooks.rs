@@ -18,12 +18,14 @@ use jiff::tz::TimeZone;
 use crate::exit::Outcome;
 use crate::hook_page::{HookPage, Script, ScriptText, projects_words, when_words};
 use crate::install_facts::InstallFacts;
+use crate::listed_hooks::PinnedSettings;
+use crate::own_runtime::wait_here;
 use crate::page_command::{Ending, can_ask, unless_stopped, width};
 use crate::page_lines::{groups_text, keys, or_none};
 use crate::pins_file::{read_pins, write_pins};
 use crate::policy_file::policy_file;
 use crate::review_place::ReviewPlace;
-use crate::session_hooks::{hook_key, program};
+use crate::session_hooks::{hook_key, pinned_key, program};
 use crate::standing::{Standing, day};
 use crate::typed_answer::{ask, is_yes, print};
 
@@ -45,13 +47,71 @@ struct Listed {
 
 /// Where a hook stands.
 enum State {
-    Off,
     /// The user approved it on this day, and it is still the same.
     Ready(String),
     /// It needs a yes, which its page asks for.
     Waiting(Box<HookPage>, Pin),
     /// It can't be approved, for this reason.
     Broken(String),
+}
+
+/// A hook as it was read for a review, which is what a yes to it covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadHook {
+    /// Its table in the policy file.
+    pub(crate) settings: HookSettings,
+    /// The settings and the files that were read.
+    pub(crate) pin: Pin,
+}
+
+impl ReadHook {
+    /// Reads the hook of the policy file with these `settings` for the project in `workspace`, with
+    /// all that there is to show of it in rows of at most `width` columns. Says why where there is
+    /// nothing to approve.
+    pub(crate) fn read(
+        settings: &PinnedSettings,
+        workspace: &Path,
+        width: usize,
+    ) -> Result<(ReadHook, String), String> {
+        let read = wait_here(read_hook(&pinned_key(settings), workspace, width))?;
+        read.map_err(|outcome| outcome.status_and_last_line().1)
+    }
+
+    /// Keeps the user's yes to it for the project in `workspace`, given at the time of `clock`.
+    /// Fails with the reason when it can't be kept, also when the hook is no longer as it was
+    /// shown.
+    pub(crate) fn approve(&self, workspace: &Path, clock: &impl Clock) -> Result<(), String> {
+        let (now, _) = ReadHook::read(&self.settings.pinned(), workspace, 80)?;
+        if now.pin != self.pin {
+            return Err("it has changed since you were shown it".to_owned());
+        }
+        let kept = approve(&self.settings, self.pin.clone(), clock);
+        kept.map_err(|outcome| outcome.status_and_last_line().1)
+    }
+}
+
+async fn read_hook(
+    key: &str,
+    workspace: &Path,
+    width: usize,
+) -> Result<(ReadHook, String), Outcome> {
+    let place = ReviewPlace::new()?;
+    let hooks = listed(&place.policy.extensions);
+    let cannot = |why: &str| Outcome::CannotRun(why.to_owned());
+    let hook = hooks.iter().find(|hook| hook_key(&hook.settings) == key);
+    let hook = hook.ok_or_else(|| cannot("policy.toml doesn't have it any more"))?;
+    let pins = read_pins()?;
+    let install = place
+        .hook_install(&place.sandbox()?, &hook.settings, Some(workspace))
+        .await;
+    match state(hook, pins.hooks.get(key), install) {
+        State::Waiting(page, pin) => {
+            let settings = hook.settings.clone();
+            Ok((ReadHook { settings, pin }, page.text(width)))
+        }
+        State::Ready(day) => Err(cannot(&format!("you approved it already, on {day}"))),
+        State::Broken(why) => Err(Outcome::CannotRun(why)),
+    }
 }
 
 async fn list_and_ask(width: usize) -> Result<Ending, Outcome> {
@@ -68,13 +128,16 @@ async fn list_and_ask(width: usize) -> Result<Ending, Outcome> {
     let mut can_run = 0;
     for hook in &hooks {
         let approved = pins.hooks.get(&hook_key(&hook.settings));
-        let install = place.hook_install(&sandbox, &hook.settings).await;
-        let state = state(hook, approved, install);
-        groups.push((program(&hook.settings).to_owned(), facts(hook, &state)));
+        let install = place.hook_install(&sandbox, &hook.settings, None).await;
+        let state = (hook.settings.enabled).then(|| state(hook, approved, install));
+        groups.push((
+            program(&hook.settings).to_owned(),
+            facts(hook, state.as_ref()),
+        ));
         match state {
-            State::Ready(_) => can_run += 1,
-            State::Waiting(page, pin) => waiting.push((page, pin)),
-            State::Off | State::Broken(_) => {}
+            Some(State::Ready(_)) => can_run += 1,
+            Some(State::Waiting(page, pin)) => waiting.push((page, pin)),
+            Some(State::Broken(_)) | None => {}
         }
     }
     let list = groups_text(&format!("The hooks in {}", policy_file()), &groups, width);
@@ -103,7 +166,7 @@ async fn ask_about(waiting: &[(Box<HookPage>, Pin)], width: usize) -> Result<End
     let mut approved = 0;
     for (page, pin) in waiting {
         if is_yes(&ask(&(page.text(width) + &keys)).await?) {
-            approve(&page.settings, pin.clone())?;
+            approve(&page.settings, pin.clone(), &SystemClock)?;
             approved += 1;
         }
     }
@@ -140,9 +203,6 @@ fn state(
     approved: Option<&ApprovedPin>,
     install: Result<ExtensionInstall, String>,
 ) -> State {
-    if !hook.settings.enabled {
-        return State::Off;
-    }
     let install = match (install, approved) {
         (Ok(install), Some(yes)) => install.with_approved_caches(&yes.pin.files),
         (Ok(install), None) => install,
@@ -174,11 +234,11 @@ fn state(
     State::Waiting(Box::new(page), pin)
 }
 
-fn facts(hook: &Listed, state: &State) -> Vec<(&'static str, String)> {
+fn facts(hook: &Listed, state: Option<&State>) -> Vec<(&'static str, String)> {
     let state = match state {
-        State::Off => "switched off in the policy file".to_owned(),
-        State::Ready(day) => format!("approved on {day}"),
-        State::Waiting(page, _) => match &page.standing {
+        None => "switched off in the policy file".to_owned(),
+        Some(State::Ready(day)) => format!("approved on {day}"),
+        Some(State::Waiting(page, _)) => match &page.standing {
             Standing::New => "not approved".to_owned(),
             Standing::Approved { day, changes } => {
                 format!(
@@ -187,7 +247,7 @@ fn facts(hook: &Listed, state: &State) -> Vec<(&'static str, String)> {
                 )
             }
         },
-        State::Broken(why) => format!("can't run: {why}."),
+        Some(State::Broken(why)) => format!("can't run: {why}."),
     };
     vec![
         ("State", state),
@@ -221,9 +281,7 @@ fn scripts(settings: &HookSettings, install: &ExtensionInstall) -> Result<Vec<Sc
 fn script_text(path: &str, sha256: &str) -> Result<ScriptText, String> {
     let bytes = fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
     if sha256_hex(&bytes) != sha256 {
-        return Err(format!(
-            "{path} changed while Halter read it. Run `halter hooks` again"
-        ));
+        return Err(format!("{path} changed while Halter read it. Try again"));
     }
     let length = bytes.len() as u64;
     match String::from_utf8(bytes) {
@@ -234,11 +292,11 @@ fn script_text(path: &str, sha256: &str) -> Result<ScriptText, String> {
     }
 }
 
-fn approve(settings: &HookSettings, pin: Pin) -> Result<(), Outcome> {
+fn approve(settings: &HookSettings, pin: Pin, clock: &impl Clock) -> Result<(), Outcome> {
     // Read again, since the user may have approved something else while this waited.
     let mut pins = read_pins()?;
     let approved = ApprovedPin {
-        approved_at: SystemClock.now(),
+        approved_at: clock.now(),
         pin,
     };
     pins.hooks.insert(hook_key(settings), approved);

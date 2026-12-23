@@ -83,7 +83,7 @@ pub enum Opening {
 }
 
 /// The exact content of an extension.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     /// The extension's settings in the policy file, by key. Empty for one that has none there.
@@ -98,7 +98,7 @@ pub struct Pin {
 }
 
 /// What a server says about one of its tools.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinnedTool {
     /// The server's description of the tool, which the model reads.

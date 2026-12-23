@@ -31,6 +31,7 @@ use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::model_facts::ModelFacts;
 use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
@@ -70,8 +71,8 @@ const METER_CELLS: u8 = 8;
 pub(crate) struct Facts {
     /// Halter's version.
     pub(crate) version: String,
-    /// The model's id.
-    pub(crate) model: String,
+    /// The model the session was opened with. `State::model` has the one it goes by.
+    pub(crate) model: ModelFacts,
     /// Where the profile came from, such as `~/.halter/profile.toml`.
     pub(crate) profile: String,
     /// The workspace, with the home folder written as `~`.
@@ -84,13 +85,6 @@ pub(crate) struct Facts {
     pub(crate) session_id: String,
     /// The command that prints the session's meter, such as `halter meter <id>`.
     pub(crate) meter_command: String,
-    /// Whether the profile names the model's window, so the context share can be shown.
-    pub(crate) window_known: bool,
-    /// Whether the profile has prices, so the session's cost can be shown.
-    pub(crate) prices_known: bool,
-    /// What a million tokens of the conversation cost more in US dollars when a call reads them
-    /// without the cache, or none without prices.
-    pub(crate) price_of_a_cache_miss: Option<f64>,
     /// The settings the session goes by, whatever the policy file says by now.
     pub(crate) in_force: InForce,
     /// The user's time zone.
@@ -170,7 +164,12 @@ fn draw_everything(
         return 0..0;
     }
     let width = usize::from(area.width);
-    put(buffer, area, 1, &header(facts, width, theme));
+    put(
+        buffer,
+        area,
+        1,
+        &header(facts, state.model(&facts.model), width, theme),
+    );
     if state.page.is_some() {
         draw_page(frame, state, facts, now, look);
         return 0..0;
@@ -317,7 +316,7 @@ fn status_rows(
         meter_command: &facts.meter_command,
         copy_key: look.keys.copy,
         clicks: state.clicks,
-        prices_known: facts.prices_known,
+        prices_known: state.model(&facts.model).prices_known,
         searches: state.web_calls(WebTool::Search),
         pages_asked_for: state.web_calls(WebTool::Fetch),
         checkpoints: &checkpoints(state, facts).paragraphs(now),
@@ -545,7 +544,7 @@ fn shown_row(area: Rect, top: usize, line: usize) -> Option<u16> {
 }
 
 /// The header: Halter's mark and name, the folder and branch, and the model at the right.
-fn header(facts: &Facts, width: usize, theme: &Theme) -> Line<'static> {
+fn header(facts: &Facts, model: &ModelFacts, width: usize, theme: &Theme) -> Line<'static> {
     let quiet = Style::new().fg(theme.quiet);
     let faint = Style::new().fg(theme.faint);
     let mut spans = vec![
@@ -560,7 +559,7 @@ fn header(facts: &Facts, width: usize, theme: &Theme) -> Line<'static> {
         spans.push(Span::styled("  on branch ", faint));
         spans.push(Span::styled(shown(branch), quiet));
     }
-    let model = shown(&facts.model);
+    let model = shown(&model.id);
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used + MARGIN);
     // A gap of two goes before the model. Where the window is too narrow, its label goes first
@@ -651,7 +650,7 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     lines.push(table.rule('┼', theme));
     lines.extend(table.row(
         "Model",
-        &shown(&facts.model),
+        &shown(&state.model(&facts.model).id),
         &format!("Set in {}.", shown(&facts.profile)),
         theme,
     ));
@@ -1275,7 +1274,7 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
 fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
     let theme = &look.theme;
     let margin = || Span::raw(" ".repeat(MARGIN));
-    let mut parts = meter_parts(state.meter.as_ref(), facts, theme);
+    let mut parts = meter_parts(state.meter.as_ref(), state.model(&facts.model), theme);
     // The columns beside the meter and a gap of two.
     let beside = |parts: &[Vec<Span>]| {
         let spans = parts.join(&Span::raw(METER_GAP));
@@ -1324,13 +1323,17 @@ const METER_GAP: &str = "   ";
 /// The parts of the meter: the share of the window in use as a bar and a number, the cache share of the
 /// latest call, and the session's cost. A part that is not known is left out. Before the first
 /// call, the share and the cost show as nothing used yet.
-fn meter_parts(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Vec<Span<'static>>> {
+fn meter_parts(
+    row: Option<&MeterRow>,
+    model: &ModelFacts,
+    theme: &Theme,
+) -> Vec<Vec<Span<'static>>> {
     let faint = Style::new().fg(theme.faint);
     let quiet = Style::new().fg(theme.quiet);
     let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
     let window_share = match row {
         Some(row) => row.window_share,
-        None if facts.window_known => Some(0.0),
+        None if model.window_known => Some(0.0),
         None => None,
     };
     if let Some(share) = window_share {
@@ -1354,7 +1357,7 @@ fn meter_parts(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Vec<
     }
     let cost = match row {
         Some(row) => row.session_cost_usd,
-        None if facts.prices_known => Some(0.0),
+        None if model.prices_known => Some(0.0),
         None => None,
     };
     if let Some(cost) = cost {
@@ -1466,16 +1469,18 @@ mod tests {
     fn facts() -> Facts {
         Facts {
             version: "0.2.0".to_owned(),
-            model: "deepseek-flash".to_owned(),
+            model: ModelFacts {
+                id: "deepseek-flash".to_owned(),
+                window_known: true,
+                prices_known: true,
+                price_of_a_cache_miss: Some(0.14),
+            },
             profile: "~/.halter/profile.toml".to_owned(),
             folder: "~/code/dates".to_owned(),
             workspace: PathBuf::from("/home/dev/code/dates"),
             branch: Some("main".to_owned()),
             session_id: "0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
-            window_known: true,
-            prices_known: true,
-            price_of_a_cache_miss: Some(0.14),
             in_force: in_force(),
             time_zone: TimeZone::UTC,
         }
@@ -1724,12 +1729,45 @@ mod tests {
     }
 
     #[test]
+    fn the_header_and_the_status_line_go_by_the_model_the_session_changed_to() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let before = text(&drawn(&mut state, 100, 38, "00:50.000"));
+        assert!(before.contains("model deepseek-flash"), "{before}");
+        assert!(before.contains("cost $0.0000"), "{before}");
+        let profile = json!({"schema_version": 1, "model": {
+            "provider": "anthropic", "id": "claude-opus-5-5", "effort": "high",
+            "max_output_tokens": 64_000,
+        }});
+        let change = json!({"sha256": "a".repeat(64), "settings": profile});
+        state.take_event(line(
+            1,
+            "00:51.000",
+            "session_changed",
+            json!({"profile": change}),
+        ));
+
+        let after = text(&drawn(&mut state, 100, 38, "00:52.000"));
+
+        assert!(after.contains("model claude-opus-5-5"), "{after}");
+        assert!(!after.contains("deepseek-flash"), "{after}");
+        let last = after.lines().last().unwrap();
+        assert!(
+            !last.contains("cost") && !last.contains("context"),
+            "{last}"
+        );
+        state.page = Some(Page::Status);
+        let page = text(&drawn(&mut state, 100, 38, "00:52.000"));
+        assert!(page.contains("the profile has no prices"), "{page}");
+    }
+
+    #[test]
     fn the_status_line_leaves_out_what_the_profile_cannot_tell() {
         let mut state = State::new();
         let mut terminal = Terminal::new(TestBackend::new(100, 38)).expect("never fails");
         let mut unknown = facts();
-        unknown.window_known = false;
-        unknown.prices_known = false;
+        unknown.model.window_known = false;
+        unknown.model.prices_known = false;
         terminal
             .draw(|frame| draw(frame, &mut state, &unknown, &LOOK.keys, at("00:00.000")))
             .expect("never fails");
@@ -1847,16 +1885,16 @@ mod tests {
         let left = "   ◆ halter   ~/code/dates  on branch main";
         let fits = display_width(left) + 2 + display_width("model deepseek-flash") + MARGIN;
         let width_of = |line: &Line| line.spans.iter().map(Span::width).sum::<usize>();
-        let wide = header(&facts(), fits, &DARK);
+        let wide = header(&facts(), &facts().model, fits, &DARK);
         assert_eq!(width_of(&wide), fits - MARGIN);
         assert!(wide.to_string().ends_with("  model deepseek-flash"));
-        let without_its_label = header(&facts(), fits - 1, &DARK).to_string();
+        let without_its_label = header(&facts(), &facts().model, fits - 1, &DARK).to_string();
         assert!(!without_its_label.contains("model"));
         assert!(without_its_label.ends_with("  deepseek-flash"));
         let label = display_width("model ");
-        let narrowest = header(&facts(), fits - label, &DARK).to_string();
+        let narrowest = header(&facts(), &facts().model, fits - label, &DARK).to_string();
         assert_eq!(narrowest, format!("{left}  deepseek-flash"));
-        let narrower = header(&facts(), fits - label - 1, &DARK).to_string();
+        let narrower = header(&facts(), &facts().model, fits - label - 1, &DARK).to_string();
         assert_eq!(narrower, left);
     }
 
@@ -1986,7 +2024,7 @@ mod tests {
 
     #[test]
     fn the_meter_starts_with_its_first_part() {
-        let spans = meter_parts(None, &facts(), &DARK).concat();
+        let spans = meter_parts(None, &facts().model, &DARK).concat();
         assert_eq!(spans[0].content, "context ");
     }
 
@@ -2006,7 +2044,7 @@ mod tests {
                 window_share: Some(share),
                 cold: None,
             };
-            let spans = meter_parts(Some(&row), &facts(), &DARK).concat();
+            let spans = meter_parts(Some(&row), &facts().model, &DARK).concat();
             let lit: String = spans[1..3]
                 .iter()
                 .map(|span| span.content.as_ref())
@@ -3170,11 +3208,13 @@ mod tests {
     #[test]
     fn the_skills_are_listed_with_their_switch_and_where_each_is() {
         use halter_core::extensions::SkillPlace::{Home, Workspace};
+        use halter_core::pins::Pin;
 
         use crate::listed_skills::{ListedSkill, SkillProblem};
-        use crate::ui::settings_page::PolicyFile;
+        use crate::skills_review::ReadSkill;
         use crate::ui::settings_page::skill_examples::{session_with, skill};
         use crate::ui::settings_page::tests::file;
+        use crate::ui::settings_page::{PolicyFile, Reviewed, ToReview};
 
         let mut state = finished();
         let skills = vec![
@@ -3217,6 +3257,21 @@ mod tests {
             "settings-skill-to-review",
             &drawn(&mut state, 80, 24, "00:50.000"),
         );
+        press(&mut state, &[ENTER]);
+        let Some(ScreenAction::Settings(SettingsAsk::Review(ToReview::Skill(found)))) =
+            state.screen_action.take()
+        else {
+            panic!("return asks for the review");
+        };
+        let pin = Pin::default();
+        state.ask_about(Reviewed::Skill(Box::new(ReadSkill { found, pin })));
+        for (name, columns, rows) in [
+            ("settings-skill-question", 80, 24),
+            ("settings-skill-question-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        press(&mut state, &[KeyCode::Esc]);
         press(&mut state, &[DOWN, ENTER]);
         assert!(matches!(
             state.screen_action,
@@ -3225,6 +3280,45 @@ mod tests {
                 PolicyChange::Skill { ref name, on: true }
             ))) if name == "release"
         ));
+    }
+
+    #[test]
+    fn a_hook_that_waits_for_a_review_says_what_it_holds_up_and_can_be_turned_off() {
+        use halter_core::extensions::HookTime;
+        use halter_core::pins::Pin;
+
+        use crate::hooks::ReadHook;
+        use crate::listed_hooks::HookProblem;
+        use crate::ui::settings_page::hook_examples::hook;
+        use crate::ui::settings_page::tests::{file, in_force};
+        use crate::ui::settings_page::{PolicyFile, Reviewed};
+
+        let mut state = finished();
+        let mut guard = hook("no-publish.sh", HookTime::BeforeCall, &["shell"], true);
+        guard.in_file.as_mut().unwrap().problem = Some(HookProblem::NotApproved);
+        let file = PolicyFile {
+            hooks: vec![guard],
+            ..file("")
+        };
+        state.show_settings(file, in_force(), None);
+        press(&mut state, &[DOWN, DOWN, ENTER]);
+        for (name, columns, rows) in [
+            ("settings-hook-to-review", 80, 24),
+            ("settings-hook-to-review-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        state.ask_about(Reviewed::Hook {
+            hook: Box::new(ReadHook {
+                settings: crate::hooks::tests::hook("/home/dev/hooks/no-publish.sh"),
+                pin: Pin::default(),
+            }),
+            is_on: true,
+        });
+        assert_fixture(
+            "settings-hook-approval",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
     }
 
     #[test]
